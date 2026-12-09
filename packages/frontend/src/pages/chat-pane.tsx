@@ -59,14 +59,30 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq);
   const applyOutbox = useRef(timeline.applyOutbox);
   applyOutbox.current = timeline.applyOutbox;
-  const failedSeen = useRef(new Set<string>());
+  // 首个快照里的失败是历史状态：页面刚打开时不该重放提示与对话框，
+  // 只有本次会话中新发生的失败才需要用户处理。
+  const failedSeen = useRef<Set<string> | null>(null);
   useEffect(() => subscribeOutbox(items => {
     applyOutbox.current(items);
+    if (!failedSeen.current) {
+      failedSeen.current = new Set(items.filter(item => item.status === 'failed').map(item => item.id));
+      return;
+    }
     for (const item of items) {
       if (item.status !== 'failed' || failedSeen.current.has(item.id)) continue;
       failedSeen.current.add(item.id);
       const code = item.error ?? '';
-      toast.error(item.stage === 'upload' ? '图片发送失败' : '消息发送失败', code);
+      const blocking: Record<string, string> = {
+        not_friends: '请先添加对方为好友',
+        message_upgrade_pending: '图片与引用功能尚未启用，请联系部署者完成升级',
+      };
+      const inline: Record<string, string> = {
+        invalid_attachment: '这张图片已失效，请重新选择图片',
+        invalid_reply: '原消息已无法引用，请取消引用后重发',
+      };
+      if (blocking[code]) setBlocking(blocking[code]);
+      else if (inline[code]) toast.error(inline[code], code);
+      else toast.error(item.stage === 'upload' ? '图片发送失败' : '消息发送失败', code);
     }
   }), [toast]);
   const retryOutbox = useCallback((clientMsgId: string) => { void sharedChat.retryOutbox(clientMsgId).catch(() => toast.error('重试失败', '消息尚未重新进入发送队列')); }, [toast]);
