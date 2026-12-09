@@ -66,9 +66,7 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
       if (item.status !== 'failed' || failedSeen.current.has(item.id)) continue;
       failedSeen.current.add(item.id);
       const code = item.error ?? '';
-      const isMedia = code === 'image_upload_failed' || code === 'invalid_image' || code === 'invalid_attachment'
-        || code === 'media_rekey_required' || code === 'request_failed';
-      toast.error(isMedia ? '图片发送失败' : '消息发送失败', code);
+      toast.error(item.stage === 'upload' ? '图片发送失败' : '消息发送失败', code);
     }
   }), [toast]);
   const retryOutbox = useCallback((clientMsgId: string) => { void sharedChat.retryOutbox(clientMsgId).catch(() => toast.error('重试失败', '消息尚未重新进入发送队列')); }, [toast]);

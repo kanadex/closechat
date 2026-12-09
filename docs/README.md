@@ -2,7 +2,7 @@
 
 | 领域 | 文档 |
 | --- | --- |
-| 架构 | [架构、部署与安全](architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)、[身份入口流程](architecture/IDENTITY-FLOWS.md)、[时间与时区](architecture/TIME-AND-TIME-ZONES.md)、[路线图与阶段闸门](architecture/04-ROADMAP-AND-STAGE-GATES.md) |
+| 架构 | [后端接口](architecture/PROTOCOL.md)、[架构、部署与安全](architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)、[身份入口流程](architecture/IDENTITY-FLOWS.md)、[时间与时区](architecture/TIME-AND-TIME-ZONES.md)、[路线图与阶段闸门](architecture/04-ROADMAP-AND-STAGE-GATES.md) |
 | 聊天 | [私聊契约与阶段验收](chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)、[消息时间线](chat/MESSAGE-TIMELINE.md)、[发件箱与上传队列](chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)、[浏览器多标签会话与连接](chat/BROWSER-MULTI-TAB-SESSION.md)、[传输保密](chat/MESSAGE-TRANSPORT-SECRECY.md) |
 | 界面 | [用户反馈与错误展示](ui/FEEDBACK-AND-ERROR-DISPLAY.md)、[聊天列表渲染与输入响应](ui/CHAT-LIST-RENDERING.md)、[桌面发送底栏与移动消息操作](ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md) |
 | 媒体 | [媒体存储与配置](media/MEDIA-STORAGE-AND-CONFIGURATION.md)、[媒体预览布局](media/MEDIA-PREVIEW-LAYOUT.md)、[S3 密文直连下载](media/S3-CIPHERTEXT-DIRECT-DOWNLOAD.md)、[密文中转与浏览器解密](media/CIPHERTEXT-RELAY-AND-BROWSER-DECRYPTION.md) |

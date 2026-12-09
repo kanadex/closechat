@@ -14,6 +14,7 @@ import {
 import { api } from './api.ts';
 import { openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
 import { subscribeOutbox } from './session-channel.ts';
+import { startOutboxUploader } from './outbox-uploader.ts';
 import { uploadQueueStore } from './stores.ts';
 
 const SocketContext = createContext<typeof sharedChat | null>(null);
@@ -72,6 +73,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     });
     const reconnect = () => { if (socketStore.get().state !== 'ready') sharedChat.reconnectNow(); };
     window.addEventListener('online', reconnect);
+    const stopUploader = startOutboxUploader();
     const stopOutbox = subscribeOutbox(items => {
       const conversations = conversationsStore.get().conversations;
       uploadQueueStore.set(items.map(item => ({
@@ -85,6 +87,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     return () => {
       unsubscribe();
       stopOutbox();
+      stopUploader();
       window.removeEventListener('online', reconnect);
     };
   }, []);

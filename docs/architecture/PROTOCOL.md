@@ -1,0 +1,172 @@
+# 后端接口
+
+聊天 API、WebSocket 与独立管理进程的对外契约集中在这一篇。路径常量来自 `packages/shared/src/endpoints.ts` 与 `packages/shared/src/admin.ts`，任何地方都不得手写字符串拼路径。
+
+## 1 通用约定
+
+| 项 | 取值 |
+| --- | --- |
+| 聊天 HTTP 前缀 | `/api/v1` |
+| 管理 HTTP 前缀 | `/admin/api/v1` |
+| WebSocket 路径 | `CLOSECHAT_WS_PATH`，默认 `/ws` |
+| 健康检查 | `GET /health/live`（不带版本前缀） |
+| 响应包络 | `{ code, message, data, request_id }`，`code = 0` 表示成功 |
+| 鉴权 | `Authorization: Bearer <access token>` |
+| 写请求标记 | 非 GET 需 `x-closechat-request: 1`；管理端用 `x-closechat-admin-request: 1` |
+| 刷新令牌 | HttpOnly、SameSite=Strict、`Path=/api/v1/auth` 的 cookie |
+| 时间 | 一律 Unix epoch 毫秒 |
+
+失败响应示例：
+
+```json
+{ "code": "not_friends", "message": "Friendship is required", "data": null, "request_id": "8f3c..." }
+```
+
+## 2 聊天 HTTP
+
+### 2.1 认证与握手
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| POST | `/auth/register` | 邀请码注册；16 KiB 体积上限；先过 Redis 准入 |
+| POST | `/auth/login` | 口令核验并绑定设备，返回短期访问令牌并写刷新 cookie |
+| POST | `/auth/refresh` | 轮换刷新令牌；重复使用旧令牌会撤销整个会话 |
+| POST | `/auth/logout` | 撤销会话并清 cookie |
+| GET | `/auth/handshake` | 返回 RSA 公钥（SPKI DER base64）与指纹 |
+| POST | `/auth/handshake/start` | 下发 `pq`、`server_nonce`、`salt` 与指纹 |
+| POST | `/auth/handshake/dh` | 校验 RSA 加密的分解结果，返回 `g`、`dhPrime`、`gA` 与临时密钥封装的 `sealed` |
+| POST | `/auth/handshake/complete` | 校验 `g_b`，落设备 `auth_key`，返回 `authKeyId` |
+
+握手是设备级密钥协商：`auth_key` 从不上网，服务端只保存 KEK 封装后的材料。三步各自 120 秒内有效，`server_nonce` 一次性。
+
+### 2.2 资料
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/me/profile` | 读本人资料（短信封包投影） |
+| PATCH | `/me/profile` | 改昵称、简介、头像、隐私项；只接受 JSON |
+| GET | `/profiles/lookup?username=` | 精确用户名发现，返回关系态 |
+| GET | `/profiles/by-name/:username` | 公开主页；`?view=card` 对好友放宽到基础身份 |
+
+### 2.3 好友
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/friends` | 好友列表 |
+| GET | `/friends/requests` | 待处理请求 |
+| POST | `/friends/request` | 发起申请 |
+| POST | `/friends/accept` | 接受 |
+| POST | `/friends/reject` | 拒绝 |
+| POST | `/friends/remove` | 删除好友，保留会话与历史 |
+
+### 2.4 会话与历史
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/conversations` | 会话列表，摘要与头像按设备封包 |
+| POST | `/conversations` | 按用户名打开或创建会话 |
+| GET | `/conversations/:id/messages` | 历史分页：`before_seq`、`after_seq`、`around_seq`、`limit` |
+| POST | `/conversations/:id/read` | 上报已读位，服务端用 `LEAST(seq, conversations.seq)` 夹住 |
+
+无游标时返回最新一页（页内升序）；`around_seq` 用两次有界索引查询，两侧各给一个续页指示。
+
+### 2.5 媒体
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| POST | `/media/uploads/:conversationId` | 同源整包上传（回退路径） |
+| POST | `/media/uploads/:conversationId/init` | 申请预签直传票据与单图密钥 |
+| PUT | `/media/uploads/:mediaId/original` | 本地模式写入密文大图 |
+| PUT | `/media/uploads/:mediaId/preview` | 本地模式写入密文预览 |
+| POST | `/media/uploads/:mediaId/complete` | 校验大小与 SHA-256，回读确认是 WebP |
+| GET | `/media/:mediaId/:variant/ticket` | 取设备封包票据（含单图密钥、对象键、长度、摘要） |
+| GET | `/media/:mediaId/:variant` | 同源密文中转 |
+
+`variant` 只有 `original` 与 `preview`。两条下载路径都只返回密文，浏览器校验长度与摘要后自行解密。
+
+## 3 WebSocket
+
+连接后必须先 `auth`，再 `sync.request`，收到 `sync.response` 后才允许发送；`message.send` 在提交事务后才回 `message.ack`。
+
+```text
+auth ──▶ connection.ready ──▶ sync.request ──▶ sync.response ──▶ 可发送
+                                                   │
+message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
+                                   │
+                                   └──▶ message.new（逐设备封包）+ conversation.update
+```
+
+### 3.1 客户端帧
+
+| 帧 | 关键字段 | 说明 |
+| --- | --- | --- |
+| `auth` | `token`、`device_id`、`protocol` | 连接后第一条 |
+| `sync.request` | `cursors[]` | 每会话 `after_seq`，最多 200 条 |
+| `message.send` | `client_msg_id`、`conversation_id`、`chat_type`、`ciphertext` | 密文上限 1 MiB |
+| `message.recall` | `conversation_id`、`seq`、`ciphertext` | 只能撤回自己发送的 |
+| `message.read` | `conversation_id`、`seq` | 只接受真实序号 |
+| `sync.ack` | `message_ids[]` | 按设备确认投递 |
+| `ping` | `nonce` | 25 秒心跳 |
+
+### 3.2 服务端帧
+
+| 帧 | 关键字段 | 说明 |
+| --- | --- | --- |
+| `connection.ready` | `session_id`、`device_id`、`server_salt` | 建立连接级盐与序号 |
+| `sync.response` | `messages`、`conversations`、`friends`、`requests`、`presence`、`cursor` | 首轮快照 |
+| `message.ack` | `client_msg_id`、`server_msg_id`、`seq`、`duplicate` | 提交成功才发 |
+| `message.new` | `message` | 逐设备封包 |
+| `message.recall.ack` | `request_id` | 撤回事务完成 |
+| `conversation.update` | `conversation` | 摘要、未读、关系变化 |
+| `presence.update` | `account_id`、`status`、`devices` | 仅好友且对方开启共享 |
+| `friend.request` / `friend.accepted` / `friend.rejected` / `friend.removed` | 关系对象或账号 | 关系变化 |
+| `pong` | `nonce` | 心跳回应 |
+| `error` | `request_id`、`code`、`message` | 见错误码表 |
+
+### 3.3 错误码
+
+`auth_required`、`auth_failed`、`protocol_mismatch`、`invalid_frame`、`not_a_member`、`not_friends`、`secret_unsupported`、`duplicate_conflict`、`rate_limited`、`invalid_reply`、`invalid_attachment`、`recall_forbidden`、`message_upgrade_pending`、`server_busy`、`internal`。
+
+## 4 管理端
+
+独立进程、独立端口、独立 cookie 会话；不加载聊天消息、握手或 WS 模块，也不具备解密能力。
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/bootstrap/state` | 是否已初始化、令牌是否可用 |
+| POST | `/bootstrap/redeem` | 一次性令牌 + 根口令 + 动态码 |
+| POST | `/login` | 口令 + TOTP；无 MFA 时返回登记票据 |
+| POST | `/mfa/enroll` | 登记票据 + 生成密钥与动态码 |
+| POST | `/logout` | 撤销会话并清 cookie |
+| GET | `/me` | 当前操作者与到期时间 |
+| POST | `/reauth` | 换一次性动作票据 |
+| GET | `/users?query=&limit=&offset=` | 用户列表 |
+| POST | `/users/:id/status` | 停用或恢复，需动作票据 |
+| GET/POST | `/invitations` | 列表；创建时明文只返回一次 |
+| POST | `/invitations/:id/revoke` | 撤销邀请码 |
+| GET/POST | `/grants` | 列表；授予角色 |
+| POST | `/grants/:id/revoke` | 撤销角色，只删 grant |
+| GET | `/audit?action=&limit=&offset=` | 审计查询 |
+| GET | `/audit/export?since_hours=` | 白名单字段 NDJSON 导出 |
+| POST | `/root/transfer` | 根身份转移 |
+
+敏感写操作（改状态、建/撤邀请码、授/撤权、根转移）必须先 `POST /reauth` 换票据，票据绑定动作与对象、5 分钟、单次消费。
+
+## 5 不变量
+
+1. `seq` 在会话内单调；回退视为客户端缺陷。
+2. `message.ack` 只在事务提交后发出；未提交不得本地假确认。
+3. 幂等键是 `(sender_device_id, client_msg_id)`；同键不同内容返回 `duplicate_conflict`。
+4. 已读位写入前夹在 `conversations.seq` 以内；乐观消息的合成序号永不发出。
+5. 媒体消息必须引用已完成校验的对象；未认领对象按 TTL 清理。
+6. 线上只有设备封包：正文、摘要、引用、系统行、头像都不以明文出现。
+7. 管理端没有任何消息正文、设备密钥或解密入口。
+8. HTTP 与 WS 共用同一套协议语义与错误码，不各写一份。
+
+## 6 相关文档
+
+- [私聊契约与验收](../chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)：页面级状态与验收判据。
+- [消息时间线](../chat/MESSAGE-TIMELINE.md)：`seq`、`anchor_seq` 与撤回。
+- [发件箱与上传队列](../chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)：客户端两段式发送。
+- [传输保密](../chat/MESSAGE-TRANSPORT-SECRECY.md)：封包投影与解包单点。
+- [管理面板](../operations/06-ADMIN-CONSOLE.md)：进程隔离与审计。

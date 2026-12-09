@@ -66,6 +66,7 @@ CI 的 integration job 使用隔离 MySQL、Redis、MinIO 和 Chromium，执行�
 ## 文档
 
 - [文档索引](docs/README.md)：架构、聊天、界面、媒体和运维文档。
+- [后端接口](docs/architecture/PROTOCOL.md)：HTTP、WebSocket 与管理端的统一接口清单。
 - [架构与部署边界](docs/architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)：拓扑、加密定位和运行边界。
 - [私聊契约与验收](docs/chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)：身份、HTTP、WS 与聊天状态。
 - [发件箱与上传队列](docs/chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)：两段式发送、单会话顺序与恢复边界。

@@ -5,7 +5,8 @@ import { ApiError, api, currentAccessToken, setAccessToken, type SessionIdentity
 import { evaluateFingerprint } from './platform-crypto.ts';
 import { ChatSocket, type SocketStatus } from './socket.ts';
 import { openProfile } from './secure-projection.ts';
-import { createOutbox, type DraftToSend, type OutboxView } from './outbox.ts';
+import { createOutbox, type DraftToSend, type OutboxView, type PendingUpload } from './outbox.ts';
+import type { ImageAttachment } from '@closechat/shared/protocol';
 
 export interface BrowserSession { identity: SessionIdentity; device: DeviceSession; profile: UserProfile; fingerprint: string }
 export type OwnerRequest = { id: string } & (
@@ -14,6 +15,10 @@ export type OwnerRequest = { id: string } & (
   | { type: 'logout' | 'reconnect' }
   | { type: 'send'; conversationId: string; command: SendMessageBody; clientMsgId: string }
   | { type: 'enqueue'; conversationId: string; clientMsgId: string; draft: DraftToSend }
+  | { type: 'entry-bytes'; clientMsgId: string }
+  | { type: 'upload-progress'; clientMsgId: string; index: number; progress: number }
+  | { type: 'uploaded'; clientMsgId: string; index: number; attachment: ImageAttachment }
+  | { type: 'upload-failed'; clientMsgId: string; code: string }
   | { type: 'outbox-retry'; clientMsgId: string }
   | { type: 'outbox-discard'; clientMsgId: string }
   | { type: 'recall'; conversationId: string; seq: number }
@@ -25,6 +30,7 @@ export type OwnerEvent =
   | { type: 'token'; token: string }
   | { type: 'frame'; frame: ServerFrame }
   | { type: 'outbox'; items: OutboxView[] }
+  | { type: 'outbox-bytes'; id: string; uploads: PendingUpload[] }
   | { type: 'result'; id: string; error?: { message: string; code?: string; status?: number; fields?: Record<string, string> } };
 
 type Send = (event: OwnerEvent) => void;
@@ -198,6 +204,22 @@ export function createSessionOwner() {
           case 'enqueue':
             if (!outbox) throw new Error('连接尚未就绪，请重试');
             await outbox.enqueue(message.clientMsgId, message.conversationId, message.draft);
+            break;
+          case 'entry-bytes':
+            if (!outbox) throw new Error('连接尚未就绪，请重试');
+            reply({ type: 'outbox-bytes', id: message.id, uploads: await outbox.bytes(message.clientMsgId) });
+            break;
+          case 'upload-progress':
+            if (!outbox) throw new Error('连接尚未就绪，请重试');
+            await outbox.progress(message.clientMsgId, message.index, message.progress);
+            break;
+          case 'uploaded':
+            if (!outbox) throw new Error('连接尚未就绪，请重试');
+            await outbox.markUploaded(message.clientMsgId, message.index, message.attachment);
+            break;
+          case 'upload-failed':
+            if (!outbox) throw new Error('连接尚未就绪，请重试');
+            await outbox.uploadFailed(message.clientMsgId, message.code);
             break;
           case 'outbox-retry':
             if (!outbox) throw new Error('连接尚未就绪，请重试');

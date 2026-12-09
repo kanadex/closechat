@@ -1,6 +1,6 @@
 /* Connects a tab to the origin's session owner and exposes the chat transport to React. */
-import type { SendMessageBody, ServerFrame } from '@closechat/shared/protocol';
-import type { DraftToSend, OutboxView } from './outbox.ts';
+import type { ImageAttachment, SendMessageBody, ServerFrame } from '@closechat/shared/protocol';
+import type { DraftToSend, OutboxView, PendingUpload } from './outbox.ts';
 import { ApiError } from './api.ts';
 import { randomUuid } from './platform-crypto.ts';
 import type { OwnerEvent, OwnerRequest } from './session-owner.ts';
@@ -13,6 +13,7 @@ const waitMs = 25_000;
 interface OwnerPort { send(message: OwnerRequest): void }
 let port: Promise<OwnerPort> | undefined;
 const replies = new Map<string, (event: Extract<OwnerEvent, { type: 'result' }>) => void>();
+const bytesWaiters = new Map<string, (uploads: PendingUpload[]) => void>();
 const sessionEvents = new Set<Receive>();
 const frames = new Set<(frame: ServerFrame) => void>();
 const outboxListeners = new Set<(items: OutboxView[]) => void>();
@@ -22,6 +23,7 @@ let bootRequest: Extract<RequestBody, { type: 'boot' }> | undefined;
 
 function receive(event: OwnerEvent) {
   if (event.type === 'result') { replies.get(event.id)?.(event); return; }
+  if (event.type === 'outbox-bytes') { bytesWaiters.get(event.id)?.(event.uploads); bytesWaiters.delete(event.id); return; }
   if (event.type === 'status') { socketStore.set(event.status); return; }
   if (event.type === 'frame') {
     if (event.frame.type === 'sync.response') snapshot = { ...event.frame, messages: [] };
@@ -115,6 +117,26 @@ export const sharedChat = {
     return requestOwner({ type: 'enqueue', conversationId, clientMsgId, draft });
   },
   retryOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-retry', clientMsgId }); },
+  async entryBytes(clientMsgId: string): Promise<PendingUpload[]> {
+    let deliver: (uploads: PendingUpload[]) => void = () => undefined;
+    const received = new Promise<PendingUpload[]>((resolve, reject) => {
+      deliver = resolve;
+      window.setTimeout(() => reject(new Error('读取待发送附件超时')), 15_000);
+    });
+    const id = randomUuid();
+    bytesWaiters.set(id, deliver);
+    await requestOwner({ type: 'entry-bytes', clientMsgId }, id);
+    return received;
+  },
+  uploadProgress(clientMsgId: string, index: number, progress: number): void {
+    void requestOwner({ type: 'upload-progress', clientMsgId, index, progress }).catch(() => undefined);
+  },
+  markUploaded(clientMsgId: string, index: number, attachment: ImageAttachment): Promise<void> {
+    return requestOwner({ type: 'uploaded', clientMsgId, index, attachment });
+  },
+  uploadFailed(clientMsgId: string, code: string): Promise<void> {
+    return requestOwner({ type: 'upload-failed', clientMsgId, code });
+  },
   discardOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-discard', clientMsgId }); },
   markRead(conversationId: string, seq: number) { void requestOwner({ type: 'read', conversationId, seq }).catch(() => undefined); },
   sendMessage(conversationId: string, command: SendMessageBody, clientMsgId = randomUuid()): string {
