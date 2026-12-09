@@ -59,7 +59,18 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq);
   const applyOutbox = useRef(timeline.applyOutbox);
   applyOutbox.current = timeline.applyOutbox;
-  useEffect(() => subscribeOutbox(items => applyOutbox.current(items)), []);
+  const failedSeen = useRef(new Set<string>());
+  useEffect(() => subscribeOutbox(items => {
+    applyOutbox.current(items);
+    for (const item of items) {
+      if (item.status !== 'failed' || failedSeen.current.has(item.id)) continue;
+      failedSeen.current.add(item.id);
+      const code = item.error ?? '';
+      const isMedia = code === 'image_upload_failed' || code === 'invalid_image' || code === 'invalid_attachment'
+        || code === 'media_rekey_required' || code === 'request_failed';
+      toast.error(isMedia ? '图片发送失败' : '消息发送失败', code);
+    }
+  }), [toast]);
   const retryOutbox = useCallback((clientMsgId: string) => { void sharedChat.retryOutbox(clientMsgId).catch(() => toast.error('重试失败', '消息尚未重新进入发送队列')); }, [toast]);
   const discardOutbox = useCallback((clientMsgId: string) => { void sharedChat.discardOutbox(clientMsgId).catch(() => undefined); }, []);
 

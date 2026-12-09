@@ -162,7 +162,9 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     } catch (error) {
       if (!abort.signal.aborted) {
         const cause = error instanceof Error ? error : new Error(String(error));
-        if (navigator.onLine === false || (cause instanceof ApiError && [0, 401, 429].includes(cause.status))) defer(entry, 5000);
+        // 只有真正离线才静默等待；其余上传失败要让用户看见并手动重试，
+        // 否则一次被拦截的上传会永远停在“上传中”。
+        if (navigator.onLine === false) defer(entry, 5000);
         else await fail(entry, cause instanceof ApiError ? cause.code : 'image_upload_failed');
       }
     } finally { uploading.delete(entry.id); kick(); }

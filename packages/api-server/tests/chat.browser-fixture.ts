@@ -466,6 +466,9 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await sendButton.click();
   await desktop.getByText('图片发送失败', { exact: true }).waitFor();
   await desktop.unroute(abortUpload);
+  const failedRow = desktop.locator('[data-row-key^="local:"]').filter({ has: desktop.getByText('浏览器图文夹具', { exact: true }) });
+  const retryFailed = failedRow.getByRole('button', { name: '发送失败，点击重试' });
+  await retryFailed.waitFor();
   const puts: Array<{ variant: string; status: number }> = [];
   let fallbackRequests = 0;
   const onUploadResponse = (response: import('playwright').Response) => {
@@ -479,7 +482,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   desktop.on('response', onUploadResponse);
   const init = desktop.waitForResponse(response => new URL(response.url()).pathname.endsWith('/init')
     && response.request().method() === 'POST');
-  await desktop.getByRole('button', { name: '发送', exact: true }).click();
+  // 失败后的重试入口就在气泡上，输入区已经让给下一条消息。
+  await retryFailed.click();
   assert.equal((await init).status(), 201, 'media initialization must succeed');
   const photoRow = (page: Page) => page.locator('[data-seq]').filter({ has: page.getByText('浏览器图文夹具', { exact: true }) });
   const incomingPhoto = photoRow(mobile);
