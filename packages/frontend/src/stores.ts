@@ -94,14 +94,27 @@ export function setRequests(requests: FriendRequest[]): void {
   friendsStore.set({ ...state, requests });
 }
 
+/**
+ * A sync snapshot is taken before it is sent and can arrive after a newer live frame, so a
+ * conversation summary must never move backwards. Equal sequences are accepted: unread and
+ * friendship can change without a new message.
+ */
+export function mergeConversationSummary(previous: Conversation | undefined, next: Conversation): Conversation {
+  if (!previous) return next;
+  return next.last_seq < previous.last_seq ? previous : next;
+}
+
 export function setConversations(next: Conversation[]): void {
-  conversationsStore.set({ phase: 'ready', conversations: sortConversations(next), error: '' });
+  const stored = new Map(conversationsStore.get().conversations.map(entry => [entry.conversation_id, entry]));
+  const merged = next.map(entry => mergeConversationSummary(stored.get(entry.conversation_id), entry));
+  conversationsStore.set({ phase: 'ready', conversations: sortConversations(merged), error: '' });
 }
 
 export function upsertConversation(next: Conversation): void {
   const state = conversationsStore.get();
+  const previous = state.conversations.find(entry => entry.conversation_id === next.conversation_id);
   const others = state.conversations.filter(entry => entry.conversation_id !== next.conversation_id);
-  conversationsStore.set({ phase: 'ready', conversations: sortConversations([...others, next]), error: '' });
+  conversationsStore.set({ phase: 'ready', conversations: sortConversations([...others, mergeConversationSummary(previous, next)]), error: '' });
 }
 
 export function sortConversations(list: Conversation[]): Conversation[] {

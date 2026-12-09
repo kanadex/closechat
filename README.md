@@ -27,12 +27,38 @@ closechat/
   dev/          离线 UI 原型
 ```
 
-## 快速开始
+## 开发与测试
 
 ```powershell
-pnpm install
-pnpm run dev            # 两个端口：聊天 17880 · 管理 17883（各自含页面、API 与热更新）
-pnpm run check          # 工作区校验 + 测试（无需数据库）
+pnpm run test                 # 全部离线测试（不连数据库、不开浏览器）
+pnpm run typecheck            # api-server + ws-server + frontend
+
+pnpm run test    # 只跑全部离线测试（不连数据库、不开浏览器）
+pnpm run check   # 发布门禁：环境契约 + 三包类型检查 + 全部离线测试
+
+pnpm run check:server         # 服务端门禁
+pnpm run check:frontend       # 前端门禁
+pnpm run check:browser        # 浏览器夹具契约
+pnpm run test:server          # 只跑服务端与协议测试
+pnpm run test:frontend        # 只跑前端测试
+pnpm run test:integration     # 跨包集成（需 MySQL/Redis/浏览器）
+
+pnpm run test:local           # WSL 夹具 + 产物 + 全部检查 + 集成
+
+pnpm run check:workspace      # 模板与环境契约
+pnpm run check:local          # 用本机真实 .env 再校验
+
+pnpm run secrets:init         # 生成本机密钥材料
+pnpm run db:plan              # 数据库只读计划与摘要
+pnpm run db:sync -- --digest=<sha256> #数据库结构修正
+pnpm run db:check             # 只读校验
+
+pnpm run dev                  # 开发服务器：聊天 17880、管理 17883
+pnpm run dev:build            # 构建
+
+pnpm run package              # 归档到 release/
+
+pnpm run admin:reset-mfa -- <用户名> --confirm
 ```
 
 数据库、密钥、结构同步与两个服务入口见 [docs/05](docs/operations/05-数据库结构与运维.md)、

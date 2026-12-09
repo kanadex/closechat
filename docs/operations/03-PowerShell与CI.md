@@ -9,12 +9,41 @@ Set-Location 'D:\my213\closechat'
 pnpm install --frozen-lockfile
 ```
 
-## 检查
+## 命令
+
+发布门禁是 `pnpm run check`（离线全量）与 `pnpm run check:browser`（浏览器夹具契约，不连服务）；CI 另跑 `test:integration`，它不阻塞发布。
 
 ```powershell
-pnpm run check                        # 工作区校验 + 91 项测试（不连数据库）
-pnpm run typecheck                    # api-server + ws-server + frontend
-pnpm --filter @closechat/frontend run build         # 聊天 dist 与管理 dist-admin
+# ---- 测试 ----
+pnpm run test                 # 只跑全部离线测试（不连数据库、不开浏览器）
+pnpm run typecheck            # api-server + ws-server + frontend 的无输出类型检查
+pnpm run check                # 发布门禁：环境契约 + typecheck + 全部离线测试
+pnpm run check:server         # 服务端发布门禁：api-server/ws-server 类型 + 服务端与协议测试
+pnpm run check:frontend       # 前端发布门禁：frontend 类型 + 前端测试
+pnpm run check:browser        # 浏览器夹具契约（只校验选择器与求值，不需要服务）
+pnpm run test:server          # 只跑服务端与协议测试
+pnpm run test:frontend        # 只跑前端测试
+pnpm run test:integration     # 跨包集成；缺 CLOSECHAT_TEST_* 时直接报错，不再静默跳过
+pnpm run test:local           # 一条命令：WSL 夹具 + 产物 + 全部检查 + 集成
+pnpm run test:local -- --skip-offline   # 只跑集成
+pnpm run test:local -- --no-wsl         # 不探测 WSL，缺 URL 直接报错
+
+# ---- 环境与密钥 ----
+pnpm run check:workspace      # 模板与环境契约（可离线）
+pnpm run check:local          # 用本机真实 .env 再校验一次
+pnpm run secrets:init         # 生成本机密钥材料
+
+# ---- 数据库（真源是 schema.ts）----
+pnpm run db:plan              # 只读计划与摘要
+pnpm run db:sync -- --digest=<sha256>   # 按审阅过的计划执行
+pnpm run db:check             # 只读校验
+
+# ---- 开发与构建 ----
+pnpm run dev                  # 两个端口：聊天 17880、管理 17883
+pnpm run dev:build            # 用已构建产物起同一对端口
+pnpm run build:server         # 编译后端到 packages/api-server/dist
+pnpm run package              # 当前平台归档到 release/
+pnpm run admin:reset-mfa -- <用户名> --confirm   # 清除验证器并撤销管理会话
 ```
 
 ## 开发服务器（一条命令）
@@ -171,7 +200,9 @@ node packages/api-server/src/admin/admin-server.ts      # 127.0.0.1:17883，直�
 
 ## 集成测试（需真实服务）
 
-没有 Docker 时，可以在 WSL 里装 MySQL 8 当测试库；Redis 用本机实例，浏览器用已安装的 Edge。先建三个空库与账号，然后：
+一条命令跑完本地全部检查（离线套件、三包类型检查、前端产物、完整集成）：`pnpm run test:local`。它会自动发现本机 WSL 发行版（可用 `CLOSECHAT_TEST_WSL_DISTRO` 指定），启动 MySQL 与 Redis、重建三个测试库、按需重建前端产物，再把 `CLOSECHAT_TEST_*` 传给集成用例；已经自行提供四个 URL 时直接用，不再碰 WSL。`--skip-offline` 只跑集成，`--no-wsl` 在缺 URL 时直接报错而不探测 WSL。
+
+没有 Docker 时，也可以在 WSL 里装 MySQL 8 当测试库；Redis 用本机实例，浏览器用已安装的 Edge。先建三个空库与账号，然后手工执行下面这段（与 `test:local` 等价）：
 
 ```powershell
 $env:CLOSECHAT_TEST_DATABASE_URL='mysql://fixture:pw@127.0.0.1:3306/closechat_test'

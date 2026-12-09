@@ -40,7 +40,17 @@ function fixtureUrl(value: string | undefined, name: string): URL {
   return url;
 }
 
-test('schema source is replayable and supports registration transactions', { skip: !process.env.CI && !urls.business && !urls.keys && !urls.audit && !process.env.CLOSECHAT_TEST_REDIS_URL }, async (t) => {
+test('schema source is replayable and supports registration transactions', async (t) => {
+  // 缺夹具时直接失败并给出补齐方式：静默跳过会让本地与 CI 出现两种“通过”。
+  const missing = [
+    ['CLOSECHAT_TEST_DATABASE_URL', urls.business],
+    ['CLOSECHAT_TEST_KEY_DATABASE_URL', urls.keys],
+    ['CLOSECHAT_TEST_AUDIT_DATABASE_URL', urls.audit],
+    ['CLOSECHAT_TEST_REDIS_URL', process.env.CLOSECHAT_TEST_REDIS_URL],
+  ].filter(([, value]) => !value).map(([key]) => key);
+  if (missing.length) {
+    throw new Error('集成夹具缺少 ' + missing.join('、') + '；本机用 pnpm run test:local 自动准备，或按 docs/operations/03 手工提供');
+  }
   const targets = [
     [fixtureUrl(urls.business, 'closechat_test'), 'CLOSECHAT_DB'],
     [fixtureUrl(urls.keys, 'closechat_keys_test'), 'CLOSECHAT_KEY_DB'],

@@ -693,10 +693,18 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await desktopList.getByText(text, { exact: true }).waitFor();
   }
   const unreadRow = mobile.getByRole('region', { name: '会话列表' }).getByRole('button', { name: sender.name, exact: true });
+  // 先取服务端真值：界面少一格时，失败信息要能区分“没入库/被读掉”和“客户端合并丢帧”。
+  const serverRow = async () => {
+    const response = await fetch(conversations.href, { headers: { authorization } });
+    const body = await response.json() as { data: { conversations: Array<{ conversation_id: string; unread: number; last_seq: number }> } };
+    return body.data.conversations.find(entry => entry.conversation_id === conversationId);
+  };
+  await waitForNumber(async () => (await serverRow())?.unread ?? -1, value => value === 3, 'server unread for the receiver');
+  const truth = await serverRow();
   // 文字存在不代表看得见：窄轨道曾把角标挤出可视区而夹具只断言文本。
   const rowBadge = unreadRow.locator('[data-unread]');
   await waitForNumber(async () => Number((await rowBadge.getAttribute('data-unread')) ?? 0), value => value === 3,
-    'conversation row reports the unread count');
+    'conversation row reports the unread count (server ' + JSON.stringify(truth) + ')');
   const rowGeometry = await unreadRow.evaluate(row => {
     const badge = row.querySelector('[data-unread]');
     if (!badge) return null;
@@ -708,7 +716,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.ok(rowGeometry!.right <= 8 && rowGeometry!.top <= 8, 'row badge sits in the top-right corner: ' + JSON.stringify(rowGeometry));
   const totalBadge = mobile.locator('[data-unread-total]');
   await waitForNumber(async () => Number((await totalBadge.getAttribute('data-unread-total')) ?? 0), value => value === 3,
-    'messages tab reports the total unread count');
+    'messages tab reports the total unread count (server ' + JSON.stringify(await serverRow()) + ')');
   assert.ok((await totalBadge.boundingBox())!.width > 8, 'messages tab badge is visible');
   if (process.env.CLOSECHAT_TEST_SCREENSHOTS) {
     for (const width of [960, 390]) {
