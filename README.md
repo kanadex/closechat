@@ -40,7 +40,7 @@ pnpm run typecheck            # 仅类型检查
 pnpm check:api                # API 服务端专项类型与测试
 pnpm check:ws                 # WebSocket 服务端专项类型与测试
 pnpm check:frontend           # 前端专项类型与测试
-pnpm check:browser            # 浏览器夹具契约，不连接业务服务
+pnpm check:browser            # 同一组夹具契约在 Chromium 与 WebKit 各跑一遍
 pnpm check:release            # pnpm check 与真实跨包集成
 
 pnpm run test:integration     # 使用已配置的隔离 MySQL、Redis 和浏览器

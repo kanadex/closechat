@@ -44,6 +44,7 @@ export interface AppendResult {
 export interface StoredMessage {
   conversation_id: string;
   server_msg_id: string;
+  client_msg_id?: string;
   seq: number;
   sender_account_id: string;
   sender_device_id: string;

@@ -515,6 +515,36 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   };
   mobile.on('response', countOriginals);
   await mobile.getByRole('menuitem', { name: '查看大图' }).click();
+  mark('桌面输入焦点专项');
+  const focusEditor = desktop.getByRole('textbox', { name: '输入消息' });
+  await focusEditor.click();
+  await focusEditor.fill('发送专项消息');
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), true,
+    'desktop editor keeps focus while typing');
+  await desktop.getByRole('button', { name: '发送', exact: true }).click();
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), true,
+    'sending must not take focus away from the desktop editor');
+  mark('桌面输入焦点通过');
+
+  mark('发送行原地升级专项');
+  const pendingRow = desktop.locator('[data-row-key^="local:"]').filter({ hasText: '发送专项消息' });
+  await pendingRow.waitFor();
+  const pendingNode = await pendingRow.elementHandle();
+  await desktop.locator('[data-send-state="sent"]').filter({ hasText: '发送专项消息' }).first().waitFor();
+  const sameNode = await desktop.evaluate((node) => {
+    const rows = Array.from(document.querySelectorAll('[data-row-key]')).filter(row => row.textContent?.includes('发送专项消息'));
+    return rows.length === 1 && rows[0] === node;
+  }, pendingNode!);
+  assert.equal(sameNode, true, 'the optimistic row must be updated in place, not unmounted and reinserted');
+  assert.equal(await desktop.locator('[data-row-key]').filter({ hasText: '发送专项消息' }).count(), 1,
+    'one send produces exactly one row');
+  mark('发送行原地升级通过');
+
+  mark('发送后滚动到底部专项');
+  await waitForNumber(async () => desktop.getByLabel('消息历史').evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight),
+    remaining => remaining <= 2, 'timeline follows the sent message to the bottom');
+  mark('发送后滚动到底部通过');
+
   mark('viewer');
   const viewer = mobile.getByRole('dialog', { name: '聊天图片' });
   const full = viewer.getByAltText('聊天图片大图');

@@ -78,3 +78,12 @@ test('a merged timeline keeps the redaction and the writer identity', () => {
  * 时间线投影与窗口判据：撤回行必须落在原消息的位置，锚点缺失时退回自己的序号，
  * 以及窗口只挂载视口附近的行。夹具体积用 3650 条消息，和真实会话的规模一致。
  */
+
+test('a committed row is never duplicated by a later history delivery', () => {
+  const committed = { key: 'local:client-1', seq: 42, own: true, from: 'acc-a', at: 1000, status: 'sent' as const,
+    clientMsgId: 'client-1', text: 'same row' };
+  const fromHistory = { key: 'message:42', seq: 42, own: true, from: 'acc-a', at: 1000, status: 'sent' as const, text: 'same row' };
+  const rows = mergeTimeline([committed], [fromHistory], new Set());
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.key, 'local:client-1');
+});

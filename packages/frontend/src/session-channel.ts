@@ -17,6 +17,7 @@ const bytesWaiters = new Map<string, (uploads: PendingUpload[]) => void>();
 const sessionEvents = new Set<Receive>();
 const frames = new Set<(frame: ServerFrame) => void>();
 const outboxListeners = new Set<(items: OutboxView[]) => void>();
+const ackListeners = new Set<(clientMsgId: string, seq: number) => void>();
 let outboxSnapshot: OutboxView[] = [];
 let snapshot: Extract<ServerFrame, { type: 'sync.response' }> | undefined;
 let bootRequest: Extract<RequestBody, { type: 'boot' }> | undefined;
@@ -30,6 +31,7 @@ function receive(event: OwnerEvent) {
     for (const listener of frames) listener(event.frame);
     return;
   }
+  if (event.type === 'outbox-ack') { for (const listener of ackListeners) listener(event.clientMsgId, event.seq); return; }
   if (event.type === 'outbox') {
     outboxSnapshot = event.items;
     for (const listener of outboxListeners) listener(event.items);
@@ -64,6 +66,11 @@ function openPort(): Promise<OwnerPort> {
 }
 
 export function onOwnerSession(listener: Receive) { sessionEvents.add(listener); }
+
+export function subscribeOutboxAck(listener: (clientMsgId: string, seq: number) => void): () => void {
+  ackListeners.add(listener);
+  return () => { ackListeners.delete(listener); };
+}
 
 export function subscribeOutbox(listener: (items: OutboxView[]) => void): () => void {
   outboxListeners.add(listener);

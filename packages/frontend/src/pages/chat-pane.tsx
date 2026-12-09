@@ -19,7 +19,7 @@ import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
 import { useChatTimeline, type TimelineMessage } from './chat-timeline.ts';
-import { sharedChat, subscribeOutbox } from '../session-channel.ts';
+import { sharedChat, subscribeOutbox, subscribeOutboxAck } from '../session-channel.ts';
 import { MessageListView, type MessageListHandle } from './message-list.tsx';
 
 const useStyles = makeStyles({
@@ -85,6 +85,10 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
       else toast.error(item.stage === 'upload' ? '图片发送失败' : '消息发送失败', code);
     }
   }), [toast]);
+  const materialize = useRef(timeline.materialize);
+  materialize.current = timeline.materialize;
+  useEffect(() => subscribeOutboxAck((id, seq) => materialize.current(id, seq)), []);
+
   const retryOutbox = useCallback((clientMsgId: string) => { void sharedChat.retryOutbox(clientMsgId).catch(() => toast.error('重试失败', '消息尚未重新进入发送队列')); }, [toast]);
   const discardOutbox = useCallback((clientMsgId: string) => { void sharedChat.discardOutbox(clientMsgId).catch(() => undefined); }, []);
 
@@ -151,14 +155,17 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
       {showReturn || showNewer || showBottom ? <div className={styles.floatBar} role="toolbar" aria-label="消息列表工具">
         {showReturn ? <Tooltip content="返回引用消息" relationship="label">
           <Button shape="circular" appearance="secondary" icon={<ArrowReplyRegular />} aria-label="返回引用消息"
+            onPointerDown={event => event.preventDefault()}
             onClick={() => { listRef.current?.jumpTo(returnTo!); setReturnTo(undefined); }} />
         </Tooltip> : null}
         {showNewer ? <Tooltip content="加载更新的消息" relationship="label">
           <Button shape="circular" appearance="secondary" icon={<ChevronDownRegular />} aria-label="加载更新的消息"
-            disabled={Boolean(timeline.busy)} onClick={() => void timeline.load('newer')} />
+            disabled={Boolean(timeline.busy)} onPointerDown={event => event.preventDefault()}
+            onClick={() => void timeline.load('newer')} />
         </Tooltip> : null}
         {showBottom ? <Tooltip content="回到最新消息" relationship="label">
           <Button shape="circular" appearance="secondary" icon={<ArrowDownRegular />} aria-label="回到最新消息"
+            onPointerDown={event => event.preventDefault()}
             onClick={() => listRef.current?.toBottom()} />
         </Tooltip> : null}
       </div> : null}

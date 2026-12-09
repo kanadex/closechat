@@ -4,7 +4,7 @@
  * It mirrors the DOM shapes and the assertions the fixture relies on, so selector and
  * evaluation mistakes fail here instead of in CI. Run: node _bin/check-browser-fixture.mjs
  */
-import { chromium } from '../packages/api-server/node_modules/playwright/index.mjs';
+import { chromium, webkit } from '../packages/api-server/node_modules/playwright/index.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -217,25 +217,42 @@ check('register list response before triggering reload', async () => {
     'register waitForResponse without await, trigger reload, then await the response');
 });
 
-const channel = process.env.CLOSECHAT_BROWSER_CHANNEL ?? (process.platform === 'win32' ? 'msedge' : undefined);
-const browser = await chromium.launch(channel ? { channel } : {});
 const failures = [];
-for (const { name, run } of checks) {
-  const page = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });
-  try {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.setContent(page_html);
-    try { await run(page); } catch (error) {
-      throw new Error((error instanceof Error ? error.message : String(error)) + (errors.length ? ' | page errors: ' + errors.join(' / ') : ''));
-    }
-    console.log('ok   ' + name);
-  } catch (error) {
-    failures.push(name + ': ' + (error instanceof Error ? error.message : String(error)));
-    console.log('FAIL ' + name + ': ' + (error instanceof Error ? error.message : String(error)));
-  } finally { await page.close(); }
+let contractsRun = 0;
+
+async function runEngine(engine, browser) {
+  for (const { name, run } of checks) {
+    const page = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });
+    const label = engine + ' · ' + name;
+    try {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+      await page.setContent(page_html);
+      try { await run(page); } catch (error) {
+        throw new Error((error instanceof Error ? error.message : String(error)) + (errors.length ? ' | page errors: ' + errors.join(' / ') : ''));
+      }
+      contractsRun++;
+      console.log('ok   ' + label);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(label + ': ' + message);
+      console.log('FAIL ' + label + ': ' + message);
+    } finally { await page.close(); }
+  }
+  await browser.close();
 }
-await browser.close();
+
+const channel = process.env.CLOSECHAT_BROWSER_CHANNEL ?? (process.platform === 'win32' ? 'msedge' : undefined);
+await runEngine('chromium', await chromium.launch(channel ? { channel } : {}));
+
+// 同一组契约在 WebKit 上再跑一遍：Safari/iOS 的克隆、选择区与 DPI 行为与 Chromium 不同。
+const requireWebkit = process.env.CLOSECHAT_BROWSER_REQUIRE_WEBKIT === '1';
+try {
+  await runEngine('webkit', await webkit.launch());
+} catch (error) {
+  if (requireWebkit) throw error;
+  console.log('skip webkit · ' + (error instanceof Error ? error.message.split('\n')[0] : String(error)));
+}
 if (failures.length) { console.error('\n' + failures.join('\n')); process.exitCode = 1; }
-else console.log('\n' + checks.length + ' fixture contracts hold');
+else console.log('\n' + contractsRun + ' fixture contracts hold (' + checks.length + ' per engine)');

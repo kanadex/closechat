@@ -22,7 +22,7 @@ pnpm run check:server         # 服务端发布门禁：委托 check:api 与 che
 pnpm run check:api            # API 服务端类型与测试
 pnpm run check:ws             # WebSocket 服务端类型与测试
 pnpm run check:frontend       # 前端发布门禁：frontend 类型 + 前端测试
-pnpm run check:browser        # 浏览器夹具契约（需要本机 Edge 或 Playwright Chromium）
+pnpm run check:browser        # 同一组夹具契约在 Chromium 与 WebKit 各跑一遍
 pnpm run check:release        # check 加真实跨包集成
 pnpm run test:server          # 只跑服务端与协议测试
 pnpm run test:frontend        # 只跑前端测试
@@ -218,6 +218,16 @@ pnpm run test:integration
 ```
 
 每次运行前重建这三个库，否则邀请码摘要会撞唯一键。浏览器用例会打印 `[fixture] ...` 步骤行，卡住时最后一行就是停下的位置。
+
+聊天页面夹具里另有三条发送交互专项，日志同样是中文：
+
+| 步骤 | 判据 |
+| --- | --- |
+| 桌面输入焦点专项 | 点击发送后编辑区仍是 `document.activeElement` |
+| 发送行原地升级专项 | ACK 后同一条消息仍是原来的 DOM 节点，状态从发送中变为已发送，列表中只有一行 |
+| 发送后滚动到底部专项 | 新消息确认后列表距底部不超过 2px |
+
+`check:browser` 在 CI 里安装 Chromium 与 WebKit 后才执行，并设置 `CLOSECHAT_BROWSER_REQUIRE_WEBKIT=1`：缺少 WebKit 时直接失败，不静默跳过。
 
 
 ```powershell

@@ -384,7 +384,8 @@ export class ChatGateway {
         const sealed = await this.seal(stored, deviceId);
         if (!sealed || !this.offer(live, stored.server_msg_id)) continue;
         this.send(live.socket, { type: 'message.new', message: {
-          conversation_id: stored.conversation_id, server_msg_id: stored.server_msg_id, seq: stored.seq,
+          conversation_id: stored.conversation_id, server_msg_id: stored.server_msg_id,
+          ...(stored.sender_device_id === deviceId && stored.client_msg_id ? { client_msg_id: stored.client_msg_id } : {}), seq: stored.seq,
           sender_account_id: stored.sender_account_id, sender_device_id: stored.sender_device_id,
           chat_type: stored.chat_type, created_at: stored.created_at, ciphertext: sealed,
           ...(stored.anchorSeq === undefined ? {} : { anchor_seq: stored.anchorSeq }),
@@ -424,7 +425,8 @@ export class ChatGateway {
       const sealed = await this.seal(message, session.deviceId);
       if (!sealed || !this.offer(session, message.server_msg_id)) continue;
       messages.push({
-        conversation_id: message.conversation_id, server_msg_id: message.server_msg_id, seq: message.seq,
+        conversation_id: message.conversation_id, server_msg_id: message.server_msg_id,
+        ...(message.sender_device_id === session.deviceId && message.client_msg_id ? { client_msg_id: message.client_msg_id } : {}), seq: message.seq,
         sender_account_id: message.sender_account_id, sender_device_id: message.sender_device_id,
         chat_type: message.chat_type, created_at: message.created_at, ciphertext: sealed,
         ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),

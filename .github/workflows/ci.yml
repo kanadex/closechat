@@ -28,9 +28,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: 浏览器契约运行时
-        run: pnpm --filter @closechat/api-server exec playwright install --with-deps chromium
-      # 离线检查包含夹具所需的真实浏览器引擎；业务浏览器链路由 integration job 验证。
+        run: |
+          pnpm --filter @closechat/api-server exec playwright install --with-deps chromium
+          pnpm --filter @closechat/api-server exec playwright install --with-deps webkit
+      # 离线检查在两个引擎上跑同一组夹具契约：chromium 与 webkit（Safari 内核）。
       - run: pnpm run check
+        env:
+          CLOSECHAT_BROWSER_REQUIRE_WEBKIT: '1'
       - name: 类型检查（三个包）
         run: |
           pnpm --filter @closechat/api-server run typecheck

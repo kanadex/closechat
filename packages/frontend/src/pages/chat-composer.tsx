@@ -143,7 +143,8 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
       clearImages();
     };
   }, []);
-  useEffect(() => { if (reply) editor.current?.focus(); }, [reply]);
+
+  // 桌面端切换到会话时默认选中输入区；移动端必须由用户点击唤起系统输入法。
   useEffect(() => {
     if (!window.matchMedia(mobileQuery).matches) editor.current?.focus();
   }, []);
@@ -172,7 +173,6 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     const selection = window.getSelection();
     const liveRange = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
     let range = liveRange && element.contains(liveRange.commonAncestorContainer) ? liveRange.cloneRange() : savedRange.current;
-    element.focus();
     if (!range || !element.contains(range.commonAncestorContainer)) {
       range = document.createRange();
       range.selectNodeContents(element);
@@ -263,20 +263,17 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     if (!text.trim() && !placements.length) return;
     if (text.length > MAX_MESSAGE_TEXT) { toast.notify('error', '消息过长', '请缩短文字后再发送'); return; }
     const clientMsgId = randomUuid();
-    const draft = {
-      text,
-      ...(reply ? { reply } : {}),
-      images: placements.map(({ image, offset }) => ({
-        file: image.file,
-        offset: mobile ? text.length : Math.min(offset, text.length),
-        width: image.width ?? 0,
-        height: image.height ?? 0,
-      })),
-    };
+    const images = await Promise.all(placements.map(async ({ image, offset }) => ({
+      // Safari 无法在 MessagePort 上克隆 File，端口只送字节。
+      data: await image.file.arrayBuffer(),
+      offset: mobile ? text.length : Math.min(offset, text.length),
+      width: image.width ?? 0,
+      height: image.height ?? 0,
+    })));
+    const draft = { text, ...(reply ? { reply } : {}), images };
     try {
       await sharedChat.enqueue(conversationId, clientMsgId, draft);
       clearDraft(element);
-      if (!placements.length) element.focus();
     } catch (error) {
       toast.error('消息发送失败', error);
     }
@@ -316,8 +313,9 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
           if (event.key === 'Backspace' && !window.matchMedia(mobileQuery).matches && removePreviousImage()) { event.preventDefault(); return; }
           if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); }
         }} />
+      {/* 发送按钮不能抢走编辑区焦点：iOS 会因此收起键盘，桌面端也会丢失光标。 */}
       <Button className={styles.send} appearance="primary" disabled={!canSend || !hasDraft}
-        onClick={() => void submit()}>发送</Button>
+        onPointerDown={event => event.preventDefault()} onClick={() => void submit()}>发送</Button>
     </div>
   </div>;
 }

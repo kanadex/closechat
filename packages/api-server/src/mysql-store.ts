@@ -34,7 +34,7 @@ function open(key: Buffer, sealed: Buffer): Buffer {
 }
 
 const messageColumns = `BIN_TO_UUID(m.conversation_id) AS conversation_id, m.seq, BIN_TO_UUID(m.message_id) AS message_id,
-  BIN_TO_UUID(m.sender_account_id) AS sender_account_id, BIN_TO_UUID(m.sender_device_id) AS sender_device_id,
+  m.client_msg_id, BIN_TO_UUID(m.sender_account_id) AS sender_account_id, BIN_TO_UUID(m.sender_device_id) AS sender_device_id,
   m.chat_type, m.body_ciphertext, UNIX_TIMESTAMP(m.created_at) * 1000 AS created_at_ms`;
 
 const extensionColumns = `m.content_format, m.system_kind, m.recalled_at, BIN_TO_UUID(m.audience_account_id) AS audience_account_id,
@@ -311,7 +311,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const content = row.recalled_at ? { text: '', is_recalled: true } : this.readContent(row);
     if (row.reply_recalled_at && content.reply_to) content.reply_recalled = true;
     return {
-      conversation_id: row.conversation_id, server_msg_id: row.message_id, seq: Number(row.seq),
+      conversation_id: row.conversation_id, server_msg_id: row.message_id, client_msg_id: row.client_msg_id, seq: Number(row.seq),
       sender_account_id: row.sender_account_id, sender_device_id: row.sender_device_id,
       chat_type: row.chat_type, body: content.text, content,
       ...(row.audience_account_id ? { audienceAccountId: row.audience_account_id } : {}),

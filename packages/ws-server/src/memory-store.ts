@@ -128,6 +128,7 @@ export class MemoryStore implements MessageStore {
     const stored: StoredMessage = {
       conversation_id: conversation.id,
       server_msg_id: conversation.id + ':' + conversation.seq,
+      client_msg_id: input.clientMsgId,
       seq: conversation.seq,
       sender_account_id: input.senderAccountId,
       sender_device_id: input.senderDeviceId,

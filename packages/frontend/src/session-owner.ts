@@ -30,6 +30,7 @@ export type OwnerEvent =
   | { type: 'token'; token: string }
   | { type: 'frame'; frame: ServerFrame }
   | { type: 'outbox'; items: OutboxView[] }
+  | { type: 'outbox-ack'; clientMsgId: string; seq: number }
   | { type: 'outbox-bytes'; id: string; uploads: PendingUpload[] }
   | { type: 'result'; id: string; error?: { message: string; code?: string; status?: number; fields?: Record<string, string> } };
 
@@ -76,6 +77,18 @@ export function createSessionOwner() {
         bootstrap.conversations = bootstrap.conversations.map(item => item.peer_account_id === frame.account_id ? { ...item, is_friend: false } : item);
         break;
     }
+  }
+
+  /** Waits for the session owner to be ready instead of failing a send that arrived early. */
+  async function requireOutbox() {
+    const deadline = Date.now() + 10_000;
+    while (!outbox) {
+      if (disposed) throw new Error('连接已关闭');
+      if (!session) throw new Error('登录状态已失效，请重新登录');
+      if (Date.now() > deadline) throw new Error('连接尚未就绪，请重试');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return outbox;
   }
 
   function stopSocket() {
@@ -160,7 +173,8 @@ export function createSessionOwner() {
     });
     socket = connection;
     outbox = createOutbox(identity.account_id + ':' + identity.device_id,
-      items => broadcast({ type: 'outbox', items }), () => socket);
+      items => broadcast({ type: 'outbox', items }), () => socket,
+      (clientMsgId, seq) => broadcast({ type: 'outbox-ack', clientMsgId, seq }));
     broadcast({ type: 'session', session });
     broadcast({ type: 'outbox', items: outbox.snapshot() });
     connection.start();
@@ -202,33 +216,38 @@ export function createSessionOwner() {
             socket.sendMessage(message.conversationId, message.command, message.clientMsgId);
             break;
           case 'enqueue':
-            if (!outbox) throw new Error('连接尚未就绪，请重试');
-            await outbox.enqueue(message.clientMsgId, message.conversationId, message.draft);
+            await (await requireOutbox()).enqueue(message.clientMsgId, message.conversationId, message.draft);
             break;
-          case 'entry-bytes':
-            if (!outbox) throw new Error('连接尚未就绪，请重试');
-            reply({ type: 'outbox-bytes', id: message.id, uploads: await outbox.bytes(message.clientMsgId) });
+          case 'entry-bytes': {
+            const queue = await requireOutbox();
+            reply({ type: 'outbox-bytes', id: message.id, uploads: await queue.bytes(message.clientMsgId) });
             break;
-          case 'upload-progress':
-            if (!outbox) throw new Error('连接尚未就绪，请重试');
-            await outbox.progress(message.clientMsgId, message.index, message.progress);
+          }
+          case 'upload-progress': {
+            const queue = await requireOutbox();
+            await queue.progress(message.clientMsgId, message.index, message.progress);
             break;
-          case 'uploaded':
-            if (!outbox) throw new Error('连接尚未就绪，请重试');
-            await outbox.markUploaded(message.clientMsgId, message.index, message.attachment);
+          }
+          case 'uploaded': {
+            const queue = await requireOutbox();
+            await queue.markUploaded(message.clientMsgId, message.index, message.attachment);
             break;
-          case 'upload-failed':
-            if (!outbox) throw new Error('连接尚未就绪，请重试');
-            await outbox.uploadFailed(message.clientMsgId, message.code);
+          }
+          case 'upload-failed': {
+            const queue = await requireOutbox();
+            await queue.uploadFailed(message.clientMsgId, message.code);
             break;
-          case 'outbox-retry':
-            if (!outbox) throw new Error('连接尚未就绪，请重试');
-            await outbox.retry(message.clientMsgId);
+          }
+          case 'outbox-retry': {
+            const queue = await requireOutbox();
+            await queue.retry(message.clientMsgId);
             break;
-          case 'outbox-discard':
-            if (!outbox) throw new Error('连接尚未就绪，请重试');
-            await outbox.discard(message.clientMsgId);
+          }
+          case 'outbox-discard': {
+            const queue = await requireOutbox();
+            await queue.discard(message.clientMsgId);
             break;
+          }
           case 'recall':
             if (!socket) throw new Error('连接尚未就绪，请重试');
             socket.recall(message.conversationId, message.seq, message.id);

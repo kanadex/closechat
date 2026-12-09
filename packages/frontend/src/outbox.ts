@@ -9,10 +9,11 @@ import type { ServerFrame } from '@closechat/shared/protocol';
 export interface DraftToSend {
   text: string;
   reply?: MessageReplyHeader;
-  images: Array<{ file: Blob; offset: number; width: number; height: number }>;
+  /** Bytes rather than File objects: Safari cannot always structured-clone a File over a MessagePort. */
+  images: Array<{ data: ArrayBuffer; offset: number; width: number; height: number }>;
 }
 type Sealed = { iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer };
-type Attachment = Omit<DraftToSend['images'][number], 'file'> & { data: Sealed; size: number; uploaded?: ImageAttachment };
+type Attachment = Omit<DraftToSend['images'][number], 'data'> & { data: Sealed; size: number; uploaded?: ImageAttachment };
 type Entry = { order?: number; scope: string; id: string; conversationId: string; at: number;
   draft: Sealed; images: Attachment[]; failed?: string; failedOnUpload?: boolean };
 export type PendingUpload = { index: number; data: ArrayBuffer; offset: number; width: number; height: number };
@@ -56,24 +57,37 @@ function committed(transaction: IDBTransaction): Promise<void> {
   });
 }
 
-async function openStorage(scope: string) {
-  const opening = indexedDB.open('closechat-outbox', 1);
-  opening.onupgradeneeded = () => {
-    opening.result.createObjectStore('keys');
-    opening.result.createObjectStore('messages', { keyPath: 'order', autoIncrement: true }).createIndex('scope', 'scope');
-  };
-  const database = await request(opening);
+/**
+ * Opens the encrypted outbox. WebKit refuses to structured-clone a non-extractable
+ * CryptoKey into IndexedDB and raises DataCloneError, which would otherwise break every
+ * send on iOS. When the key cannot be stored, the queue keeps working for this page and
+ * drops the persistence promise instead of failing the message.
+ */
+async function openStorage(scope: string): Promise<{ database: IDBDatabase | null; key: CryptoKey; persistent: boolean }> {
   const generated = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  const transaction = database.transaction('keys', 'readwrite');
-  const saved = committed(transaction);
-  const keys = transaction.objectStore('keys');
-  const key = await request<CryptoKey | undefined>(keys.get(scope)) ?? generated;
-  if (key === generated) keys.put(key, scope);
-  await saved;
-  return { database, key };
+  let database: IDBDatabase | null = null;
+  try {
+    const opening = indexedDB.open('closechat-outbox', 1);
+    opening.onupgradeneeded = () => {
+      opening.result.createObjectStore('keys');
+      opening.result.createObjectStore('messages', { keyPath: 'order', autoIncrement: true }).createIndex('scope', 'scope');
+    };
+    database = await request(opening);
+    const transaction = database.transaction('keys', 'readwrite');
+    const saved = committed(transaction);
+    const keys = transaction.objectStore('keys');
+    const stored = await request<CryptoKey | undefined>(keys.get(scope));
+    if (!stored) keys.put(generated, scope);
+    await saved;
+    return { database, key: stored ?? generated, persistent: true };
+  } catch {
+    database?.close();
+    return { database: null, key: generated, persistent: false };
+  }
 }
 
-export function createOutbox(scope: string, publish: (items: OutboxView[]) => void, connection: () => ChatSocket | undefined) {
+export function createOutbox(scope: string, publish: (items: OutboxView[]) => void, connection: () => ChatSocket | undefined,
+  onAck?: (clientMsgId: string, seq: number) => void) {
   const storage = openStorage(scope);
   const abort = new AbortController();
   const entries = new Map<string, Entry>();
@@ -93,20 +107,24 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
   async function open(id: string, field: string, value: Sealed) {
     return crypto.subtle.decrypt({ name: 'AES-GCM', iv: value.iv, additionalData: aad(id, field) }, (await storage).key, value.ciphertext);
   }
+  let memoryOrder = 0;
   async function save(entry: Entry) {
-    const { database } = await storage;
+    const { database, persistent } = await storage;
     abort.signal.throwIfAborted();
+    if (!persistent || !database) { entry.order = ++memoryOrder; return; }
     const transaction = database.transaction('messages', 'readwrite');
     const saved = committed(transaction);
     const [order] = await Promise.all([request(transaction.objectStore('messages').put(entry)), saved]);
     entry.order = Number(order);
   }
   async function remove(entry: Entry) {
-    const { database } = await storage;
-    const transaction = database.transaction('messages', 'readwrite');
-    const saved = committed(transaction);
-    transaction.objectStore('messages').delete(entry.order!);
-    await saved;
+    const { database, persistent } = await storage;
+    if (persistent && database) {
+      const transaction = database.transaction('messages', 'readwrite');
+      const saved = committed(transaction);
+      transaction.objectStore('messages').delete(entry.order!);
+      await saved;
+    }
     entries.delete(entry.id);
     views.delete(entry.id);
     waitUntil.delete(entry.id);
@@ -180,7 +198,8 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       if (Number.isFinite(next)) wake = setTimeout(kick, Math.max(0, next - Date.now()));
     });
   }
-  const initial = storage.then(async ({ database }) => {
+  const initial = storage.then(async ({ database, persistent }) => {
+    if (!persistent || !database) { emit(); kick(); return; }
     const rows = await request<Entry[]>(database.transaction('messages').objectStore('messages').index('scope').getAll(scope));
     for (const entry of rows) {
       if (abort.signal.aborted) return;
@@ -198,10 +217,10 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       abort.signal.throwIfAborted();
       if (entries.has(id)) return;
       if (entries.size >= 100 || [...entries.values()].reduce((sum, item) => sum + item.images.reduce((size, image) => size + image.size, 0), 0)
-        + images.reduce((sum, image) => sum + image.file.size, 0) > 128 * 1024 * 1024) throw new Error('待发送队列已满');
+        + images.reduce((sum, image) => sum + image.data.byteLength, 0) > 128 * 1024 * 1024) throw new Error('待发送队列已满');
       const draft = await seal(id, 'draft', new TextEncoder().encode(JSON.stringify({ text, reply })).buffer);
-      const sealed = await Promise.all(images.map(async ({ file, ...image }, index) => ({
-        ...image, size: file.size, data: await seal(id, String(index), await file.arrayBuffer()),
+      const sealed = await Promise.all(images.map(async ({ data: bytes, ...image }, index) => ({
+        ...image, size: bytes.byteLength, data: await seal(id, String(index), bytes),
       })));
       const entry: Entry = { id, scope, conversationId, at: Date.now(), draft, images: sealed };
       await save(entry);
@@ -267,16 +286,22 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       if (entry?.failed) await remove(entry);
     },
     frame(frame: ServerFrame) {
-      if (frame.type !== 'message.ack' && frame.type !== 'error') return;
-      const id = frame.type === 'message.ack' ? frame.client_msg_id : frame.request_id;
+      if (frame.type !== 'message.ack' && frame.type !== 'error' && frame.type !== 'message.new') return;
+      const id = frame.type === 'message.ack' ? frame.client_msg_id
+        : frame.type === 'message.new' ? frame.message.client_msg_id : frame.request_id;
       const entry = id ? entries.get(id) : undefined;
       if (!entry) return;
+      // Either signal can arrive first; both mean the row is committed on the server.
+      if (frame.type === 'message.ack' || frame.type === 'message.new') {
+        onAck?.(entry.id, frame.type === 'message.ack' ? frame.seq : frame.message.seq);
+        void remove(entry).catch(() => undefined).finally(() => { release(entry.conversationId); kick(); });
+        return;
+      }
       const active = inFlight.get(entry.conversationId);
       if (active?.id !== id) return;
-      clearTimeout(active.timer);
+      clearTimeout(active!.timer);
       const settle = async () => {
-        if (frame.type === 'message.ack') await remove(entry);
-        else if (['rate_limited', 'server_busy', 'internal'].includes(frame.code)) defer(entry, 5000);
+        if (['rate_limited', 'server_busy', 'internal'].includes(frame.code)) defer(entry, 5000);
         else await fail(entry, frame.code, 'send');
       };
       void settle().catch(() => defer(entry)).finally(() => { release(entry.conversationId); kick(); });
@@ -285,7 +310,7 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       abort.abort();
       clearTimeout(wake);
       for (const id of inFlight.keys()) release(id);
-      void storage.then(({ database }) => database.close()).catch(() => undefined);
+      void storage.then(({ database }) => database?.close()).catch(() => undefined);
     },
   };
 }

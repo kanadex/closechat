@@ -38,11 +38,19 @@ const pendingTimeoutMs = 8000;
 const maxLiveBuffer = 200;
 
 export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage[], recalled: ReadonlySet<number>): TimelineMessage[] {
-  const merged = new Map(previous.map(row => [row.key, row]));
+  // 身份只认服务端序号：历史行没有幂等键，若按 clientMsgId 认行，同一消息会以两种身份各占一行。
+  // 发送中的行还没有序号，才退回本地键。
+  const identity = (row: TimelineMessage) => row.seq === Number.MAX_SAFE_INTEGER
+    ? (row.clientMsgId ? 'client:' + row.clientMsgId : row.key)
+    : 'seq:' + row.seq;
+  const merged = new Map(previous.map(row => [identity(row), row]));
   for (const row of rows) {
-    const current = merged.get(row.key);
+    const key = identity(row);
+    const current = merged.get(key);
     if (current?.is_recalled && !row.is_recalled) continue;
-    merged.set(row.key, row);
+    // A committed server row keeps the optimistic row's React key so ACK/new/history
+    // arrival order changes props in place instead of unmounting and reinserting the bubble.
+    merged.set(key, { ...row, ...(current ? { key: current.key } : {}) });
   }
   return [...merged.values()].sort((a, b) => a.seq - b.seq).map(row => {
     if (recalled.has(row.seq) && !row.is_recalled) {
@@ -56,6 +64,7 @@ export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage
 export function useChatTimeline(conversationId: string, accountId: string, keys: DeviceSession, socket: typeof sharedChat, lastSeq: number) {
   const [windowRows, setRows] = useState<TimelineMessage[]>([]);
   const [pendingRows, setPendingRows] = useState<TimelineMessage[]>([]);
+  const pendingById = useRef(new Map<string, TimelineMessage>());
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [problem, setProblem] = useState('');
   const [problemKind, setProblemKind] = useState<'toast' | 'dialog'>('toast');
@@ -204,7 +213,16 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
               if (disposed) return;
               if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
               if (row.is_recalled) recalled.current.add(row.seq);
-              live.current.set(row.seq, row);
+              let committed = row;
+              if (message.client_msg_id) {
+                const pending = pendingById.current.get(message.client_msg_id);
+                pendingById.current.delete(message.client_msg_id);
+                setPendingRows(previous => previous.filter(item => item.clientMsgId !== message.client_msg_id));
+                // 键必须与 materialize 一致，否则同一条消息会以两个键各显示一次。
+                committed = { ...row, key: pending?.key ?? rowKeys.current.get(message.client_msg_id) ?? row.key,
+                  at: pending?.at ?? row.at, status: 'sent', clientMsgId: message.client_msg_id };
+              }
+              live.current.set(committed.seq, committed);
               if (live.current.size > maxLiveBuffer) live.current.delete(live.current.keys().next().value!);
             } catch { if (!disposed) reportProblem('收到了一条无法解密的消息'); }
           }
@@ -250,13 +268,40 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     if (!windowRows.some(row => row.seq === seq)) void load('around', seq);
   }
 
+  const materialized = useRef(new Set<string>());
+  const knownPending = useRef(new Set<string>());
+  // 幂等键到 React 行键的映射：materialize 之后 pendingById 会被删除，
+  // 但随后到达的 message.new 仍必须复用同一个键，否则整行会被卸载重建。
+  const rowKeys = useRef(new Map<string, string>());
+
   function applyOutbox(items: OutboxView[]): void {
-    const rows = items.filter(item => item.conversationId === conversationId).map(item => ({
+    // 已经落到窗口里的消息不再以“待发”身份回来，否则同一行会短暂出现两次。
+    const rows = items.filter(item => item.conversationId === conversationId && !materialized.current.has(item.id)).map(item => ({
       ...item.content, key: 'local:' + item.id, seq: Number.MAX_SAFE_INTEGER, own: true, from: accountId,
       at: item.at, status: item.status === 'failed' ? 'failed' : item.status, clientMsgId: item.id,
     } satisfies TimelineMessage));
     rows.sort((a, b) => a.at - b.at);
+    const added = rows.filter(row => row.clientMsgId && !knownPending.current.has(row.clientMsgId));
+    for (const row of rows) if (row.clientMsgId) { knownPending.current.add(row.clientMsgId); rowKeys.current.set(row.clientMsgId, row.key); }
+    pendingById.current = new Map(rows.filter(row => row.clientMsgId).map(row => [row.clientMsgId!, row]));
     setPendingRows(rows);
+    // 发送后跟随到底部：窗口不贴尾时先补一页最新，再置为跟随。
+    if (added.length) {
+      if (bounds.current.newer) void load('latest');
+      else follow(true);
+    }
+  }
+
+  /** Moves a pending row into the window in the same commit, so sending never blinks. */
+  function materialize(clientMsgId: string, seq: number): void {
+    const row = pendingById.current.get(clientMsgId);
+    if (!row || !Number.isSafeInteger(seq) || seq <= 0) return;
+    pendingById.current.delete(clientMsgId);
+    materialized.current.add(clientMsgId);
+    rowKeys.current.set(clientMsgId, row.key);
+    live.current.set(seq, { ...row, seq, key: row.key, status: 'sent' });
+    flushLive();
+    setPendingRows(previous => previous.filter(item => item.clientMsgId !== clientMsgId));
   }
 
   function requestRecall(seq: number): void {
@@ -278,7 +323,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
   return { messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
-    pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox,
+    pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
     requestRecall, recallPending };
 }
 

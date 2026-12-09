@@ -118,7 +118,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   return <AppMenu open={menuOpen} onOpenChange={(_, data) => setMenuOpen(data.open)}
     {...(menuTarget ? { positioning: { target: menuTarget } } : {})}>
     <div className={mergeClasses(styles.bubbleRow, styles.messageInteractive, own && styles.bubbleRowOwn, highlighted && styles.highlighted)}
-      tabIndex={-1} data-seq={message.seq} data-row-key={message.key}>
+      tabIndex={-1} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
       {avatar}
       <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn)}>
         <div className={mergeClasses(styles.bubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage)}
