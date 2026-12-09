@@ -11,16 +11,19 @@ pnpm install --frozen-lockfile
 
 ## 命令
 
-发布门禁是 `pnpm run check`（离线全量）与 `pnpm run check:browser`（浏览器夹具契约，不连服务）；CI 另跑 `test:integration`，它不阻塞发布。
+发布门禁是 `pnpm run check`：工作区契约、三个包的类型检查、全部离线测试，以及需要本机浏览器的夹具契约。真实数据库与浏览器业务链由 `pnpm run check:release` 或 CI 的 integration 任务执行，后者依赖 check 与 frontend 两个任务同时通过。
 
 ```powershell
 # ---- 测试 ----
 pnpm run test                 # 只跑全部离线测试（不连数据库、不开浏览器）
 pnpm run typecheck            # api-server + ws-server + frontend 的无输出类型检查
-pnpm run check                # 发布门禁：环境契约 + typecheck + 全部离线测试
-pnpm run check:server         # 服务端发布门禁：api-server/ws-server 类型 + 服务端与协议测试
+pnpm run check                # 发布门禁：环境契约 + typecheck + 全部离线测试 + 浏览器夹具契约
+pnpm run check:server         # 服务端发布门禁：委托 check:api 与 check:ws
+pnpm run check:api            # API 服务端类型与测试
+pnpm run check:ws             # WebSocket 服务端类型与测试
 pnpm run check:frontend       # 前端发布门禁：frontend 类型 + 前端测试
-pnpm run check:browser        # 浏览器夹具契约（只校验选择器与求值，不需要服务）
+pnpm run check:browser        # 浏览器夹具契约（需要本机 Edge 或 Playwright Chromium）
+pnpm run check:release        # check 加真实跨包集成
 pnpm run test:server          # 只跑服务端与协议测试
 pnpm run test:frontend        # 只跑前端测试
 pnpm run test:integration     # 跨包集成；缺 CLOSECHAT_TEST_* 时直接报错，不再静默跳过
@@ -42,7 +45,8 @@ pnpm run db:check             # 只读校验
 pnpm run dev                  # 两个端口：聊天 17880、管理 17883
 pnpm run dev:build            # 用已构建产物起同一对端口
 pnpm run build:server         # 编译后端到 packages/api-server/dist
-pnpm run package              # 当前平台归档到 release/
+pnpm run build:frontend       # 构建聊天与管理两个前端入口
+pnpm run package              # 构建前后端后归档到 release/
 pnpm run admin:reset-mfa -- <用户名> --confirm   # 清除验证器并撤销管理会话
 ```
 
@@ -101,14 +105,13 @@ WS 来源策略（本来源 101、外来来源 403）、聊天页与管理页真
 
 ## 构建与发布包
 
-CI 在 `.github/workflows/ci.yml`，按包分闸门：`shared`、`api-server`、`ws-server`、`frontend`
-各自做类型检查与专项测试，`frontend` 额外做双入口构建并上传产物，`integration` 带 MySQL 与 Redis 服务跑
-集成测试，`package` 在 ubuntu / windows / macOS 三个 runner 上各出一份归档并校验启动入口。
+CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。归档只由 `package.yml` 负责，`release.yml` 负责打标签发布，同一职责不在两个 workflow 里重复。
 
 本地构建：
 
 ```powershell
 pnpm run build:server                   # 只编译后端：源 → packages/api-server/dist
+pnpm run build:frontend                 # 只构建聊天与管理前端
 pnpm run package                        # 当前平台：构建后端与前端 → 组装 → 归档
 pnpm run package -- --platform linux    # 指定平台（linux / macos / windows）
 pnpm run package -- --skip-build        # 复用已构建的前端产物
@@ -138,12 +141,12 @@ npm 依赖（含原生 `argon2`、`sharp`）保持外部，由目标机安装。
 归档内不含 `node_modules`：`argon2` 与 `sharp` 是原生模块，必须按目标平台编译，所以归档按平台分开，
 首次启动脚本会在目标机上安装生产依赖。换平台请用对应归档，不要跨平台搬运。
 
-服务端以 TypeScript 源码随包发布，由 Node 22.18+ 的类型擦除直接运行，因此归档里没有服务端编译产物。
+归档里的服务端是编译后的 `packages/api-server/dist`，由 Node 直接运行；仓库开发态仍直接执行 TypeScript 源码。
 
 ## 生产库与服务器
 
 业务库 `qzx_croom` 在 Ubuntu 生产服务器 `192.168.1.185:7777`，不是测试库。建库、授权、结构同步、
-密钥与服务的完整 bash 步骤见 [07-生产部署（Ubuntu）](07-生产部署（Ubuntu）.md)。工作站请走 SSH 隧道，
+密钥与服务的完整 bash 步骤见 [07-生产部署（Ubuntu）](07-UBUNTU-DEPLOYMENT.md)。工作站请走 SSH 隧道，
 不要把 `TLS=off` 用在公网地址上。
 
 ## 常见阻塞与处置

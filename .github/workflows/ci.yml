@@ -27,7 +27,9 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # 工作区契约 + 全部离线测试；命令与维护者本地执行的那条完全一致。
+      - name: 浏览器契约运行时
+        run: pnpm --filter @closechat/api-server exec playwright install --with-deps chromium
+      # 离线检查包含夹具所需的真实浏览器引擎；业务浏览器链路由 integration job 验证。
       - run: pnpm run check
       - name: 类型检查（三个包）
         run: |
@@ -71,7 +73,7 @@ jobs:
 
   integration:
     name: integration
-    needs: frontend
+    needs: [check, frontend]
     runs-on: ubuntu-24.04
     services:
       mysql:

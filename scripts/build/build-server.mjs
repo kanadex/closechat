@@ -9,7 +9,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // Only the runtime package's own dependencies stay external: they are installed on the
 // target machine and resolved from packages/api-server/node_modules. Dependencies of the
 // inlined workspace packages (for example ws and zod) are bundled here, because the

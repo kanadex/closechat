@@ -217,7 +217,8 @@ check('register list response before triggering reload', async () => {
     'register waitForResponse without await, trigger reload, then await the response');
 });
 
-const browser = await chromium.launch({ channel: process.env.CLOSECHAT_BROWSER_CHANNEL ?? 'msedge' });
+const channel = process.env.CLOSECHAT_BROWSER_CHANNEL ?? (process.platform === 'win32' ? 'msedge' : undefined);
+const browser = await chromium.launch(channel ? { channel } : {});
 const failures = [];
 for (const { name, run } of checks) {
   const page = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });

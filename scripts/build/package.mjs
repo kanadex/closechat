@@ -12,7 +12,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
 const option = (name, fallback) => {
@@ -29,15 +29,12 @@ const releaseRoot = join(root, 'release', name);
 const archiveBase = join(root, 'release', 'closechat-' + version + '-' + platform);
 const archive = archiveBase + (platform === 'windows' ? '.zip' : '.tar.gz');
 
-const viteBin = join(root, 'packages', 'frontend', 'node_modules', 'vite', 'bin', 'vite.js');
 if (!flag('--skip-build')) {
-  console.log('[package] 构建前端');
-  for (const configArgs of [['build'], ['build', '--config', 'vite.admin.config.ts']]) {
-    const result = spawnSync(process.execPath, [viteBin, ...configArgs], { cwd: join(root, 'packages', 'frontend'), stdio: 'inherit' });
-    if (result.status !== 0) throw new Error('前端构建失败：' + configArgs.join(' '));
-  }
-} else if (!existsSync(join(root, 'packages', 'frontend', 'dist', 'index.html'))) {
-  throw new Error('缺少前端产物：先不带 --skip-build 运行一次');
+  const result = spawnSync(process.execPath, [join(root, 'scripts', 'build', 'build-frontend.mjs')], { cwd: root, stdio: 'inherit' });
+  if (result.status !== 0) throw new Error('前端构建失败');
+} else if (!existsSync(join(root, 'packages', 'frontend', 'dist', 'index.html'))
+  || !existsSync(join(root, 'packages', 'frontend', 'dist-admin', 'admin.html'))) {
+  throw new Error('缺少前端产物：先运行 pnpm run build:frontend');
 }
 
 console.log('[package] 组装 ' + name);
@@ -53,7 +50,7 @@ const copy = (from, to) => {
 // 后端只发布编译产物：workspace 包已内联，npm 依赖由目标机安装。
 if (!flag('--skip-build')) {
   console.log('[package] 构建后端');
-  const result = spawnSync(process.execPath, [join(root, 'scripts', 'build-server.mjs')], { cwd: root, stdio: 'inherit' });
+  const result = spawnSync(process.execPath, [join(root, 'scripts', 'build', 'build-server.mjs')], { cwd: root, stdio: 'inherit' });
   if (result.status !== 0) throw new Error('后端构建失败');
 } else if (!existsSync(join(root, 'packages', 'api-server', 'dist', 'server.js'))) {
   throw new Error('缺少后端产物：先运行 pnpm run build:server');

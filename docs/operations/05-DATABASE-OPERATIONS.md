@@ -58,7 +58,7 @@ pnpm run db:check     # 期望三套库 add=0 blockers=0
 
 ## 聊天媒体升级
 
-图片、引用和系统消息新增 `media_objects` 表及 `messages` 扩展列。旧消息保持原格式。只缺这批新增结构时服务保留原有文本链路，审阅并应用结构计划后重新加载聊天进程。媒体卷、私有桶和备份与回读见 [媒体运维](../media/storage.md)。
+图片、引用和系统消息新增 `media_objects` 表及 `messages` 扩展列。旧消息保持原格式。只缺这批新增结构时服务保留原有文本链路，审阅并应用结构计划后重新加载聊天进程。媒体卷、私有桶和备份与回读见 [媒体运维](../media/MEDIA-STORAGE-AND-CONFIGURATION.md)。
 
 ## 驱动支持范围
 

@@ -2,6 +2,32 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-09 发件箱与上传队列、脚本分域与文档改名
+
+**发送链路改为两段式。** 点击发送时先把正文、引用与附件字节写入 IndexedDB 发件箱，时间线立即出现该行并显示 Fluent Spinner，输入区立刻清空。上传池把密文传完并完成服务端校验，拿到 `media_id` 后才进入会话发送通道；接收端仍然只会看到元数据完整的媒体消息。
+
+**顺序由数据保证。** 同一会话按发件箱自增顺序单飞发送。`tests/s0/outbox.test.ts` 覆盖四条：同会话后一条不会越过前一条、未就绪的媒体不挡住另一会话的文字、失败与退避条目留在队列外、相同时间戳按本地 id 稳定排序。
+
+**队列真相与驱动分离。** 发件箱与上传池位于既有的会话所有者（SharedWorker，降级 Web Locks 选主），标签页只是显示器，通过 MessagePort 或 BroadcastChannel 收快照；WebSocket 只承担发送、回执与投递。关闭标签不中断上传，全部关闭后循环停止，队列从 IndexedDB 恢复。
+
+**本地加密。** 设备 `auth_key` 每次握手更换，不能用来加密落盘草稿。发件箱另用不可导出的 AES-256-GCM 密钥，按 `accountId:deviceId` 存放，附加认证数据绑定 `scope`、条目 id 与字段名。
+
+**UI。** 失败气泡提供“发送失败，点击重试”与“删除”；时间线按 `uploading`、`sending`、`failed` 三态渲染。桌面端队列入口复用消息、好友、设置同一套 `navItem`、`navLabel`、`railLink`、`railBadge`，位于账户行上方；移动端入口在顶栏主题按钮左侧。点击打开 Fluent 对话框，只列出上传中与失败任务。
+
+**脚本分域。** `scripts/build/` 收纳 `build-server.mjs`、`build-frontend.mjs`、`package.mjs`；新增 `build:frontend`、`check:api`、`check:ws`、`check:release`，`check:server` 改为委托前两者。根 `check` 现在包含浏览器夹具契约。
+
+**CI。** `ci.yml` 的 check 任务安装 Chromium 后执行 `pnpm run check`，integration 依赖 check 与 frontend 两个任务，职责不再与 `package.yml` 重叠。
+
+**文档。** `docs/` 改为小写目录加大写英文文件名，README、STATUS、原型索引与章节内链接同步；新增 [发件箱与上传队列](docs/chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)；README 重写开发命令、隔离夹具边界与文档索引；`docs/operations/03` 修正门禁与 CI 描述。
+
+验证：`pnpm run check` 通过——工作区契约、三个包无产物类型检查、163 项离线测试（新增 4 项发件箱调度）、11 项浏览器夹具契约；文档相对链接全部可定位。
+
+首个失败：`pnpm --filter @closechat/frontend run typecheck` 报 `'label' does not exist in type 'UploadQueueItem'` 与 `Cannot find name 'existing'`，分别补齐队列表项字段、改用发件箱快照时间后归零。
+
+未验证：真实开发服务器里的发送手感、图片上传失败与重试、桌面折叠态下队列项对齐、移动端顶栏入口位置，以及完整集成与 CI 运行记录。本轮没有启动或重启任何开发进程，没有执行 `db:sync` 类结构命令，没有改动 `.env`。
+
+下一步（单一动作，人工闸门）：刷新已打开的聊天页，在桌面端展开与折叠侧栏各一次，确认“队列”与消息、好友、设置左边缘对齐、图标与文字间距一致；随后选一张大图发送，观察气泡转圈、按钮不阻塞、输入区可继续打字。
+
 ## 2026-12-09 Redis 缺失时不再退出进程
 
 **现象。** `pnpm run dev` 在 Redis 未启动时两个入口都退出：`[error] 管理端启动失败 · reason=Connection is closed.` 与 `[error] startup failed · reason=Connection is closed.`，随后 `[dev] chat 意外退出（1）`。ioredis 的 `Unhandled error event` 每两秒刷一行。
@@ -19,7 +45,7 @@
 - 在线状态一律未知，历史与会话列表不受影响；
 - 连接事件在探测结束前静默，之后才打一行 warn，避免每两秒一条噪音。
 
-验证：离线套件 159 项通过，三个包类型检查通过，工作区契约通过；新增 `tests/s0/redis-degrade.test.ts` 覆盖断连探测、降级后注册仍关闭、查询与媒体可用、运行期降级和来源隔离。文档更新 [架构、部署与安全](docs/architecture/01-架构部署与安全.md) 的“Redis 不可用时的降级”与 `.env.example` 注释。
+验证：离线套件 159 项通过，三个包类型检查通过，工作区契约通过；新增 `tests/s0/redis-degrade.test.ts` 覆盖断连探测、降级后注册仍关闭、查询与媒体可用、运行期降级和来源隔离。文档更新 [架构、部署与安全](docs/architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md) 的“Redis 不可用时的降级”与 `.env.example` 注释。
 
 未验证：真实 `pnpm run dev` 在 Redis 关闭时的启动（需要维护者在本机执行），以及 Redis 恢复后的回切（当前设计不自动回切，重启即恢复）。
 
@@ -97,7 +123,7 @@ CI 为什么没发现：夹具此前完全没有任何未读断言；这次新�
 
 覆盖范围：会话列表、打开会话、历史响应、已读回执、好友接受/删除推送、好友列表、好友请求、资料卡、自助资料读写、WS `sync.response` 与 `conversation.update`。系统行（撤回、好友接受、发送失败）本就与普通消息同一封包队列，未新增明文通道。
 
-新增 [前置 01 消息传输安全与保密边界](_audit/01-消息传输安全与保密边界.md)，其余前置章节顺延为 02–17，索引与交叉链接已核对；新增 [docs 传输保密](docs/chat/transport-secrecy.md)。
+新增 [前置 01 消息传输安全与保密边界](_audit/01-消息传输安全与保密边界.md)，其余前置章节顺延为 02–17，索引与交叉链接已核对；新增 [docs 传输保密](docs/chat/MESSAGE-TRANSPORT-SECRECY.md)。
 
 验证：三包无产物类型检查通过；离线套件 156 项通过（含新增 `tests/s0/transport-secrecy.test.ts` 3 项）；网关 13 项通过（新增"帧内无明文"断言）；隔离 MySQL/Redis HTTP 集成 2 项通过。浏览器夹具新增"会话列表原始 JSON 不含 `data:image` 且摘要只有 ciphertext"断言，本机未运行 Chromium 分支。
 
@@ -107,7 +133,7 @@ CI 为什么没发现：夹具此前完全没有任何未读断言；这次新�
 
 默认 S3 预签 GET，显式 relay 或直连失败时由同源接口中转密文。下载票据按设备密钥封包，浏览器校验并解密；封禁、撤回和受众鉴权覆盖两个入口。历史部署级密钥图片需显式轮换，无新增数据库结构。
 
-本地 MySQL/Redis 隔离 HTTP 集成 2 项通过，覆盖本地密文中转、封禁、撤回和旧图迁移。真实 S3 GET 与自动化浏览器分支本机未运行。没有改动活配置或执行历史数据迁移。流程见 [直连](docs/media/direct-download.md) 与 [中转](docs/media/ciphertext-relay.md)。
+本地 MySQL/Redis 隔离 HTTP 集成 2 项通过，覆盖本地密文中转、封禁、撤回和旧图迁移。真实 S3 GET 与自动化浏览器分支本机未运行。没有改动活配置或执行历史数据迁移。流程见 [直连](docs/media/S3-CIPHERTEXT-DIRECT-DOWNLOAD.md) 与 [中转](docs/media/CIPHERTEXT-RELAY-AND-BROWSER-DECRYPTION.md)。
 
 ## 2026-12-08 后端编译产物与归档
 
@@ -135,7 +161,7 @@ CI 失败点是 `[fixture] layout` 之后的脱敏检查：`await desktop.waitFo
 
 ## 2026-12-08 同浏览器多标签连接复用
 
-同一浏览器存储分区由 SharedWorker 管理登录、恢复、设备握手、令牌刷新和单条 WebSocket。标签通过 MessagePort 收发。缺少 SharedWorker 时由 Web Locks 选主并通过 BroadcastChannel 转发，持有标签离开后接任者恢复会话。收到 4402 的连接停止自动争抢。服务端连接唯一性与数据库结构沿用现有契约。见 [浏览器多标签会话与连接](docs/chat/browser-session.md)。
+同一浏览器存储分区由 SharedWorker 管理登录、恢复、设备握手、令牌刷新和单条 WebSocket。标签通过 MessagePort 收发。缺少 SharedWorker 时由 Web Locks 选主并通过 BroadcastChannel 转发，持有标签离开后接任者恢复会话。收到 4402 的连接停止自动争抢。服务端连接唯一性与数据库结构沿用现有契约。见 [浏览器多标签会话与连接](docs/chat/BROWSER-MULTI-TAB-SESSION.md)。
 
 验证：前端与 API 类型检查、21 项会话和网关专项、聊天生产构建通过。Edge、WSL MySQL 与隔离 Redis 的现有集成链路最终 3 项通过。覆盖同上下文多标签连接数、双方收发、关闭首标签、选主移交及跨标签退出。本机没有启用 S3 集成分支。邀请夹具使用每轮独立标识，复跑无需重建已有测试库。
 
@@ -287,7 +313,7 @@ CI 运行日志证明镜像可从 Chainguard registry 拉取。本轮 workflow �
 - 浮动工具条按状态出现：列表区域右下角、输入区上沿之上，容器无底色，Fluent 圆形按钮。左侧是“返回引用消息”，中间是“加载更新的消息”，最右是“回到最新消息”。
 - 新增 `packages/frontend/src/pages/timeline-rows.ts`（行投影与窗口数学）、`pages/message-list.tsx`（窗口列表与行组件）、`pages/chat-pane.tsx`（会话面、输入区、工具条）；`pages/messages.tsx` 收回到页面与会话列表；`pages/chat-timeline.ts` 交出滚动与测量职责。
 - 后端：`schema.ts` 增加 `anchor_seq`，`mysql-store` 与 `memory-store` 写入并投影锚点，`gateway` 与 HTTP 历史透传 `anchor_seq`，`schema-reconcile` 区分“可降级列”。
-- 文档：重写 [消息时间线](docs/chat/timeline.md) 的落位、升级与禁忌；新增 [聊天列表渲染与输入响应](docs/ui/chat-list.md)；`_audit/06` 增加“列表渲染与输入响应”；原型同步悬浮工具条与撤回位置。
+- 文档：重写 [消息时间线](docs/chat/MESSAGE-TIMELINE.md) 的落位、升级与禁忌；新增 [聊天列表渲染与输入响应](docs/ui/CHAT-LIST-RENDERING.md)；`_audit/06` 增加“列表渲染与输入响应”；原型同步悬浮工具条与撤回位置。
 
 验证记录：离线套件 26 个文件逐条执行，139 项通过、0 失败（含新增 `tests/s0/timeline.test.ts` 6 项、网关锚点用例 1 项、结构降级用例 1 项）。api-server、ws-server、frontend 的 `tsc -p` 均退出 0；`node scripts/check-workspace.ts` 与 `git diff --check` 均通过。本机 `db:plan` 只剩 `messages.anchor_seq` 一条 `ALTER TABLE`，摘要 `f75999ad7423dea77ba51f909319973fd826ee3ece18b640c573d245bbe80ff0`。运行中的开发服务器按需编译了 `chat-pane`、`message-list`、`timeline-rows`、`messages`、`chat-timeline` 五个模块，均返回 200。
 
@@ -308,7 +334,7 @@ pnpm run db:sync -- --digest=f75999ad7423dea77ba51f909319973fd826ee3ece18b640c57
 ## 2026-12-07 消息时间与时区、会话打开 503
 
 - 时区根因：MySQL 的 `DATETIME` 是会话墙钟，`mysql-store` 用 `new Date(row.created_at)` 把它当成 UTC，消息气泡、资料加入时间和刷新会话都因此偏移。服务端现在统一用 `UNIX_TIMESTAMP(列) * 1000` 读绝对 epoch，用 `FROM_UNIXTIME(? / 1000)` 写回；消息、资料、注册邀请码、聊天刷新会话和管理端引导/会话时间共用这条规则。
-- 浏览器用 `Intl.DateTimeFormat` 和实际 IANA 时区显示；新增 `formatClockInZone` 测试 UTC、Asia/Shanghai、America/New_York、Europe/Berlin 四个时区。今天/昨天用浏览器本地日历，不再用固定 86400000 毫秒。见 [时间与时区](docs/architecture/time.md)。
+- 浏览器用 `Intl.DateTimeFormat` 和实际 IANA 时区显示；新增 `formatClockInZone` 测试 UTC、Asia/Shanghai、America/New_York、Europe/Berlin 四个时区。今天/昨天用浏览器本地日历，不再用固定 86400000 毫秒。见 [时间与时区](docs/architecture/TIME-AND-TIME-ZONES.md)。
 - 打开会话 503 的一个确定放大器已修：会话历史装饰原先直接等待 Redis 在线状态，Redis 一次失败就让整个历史接口 503。现在 presence 是软信号，失败降级为 unknown，不阻断历史、会话列表和好友列表；HTTP 503 只记录 request_id 与错误码，不记录 SQL 或正文。
 - 新增 `tests/s0/social.test.ts` 覆盖 Redis 故障降级；新增 `tests/s0/time.test.ts` 覆盖跨时区显示；注册夹具改为 `expires_at_ms` 的 epoch 契约。
 
@@ -319,11 +345,11 @@ pnpm run db:sync -- --digest=f75999ad7423dea77ba51f909319973fd826ee3ece18b640c57
 ## 2026-12-07 对象存储配置恢复、加密直传与统一反馈
 
 - 对象存储配置恢复为可在真实环境工作的形态：源站、BASE_URL、ACCESS_URL、区域、路径风格与桶名都在模板，访问密钥和旧桶配置只写本机 `.env`，模板只保留空键名。本机已写入实际桶名与访问密钥。
-- 恢复参考实现的关键分工：SigV4 始终签源站；交付阶段按 ACCESS_URL 优先、BASE_URL 回退，只替换主机与桶前缀，查询串原样保留。新增 `deliverOnPublicBase` 与两种外显地址形态的测试，见 [媒体存储](docs/media/storage.md)。
+- 恢复参考实现的关键分工：SigV4 始终签源站；交付阶段按 ACCESS_URL 优先、BASE_URL 回退，只替换主机与桶前缀，查询串原样保留。新增 `deliverOnPublicBase` 与两种外显地址形态的测试，见 [媒体存储](docs/media/MEDIA-STORAGE-AND-CONFIGURATION.md)。
 - 图片改为浏览器编码 WebP、每张图片独立 AES-256-GCM 密钥加密后直传：S3 走预签 PUT，本地走同源 PUT。服务端初始化媒体、完成大小与 SHA-256 校验，消息只携带媒体 ID、尺寸和字节数。无对象存储时文件落在 `<DATA_ROOT>/media/<yyyy-mm>/<shard>/<media_id>/original.enc` 与 `preview.enc`；有对象存储时桶内键完全相同。CORS 或预签失败会回退到同契约的服务端加密上传。
 - 前端反馈统一到 `AppToastProvider` 与 `useAppToast`：登录、注册、图片、好友、资料、设置、审计导出等请求级失败走右上角 Fluent Toaster；非好友禁发、媒体结构未升级、会话失效走阻断对话框；字段错误留在 Field。错误码映射集中在 `describeError`，含 SQL、schema、约束、对象键等内部词的消息统一兜底。聊天与管理不再各建一套 Toaster。
 - 消息操作在粗指针与 767px 以下常显，补上复制；会话行改为可键盘操作的容器，去掉嵌套 button。原型索引同步说明图片直传、失败反馈与移动操作。
-- 新增前置章节 [用户反馈与错误展示](_audit/15-用户反馈与错误展示.md) 和实现文档 [反馈规范](docs/ui/feedback.md)；本轮事故记录见 [_audit/coding-log/2026-12-07-对象存储简化与前端反馈失当](_audit/coding-log/2026-12-07-对象存储简化与前端反馈失当/00-README.md)（30 篇）。
+- 新增前置章节 [用户反馈与错误展示](_audit/16-用户反馈与错误展示.md) 和实现文档 [反馈规范](docs/ui/FEEDBACK-AND-ERROR-DISPLAY.md)；本轮事故记录见 [_audit/coding-log/2026-12-07-对象存储简化与前端反馈失当](_audit/coding-log/2026-12-07-对象存储简化与前端反馈失当/00-README.md)（30 篇）。
 
 验证记录：`pnpm run check` 128 项通过；api-server、ws-server、frontend 的 `tsc -p` 均为 0；`node scripts/check-workspace.ts --local` 与 `git diff --check` 均为 0。新增媒体测试覆盖源站签名、无路径与带路径外显交付、预签 PUT、本地/桶轮换和完整性；反馈测试覆盖错误码映射与内部词过滤。
 
@@ -333,9 +359,9 @@ pnpm run db:sync -- --digest=f75999ad7423dea77ba51f909319973fd826ee3ece18b640c57
 
 ## 2026-12-07 媒体、引用与撤回
 
-- 后端媒体目录完成同源图片上传、WebP 大图与预览、AES-256-GCM 归档、本地及 S3 路由。数据库登记实际对象位置，支持本地转 S3、多个历史桶只读、完整性校验回读和有界熔断恢复。模板只含可公开配置，参见 [媒体存储](docs/media/storage.md)。
+- 后端媒体目录完成同源图片上传、WebP 大图与预览、AES-256-GCM 归档、本地及 S3 路由。数据库登记实际对象位置，支持本地转 S3、多个历史桶只读、完整性校验回读和有界熔断恢复。模板只含可公开配置，参见 [媒体存储](docs/media/MEDIA-STORAGE-AND-CONFIGURATION.md)。
 - 文本、图片、图文共用设备封包与会话序号。撤回事务保留原行、隐藏正文和媒体，新增系统行并写入同一投递队列。好友接受和仅发起人可见的失败发送也由系统行表达。
-- 引用按会话序号保留摘要与撤回状态。锚点从索引定位，两侧各取有界窗口，可连续朝新旧两个方向加载。聊天页从元数据建立固定图片框，完成态和重试态占用同一几何。见 [时间线](docs/chat/timeline.md) 与 [预览布局](docs/media/preview-layout.md)。
+- 引用按会话序号保留摘要与撤回状态。锚点从索引定位，两侧各取有界窗口，可连续朝新旧两个方向加载。聊天页从元数据建立固定图片框，完成态和重试态占用同一几何。见 [时间线](docs/chat/MESSAGE-TIMELINE.md) 与 [预览布局](docs/media/MEDIA-PREVIEW-LAYOUT.md)。
 - CI 复用聊天构建产物，连接隔离 MySQL、Redis 与两个 S3 桶，以 Chromium 验证正式界面。可直接打开的 [聊天原型](dev/ui/chat/index.html) 与正式聊天路由分工已记录在 [原型索引](dev/ui/README.md)。
 
 验证记录：`pnpm run check` 125 通过，api-server、ws-server 和 frontend 的 `tsc -p` 均退出 0。`node scripts/check-workspace.ts --local` 与 `git diff --check` 均退出 0。文档及原型索引 58 个相对链接可定位，原型脚本语法通过。现有 17880、17883 的 `/health/live` 均返回 200。
@@ -344,7 +370,7 @@ pnpm run db:sync -- --digest=f75999ad7423dea77ba51f909319973fd826ee3ece18b640c57
 
 待人工验证：`node packages/api-server/src/schema-cli.ts check` 返回业务 `add=6 blockers=0`，密钥和审计均为 `add=0 blockers=0`。现有文本聊天保持可用。维护者审阅增量计划并应用后，用已经启动的聊天服务在浏览器验收。真实 S3、MySQL、Redis、Chromium 的组合夹具尚无 CI 实跑记录。没有生成本机发布产物。
 
-人工闸门记录：维护者已生成六项增量计划，首次同步因未传 `--digest` 在执行前退出。计划文件与终端摘要一致。重试命令和人工验收入口见 [媒体升级](docs/media/storage.md#升级与校验)。两账号互发文字、图片及图文，查看接收方图片框在限速前后是否稳定，点击引用定位，撤回后观察两端同步及刷新历史。若失败，记录首个动作、截图或请求 ID。
+人工闸门记录：维护者已生成六项增量计划，首次同步因未传 `--digest` 在执行前退出。计划文件与终端摘要一致。重试命令和人工验收入口见 [媒体升级](docs/media/MEDIA-STORAGE-AND-CONFIGURATION.md#升级与校验)。两账号互发文字、图片及图文，查看接收方图片框在限速前后是否稳定，点击引用定位，撤回后观察两端同步及刷新历史。若失败，记录首个动作、截图或请求 ID。
 
 ## 2026-12-07 前置文档重排与两章重写
 
