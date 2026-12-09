@@ -130,12 +130,14 @@ export class AdmissionLimiter implements AdmissionBudget {
     if (this.mode === 'memory') {
       // 降级时只看得到本进程：按固定日历日计三次，不阻断改名界面。
       const day = Math.floor(Date.now() / dayMs);
-      let used = 0;
       for (const [stored, entry] of this.renames) if (entry.day !== day) this.renames.delete(stored);
       const key = this.digest('username', 'account', accountId);
-      used = this.renames.get(key)?.count ?? 0;
-      if (consume && used < 3) { this.renames.set(key, { day, count: ++used }); }
-      return { allowed: used <= 3, remaining: Math.max(0, 3 - used) };
+      const used = this.renames.get(key)?.count ?? 0;
+      // 拒绝判定写在扣减之前：先看是否已用满，再决定能否再改一次。
+      if (consume && used >= 3) return { allowed: false, remaining: 0 };
+      const next = consume ? used + 1 : used;
+      if (consume) this.renames.set(key, { day, count: next });
+      return { allowed: true, remaining: Math.max(0, 3 - next) };
     }
     const key = this.prefix + '{username}:' + this.digest('username', 'account', accountId);
     const script = [
@@ -149,8 +151,10 @@ export class AdmissionLimiter implements AdmissionBudget {
     ].join(String.fromCharCode(10));
     const reply = await this.redis!.eval(script, 1, key, dayMs, consume ? '1' : '0', '3');
     const used = Number((reply as number[])[0]);
+    // 第二个返回值表示本次是否真正扣减；0 表示已用满。
+    const granted = Number((reply as number[])[1]) === 1;
     if (!Number.isSafeInteger(used)) throw new Error('Invalid Redis budget reply');
-    return { allowed: used <= 3, remaining: Math.max(0, 3 - used) };
+    return { allowed: granted, remaining: Math.max(0, 3 - used) };
   }
 
   private async consume(scope: AdmissionScope, remoteAddress: string, subjectValue: string): Promise<RateLimitDecision> {

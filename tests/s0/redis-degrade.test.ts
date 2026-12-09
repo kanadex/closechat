@@ -46,3 +46,16 @@ test('a degradation switched on at runtime applies to the next request', async (
   assert.equal(limiter.currentMode, 'memory');
   assert.equal((await limiter.lookup('192.0.2.11', 'peer')).allowed, true);
 });
+
+test('degraded rename budget stops at three instead of letting every later call through', async () => {
+  const limiter = new AdmissionLimiter(null, secret, 'fixture:', true);
+  assert.deepEqual(await limiter.usernameChange('account-limit'), { allowed: true, remaining: 2 });
+  assert.deepEqual(await limiter.usernameChange('account-limit'), { allowed: true, remaining: 1 });
+  assert.deepEqual(await limiter.usernameChange('account-limit'), { allowed: true, remaining: 0 });
+  // 第 4 次必须被拒；旧的 used <= 3 判据会一直返回 true。
+  assert.deepEqual(await limiter.usernameChange('account-limit'), { allowed: false, remaining: 0 });
+  assert.deepEqual(await limiter.usernameChange('account-limit'), { allowed: false, remaining: 0 });
+  // 读取不消耗额度，另一个账号不受影响。
+  assert.deepEqual(await limiter.usernameChange('account-limit', false), { allowed: true, remaining: 0 });
+  assert.deepEqual(await limiter.usernameChange('account-other'), { allowed: true, remaining: 2 });
+});
