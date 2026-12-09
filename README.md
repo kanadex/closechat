@@ -27,7 +27,7 @@ closechat/
   dev/          离线 UI 原型
 ```
 
-## 开发与测试
+## 开发与调试
 
 ```powershell
 pnpm install
