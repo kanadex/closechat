@@ -30,33 +30,28 @@ closechat/
 ## 开发与测试
 
 ```powershell
-pnpm run test                 # 全部离线测试（不连数据库、不开浏览器）
-pnpm run typecheck            # api-server + ws-server + frontend
-
-pnpm run test    # 只跑全部离线测试（不连数据库、不开浏览器）
-pnpm run check   # 发布门禁：环境契约 + 三包类型检查 + 全部离线测试
-
-pnpm run check:server         # 服务端门禁
-pnpm run check:frontend       # 前端门禁
-pnpm run check:browser        # 浏览器夹具契约
-pnpm run test:server          # 只跑服务端与协议测试
-pnpm run test:frontend        # 只跑前端测试
-pnpm run test:integration     # 跨包集成（需 MySQL/Redis/浏览器）
-
-pnpm run test:local           # WSL 夹具 + 产物 + 全部检查 + 集成
+pnpm install
+pnpm run check                # 完整发布门禁（环境契约、三包类型检查、全部离线测试）
+pnpm run test                 # 仅全部离线测试
+pnpm run typecheck            # 仅类型检查
 
 pnpm run check:workspace      # 模板与环境契约
-pnpm run check:local          # 用本机真实 .env 再校验
+pnpm run check:server         # 服务端门禁
+pnpm run check:frontend       # 前端门禁
+
+pnpm run test:local           # 本地跨包集成测试（需 MySQL/Redis/浏览器）（这相当于 CI 上的 pnpm run test:integration）
+pnpm run test:integration     # 无环境变量的跨包集成测试
+
+pnpm run test:server          # 服务端与协议测试
+pnpm run test:frontend        # 前端测试
+
+pnpm run db:plan              # 数据库
+pnpm run db:check             # 只读校验
+pnpm run db:sync -- --digest=<sha256> #结构修正
 
 pnpm run secrets:init         # 生成本机密钥材料
-pnpm run db:plan              # 数据库只读计划与摘要
-pnpm run db:sync -- --digest=<sha256> #数据库结构修正
-pnpm run db:check             # 只读校验
 
-pnpm run dev                  # 开发服务器：聊天 17880、管理 17883
-pnpm run dev:build            # 构建
-
-pnpm run package              # 归档到 release/
+pnpm run dev                  # 开发服务器（聊天 17880、管理 17883）
 
 pnpm run admin:reset-mfa -- <用户名> --confirm
 ```
