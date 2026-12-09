@@ -13,13 +13,14 @@ async function encode(bitmap: ImageBitmap, max: number, quality: number): Promis
   const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = document.createElement('canvas');
+  const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const context = canvas.getContext('2d');
+  const context = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!context) throw new Error('image_canvas_unavailable');
   context.drawImage(bitmap, 0, 0, width, height);
-  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', quality));
+  const blob = 'convertToBlob' in canvas ? await canvas.convertToBlob({ type: 'image/webp', quality })
+    : await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', quality));
   if (!blob || blob.type !== 'image/webp') throw new Error('image_webp_unavailable');
   return { blob, width, height };
 }
@@ -53,7 +54,7 @@ export async function encryptImageVariant(keyBase64: string, objectKey: string, 
   return { envelope: new Blob([envelope], { type: 'application/octet-stream' }), sha256: await sha256Hex(envelope) };
 }
 
-export async function uploadImageVariants(ticket: ImageUploadTicket, blobs: Record<'original' | 'preview', Blob>, signal?: AbortSignal) {
+export async function uploadImageVariants(ticket: ImageUploadTicket, blobs: Record<'original' | 'preview', Blob>, signal?: AbortSignal, progress?: (fraction: number) => void) {
   const transfers = (['original', 'preview'] as const).flatMap(variant => {
     const target = ticket.uploads[variant];
     const body = blobs[variant];
@@ -72,14 +73,29 @@ export async function uploadImageVariants(ticket: ImageUploadTicket, blobs: Reco
   const abort = new AbortController();
   const combined = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
   let cursor = 0;
+  let completed = 0;
+  const active = new Map<number, number>();
+  const total = transfers.reduce((sum, item) => sum + item.body.size, 0);
   const worker = async () => {
     while (!combined.aborted && cursor < transfers.length) {
-      const transfer = transfers[cursor++]!;
+      const index = cursor++;
+      const transfer = transfers[index]!;
       for (let attempt = 1; ; attempt++) {
-        try { await api.putImageBytes(transfer.url, transfer.body, combined); break; }
+        try {
+          await api.putImageBytes(transfer.url, transfer.body, combined, loaded => {
+            active.set(index, loaded);
+            progress?.((completed + [...active.values()].reduce((sum, value) => sum + value, 0)) / total);
+          });
+          active.delete(index);
+          completed += transfer.body.size;
+          progress?.(completed / total);
+          break;
+        }
         catch (error) {
-          const retryable = !(error instanceof ApiError) || error.status === 408 || error.status === 429 || error.status >= 500;
+          const retryable = !(error instanceof ApiError) || error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500;
           if (!transfer.retry || !retryable || attempt === 3 || combined.aborted) { abort.abort(error); return; }
+          active.delete(index);
+          progress?.((completed + [...active.values()].reduce((sum, value) => sum + value, 0)) / total);
           await new Promise(resolve => setTimeout(resolve, attempt * 200));
           if (combined.aborted) return;
         }
@@ -90,7 +106,7 @@ export async function uploadImageVariants(ticket: ImageUploadTicket, blobs: Reco
   combined.throwIfAborted();
 }
 
-export async function prepareAndUploadImage(conversationId: string, file: File, signal?: AbortSignal): Promise<ImageAttachment> {
+export async function prepareAndUploadImage(conversationId: string, file: Blob, signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
   if (file.size > maxInputBytes) throw new Error('图片过大，请选择 10 MiB 以内的图片');
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
   if (!bitmap || bitmap.width * bitmap.height > maxPixels) {
@@ -109,7 +125,7 @@ export async function prepareAndUploadImage(conversationId: string, file: File, 
       encryptImageVariant(ticket.key, ticket.key_prefix + '/original.enc', await original.blob.arrayBuffer()),
       encryptImageVariant(ticket.key, ticket.key_prefix + '/preview.enc', await preview.blob.arrayBuffer()),
     ]);
-    await uploadImageVariants(ticket, { original: sealedOriginal.envelope, preview: sealedPreview.envelope }, signal);
+    await uploadImageVariants(ticket, { original: sealedOriginal.envelope, preview: sealedPreview.envelope }, signal, progress);
     return await api.completeImage(ticket.media_id, { original: sealedOriginal.sha256, preview: sealedPreview.sha256 }, signal);
   } finally {
     bitmap.close();

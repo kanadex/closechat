@@ -86,6 +86,7 @@ interface MessageRowProps {
   onReply: (message: TimelineMessage) => void;
   onRecall: (seq: number) => void;
   onRetry: (message: TimelineMessage) => void;
+  onDiscard?: (message: TimelineMessage) => void;
   onCopy: (message: TimelineMessage) => void;
   onQuoteJump: (sourceSeq: number, targetSeq: number) => void;
   onOpenImage: (id: string, seq: number) => void;
@@ -154,9 +155,15 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         </div>
         <div className={mergeClasses(styles.bubbleMeta, own && styles.bubbleMetaOwn)}>
           <time>{formatClock(message.at)}</time>
-          {message.status === 'sending' ? <span>发送中</span> : null}
-          {message.status === 'failed' ? <button type="button" className={styles.retry} disabled={!props.canReply}
-            onClick={() => props.onRetry(message)}>发送失败，点击重试</button> : null}
+          {message.status === 'uploading' || message.status === 'sending'
+            ? <span role="status" aria-label={message.status === 'uploading' ? '正在上传图片' : '正在发送消息'}>
+              <Spinner size="tiny" />
+            </span> : null}
+          {message.status === 'failed' ? <>
+            <button type="button" className={styles.retry} disabled={!props.canReply}
+              onClick={() => props.onRetry(message)}>发送失败，点击重试</button>
+            {props.onDiscard ? <button type="button" className={styles.retry} onClick={() => props.onDiscard!(message)}>删除</button> : null}
+          </> : null}
           {sent ? <span className={mergeClasses(styles.messageActions, 'closechat-message-actions')}>
             <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
               disabled={!props.canReply} onClick={() => props.onReply(message)} />
@@ -218,6 +225,8 @@ export interface MessageListViewProps {
   onProfile: (username: string) => void;
   onReply: (message: TimelineMessage) => void;
   onQuoteJump: (sourceSeq: number) => void;
+  onRetrySend?: (clientMsgId: string) => void;
+  onDiscardSend?: (clientMsgId: string) => void;
   canRecall: boolean;
 }
 
@@ -309,7 +318,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   }, [target, rows, timeline.pageError]);
 
   const callbacks = useMemo(() => ({
-    retry: (message: TimelineMessage) => { if (message.command) timelineRef.current.send(message.command, message, message.clientMsgId); },
+    retry: (message: TimelineMessage) => { if (message.clientMsgId) props.onRetrySend?.(message.clientMsgId); },
+    discard: (message: TimelineMessage) => { if (message.clientMsgId) props.onDiscardSend?.(message.clientMsgId); },
     recall: (seq: number) => timelineRef.current.requestRecall(seq),
     copy: (message: TimelineMessage) => {
       void navigator.clipboard.writeText(normalizeMessageEnding(message.text, true)).then(() => toast.success('已复制消息'))
@@ -337,6 +347,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       canReply={conversation.is_friend} canRecall={props.canRecall} recallPending={timeline.recallPending === row.message.seq}
       accountId={accountId} selfName={selfName} selfAvatar={selfAvatar} peerName={peerName} peerAvatar={peerAvatar}
       onProfile={props.onProfile} onReply={props.onReply} onRecall={callbacks.recall} onRetry={callbacks.retry}
+      {...(props.onDiscardSend ? { onDiscard: callbacks.discard } : {})}
       onCopy={callbacks.copy} onQuoteJump={callbacks.quote} onOpenImage={callbacks.openImage} />;
   }
 

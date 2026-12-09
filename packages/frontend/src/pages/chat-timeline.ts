@@ -6,10 +6,12 @@
  * answers which rows are loaded and which direction still has pages.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { randomUuid } from '../platform-crypto.ts';
 import { base64ToBytes, openMessage, type DeviceSession } from '@closechat/shared/client-crypto';
 import type { MessageContent, SendMessageBody, ServerFrame } from '@closechat/shared/protocol';
 import { api, describeError, type HistoryMessage } from '../api.ts';
 import type { sharedChat } from '../session-channel.ts';
+import type { OutboxView } from '../outbox.ts';
 
 export interface TimelineMessage extends MessageContent {
   key: string;
@@ -20,7 +22,7 @@ export interface TimelineMessage extends MessageContent {
   /** System rows only: the sequence whose timeline slot this row occupies. */
   anchor?: number;
   at: number;
-  status: 'sending' | 'sent' | 'failed';
+  status: 'uploading' | 'sending' | 'sent' | 'failed';
   clientMsgId?: string;
   command?: SendMessageBody;
 }
@@ -77,8 +79,6 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const reported = useRef(0);
   const currentLast = useRef(lastSeq);
   currentLast.current = lastSeq;
-  const timers = useRef(new Map<string, number>());
-  const optimistic = useRef(new Map<string, TimelineMessage>());
   const recallAction = useRef<{ id: string; timer: number }>();
   const active = useRef<AbortController>();
   const bounds = useRef({ first: 0, last: 0, older: false, newer: false, loaded: false });
@@ -219,19 +219,6 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         });
         return;
       }
-      if (frame.type === 'message.ack') {
-        const timer = timers.current.get(frame.client_msg_id);
-        if (timer !== undefined) window.clearTimeout(timer);
-        timers.current.delete(frame.client_msg_id);
-        const pending = optimistic.current.get(frame.client_msg_id);
-        optimistic.current.delete(frame.client_msg_id);
-        if (pending && !live.current.has(frame.seq) && !frame.duplicate && frame.seq > bounds.current.last) {
-          live.current.set(frame.seq, { ...pending, seq: frame.seq, key: 'message:' + frame.seq, status: 'sent' });
-          flushLive();
-        }
-        setPendingRows(previous => previous.filter(row => row.clientMsgId !== frame.client_msg_id));
-        return;
-      }
       if ((frame.type === 'message.recall.ack' || frame.type === 'error') && recallAction.current?.id === frame.request_id) {
         window.clearTimeout(recallAction.current.timer);
         recallAction.current = undefined;
@@ -240,21 +227,10 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         else setNotice('已撤回消息');
         return;
       }
-      if (frame.type === 'error' && frame.request_id && timers.current.has(frame.request_id)) {
-        window.clearTimeout(timers.current.get(frame.request_id));
-        timers.current.delete(frame.request_id);
-        setPendingRows(previous => previous.map(row => row.clientMsgId === frame.request_id ? { ...row, status: 'failed' } : row));
-        if (frame.code === 'message_upgrade_pending') { reportProblem('图片与引用功能尚未启用，请联系部署者完成升级', 'dialog'); }
-        if (frame.code === 'invalid_attachment') reportProblem('这张图片已失效，请重新选择图片');
-        if (frame.code === 'invalid_reply') reportProblem('原消息已无法引用，请取消引用后重发');
-        if (frame.code === 'not_friends') reportProblem('请先添加对方为好友', 'dialog');
-      }
     });
     return () => {
       disposed = true;
       unsubscribe();
-      timers.current.forEach(timer => window.clearTimeout(timer));
-      timers.current.clear();
       window.clearTimeout(recallAction.current?.timer);
     };
   }, [conversationId, decode, flushLive, load, reportProblem, socket]);
@@ -274,25 +250,13 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     if (!windowRows.some(row => row.seq === seq)) void load('around', seq);
   }
 
-  function send(command: SendMessageBody, content: MessageContent, clientMsgId?: string): boolean {
-    let id: string;
-    try { id = socket.sendMessage(conversationId, command, clientMsgId); }
-    catch { reportProblem('连接尚未就绪，请重试'); return false; }
-    reportProblem('');
-    const timer = window.setTimeout(() => {
-      timers.current.delete(id);
-      setPendingRows(previous => previous.map(row => row.clientMsgId === id ? { ...row, status: 'failed' } : row));
-    }, pendingTimeoutMs);
-    timers.current.set(id, timer);
-    const pending: TimelineMessage = {
-      ...content, key: 'local:' + id, seq: Number.MAX_SAFE_INTEGER, own: true, from: accountId,
-      at: Date.now(), status: 'sending', clientMsgId: id, command,
-    };
-    optimistic.current.set(id, pending);
-    setPendingRows(previous => [...previous.filter(row => row.clientMsgId !== id), pending]);
-    if (bounds.current.newer) void load('latest');
-    else follow(true);
-    return true;
+  function applyOutbox(items: OutboxView[]): void {
+    const rows = items.filter(item => item.conversationId === conversationId).map(item => ({
+      ...item.content, key: 'local:' + item.id, seq: Number.MAX_SAFE_INTEGER, own: true, from: accountId,
+      at: item.at, status: item.status === 'failed' ? 'failed' : item.status, clientMsgId: item.id,
+    } satisfies TimelineMessage));
+    rows.sort((a, b) => a.at - b.at);
+    setPendingRows(rows);
   }
 
   function requestRecall(seq: number): void {
@@ -314,7 +278,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
   return { messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
-    pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, send,
+    pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox,
     requestRecall, recallPending };
 }
 

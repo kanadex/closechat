@@ -1,5 +1,6 @@
 /* Connects a tab to the origin's session owner and exposes the chat transport to React. */
 import type { SendMessageBody, ServerFrame } from '@closechat/shared/protocol';
+import type { DraftToSend, OutboxView } from './outbox.ts';
 import { ApiError } from './api.ts';
 import { randomUuid } from './platform-crypto.ts';
 import type { OwnerEvent, OwnerRequest } from './session-owner.ts';
@@ -14,6 +15,8 @@ let port: Promise<OwnerPort> | undefined;
 const replies = new Map<string, (event: Extract<OwnerEvent, { type: 'result' }>) => void>();
 const sessionEvents = new Set<Receive>();
 const frames = new Set<(frame: ServerFrame) => void>();
+const outboxListeners = new Set<(items: OutboxView[]) => void>();
+let outboxSnapshot: OutboxView[] = [];
 let snapshot: Extract<ServerFrame, { type: 'sync.response' }> | undefined;
 let bootRequest: Extract<RequestBody, { type: 'boot' }> | undefined;
 
@@ -25,7 +28,12 @@ function receive(event: OwnerEvent) {
     for (const listener of frames) listener(event.frame);
     return;
   }
-  if (event.type === 'session' && !event.session) snapshot = undefined;
+  if (event.type === 'outbox') {
+    outboxSnapshot = event.items;
+    for (const listener of outboxListeners) listener(event.items);
+    return;
+  }
+  if (event.type === 'session' && !event.session) { snapshot = undefined; outboxSnapshot = []; }
   for (const listener of sessionEvents) listener(event);
 }
 
@@ -54,6 +62,12 @@ function openPort(): Promise<OwnerPort> {
 }
 
 export function onOwnerSession(listener: Receive) { sessionEvents.add(listener); }
+
+export function subscribeOutbox(listener: (items: OutboxView[]) => void): () => void {
+  outboxListeners.add(listener);
+  listener(outboxSnapshot);
+  return () => { outboxListeners.delete(listener); };
+}
 
 export async function requestOwner(body: RequestBody, id = randomUuid()): Promise<void> {
   if (body.type === 'boot') bootRequest = body;
@@ -97,6 +111,11 @@ export const sharedChat = {
     return () => { frames.delete(listener); };
   },
   reconnectNow() { void requestOwner({ type: 'reconnect' }).catch(() => undefined); },
+  enqueue(conversationId: string, clientMsgId: string, draft: DraftToSend): Promise<void> {
+    return requestOwner({ type: 'enqueue', conversationId, clientMsgId, draft });
+  },
+  retryOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-retry', clientMsgId }); },
+  discardOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-discard', clientMsgId }); },
   markRead(conversationId: string, seq: number) { void requestOwner({ type: 'read', conversationId, seq }).catch(() => undefined); },
   sendMessage(conversationId: string, command: SendMessageBody, clientMsgId = randomUuid()): string {
     sendAction({ type: 'send', conversationId, command, clientMsgId }, clientMsgId);

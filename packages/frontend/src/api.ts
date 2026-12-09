@@ -210,20 +210,83 @@ export const api = {
     call<ImageUploadTicket>(EP.media.uploadInit(conversationId), { method: 'POST', body: JSON.stringify({
       width: input.width, height: input.height, variants: { original: input.original, preview: input.preview }, multipart: true,
     }), signal: signal ?? null }),
-  async putImageBytes(url: string, bytes: Blob, signal?: AbortSignal): Promise<void> {
+  putImageBytes(url: string, bytes: Blob, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void): Promise<void> {
     const local = !/^https?:\/\//i.test(url);
-    const headers = new Headers({ 'content-type': 'application/octet-stream' });
-    if (local && accessToken) headers.set('authorization', 'Bearer ' + accessToken);
-    const timeout = AbortSignal.timeout(60_000);
-    const response = await fetch(url, { method: 'PUT', body: bytes, headers,
-      credentials: local ? 'same-origin' : 'omit', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-    if (!response.ok) throw new ApiError('image_upload_failed', response.status, '图片上传失败');
+    if (typeof XMLHttpRequest === 'undefined') {
+      const headers = new Headers({ 'content-type': 'application/octet-stream' });
+      if (local && accessToken) headers.set('authorization', 'Bearer ' + accessToken);
+      const timeout = AbortSignal.timeout(60_000);
+      return fetch(url, { method: 'PUT', body: bytes, headers, credentials: local ? 'same-origin' : 'omit',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).then(response => {
+        if (!response.ok) throw new ApiError('image_upload_failed', response.status, '图片上传失败');
+      });
+    }
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const timeout = globalThis.setTimeout(() => { finish(new ApiError('image_upload_failed', 408, '图片上传超时')); xhr.abort(); }, 60_000);
+      const finish = (error?: Error) => {
+        globalThis.clearTimeout(timeout);
+        signal?.removeEventListener('abort', abort);
+        if (error) reject(error); else resolve();
+      };
+      const abort = () => { xhr.abort(); finish(new DOMException('Upload aborted', 'AbortError')); };
+      xhr.open('PUT', url);
+      xhr.setRequestHeader('content-type', 'application/octet-stream');
+      if (local && accessToken) xhr.setRequestHeader('authorization', 'Bearer ' + accessToken);
+      xhr.withCredentials = local;
+      xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(event.loaded, event.total); };
+      xhr.onerror = () => finish(new ApiError('image_upload_failed', 0, '图片上传失败'));
+      xhr.ontimeout = () => finish(new ApiError('image_upload_failed', 408, '图片上传超时'));
+      xhr.onabort = () => finish(new DOMException('Upload aborted', 'AbortError'));
+      xhr.onload = () => xhr.status >= 200 && xhr.status < 300
+        ? finish() : finish(new ApiError('image_upload_failed', xhr.status, '图片上传失败'));
+      if (signal?.aborted) { abort(); return; }
+      signal?.addEventListener('abort', abort, { once: true });
+      xhr.send(bytes);
+    });
   },
   completeImage: (mediaId: string, sha256: { original: string; preview: string }, signal?: AbortSignal) =>
     call<ImageAttachment>(EP.media.uploadComplete(mediaId), { method: 'POST', body: JSON.stringify({ sha256 }), signal: signal ?? null }),
-  uploadImage: (conversationId: string, file: Blob, signal?: AbortSignal) => call<ImageAttachment>(EP.media.upload(conversationId), {
-    method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream' }, ...(signal ? { signal } : {}),
-  }),
+  uploadImage(conversationId: string, file: Blob, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<ImageAttachment> {
+    const path = EP.media.upload(conversationId);
+    if (typeof XMLHttpRequest === 'undefined') return call<ImageAttachment>(path, {
+      method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream' },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
+    });
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', abort);
+        if (error) reject(error);
+        else {
+          try {
+            const payload = JSON.parse(xhr.responseText) as { code?: unknown; message?: unknown; data?: ImageAttachment };
+            if (xhr.status >= 200 && xhr.status < 300 && payload?.data) resolve(payload.data);
+            else reject(new ApiError(typeof payload?.code === 'string' ? payload.code : 'request_failed', xhr.status,
+              typeof payload?.message === 'string' ? payload.message : '图片上传失败'));
+          } catch { reject(new ApiError('request_failed', xhr.status, '图片上传失败')); }
+        }
+      };
+      const abort = () => { xhr.abort(); finish(new DOMException('Upload aborted', 'AbortError')); };
+      xhr.open('POST', path);
+      xhr.timeout = 60_000;
+      xhr.ontimeout = () => finish(new ApiError('network', 408, '图片上传超时'));
+      xhr.setRequestHeader('content-type', 'application/octet-stream');
+      xhr.setRequestHeader('x-closechat-request', '1');
+      if (accessToken) xhr.setRequestHeader('authorization', 'Bearer ' + accessToken);
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(event.loaded / event.total); };
+      xhr.onerror = () => finish(new ApiError('network', 0, '图片上传失败'));
+      xhr.onabort = () => finish(new DOMException('Upload aborted', 'AbortError'));
+      xhr.onload = () => finish();
+      if (signal?.aborted) { abort(); return; }
+      signal?.addEventListener('abort', abort, { once: true });
+      xhr.send(file);
+    });
+  },
   async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal): Promise<Blob> {
     const { ciphertext } = await call<{ ciphertext: string }>(EP.media.download(mediaId, variant), { signal, cache: 'no-store' });
     const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');

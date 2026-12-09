@@ -5,6 +5,7 @@ import { ApiError, api, currentAccessToken, setAccessToken, type SessionIdentity
 import { evaluateFingerprint } from './platform-crypto.ts';
 import { ChatSocket, type SocketStatus } from './socket.ts';
 import { openProfile } from './secure-projection.ts';
+import { createOutbox, type DraftToSend, type OutboxView } from './outbox.ts';
 
 export interface BrowserSession { identity: SessionIdentity; device: DeviceSession; profile: UserProfile; fingerprint: string }
 export type OwnerRequest = { id: string } & (
@@ -12,6 +13,9 @@ export type OwnerRequest = { id: string } & (
   | { type: 'login'; fingerprint: string | null; username: string; password: string; deviceId: string }
   | { type: 'logout' | 'reconnect' }
   | { type: 'send'; conversationId: string; command: SendMessageBody; clientMsgId: string }
+  | { type: 'enqueue'; conversationId: string; clientMsgId: string; draft: DraftToSend }
+  | { type: 'outbox-retry'; clientMsgId: string }
+  | { type: 'outbox-discard'; clientMsgId: string }
   | { type: 'recall'; conversationId: string; seq: number }
   | { type: 'read'; conversationId: string; seq: number }
 );
@@ -20,6 +24,7 @@ export type OwnerEvent =
   | { type: 'status'; status: SocketStatus }
   | { type: 'token'; token: string }
   | { type: 'frame'; frame: ServerFrame }
+  | { type: 'outbox'; items: OutboxView[] }
   | { type: 'result'; id: string; error?: { message: string; code?: string; status?: number; fields?: Record<string, string> } };
 
 type Send = (event: OwnerEvent) => void;
@@ -35,6 +40,7 @@ export function createSessionOwner() {
   let disposed = false;
   let delivery = Promise.resolve();
   let bootstrap: Extract<ServerFrame, { type: 'sync.response' }> | undefined;
+  let outbox: ReturnType<typeof createOutbox> | undefined;
   const broadcast: Send = event => { for (const send of clients) send(event); };
   let status: SocketStatus = { state: 'idle', attempt: 0, problem: '', synced: false };
 
@@ -72,6 +78,8 @@ export function createSessionOwner() {
     socket = undefined;
     previous?.stop();
     bootstrap = undefined;
+    outbox?.close();
+    outbox = undefined;
   }
 
   function clear(problem?: string) {
@@ -119,11 +127,16 @@ export function createSessionOwner() {
     session = { identity, device, profile, fingerprint: material.fingerprint.toLowerCase() };
     const connection = new ChatSocket({ token: currentAccessToken, deviceId: identity.device_id, keys: device,
       cursors: () => bootstrap?.conversations.slice(0, 200).map(item => ({ conversation_id: item.conversation_id, after_seq: item.last_seq })) ?? [],
-      status(next) { status = next; broadcast({ type: 'status', status }); },
+      status(next) {
+        status = next;
+        broadcast({ type: 'status', status });
+        if (next.state === 'ready' && next.synced) outbox?.kick();
+      },
       frame(frame) {
         if (socket !== connection) return;
         remember(frame);
         broadcast({ type: 'frame', frame });
+        outbox?.frame(frame);
         if (frame.type !== 'message.new' && frame.type !== 'sync.response') return;
         const messages = frame.type === 'message.new' ? [frame.message] : frame.messages;
         delivery = delivery.then(async () => {
@@ -140,7 +153,10 @@ export function createSessionOwner() {
       authFailed() { if (socket === connection) clear('登录状态已失效，请重新登录'); },
     });
     socket = connection;
+    outbox = createOutbox(identity.account_id + ':' + identity.device_id,
+      items => broadcast({ type: 'outbox', items }), () => socket);
     broadcast({ type: 'session', session });
+    broadcast({ type: 'outbox', items: outbox.snapshot() });
     connection.start();
     scheduleRefresh(refreshMs);
   }
@@ -160,6 +176,7 @@ export function createSessionOwner() {
               if (evaluateFingerprint(message.fingerprint, session.fingerprint) === 'changed') throw new Error('服务器公钥指纹已变化');
               reply({ type: 'session', session });
               reply({ type: 'status', status });
+              if (outbox) reply({ type: 'outbox', items: outbox.snapshot() });
               if (bootstrap) reply({ type: 'frame', frame: bootstrap });
             }
             break;
@@ -177,6 +194,18 @@ export function createSessionOwner() {
           case 'send':
             if (!socket) throw new Error('连接尚未就绪，请重试');
             socket.sendMessage(message.conversationId, message.command, message.clientMsgId);
+            break;
+          case 'enqueue':
+            if (!outbox) throw new Error('连接尚未就绪，请重试');
+            await outbox.enqueue(message.clientMsgId, message.conversationId, message.draft);
+            break;
+          case 'outbox-retry':
+            if (!outbox) throw new Error('连接尚未就绪，请重试');
+            await outbox.retry(message.clientMsgId);
+            break;
+          case 'outbox-discard':
+            if (!outbox) throw new Error('连接尚未就绪，请重试');
+            await outbox.discard(message.clientMsgId);
             break;
           case 'recall':
             if (!socket) throw new Error('连接尚未就绪，请重试');

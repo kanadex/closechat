@@ -8,7 +8,7 @@ import {
   Badge, Button, Text, Tooltip, makeStyles, tokens,
 } from '@fluentui/react-components';
 import { ArrowDownRegular, ArrowReplyRegular, ChevronDownRegular } from '@fluentui/react-icons';
-import { placedImages, type MessageContent, type MessageReplyHeader, type SendMessageBody } from '@closechat/shared/protocol';
+import { placedImages, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { api, type Conversation } from '../api.ts';
 import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
@@ -19,6 +19,7 @@ import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
 import { useChatTimeline, type TimelineMessage } from './chat-timeline.ts';
+import { sharedChat, subscribeOutbox } from '../session-channel.ts';
 import { MessageListView, type MessageListHandle } from './message-list.tsx';
 
 const useStyles = makeStyles({
@@ -56,9 +57,11 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const canSend = status.state === 'ready' && status.synced && conversation.is_friend;
   const canRecall = status.state === 'ready' && status.synced;
   const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq);
-  const timelineSend = useRef(timeline.send);
-  timelineSend.current = timeline.send;
-  const send = useCallback((command: SendMessageBody, content: MessageContent) => timelineSend.current(command, content), []);
+  const applyOutbox = useRef(timeline.applyOutbox);
+  applyOutbox.current = timeline.applyOutbox;
+  useEffect(() => subscribeOutbox(items => applyOutbox.current(items)), []);
+  const retryOutbox = useCallback((clientMsgId: string) => { void sharedChat.retryOutbox(clientMsgId).catch(() => toast.error('重试失败', '消息尚未重新进入发送队列')); }, [toast]);
+  const discardOutbox = useCallback((clientMsgId: string) => { void sharedChat.discardOutbox(clientMsgId).catch(() => undefined); }, []);
 
   useEffect(() => {
     if (!timeline.problem || timeline.problem === lastProblem.current) return;
@@ -118,7 +121,8 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
     <div className={styles.listArea}>
       <MessageListView ref={listRef} timeline={timeline} conversation={conversation} accountId={accountId}
         selfName={selfName} selfAvatar={self?.avatar ?? null} peerName={peerName} peerAvatar={conversation.peer_avatar}
-        canRecall={canRecall} onProfile={openProfile} onReply={startReply} onQuoteJump={quoteJump} />
+        canRecall={canRecall} onProfile={openProfile} onReply={startReply} onQuoteJump={quoteJump}
+        onRetrySend={retryOutbox} onDiscardSend={discardOutbox} />
       {showReturn || showNewer || showBottom ? <div className={styles.floatBar} role="toolbar" aria-label="消息列表工具">
         {showReturn ? <Tooltip content="返回引用消息" relationship="label">
           <Button shape="circular" appearance="secondary" icon={<ArrowReplyRegular />} aria-label="返回引用消息"
@@ -138,6 +142,6 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
     <BlockingErrorDialog open={blocking !== null} title="无法完成操作" message={blocking ?? ''} onClose={() => setBlocking(null)} />
     <ChatComposer conversationId={conversationId} isFriend={conversation.is_friend} canSend={canSend}
       blockedReason={blockedReason} accountId={accountId} selfName={selfName} peerName={peerName}
-      {...(reply ? { reply } : {})} onClearReply={() => setReply(undefined)} onSend={send} />
+      {...(reply ? { reply } : {})} onClearReply={() => setReply(undefined)} />
   </>;
 }

@@ -13,6 +13,8 @@ import {
 } from './stores.ts';
 import { api } from './api.ts';
 import { openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
+import { subscribeOutbox } from './session-channel.ts';
+import { uploadQueueStore } from './stores.ts';
 
 const SocketContext = createContext<typeof sharedChat | null>(null);
 
@@ -70,8 +72,19 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     });
     const reconnect = () => { if (socketStore.get().state !== 'ready') sharedChat.reconnectNow(); };
     window.addEventListener('online', reconnect);
+    const stopOutbox = subscribeOutbox(items => {
+      const conversations = conversationsStore.get().conversations;
+      uploadQueueStore.set(items.map(item => ({
+        id: item.id,
+        conversationId: item.conversationId,
+        label: conversations.find(entry => entry.conversation_id === item.conversationId)?.peer_username ?? '会话',
+        progress: item.uploads.length ? item.uploads.reduce((sum, value) => sum + value, 0) / item.uploads.length : 0,
+        state: item.status === 'failed' ? 'failed' as const : 'uploading' as const,
+      })));
+    });
     return () => {
       unsubscribe();
+      stopOutbox();
       window.removeEventListener('online', reconnect);
     };
   }, []);

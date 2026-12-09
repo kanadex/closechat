@@ -4,14 +4,13 @@
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
 import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties } from 'react';
-import { Button, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { Button, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { DismissRegular, ImageRegular } from '@fluentui/react-icons';
-import { MAX_IMAGE_UPLOAD_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type ImageAttachment,
-  type MessageContent, type MessageReplyHeader, type SendMessageBody } from '@closechat/shared/protocol';
-import { api, ApiError } from '../api.ts';
+import { MAX_IMAGE_UPLOAD_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
 import { normalizeMessageEnding } from '../format.ts';
-import { prepareAndUploadImage } from '../image-upload.ts';
+import { randomUuid } from '../platform-crypto.ts';
+import { sharedChat } from '../session-channel.ts';
 
 import { croppedPreviewImage, previewSize } from './chat-images.tsx';
 
@@ -59,7 +58,7 @@ const useStyles = makeStyles({
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
 });
 
-type DraftImage = { file: File; url: string; onShelf?: boolean; width?: number; height?: number; uploaded?: ImageAttachment };
+type DraftImage = { file: File; url: string; onShelf?: boolean; width?: number; height?: number };
 
 function sizeDraftPreview(frame: HTMLElement | null, scale: number, width = 0, height = 0) {
   if (!frame) return;
@@ -98,15 +97,13 @@ interface ComposerProps {
   peerName: string;
   reply?: MessageReplyHeader;
   onClearReply: () => void;
-  onSend: (command: SendMessageBody, content: MessageContent) => boolean;
 }
 
-export function ChatComposer({ conversationId, isFriend, canSend, blockedReason, accountId, selfName, peerName, reply, onClearReply, onSend }: ComposerProps) {
+export function ChatComposer({ conversationId, isFriend, canSend, blockedReason, accountId, selfName, peerName, reply, onClearReply }: ComposerProps) {
   const styles = useStyles();
   const toast = useAppToast();
   const [hasDraft, setHasDraft] = useState(false);
   const [draftImages, setDraftImages] = useState<Array<{ id: string; image: DraftImage }>>([]);
-  const [uploading, setUploading] = useState(false);
   const [height, saveHeight] = useLayoutPreference('composerHeight');
   const pane = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
@@ -114,7 +111,6 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
   const imageFiles = useRef(new Map<string, DraftImage>());
   const nextImage = useRef(0);
   const savedRange = useRef<Range>();
-  const upload = useRef<AbortController>();
   const split = usePaneResize(height, saveHeight, () => ({ value: pane.current?.getBoundingClientRect().height ?? height, unitsPerPixel: 1 }), next => {
     const available = pane.current?.parentElement?.clientHeight ?? window.innerHeight;
     return Math.max(minimumHeight, Math.min(next, available - minimumHistory, window.innerHeight * 0.65, composerHeightBounds.max));
@@ -123,6 +119,15 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
   function clearImages() {
     for (const image of imageFiles.current.values()) URL.revokeObjectURL(image.url);
     imageFiles.current.clear();
+  }
+
+  function clearDraft(element: HTMLElement) {
+    element.replaceChildren();
+    clearImages();
+    setDraftImages([]);
+    savedRange.current = undefined;
+    setHasDraft(false);
+    onClearReply();
   }
 
   useEffect(() => {
@@ -135,11 +140,13 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     document.addEventListener('selectionchange', rememberSelection);
     return () => {
       document.removeEventListener('selectionchange', rememberSelection);
-      upload.current?.abort();
       clearImages();
     };
   }, []);
   useEffect(() => { if (reply) editor.current?.focus(); }, [reply]);
+  useEffect(() => {
+    if (!window.matchMedia(mobileQuery).matches) editor.current?.focus();
+  }, []);
 
   function updateDraft(updateImages = false) {
     const element = editor.current;
@@ -157,7 +164,7 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
 
   function insertImages(files: readonly File[]) {
     const element = editor.current;
-    if (!element || uploading || !isFriend || !files.length) return;
+    if (!element || !isFriend || !files.length) return;
     if (files.some(file => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > MAX_IMAGE_UPLOAD_BYTES)) {
       toast.notify('error', '无法选择图片', '请选择 10 MiB 以内的 JPEG、PNG 或 WebP 图片');
       return;
@@ -246,7 +253,7 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
 
   async function submit() {
     const element = editor.current;
-    if (!element || !canSend || upload.current) return;
+    if (!element || !canSend) return;
     const { text: rawText, placements: inline } = readDraft(element, imageFiles.current);
     const placements = [...inline, ...Array.from(imageFiles.current.values()).filter(image => image.onShelf)
       .map(image => ({ image, offset: rawText.length }))];
@@ -255,45 +262,23 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
       ? normalizeMessageEnding(rawText) : rawText;
     if (!text.trim() && !placements.length) return;
     if (text.length > MAX_MESSAGE_TEXT) { toast.notify('error', '消息过长', '请缩短文字后再发送'); return; }
-    const controller = new AbortController();
-    upload.current = controller;
-    setUploading(true);
+    const clientMsgId = randomUuid();
+    const draft = {
+      text,
+      ...(reply ? { reply } : {}),
+      images: placements.map(({ image, offset }) => ({
+        file: image.file,
+        offset: mobile ? text.length : Math.min(offset, text.length),
+        width: image.width ?? 0,
+        height: image.height ?? 0,
+      })),
+    };
     try {
-      const media: NonNullable<MessageContent['inline_media']> = [];
-      for (const { image, offset } of placements) {
-        if (!image.uploaded) {
-          try { image.uploaded = await prepareAndUploadImage(conversationId, image.file, controller.signal); }
-          catch (error) {
-            if (controller.signal.aborted) return;
-            if (error instanceof ApiError && error.status === 401) throw error;
-            image.uploaded = await api.uploadImage(conversationId, image.file, controller.signal);
-          }
-        }
-        if (controller.signal.aborted) return;
-        media.push({ offset: mobile ? text.length : Math.min(offset, text.length), attachment: image.uploaded });
-      }
-      const leadingImage = media.length === 1 && media[0]?.offset === 0 ? media[0].attachment : undefined;
-      const command: SendMessageBody = { text,
-        ...(leadingImage ? { media_id: leadingImage.id } : media.length ? {
-          inline_media: media.map(({ offset, attachment }) => ({ offset, media_id: attachment.id })),
-        } : {}), ...(reply ? { reply_to: { reply_to_msg_id: reply.reply_to_msg_id } } : {}) };
-      const content: MessageContent = { text,
-        ...(leadingImage ? { attachment: leadingImage } : media.length ? { inline_media: media } : {}),
-        ...(reply ? { reply_to: reply } : {}) };
-      if (onSend(command, content)) {
-        element.replaceChildren();
-        clearImages();
-        setDraftImages([]);
-        savedRange.current = undefined;
-        setHasDraft(false);
-        onClearReply();
-        if (!placements.length) element.focus();
-      }
+      await sharedChat.enqueue(conversationId, clientMsgId, draft);
+      clearDraft(element);
+      if (!placements.length) element.focus();
     } catch (error) {
-      if (!controller.signal.aborted) toast.error('图片发送失败', error);
-    } finally {
-      if (upload.current === controller) upload.current = undefined;
-      if (!controller.signal.aborted) setUploading(false);
+      toast.error('消息发送失败', error);
     }
   }
 
@@ -304,14 +289,14 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     {reply ? <div className={styles.accessory}>
       <span className={styles.quoteName}>{reply.sender_account_id === accountId ? selfName : peerName}</span>
       <span className={styles.ellipsis}>{reply.reply_media ? '[图片] ' : ''}{reply.quote_text}</span>
-      <Button appearance="subtle" size="small" icon={<DismissRegular />} aria-label="取消回复" disabled={uploading} onClick={onClearReply} />
+      <Button appearance="subtle" size="small" icon={<DismissRegular />} aria-label="取消回复" onClick={onClearReply} />
     </div> : null}
     {draftImages.length ? <div className={styles.attachmentStrip} aria-label="待发送图片">
       {draftImages.map(({ id, image }, index) => <div key={id} className={styles.attachmentTile} data-shelf-image={image.onShelf || undefined}
         style={previewSize(image.width ?? 0, image.height ?? 0, mobilePreviewScale) as CSSProperties}>
         <img className={styles.attachmentImage} src={image.url} alt={image.file.name || '待发送图片'} />
         <Button className={styles.removeImage} shape="circular" size="small" icon={<DismissRegular />}
-          aria-label={'移除第 ' + (index + 1) + ' 张图片'} disabled={uploading} onClick={() => {
+          aria-label={'移除第 ' + (index + 1) + ' 张图片'} onClick={() => {
             editor.current?.querySelector('[data-draft-image="' + id + '"]')?.remove();
             URL.revokeObjectURL(image.url);
             imageFiles.current.delete(id);
@@ -323,16 +308,16 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
       <input hidden type="file" multiple accept="image/jpeg,image/png,image/webp" ref={fileInput}
         onChange={event => { insertImages(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />
       <Button className={styles.tools} appearance="subtle" icon={<ImageRegular />} aria-label="选择图片" title="选择图片"
-        disabled={!isFriend || uploading} onPointerDown={event => event.preventDefault()} onClick={() => fileInput.current?.click()} />
-      <div ref={editor} className={styles.editor} contentEditable={isFriend && !uploading} role="textbox"
-        aria-multiline="true" aria-label="输入消息" aria-disabled={!isFriend || uploading}
+        disabled={!isFriend} onPointerDown={event => event.preventDefault()} onClick={() => fileInput.current?.click()} />
+      <div ref={editor} className={styles.editor} contentEditable={isFriend} role="textbox"
+        aria-multiline="true" aria-label="输入消息" aria-disabled={!isFriend}
         onInput={() => updateDraft()} onPaste={paste} onDrop={event => event.preventDefault()} onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === 'Backspace' && !window.matchMedia(mobileQuery).matches && removePreviousImage()) { event.preventDefault(); return; }
           if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); }
         }} />
-      <Button className={styles.send} appearance="primary" disabled={!canSend || uploading || !hasDraft}
-        icon={uploading ? <Spinner size="tiny" /> : null} onClick={() => void submit()}>{uploading ? '发送中' : '发送'}</Button>
+      <Button className={styles.send} appearance="primary" disabled={!canSend || !hasDraft}
+        onClick={() => void submit()}>发送</Button>
     </div>
   </div>;
 }
