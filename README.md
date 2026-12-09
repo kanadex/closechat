@@ -39,7 +39,7 @@ pnpm run check:workspace      # 模板与环境契约
 pnpm run check:server         # 服务端门禁
 pnpm run check:frontend       # 前端门禁
 
-pnpm run test:local           # 本地跨包集成测试（需 MySQL/Redis/浏览器）（这相当于 CI 上的 pnpm run test:integration）
+pnpm run test:local           # 本地跨包集成测试（需 WSL/MySQL/Redis/浏览器）（这相当于 CI 上的 pnpm run test:integration）
 pnpm run test:integration     # 无环境变量的跨包集成测试
 
 pnpm run test:server          # 服务端与协议测试
