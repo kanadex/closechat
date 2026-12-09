@@ -42,9 +42,6 @@ pnpm run check:frontend       # 前端门禁
 pnpm run test:local           # 本地跨包集成测试（需 WSL/MySQL/Redis/浏览器）（这相当于 CI 上的 pnpm run test:integration）
 pnpm run test:integration     # 无环境变量的跨包集成测试
 
-pnpm run test:server          # 服务端与协议测试
-pnpm run test:frontend        # 前端测试
-
 pnpm run db:plan              # 数据库
 pnpm run db:check             # 只读校验
 pnpm run db:sync -- --digest=<sha256> #结构修正
