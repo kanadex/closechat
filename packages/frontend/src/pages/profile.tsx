@@ -30,19 +30,8 @@ const useStyles = makeStyles({
   actions: { display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '8px' },
 });
 
-const reserved = ['login', 'register', 'welcome', 'messages', 'friends', 'settings', 'api', 'admin', 'ws', 'health', 'assets', 'profiles'];
-
-export function profileHref(username: string): string {
-  return (reserved.includes(username.toLowerCase()) ? '/profiles/' : '/') + encodeURIComponent(username);
-}
-
-export function profileUsername(path: string): string | null {
-  if (!path.startsWith('/') || path.startsWith('//')) return null;
-  const alias = matchRoute('/profiles/:username', path)?.username;
-  const direct = matchRoute('/:username', path)?.username;
-  const name = alias ?? (direct && !reserved.includes(direct.toLowerCase()) ? direct : null);
-  return name && /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(name) && name.length <= 39 ? name : null;
-}
+import { profileHref, profileUsername } from '../route-path.ts';
+export { profileHref, profileUsername };
 
 function useProfile(username: string, card: boolean, authenticated: boolean) {
   const [result, setResult] = useState<{ profile?: ProfileView; error?: string }>({});
