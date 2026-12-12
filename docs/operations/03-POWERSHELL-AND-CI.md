@@ -2,10 +2,9 @@
 
 ## 环境
 
-Node 24、pnpm 10.x。工作区根目录：`D:\my213\closechat`。国内网络已在 [.npmrc](../../.npmrc) 配镜像与有界重试。
+Node 24、pnpm 10.x。本文所有命令都在仓库根目录执行，路径不写死具体机器。国内网络已在 [.npmrc](../../.npmrc) 配镜像与有界重试。
 
 ```powershell
-Set-Location 'D:\my213\closechat'
 pnpm install --frozen-lockfile
 ```
 
@@ -91,6 +90,7 @@ New-NetFirewallRule -DisplayName "CloseChat" -Direction Inbound -Action Allow -P
 
 ### 开发栈验收
 
+> `_bin/` 是本机工具目录，刻意不入库；克隆仓库后没有它属正常状态，跳过本节即可。
 
 `_bin/verify-dev.mjs` 端到端核对上面每一条，失败即"改了看不见"：
 
@@ -197,7 +197,7 @@ mysql -h 192.168.1.185 -P 7777 -u croom -p qzx_croom -e "INSERT INTO invitations
 
 ```powershell
 pnpm --filter @closechat/frontend build:admin          # 产物在 packages/frontend/dist-admin
-$env:CLOSECHAT_ADMIN_WEB_ROOT='D:\my213\closechat\packages\frontend\dist-admin'
+$env:CLOSECHAT_ADMIN_WEB_ROOT=(Join-Path (Get-Location) 'packages\frontend\dist-admin')
 node packages/api-server/src/admin/admin-server.ts      # 127.0.0.1:17883，直接提供 dist-admin
 ```
 
@@ -228,15 +228,6 @@ pnpm run test:integration
 | 发送后滚动到底部专项 | 新消息确认后列表距底部不超过 2px |
 
 `check:browser` 在 CI 里安装 Chromium 与 WebKit 后才执行，并设置 `CLOSECHAT_BROWSER_REQUIRE_WEBKIT=1`：缺少 WebKit 时直接失败，不静默跳过。
-
-
-```powershell
-$env:CLOSECHAT_TEST_DATABASE_URL='mysql://fixture:pw@127.0.0.1:3306/closechat_test'
-$env:CLOSECHAT_TEST_KEY_DATABASE_URL='mysql://fixture:pw@127.0.0.1:3308/closechat_keys_test'
-$env:CLOSECHAT_TEST_AUDIT_DATABASE_URL='mysql://fixture:pw@127.0.0.1:3307/closechat_audit_test'
-$env:CLOSECHAT_TEST_REDIS_URL='redis://127.0.0.1:6379/15'
-pnpm run test:integration
-```
 
 ## 无服务时的浏览器契约检查
 

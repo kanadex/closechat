@@ -55,4 +55,4 @@ flowchart TD
 | 会话列表原始 JSON 不含明文 | 浏览器夹具截取 `GET /api/v1/conversations` |
 | 媒体响应为密文 | 集成夹具断言 `application/octet-stream` 且解密后才得到 WebP |
 
-相关纪律见前置文档 [消息传输安全与保密边界](../../_audit/01-消息传输安全与保密边界.md)。
+相关纪律见前置文档 `_audit/01-消息传输安全与保密边界.md`（维护者本机文档，不入库）。
