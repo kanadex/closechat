@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Button, ProgressBar, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ChevronRightRegular } from '@fluentui/react-icons';
+import { ChevronRightRegular, ImageRegular } from '@fluentui/react-icons';
 import { conversationsStore, outboxStore, useStore } from '../stores.ts';
 import { pendingAttachmentCount, toQueueGroups, type QueueGroup } from '../queue-model.ts';
 import { sharedChat } from '../session-channel.ts';
@@ -15,6 +15,8 @@ import { useAppToast } from '../feedback.tsx';
 const useStyles = makeStyles({
   page: { display: 'flex', flexDirection: 'column', minHeight: 0, flexGrow: 1 },
   body: { flexGrow: 1, overflowY: 'auto', minHeight: 0 },
+  // 宽屏不把每一行拉满：与原型一致，内容居中并限制在可读宽度。
+  inner: { width: '100%', maxWidth: '720px', marginInline: 'auto' },
   group: { borderBottom: '1px solid ' + tokens.colorNeutralStroke3 },
   head: { display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 8px 6px 4px' },
   toggle: {
@@ -39,6 +41,11 @@ const useStyles = makeStyles({
   panelInner: { overflow: 'hidden' },
   files: { display: 'flex', flexDirection: 'column', gap: '8px', padding: '2px 12px 12px 38px' },
   file: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 },
+  thumb: {
+    flexShrink: 0, width: '28px', height: '28px', display: 'grid', placeItems: 'center',
+    borderRadius: tokens.borderRadiusSmall, border: '1px solid ' + tokens.colorNeutralStroke3,
+    backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground3,
+  },
   fileMain: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0, flexGrow: 1 },
   fileName: { fontSize: tokens.fontSizeBase300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   fileMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase100, fontVariantNumeric: 'tabular-nums' },
@@ -73,6 +80,7 @@ export function QueuePage() {
   return <div className={styles.page}>
     <PageHeader title="队列" subtitle={pending ? pending + ' 个附件待发送' : '没有正在上传的附件'} />
     <div className={styles.body}>
+      <div className={styles.inner}>
       {groups.length === 0
         ? <EmptyState title="没有正在上传的附件" description="发送图片后，进度会显示在这里" />
         : groups.map(group => {
@@ -105,6 +113,7 @@ export function QueuePage() {
               <div className={styles.panelInner}>
                 <div className={styles.files}>
                   {group.files.map((file, index) => <div key={group.id + ':' + index} className={styles.file} data-queue-file>
+                    <span className={styles.thumb} aria-hidden="true"><ImageRegular /></span>
                     <span className={styles.fileMain}>
                       <span className={styles.fileName} title={file.name}>{file.name}</span>
                       <ProgressBar value={file.progress} thickness="medium" color={group.status === 'failed' ? 'error' : 'brand'} />
@@ -116,6 +125,7 @@ export function QueuePage() {
             </div>
           </section>;
         })}
+      </div>
     </div>
   </div>;
 }
