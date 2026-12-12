@@ -2,6 +2,11 @@
  * Keeps the comment block above a key in sync without touching anything else. Comments the
  * generator owns live between two sentinels; every line outside them, and every key=value
  * line, is left exactly as the operator wrote it.
+ *
+ * A key owns exactly one block. Older versions could leave orphan blocks above a key (for
+ * example when another key's block sat in between), and a positional check would then add a
+ * fresh block on every start. Every block carrying this key's marker is removed before one
+ * canonical block is written immediately above the key.
  */
 import type { EnvEntry } from './config-schema.ts';
 
@@ -13,6 +18,18 @@ const isComment = (line: string) => line.trimStart().startsWith('#');
 
 export interface SyncResult { content: string; changed: boolean }
 
+function dropBlocks(lines: string[], key: string): number {
+  let removed = 0;
+  for (let index = 0; index < lines.length;) {
+    if (lines[index] !== openMarker(key)) { index++; continue; }
+    const end = lines.indexOf(closeMarker, index);
+    if (end < 0) { index++; continue; }
+    lines.splice(index, end - index + 1);
+    removed += end - index + 1;
+  }
+  return removed;
+}
+
 export function syncManagedComments(content: string, entries: readonly EnvEntry[]): SyncResult {
   const lines = content.split('\n');
   let changed = false;
@@ -21,7 +38,7 @@ export function syncManagedComments(content: string, entries: readonly EnvEntry[
     const keyIndex = lines.findIndex(line => keyLine(entry.key).test(line));
     if (keyIndex < 0) continue;
 
-    // 已有受管区块：只替换哨兵之间的行。
+    // 紧贴键上方的完整区块：只替换哨兵之间要维护的那几行。
     if (lines[keyIndex - 1]?.trim() === closeMarker) {
       let open = keyIndex - 2;
       while (open >= 0 && !lines[open]!.startsWith('# >>> closechat managed')) open--;
@@ -35,18 +52,19 @@ export function syncManagedComments(content: string, entries: readonly EnvEntry[
       }
     }
 
-    // 没有区块：把紧邻键上方的、与 schema 声明完全一致的行收进区块，其余保留在外。
-    let top = keyIndex;
-    while (top > 0 && isComment(lines[top - 1]!) && !lines[top - 1]!.startsWith('# >>>') && lines[top - 1]!.trim() !== closeMarker) top--;
-    const above = lines.slice(top, keyIndex);
-    const owned = above.filter(line => entry.comments.includes(line));
+    // 没有可认领的相邻区块：先清掉这个键遗留的所有孤儿块，再把紧邻的旧注释分成
+    // “模板声明的”与“运维自己写的”，前者收进区块，后者留在区块上方。
+    const removed = dropBlocks(lines, entry.key);
+    if (removed) changed = true;
+    const at = lines.findIndex(line => keyLine(entry.key).test(line));
+    if (at < 0) continue;
+    let top = at;
+    while (top > 0 && isComment(lines[top - 1]!) && !lines[top - 1]!.startsWith('# >>>')
+      && lines[top - 1]!.trim() !== closeMarker) top--;
+    const above = lines.slice(top, at);
     const foreign = above.filter(line => !entry.comments.includes(line));
-    while (lines[keyIndex - 1] !== undefined && isComment(lines[keyIndex - 1]!)) { lines.splice(keyIndex - 1, 1); }
-    const block = [openMarker(entry.key), ...entry.comments, closeMarker];
-    const at = keyIndex - above.length;
-    lines.splice(at, 0, ...foreign, ...block);
+    lines.splice(top, above.length, ...foreign, openMarker(entry.key), ...entry.comments, closeMarker);
     changed = true;
-    void owned;
   }
   return { content: lines.join('\n'), changed };
 }

@@ -203,7 +203,7 @@ async function main(): Promise<void> {
       address: hostForUrl(host) + ':' + listenPort, pid: process.pid,
       page: serveBuilt ? 'built' : 'dev', api: API_BASE_PATH, ws: wsPath, origins: origins.join(','),
       fingerprint: handshake.fingerprintHex(),
-      ...(development ? {} : { public: origin }),
+      ...(development ? {} : { public: origins[0] }),
     });
 
   } catch (error) {
