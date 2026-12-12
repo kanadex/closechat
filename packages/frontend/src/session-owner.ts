@@ -19,6 +19,8 @@ export type OwnerRequest = { id: string } & (
   | { type: 'upload-progress'; clientMsgId: string; index: number; progress: number }
   | { type: 'uploaded'; clientMsgId: string; index: number; attachment: ImageAttachment }
   | { type: 'upload-failed'; clientMsgId: string; code: string }
+  | { type: 'upload-claim'; clientMsgId: string }
+  | { type: 'upload-release'; clientMsgId: string }
   | { type: 'outbox-retry'; clientMsgId: string }
   | { type: 'outbox-discard'; clientMsgId: string }
   | { type: 'recall'; conversationId: string; seq: number }
@@ -32,6 +34,7 @@ export type OwnerEvent =
   | { type: 'outbox'; items: OutboxView[] }
   | { type: 'outbox-ack'; clientMsgId: string; seq: number }
   | { type: 'outbox-bytes'; id: string; uploads: PendingUpload[] }
+  | { type: 'outbox-claim'; id: string; granted: boolean }
   | { type: 'result'; id: string; error?: { message: string; code?: string; status?: number; fields?: Record<string, string> } };
 
 type Send = (event: OwnerEvent) => void;
@@ -223,6 +226,16 @@ export function createSessionOwner() {
             reply({ type: 'outbox-bytes', id: message.id, uploads: await queue.bytes(message.clientMsgId) });
             break;
           }
+          case 'upload-claim': {
+            const queue = await requireOutbox();
+            reply({ type: 'outbox-claim', id: message.id, granted: queue.claim(message.clientMsgId) });
+            break;
+          }
+          case 'upload-release': {
+            const queue = await requireOutbox();
+            queue.releaseClaim(message.clientMsgId);
+            break;
+          }
           case 'upload-progress': {
             const queue = await requireOutbox();
             await queue.progress(message.clientMsgId, message.index, message.progress);
@@ -252,6 +265,8 @@ export function createSessionOwner() {
             if (!socket) throw new Error('连接尚未就绪，请重试');
             socket.recall(message.conversationId, message.seq, message.id);
             break;
+          default:
+            throw new Error('会话所有者不支持该请求，请刷新页面');
         }
         reply({ type: 'result', id: message.id });
       } catch (error) {

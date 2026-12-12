@@ -15,7 +15,8 @@ import { api } from './api.ts';
 import { openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
 import { subscribeOutbox } from './session-channel.ts';
 import { startOutboxUploader } from './outbox-uploader.ts';
-import { uploadQueueStore } from './stores.ts';
+import { outboxStore } from './stores.ts';
+import { normalizeOutboxItem } from './queue-model.ts';
 
 const SocketContext = createContext<typeof sharedChat | null>(null);
 
@@ -75,14 +76,9 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     window.addEventListener('online', reconnect);
     const stopUploader = startOutboxUploader();
     const stopOutbox = subscribeOutbox(items => {
-      const conversations = conversationsStore.get().conversations;
-      uploadQueueStore.set(items.map(item => ({
-        id: item.id,
-        conversationId: item.conversationId,
-        label: conversations.find(entry => entry.conversation_id === item.conversationId)?.peer_username ?? '会话',
-        progress: item.uploads.length ? item.uploads.reduce((sum, value) => sum + value, 0) / item.uploads.length : 0,
-        state: item.status === 'failed' ? 'failed' as const : 'uploading' as const,
-      })));
+      // 一个页面可能先加载，而持有队列的 worker 还在跑旧版本：把缺字段的快照补齐，
+      // 否则一次缺字段就会让 AppShell 抛错、整页白屏。
+      outboxStore.set(items.map(normalizeOutboxItem));
     });
     return () => {
       unsubscribe();

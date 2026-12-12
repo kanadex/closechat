@@ -2,6 +2,7 @@
 
 ```powershell
 Start-Process ./dev/ui/chat/index.html
+Start-Process ./dev/ui/queue/index.html
 ```
 
 从工作区根目录执行。这是一个独立静态页：不构建、不连接服务端、不读取真实账号，全部数据是页面内的合成夹具。
@@ -9,6 +10,39 @@ Start-Process ./dev/ui/chat/index.html
 ## 聊天原型
 
 在 [聊天原型](chat/index.html) 查看消息、回复、图片和撤回。新增独立交互域使用自己的子目录与入口，索引保留到该区域的链接。
+
+## 上传队列原型
+
+[队列原型](queue/index.html) 是独立静态页，没有外层控制条。场景与主题用查询参数切换：
+
+| 参数 | 取值 | 看什么 |
+| --- | --- | --- |
+| `state` | `uploading`、`failed`、`empty`、`long`、`multi` | 进行中、失败可重试、空态、长文件名与长会话名、多会话滚动 |
+| `state=entry` | — | 桌面侧栏底部与移动端顶栏两个入口形态及角标 |
+| `theme` | `light`、`dark` | 深浅主题 |
+
+```powershell
+Start-Process './dev/ui/queue/index.html?state=failed&theme=dark'
+Start-Process './dev/ui/queue/index.html?state=entry'
+```
+
+版式约定：
+
+- **一条消息一个分组**，同一会话的多条消息各自成组，不合并；分组头显示对方名称、附件数量与整体百分比。
+- 展开后**逐附件一行**，显示文件名、大小与各自进度；后续文件类型沿用同一行结构。
+- **取消只到消息级**，附件行没有独立取消；取消即整条消息离开队列。
+- 折叠用 200 ms `cubic-bezier(.33,0,.67,1)` 的网格行高过渡，箭头同步旋转；`prefers-reduced-motion` 下全部关闭。
+- 角标是活动附件数，桌面入口与移动顶栏入口都要有；超过 99 显示 `99+`。
+- 已发送完成的条目不出现在列表里，队列只显示进行中与失败。
+
+| 原型里的东西 | 正式实现（待接） |
+| --- | --- |
+| 分组与附件行 | `OutboxView.content.inline_media` 与 `uploads[]`，来源是会话所有者的发件箱快照 |
+| 整体百分比 | 各附件进度的平均值，对应 `UploadQueueItem.progress` |
+| 失败与重试 | 条目 `status === 'failed'`，重试复用同一 `client_msg_id` |
+| 取消 | 丢弃发件箱条目，未认领的媒体对象由服务端 TTL 清理 |
+| 入口与角标 | 桌面在账户行上方，移动端在顶栏主题按钮左侧，数量取活动条目数 |
+| 路由 | `/queue`，与聊天同级；桌面入口是导航项，移动端入口在顶栏 |
 
 ## 切换什么
 

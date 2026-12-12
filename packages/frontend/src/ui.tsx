@@ -13,10 +13,11 @@ import {
 } from '@fluentui/react-components';
 import { EyeRegular, EyeOffRegular, WeatherMoonRegular, WeatherSunnyRegular, ChatRegular, PeopleRegular, SettingsRegular, SignOutRegular, ChevronLeftRegular, ChevronRightRegular, ArrowUploadRegular } from '@fluentui/react-icons';
 import { useThemeMode, type ThemeMode } from './theme.tsx';
-import { Link } from './router.tsx';
+import { Link, navigate } from './router.tsx';
 import { initials } from './format.ts';
 import { desktopLayout, useLayoutPreference } from './ui-preferences/layout.ts';
-import { uploadQueueStore, useStore, type UploadQueueItem } from './stores.ts';
+import { outboxStore, useStore } from './stores.ts';
+import { pendingAttachmentCount } from './queue-model.ts';
 
 const useAuthStyles = makeStyles({
   root: {
@@ -239,7 +240,10 @@ const useShellStyles = makeStyles({
   desktopMotion: { [desktop]: { transitionProperty: 'grid-template-columns', transitionDuration: '160ms', transitionTimingFunction: 'ease' },
     '@media (prefers-reduced-motion: reduce)': { transitionDuration: '0ms' } },
   brandActions: { display: 'flex', alignItems: 'center', flexShrink: 0 },
-  mobileQueue: { display: 'none', '@media (max-width: 720px)': { display: 'inline-flex' } },
+  mobileQueue: { display: 'none', position: 'relative', alignItems: 'center',
+    '@media (max-width: 720px)': { display: 'inline-flex' } },
+  mobileQueueCurrent: { backgroundColor: tokens.colorNeutralBackground1Selected, fontWeight: tokens.fontWeightSemibold },
+  mobileBadge: { position: 'absolute', top: '-4px', insetInlineEnd: '-4px' },
   hideNarrowQueue: { '@media (max-width: 720px)': { display: 'none' } },
   collapseButton: { display: 'none', [desktop]: { display: 'inline-flex' } },
   railBrand: { [desktop]: { paddingInline: '8px', justifyContent: 'center' } },
@@ -276,32 +280,8 @@ const useShellStyles = makeStyles({
   narrowNav: { '@media (max-width: 720px)': { flexDirection: 'row', padding: '0 8px 8px' } },
 });
 
-export type Section = 'messages' | 'friends' | 'settings';
+export type Section = 'messages' | 'friends' | 'settings' | 'queue';
 
-function UploadQueueDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const items = useStore(uploadQueueStore);
-  return <AppDialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }}>
-    <DialogSurface>
-      <DialogBody>
-        <DialogTitle>上传队列</DialogTitle>
-        <DialogContent>
-          {items.length ? <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
-            {items.map(item => <div key={item.id} style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 }} data-upload-item={item.id}>
-              <Text weight="semibold" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {item.state === 'failed' ? '发送失败 · ' : '正在上传 · '}{item.label}
-              </Text>
-              <ProgressBar value={item.state === 'failed' ? 1 : item.progress}
-                color={item.state === 'failed' ? 'error' : 'brand'} thickness="medium" />
-            </div>)}
-          </div> : <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>没有正在上传的文件</Text>}
-        </DialogContent>
-        <DialogActions>
-          <Button appearance="secondary" onClick={onClose}>关闭</Button>
-        </DialogActions>
-      </DialogBody>
-    </DialogSurface>
-  </AppDialog>;
-}
 
 export function AppShell({ section, unread, pendingRequests, account, onSignOut, children }: {
   section: Section;
@@ -313,8 +293,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
 }) {
   const styles = useShellStyles();
   const [collapsed, setCollapsed] = useLayoutPreference('sidebarCollapsed');
-  const [queueOpen, setQueueOpen] = useState(false);
-  const uploads = useStore(uploadQueueStore);
+  const pendingUploads = pendingAttachmentCount(useStore(outboxStore));
   const collapseLabel = collapsed ? '展开侧栏' : '折叠侧栏';
   const items: Array<{ key: Section; to: string; label: string; icon: ReactNode; badge?: number }> = [
     { key: 'messages', to: '/messages', label: '消息', icon: <ChatRegular />, badge: unread },
@@ -327,10 +306,15 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         <div className={mergeClasses(styles.brand, collapsed && styles.railBrand)}>
           <Text weight="semibold" className={collapsed ? styles.railText : undefined}>CloseChat</Text>
           <div className={styles.brandActions}>
-            <Tooltip content="上传队列" relationship="label">
-              <Button className={styles.mobileQueue} appearance="subtle" icon={<ArrowUploadRegular />}
-                aria-label="上传队列" onClick={() => setQueueOpen(true)} />
-            </Tooltip>
+            <span className={styles.mobileQueue}>
+              <Button appearance="subtle" icon={<ArrowUploadRegular />} aria-label="上传队列"
+                aria-current={section === 'queue' ? 'page' : undefined}
+                className={section === 'queue' ? styles.mobileQueueCurrent : undefined}
+                onClick={event => { navigate('/queue'); event.currentTarget.blur(); }} />
+              {pendingUploads ? <Badge size="small" appearance="filled" data-upload-total={pendingUploads}
+                aria-label={'待上传 ' + pendingUploads} className={styles.mobileBadge}
+                style={{ pointerEvents: 'none' }}>{pendingUploads > 99 ? '99+' : pendingUploads}</Badge> : null}
+            </span>
             <span className={collapsed ? styles.railText : undefined}><ThemeToggle /></span>
             <Tooltip content={collapseLabel} relationship="label">
               <Button className={styles.collapseButton} appearance="subtle" aria-label={collapseLabel} aria-expanded={!collapsed}
@@ -353,17 +337,17 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         </nav>
         <div className={styles.spacer} />
         <div className={mergeClasses(styles.queueNav, styles.hideNarrowQueue)}>
-          <button type="button" className={mergeClasses(styles.navItem, styles.navButton, collapsed && styles.railLink)}
-            aria-label="上传队列" onClick={() => setQueueOpen(true)}>
+          <Link to="/queue" label="队列" current={section === 'queue'}
+            className={mergeClasses(styles.navItem, section === 'queue' && styles.navItemActive, collapsed && styles.railLink)}>
             <span className={styles.navLabel}>
               <ArrowUploadRegular />
               <span className={collapsed ? styles.railText : undefined}>队列</span>
             </span>
-            {uploads.length ? <Badge size="small" appearance="filled" data-upload-total={uploads.length}
-              aria-label={'上传任务 ' + uploads.length} className={collapsed ? styles.railBadge : undefined}>
-              {uploads.length > 99 ? '99+' : uploads.length}
+            {pendingUploads ? <Badge size="small" appearance="filled" data-upload-total={pendingUploads}
+              aria-label={'待上传 ' + pendingUploads} className={collapsed ? styles.railBadge : undefined}>
+              {pendingUploads > 99 ? '99+' : pendingUploads}
             </Badge> : null}
-          </button>
+          </Link>
         </div>
         <div className={styles.account}>
           <AppMenu positioning={{ position: 'above', align: 'start' }}>
@@ -384,7 +368,6 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         </div>
       </aside>
       <main className={styles.main}>{children}</main>
-      <UploadQueueDialog open={queueOpen} onClose={() => setQueueOpen(false)} />
     </div>
   );
 }

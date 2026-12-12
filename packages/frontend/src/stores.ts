@@ -66,16 +66,9 @@ export interface ConversationsState {
 
 export const conversationsStore = createStore<ConversationsState>({ phase: 'idle', conversations: [], error: '' });
 
-export interface UploadQueueItem { id: string; conversationId: string; label: string; progress: number; state: 'uploading' | 'failed' }
-export const uploadQueueStore = createStore<UploadQueueItem[]>([]);
+import type { OutboxView } from './outbox.ts';
 
-export function setUploadQueueItem(item: UploadQueueItem): void {
-  uploadQueueStore.set(previous => [...previous.filter(entry => entry.id !== item.id), item]);
-}
-
-export function removeUploadQueueItem(id: string): void {
-  uploadQueueStore.set(previous => previous.filter(entry => entry.id !== id));
-}
+export const outboxStore = createStore<OutboxView[]>([]);
 
 export function totalUnread(conversations: readonly Conversation[]): number {
   return conversations.reduce((sum, conversation) => sum + conversation.unread, 0);

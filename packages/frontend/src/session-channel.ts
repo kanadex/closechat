@@ -14,6 +14,7 @@ interface OwnerPort { send(message: OwnerRequest): void }
 let port: Promise<OwnerPort> | undefined;
 const replies = new Map<string, (event: Extract<OwnerEvent, { type: 'result' }>) => void>();
 const bytesWaiters = new Map<string, (uploads: PendingUpload[]) => void>();
+const claimWaiters = new Map<string, (granted: boolean) => void>();
 const sessionEvents = new Set<Receive>();
 const frames = new Set<(frame: ServerFrame) => void>();
 const outboxListeners = new Set<(items: OutboxView[]) => void>();
@@ -25,6 +26,7 @@ let bootRequest: Extract<RequestBody, { type: 'boot' }> | undefined;
 function receive(event: OwnerEvent) {
   if (event.type === 'result') { replies.get(event.id)?.(event); return; }
   if (event.type === 'outbox-bytes') { bytesWaiters.get(event.id)?.(event.uploads); bytesWaiters.delete(event.id); return; }
+  if (event.type === 'outbox-claim') { claimWaiters.get(event.id)?.(event.granted); claimWaiters.delete(event.id); return; }
   if (event.type === 'status') { socketStore.set(event.status); return; }
   if (event.type === 'frame') {
     if (event.frame.type === 'sync.response') snapshot = { ...event.frame, messages: [] };
@@ -134,6 +136,20 @@ export const sharedChat = {
     bytesWaiters.set(id, deliver);
     await requestOwner({ type: 'entry-bytes', clientMsgId }, id);
     return received;
+  },
+  releaseClaim(clientMsgId: string) {
+    void requestOwner({ type: 'upload-release', clientMsgId }).catch(() => undefined);
+  },
+  async claimUpload(clientMsgId: string): Promise<boolean> {
+    let deliver: (granted: boolean) => void = () => undefined;
+    const answer = new Promise<boolean>((resolve, reject) => {
+      deliver = resolve;
+      window.setTimeout(() => reject(new Error('领取上传任务超时')), 10_000);
+    });
+    const id = randomUuid();
+    claimWaiters.set(id, deliver);
+    await requestOwner({ type: 'upload-claim', clientMsgId }, id);
+    return answer;
   },
   uploadProgress(clientMsgId: string, index: number, progress: number): void {
     void requestOwner({ type: 'upload-progress', clientMsgId, index, progress }).catch(() => undefined);

@@ -10,7 +10,7 @@ export interface DraftToSend {
   text: string;
   reply?: MessageReplyHeader;
   /** Bytes rather than File objects: Safari cannot always structured-clone a File over a MessagePort. */
-  images: Array<{ data: ArrayBuffer; offset: number; width: number; height: number }>;
+  images: Array<{ data: ArrayBuffer; name: string; offset: number; width: number; height: number }>;
 }
 type Sealed = { iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer };
 type Attachment = Omit<DraftToSend['images'][number], 'data'> & { data: Sealed; size: number; uploaded?: ImageAttachment };
@@ -18,7 +18,8 @@ type Entry = { order?: number; scope: string; id: string; conversationId: string
   draft: Sealed; images: Attachment[]; failed?: string; failedOnUpload?: boolean };
 export type PendingUpload = { index: number; data: ArrayBuffer; offset: number; width: number; height: number };
 export type OutboxView = { id: string; conversationId: string; at: number; content: MessageContent;
-  uploads: number[]; status: 'uploading' | 'sending' | 'failed'; error?: string; stage: 'upload' | 'send' };
+  files: Array<{ name: string; size: number; progress: number; uploaded: boolean }>;
+  status: 'uploading' | 'sending' | 'failed'; error?: string; stage: 'upload' | 'send' };
 
 export interface QueueCandidate {
   id: string;
@@ -93,6 +94,11 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
   const entries = new Map<string, Entry>();
   const views = new Map<string, OutboxView>();
   const inFlight = new Map<string, { id: string; timer: ReturnType<typeof setTimeout> }>();
+  const progressByEntry = new Map<string, number[]>();
+  const draftCache = new Map<string, Omit<DraftToSend, 'images'>>();
+  // 领取有租约：页面刷新、上传被中断时，条目不会因为一次 claim 永久卡住。
+  const claims = new Map<string, number>();
+  const claimTtlMs = 15_000;
   const waitUntil = new Map<string, number>();
   let intake = Promise.resolve();
   let wake: ReturnType<typeof setTimeout> | undefined;
@@ -127,18 +133,31 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     }
     entries.delete(entry.id);
     views.delete(entry.id);
+    progressByEntry.delete(entry.id);
+    draftCache.delete(entry.id);
+    claims.delete(entry.id);
     waitUntil.delete(entry.id);
     inFlight.delete(entry.conversationId);
     emit();
   }
+  async function draftOf(entry: Entry): Promise<Omit<DraftToSend, 'images'>> {
+    const cached = draftCache.get(entry.id);
+    if (cached) return cached;
+    const parsed = JSON.parse(new TextDecoder().decode(await open(entry.id, 'draft', entry.draft))) as Omit<DraftToSend, 'images'>;
+    draftCache.set(entry.id, parsed);
+    return parsed;
+  }
+
   async function project(entry: Entry) {
-    const draft = JSON.parse(new TextDecoder().decode(await open(entry.id, 'draft', entry.draft))) as Omit<DraftToSend, 'images'>;
+    const draft = await draftOf(entry);
     const inline = entry.images.map((image, index) => ({ offset: image.offset, attachment: image.uploaded ?? {
       id: entry.id + ':' + index, kind: 'image' as const, width: image.width, height: image.height, bytes: image.size, mime: 'image/webp' as const,
     } }));
     views.set(entry.id, { id: entry.id, conversationId: entry.conversationId, at: entry.at,
       content: { text: draft.text, ...(draft.reply ? { reply_to: draft.reply } : {}), ...(inline.length ? { inline_media: inline } : {}) },
-      uploads: entry.images.map(image => image.uploaded ? 1 : 0),
+      files: entry.images.map((image, index) => ({ name: image.name, size: image.size,
+        progress: image.uploaded ? 1 : (progressByEntry.get(entry.id)?.[index] ?? 0),
+        uploaded: Boolean(image.uploaded) })),
       status: entry.failed ? 'failed' : entry.images.some(image => !image.uploaded) ? 'uploading' : 'sending',
       stage: entry.failedOnUpload ? 'upload' : 'send',
       ...(entry.failed ? { error: entry.failed } : {}),
@@ -162,7 +181,9 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       scheduled = false;
       clearTimeout(wake);
       const socket = connection();
-      if (abort.signal.aborted || !socket?.hasSynced || navigator.onLine === false) return;
+      // 未同步或离线时不能静默退出：否则条目停在“发送中”，也没有任何事件再唤醒队列。
+      if (abort.signal.aborted) return;
+      if (!socket?.hasSynced || navigator.onLine === false) { wake = setTimeout(kick, 2000); return; }
       const now = Date.now();
       let next = Infinity;
       const candidates: QueueCandidate[] = [];
@@ -248,14 +269,26 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       return out;
     },
     async progress(id: string, index: number, value: number) {
-      const view = views.get(id);
-      if (!view) return;
-      const uploads = [...view.uploads];
-      if (Math.floor((uploads[index] ?? 0) * 100) === Math.floor(Math.min(value, 0.99) * 100)) return;
-      uploads[index] = Math.min(value, 0.99);
-      views.set(id, { ...view, uploads });
+      const entry = entries.get(id);
+      if (!entry) return;
+      if (claims.has(id)) claims.set(id, Date.now());
+      const current = progressByEntry.get(id) ?? [];
+      if (Math.floor((current[index] ?? 0) * 100) === Math.floor(Math.min(value, 0.99) * 100)) return;
+      current[index] = Math.min(value, 0.99);
+      progressByEntry.set(id, current);
+      await project(entry);
       emit();
     },
+    /** One tab wins the upload for an entry; the others wait for the next snapshot. */
+    claim(id: string): boolean {
+      if (!entries.has(id)) return false;
+      const held = claims.get(id);
+      if (held !== undefined && Date.now() - held < claimTtlMs) return false;
+      claims.set(id, Date.now());
+      return true;
+    },
+    releaseClaim(id: string) { claims.delete(id); },
+    renewClaim(id: string) { if (claims.has(id)) claims.set(id, Date.now()); },
     async markUploaded(id: string, index: number, attachment: ImageAttachment) {
       const entry = entries.get(id);
       if (!entry) return;
@@ -263,17 +296,21 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       await save(entry);
       await project(entry);
       emit();
+      if (entry.images.every(image => image.uploaded)) claims.delete(id);
+      else claims.set(id, Date.now());
       kick();
     },
     async uploadFailed(id: string, code: string) {
       const entry = entries.get(id);
       if (!entry) return;
+      claims.delete(id);
       await fail(entry, code, 'upload');
     },
     async retry(id: string) {
       const entry = entries.get(id);
       if (!entry?.failed) return;
       if (entry.failedOnUpload) for (const image of entry.images) delete image.uploaded;
+      claims.delete(id);
       delete entry.failed;
       delete entry.failedOnUpload;
       await save(entry);
@@ -283,7 +320,11 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     },
     async discard(id: string) {
       const entry = entries.get(id);
-      if (entry?.failed) await remove(entry);
+      if (!entry) return;
+      release(entry.conversationId);
+      claims.delete(id);
+      await remove(entry);
+      kick();
     },
     frame(frame: ServerFrame) {
       if (frame.type !== 'message.ack' && frame.type !== 'error' && frame.type !== 'message.new') return;

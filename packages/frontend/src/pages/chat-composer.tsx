@@ -266,6 +266,7 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     const images = await Promise.all(placements.map(async ({ image, offset }) => ({
       // Safari 无法在 MessagePort 上克隆 File，端口只送字节。
       data: await image.file.arrayBuffer(),
+        name: image.file.name || '图片',
       offset: mobile ? text.length : Math.min(offset, text.length),
       width: image.width ?? 0,
       height: image.height ?? 0,

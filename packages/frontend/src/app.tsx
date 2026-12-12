@@ -16,6 +16,7 @@ import { OnboardingPage, hasFinishedOnboarding } from './pages/onboarding.tsx';
 import { MessagesPage } from './pages/messages.tsx';
 import { FriendsPage } from './pages/friends.tsx';
 import { SettingsPage } from './pages/settings.tsx';
+import { QueuePage } from './pages/queue.tsx';
 import { ProfilePage, profileUsername } from './pages/profile.tsx';
 import { BlockingErrorDialog, useAppToast } from './feedback.tsx';
 
@@ -111,9 +112,11 @@ export function App() {
       return <OnboardingPage />;
     }
 
-    const section: Section = path.startsWith('/friends') ? 'friends' : path.startsWith('/settings') ? 'settings' : 'messages';
+    const section: Section = path.startsWith('/queue') ? 'queue'
+      : path.startsWith('/friends') ? 'friends' : path.startsWith('/settings') ? 'settings' : 'messages';
     const conversationMatch = matchRoute('/messages/:id', path);
     const page = username ? <ProfilePage key={username} username={username} authenticated />
+      : section === 'queue' ? <QueuePage />
       : section === 'friends' ? <FriendsPage />
       : section === 'settings' ? <SettingsPage />
         : conversationMatch ? <MessagesPage conversationId={conversationMatch.id!} /> : <MessagesPage />;

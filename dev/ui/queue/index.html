@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloseChat · 队列</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface:#fff; --panel:#f5f5f5; --panel2:#fafafa; --ink:#242424; --muted:#616161;
+    --line:#e0e0e0; --line2:#ededed; --accent:#0f6cbd; --accent-soft:#e7f1fb; --danger:#c42b1c; --ok:#0e700e;
+    --hover:rgba(0,0,0,0.04); --track:#e6e6e6;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface:#1b1a19; --panel:#242424; --panel2:#2b2a29; --ink:#f5f5f5; --muted:#c7c7c7;
+    --line:#3d3d3d; --line2:#333; --accent:#8ac5ff; --accent-soft:#15324e; --danger:#ff99a4; --ok:#9fd89f;
+    --hover:rgba(255,255,255,0.08); --track:#3a3a3a;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; font:14px/1.5 "Segoe UI",system-ui,sans-serif; color:var(--ink); background:var(--surface); }
+  body { display:flex; flex-direction:column; min-height:100%; }
+
+  .head { flex:none; display:flex; align-items:center; gap:10px; padding:14px 16px; border-bottom:1px solid var(--line); }
+  .head h1 { margin:0; font-size:16px; font-weight:600; }
+  .count { display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:20px; padding:0 6px;
+    border-radius:10px; background:var(--accent); color:#fff; font-size:12px; font-weight:600; }
+  :root[data-theme="dark"] .count { color:#0b0b0b; }
+  .sub { color:var(--muted); font-size:12px; margin-inline-start:auto; }
+
+  .wrap { width:100%; max-width:720px; margin:0 auto; padding:8px 0 24px; }
+  .group { border-bottom:1px solid var(--line2); }
+  .row { display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:0;
+    font:inherit; color:inherit; text-align:start; cursor:pointer; }
+  .row:hover { background:var(--hover); }
+  .row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .chev { flex:none; width:16px; height:16px; color:var(--muted); transition:transform 200ms cubic-bezier(.33,0,.67,1); }
+  .group.open .chev { transform:rotate(90deg); }
+  .who { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+  .name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .meta { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pct { flex:none; font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted); min-width:38px; text-align:end; }
+
+  .bar { height:3px; border-radius:2px; background:var(--track); overflow:hidden; }
+  .bar > i { display:block; height:100%; width:var(--v,0%); background:var(--accent); transition:width 240ms linear; }
+  .group.failed .bar > i { background:var(--danger); }
+
+  .cancel { flex:none; border:0; background:none; color:var(--muted); font:inherit; font-size:12px; padding:4px 8px;
+    border-radius:6px; cursor:pointer; }
+  .cancel:hover { background:var(--hover); color:var(--danger); }
+  .cancel:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .retry { flex:none; border:1px solid var(--line); background:var(--surface); color:inherit; font:inherit; font-size:12px;
+    padding:3px 10px; border-radius:6px; cursor:pointer; }
+  .retry:hover { background:var(--hover); }
+
+  .collapse { display:grid; grid-template-rows:0fr; transition:grid-template-rows 200ms cubic-bezier(.33,0,.67,1); }
+  .group.open .collapse { grid-template-rows:1fr; }
+  .collapse > div { overflow:hidden; }
+
+  .files { padding:0 16px 10px 42px; display:flex; flex-direction:column; gap:8px; }
+  .file { display:flex; align-items:center; gap:10px; }
+  .thumb { flex:none; width:28px; height:28px; border-radius:4px; background:var(--panel2); border:1px solid var(--line2);
+    display:grid; place-items:center; color:var(--muted); font-size:10px; }
+  .file-main { min-width:0; flex:1; display:flex; flex-direction:column; gap:3px; }
+  .file-name { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .file-sub { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+
+  .empty { padding:48px 16px; text-align:center; color:var(--muted); }
+  .empty strong { display:block; color:var(--ink); margin-bottom:4px; }
+
+  /* 入口预览：仅用于核对角标与位置，不是页面内容 */
+  .entries { display:none; gap:24px; padding:24px; justify-content:center; flex-wrap:wrap; }
+  .side { width:240px; border:1px solid var(--line); border-radius:10px; background:var(--panel); padding:8px; }
+  .navitem { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:36px; padding:0 12px;
+    border-radius:6px; font-size:14px; }
+  .navitem .badge { min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:var(--accent); color:#fff;
+    font-size:11px; display:grid; place-items:center; }
+  .phone { width:320px; border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .phone .top { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); }
+  .phone .top .spacer { flex:1; }
+  .iconbtn { width:32px; height:32px; display:grid; place-items:center; border:0; border-radius:6px; background:none; color:inherit; position:relative; }
+  .iconbtn .dot { position:absolute; top:2px; right:2px; min-width:14px; height:14px; padding:0 3px; border-radius:7px;
+    background:var(--accent); color:#fff; font-size:9px; display:grid; place-items:center; }
+
+  @media (max-width:720px) {
+    .sub { display:none; }
+    .wrap { max-width:none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chev, .collapse, .bar > i { transition:none; }
+  }
+</style>
+</head>
+<body>
+  <header class="head">
+    <h1>队列</h1>
+    <span class="count" id="count" aria-label="活动任务">0</span>
+    <span class="sub" id="sub"></span>
+  </header>
+
+  <main class="wrap" id="list" aria-label="上传队列"></main>
+
+  <section class="entries" id="entries" aria-label="入口形态">
+    <div class="side" aria-label="桌面侧栏底部">
+      <div class="navitem"><span>队列</span><span class="badge" id="side-badge">0</span></div>
+    </div>
+    <div class="phone" aria-label="移动端顶栏">
+      <div class="top">
+        <strong>CloseChat</strong><span class="spacer"></span>
+        <button class="iconbtn" aria-label="上传队列">
+          <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M4 15h12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <span class="dot" id="phone-badge">0</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+<script>
+const params = new URLSearchParams(location.search);
+const state = params.get('state') || 'uploading';
+const theme = params.get('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+document.documentElement.dataset.theme = theme;
+
+const groups = {
+  uploading: [
+    { id:'m1', who:'林夏', files:[
+      { name:'IMG_2041.webp', size:'2.4 MB', pct:0.62 },
+      { name:'IMG_2042.webp', size:'1.8 MB', pct:0.35 },
+      { name:'IMG_2043.webp', size:'3.1 MB', pct:0.08 } ], open:true },
+    { id:'m2', who:'周舟', files:[
+      { name:'截图 2026-12-12 17.20.41.webp', size:'640 KB', pct:0.74 } ] },
+  ],
+  failed: [
+    { id:'m3', who:'周舟', failed:true, files:[
+      { name:'scan-0004.webp', size:'5.2 MB', pct:0.41 } ] },
+    { id:'m4', who:'林夏', files:[
+      { name:'IMG_2050.webp', size:'2.0 MB', pct:0.9 } ], open:true },
+  ],
+  long: [
+    { id:'m5', who:'一个名字非常非常长的会话对方用户名', files:[
+      { name:'2026-12-12 17-18-44 屏幕录制与长文件名测试的截图导出的预览图.webp', size:'12.6 MB', pct:0.27 },
+      { name:'b.webp', size:'90 KB', pct:0.66 } ], open:true },
+  ],
+  multi: Array.from({ length: 6 }, (_, i) => ({
+    id:'g' + i,
+    who: ['林夏','周舟','阿岚'][i % 3],
+    failed: i === 4,
+    files: [{ name:'IMG_30' + i + '.webp', size:(1 + i / 3).toFixed(1) + ' MB', pct: i === 4 ? 0.33 : 0.2 + i * 0.1 }],
+    open: i === 0,
+  })),
+  empty: [],
+};
+
+const data = groups[state] || groups.uploading;
+const totalAttachments = data.reduce((n, g) => n + g.files.length, 0);
+document.getElementById('count').textContent = String(totalAttachments);
+document.getElementById('side-badge').textContent = String(totalAttachments > 99 ? '99+' : totalAttachments);
+document.getElementById('phone-badge').textContent = String(totalAttachments > 99 ? '99+' : totalAttachments);
+document.getElementById('sub').textContent = data.length
+  ? data.length + ' 条消息 · ' + totalAttachments + ' 个附件'
+  : '';
+
+const list = document.getElementById('list');
+
+function render() {
+  const total = data.reduce((n, g) => n + g.files.length, 0);
+  document.getElementById('count').textContent = String(total);
+  document.getElementById('side-badge').textContent = String(total > 99 ? '99+' : total);
+  document.getElementById('phone-badge').textContent = String(total > 99 ? '99+' : total);
+  document.getElementById('sub').textContent = data.length ? data.length + ' 条消息 · ' + total + ' 个附件' : '';
+
+  if (!data.length) {
+    list.innerHTML = '<div class="empty"><strong>没有正在上传的附件</strong>发送图片后，进度会显示在这里。</div>';
+    return;
+  }
+  list.innerHTML = data.map(g => {
+    const pct = Math.round(g.files.reduce((s, f) => s + f.pct, 0) / g.files.length * 100);
+    const files = g.files.map(f => '<div class="file"><span class="thumb" aria-hidden="true">IMG</span>' +
+      '<span class="file-main"><span class="file-name">' + esc(f.name) + '</span>' +
+      '<span class="bar" aria-hidden="true"><i style="--v:' + Math.round(f.pct * 100) + '%"></i></span>' +
+      '<span class="file-sub">' + esc(f.size) + ' · ' + Math.round(f.pct * 100) + '%</span></span></div>').join('');
+    return '<section class="group' + (g.open ? ' open' : '') + (g.failed ? ' failed' : '') + '" data-id="' + g.id + '">' +
+      '<div class="row" role="button" tabindex="0" aria-expanded="' + (g.open ? 'true' : 'false') + '">' +
+      '<svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' +
+      '<span class="who"><span class="name">' + esc(g.who) + '</span>' +
+      '<span class="meta">' + (g.failed ? '发送失败 · ' : '正在上传 · ') + g.files.length + ' 个附件</span></span>' +
+      '<span class="pct">' + pct + '%</span>' +
+      (g.failed ? '<button class="retry" type="button">重试</button>' : '') +
+      '<button class="cancel" type="button" aria-label="取消该消息的上传">取消</button>' +
+      '</div><div class="collapse"><div><div class="files">' + files + '</div></div></div></section>';
+  }).join('');
+}
+
+render();
+
+function esc(value) {
+  return String(value).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+}
+
+list.addEventListener('click', event => {
+  const cancel = event.target.closest('.cancel');
+  if (cancel) {
+    const group = cancel.closest('.group');
+    const id = group.dataset.id;
+    const rest = data.filter(g => g.id !== id);
+    data.length = 0; data.push(...rest);
+    render();
+    return;
+  }
+  const retry = event.target.closest('.retry');
+  if (retry) { retry.closest('.group').classList.remove('failed'); return; }
+  const row = event.target.closest('.row');
+  if (!row) return;
+  const group = row.closest('.group');
+  const open = group.classList.toggle('open');
+  row.setAttribute('aria-expanded', open ? 'true' : 'false');
+});
+
+list.addEventListener('keydown', event => {
+  const row = event.target.closest('.row');
+  if (!row || (event.key !== 'Enter' && event.key !== ' ')) return;
+  event.preventDefault();
+  row.click();
+});
+
+function refresh() {
+  const total = data.reduce((n, g) => n + g.files.length, 0);
+  document.getElementById('count').textContent = String(total);
+  document.getElementById('side-badge').textContent = String(total);
+  document.getElementById('phone-badge').textContent = String(total);
+  document.getElementById('sub').textContent = data.length ? data.length + ' 条消息 · ' + total + ' 个附件' : '';
+  if (!data.length) {
+    list.innerHTML = '<div class="empty"><strong>没有正在上传的附件</strong>发送图片后，进度会显示在这里。</div>';
+  }
+}
+
+if (params.get('state') === 'entry') document.getElementById('entries').style.display = 'flex';
+</script>
+</body>
+</html>
