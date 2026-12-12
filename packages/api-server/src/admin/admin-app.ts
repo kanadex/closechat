@@ -127,6 +127,14 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     });
   }));
 
+  route('PATCH', ADMIN_EP.users + '/:id/profile', wrap(async ({ session, body, params }) => {
+    const actor = await service.actorFor(session!.accountId);
+    await service.updateUserProfile(actor, {
+      accountId: params.id!, nickname: body.nickname, avatar: body.avatar, actionToken: String(body.action_token ?? ''),
+    });
+    return null;
+  }));
+
   route('POST', ADMIN_EP.users + '/:id/status', wrap(async ({ session, body, params }) => {
     const actor = await service.actorFor(session!.accountId);
     await service.setUserStatus(actor, {
@@ -175,7 +183,17 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
   route('GET', ADMIN_EP.audit, wrap(async ({ session, ctx }) => {
     const actor = await service.actorFor(session!.accountId);
     const action = typeof ctx.query.action === 'string' && ctx.query.action.length <= 96 ? ctx.query.action : null;
-    return service.listAudit(actor, { limit: limitOf(ctx.query.limit, 30, 200), offset: offsetOf(ctx.query.offset), action });
+    const parseTime = (value: unknown) => {
+      if (typeof value !== 'string' || !/^\d{1,16}$/.test(value)) return null;
+      const parsed = Number(value);
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+    };
+    const from = parseTime(ctx.query.from);
+    const to = parseTime(ctx.query.to);
+    if (ctx.query.from !== undefined && from === null || ctx.query.to !== undefined && to === null || from !== null && to !== null && from >= to) {
+      throw new AdminError('invalid_date_range', 400, '审计时间范围无效');
+    }
+    return service.listAudit(actor, { limit: limitOf(ctx.query.limit, 30, 200), offset: offsetOf(ctx.query.offset), action, from, to });
   }));
 
   route('GET', ADMIN_EP.auditExport, async ({ ctx, session }) => {

@@ -8,6 +8,7 @@ export interface AdminUserRow {
   account_id: string;
   username: string;
   nickname: string;
+  avatar: string | null;
   status: 'active' | 'suspended' | 'closed';
   joined_at: number;
   roles: string[];
@@ -109,6 +110,8 @@ export const adminApi = {
     call<{ users: AdminUserRow[]; total: number }>(ADMIN_EP.users + '?query=' + encodeURIComponent(query) + '&limit=' + limit + '&offset=' + offset),
   setUserStatus: (accountId: string, status: string, actionToken: string) =>
     post<null>(ADMIN_EP.userStatus(accountId), { status, action_token: actionToken }),
+  updateUserProfile: (accountId: string, input: { nickname: string; avatar: string | null; action_token: string }) =>
+    call<null>(ADMIN_EP.userProfile(accountId), { method: 'PATCH', body: JSON.stringify(input) }),
   invitations: (limit = 20, offset = 0) =>
     call<{ invitations: InvitationRow[]; total: number }>(ADMIN_EP.invitations + '?limit=' + limit + '&offset=' + offset),
   createInvitation: (input: { max_uses: number; lifetime_hours: number; action_token: string }) =>
@@ -121,9 +124,11 @@ export const adminApi = {
     post<{ grant_id: string }>(ADMIN_EP.grants, input),
   revokeGrant: (grantId: string, actionToken: string) =>
     post<null>(ADMIN_EP.grantRevoke(grantId), { action_token: actionToken }),
-  audit: (input: { limit?: number; offset?: number; action?: string }) => {
+  audit: (input: { limit?: number; offset?: number; action?: string; from?: number; to?: number }) => {
     const params = new URLSearchParams({ limit: String(input.limit ?? 30), offset: String(input.offset ?? 0) });
     if (input.action) params.set('action', input.action);
+    if (input.from !== undefined) params.set('from', String(input.from));
+    if (input.to !== undefined) params.set('to', String(input.to));
     return call<{ events: AuditEvent[]; total: number }>(ADMIN_EP.audit + '?' + params.toString());
   },
   auditExportUrl: (sinceHours: number) => ADMIN_EP.auditExport + '?since_hours=' + sinceHours,

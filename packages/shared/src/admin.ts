@@ -20,6 +20,7 @@ export const ADMIN_EP = {
   reauth: ADMIN_API_BASE + '/reauth',
   users: ADMIN_API_BASE + '/users',
   userStatus: (accountId: string) => ADMIN_API_BASE + '/users/' + encodeURIComponent(accountId) + '/status',
+  userProfile: (accountId: string) => ADMIN_API_BASE + '/users/' + encodeURIComponent(accountId) + '/profile',
   invitations: ADMIN_API_BASE + '/invitations',
   invitationRevoke: (invitationId: string) => ADMIN_API_BASE + '/invitations/' + encodeURIComponent(invitationId) + '/revoke',
   grants: ADMIN_API_BASE + '/grants',
@@ -82,7 +83,7 @@ export interface AdminActor {
 
 /** Sensitive writes require a fresh, single-use action token bound to action and target. */
 export const sensitiveActions = [
-  'user.status.change', 'invitation.create', 'invitation.revoke',
+  'user.status.change', 'user.profile.update', 'invitation.create', 'invitation.revoke',
   'grant.create', 'grant.revoke', 'root.transfer',
 ] as const;
 export type SensitiveAction = (typeof sensitiveActions)[number];
@@ -101,7 +102,7 @@ export function reauthNeedsPassword(action: SensitiveAction): boolean {
 export const adminAuditActions = [
   'root.bootstrap', 'admin.login', 'admin.login.denied', 'admin.logout', 'admin.mfa.enroll', 'admin.mfa.reset',
   'admin.reauth', 'admin.reauth.denied', 'user.status.change', 'invitation.create', 'invitation.revoke',
-  'grant.create', 'grant.revoke', 'root.transfer', 'audit.export', 'admin.session.revoked',
+  'user.profile.update', 'grant.create', 'grant.revoke', 'root.transfer', 'audit.export', 'admin.session.revoked',
 ] as const;
 export type AdminAuditAction = (typeof adminAuditActions)[number];
 
@@ -115,6 +116,7 @@ const auditLabels: Record<AdminAuditAction, string> = {
   'admin.reauth': '敏感操作再认证',
   'admin.reauth.denied': '再认证被拒',
   'user.status.change': '变更账号状态',
+  'user.profile.update': '修改账号资料',
   'invitation.create': '创建邀请码',
   'invitation.revoke': '撤销邀请码',
   'grant.create': '授予管理权限',
@@ -137,7 +139,7 @@ export type AuditOutcome = 'success' | 'denied' | 'failure';
 /** Audit metadata is a closed vocabulary so a caller cannot smuggle message text into the audit store. */
 export const auditMetadataFields = [
   'username', 'role', 'previous_role', 'status', 'previous_status', 'grant_id', 'invitation_id',
-  'target_account_id', 'max_uses', 'expires_at', 'used_count', 'reason', 'ticket_action', 'client',
+  'target_account_id', 'max_uses', 'expires_at', 'used_count', 'reason', 'ticket_action', 'client', 'nickname', 'avatar_changed',
 ] as const;
 
 export function sanitizeAuditMetadata(input: unknown): Record<string, string> {

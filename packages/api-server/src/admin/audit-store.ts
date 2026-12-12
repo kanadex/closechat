@@ -98,11 +98,13 @@ export class AuditStore {
     return { delivered, remaining: await this.pendingCount() };
   }
 
-  async list(input: { limit: number; offset: number; action?: string | null; actorId?: string | null }): Promise<{ events: AuditEventRow[]; total: number }> {
+  async list(input: { limit: number; offset: number; action?: string | null; actorId?: string | null; from?: number | null; to?: number | null }): Promise<{ events: AuditEventRow[]; total: number }> {
     const conditions: string[] = [];
     const params: Array<string | number | null> = [];
     if (input.action) { conditions.push('action = ?'); params.push(input.action); }
     if (input.actorId) { conditions.push('actor_id = UUID_TO_BIN(?)'); params.push(input.actorId); }
+    if (input.from !== undefined && input.from !== null) { conditions.push('occurred_at >= FROM_UNIXTIME(? / 1000)'); params.push(input.from); }
+    if (input.to !== undefined && input.to !== null) { conditions.push('occurred_at < FROM_UNIXTIME(? / 1000)'); params.push(input.to); }
     const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
     const rows = (await this.audit.execute(
       `SELECT BIN_TO_UUID(event_id) AS event_id, BIN_TO_UUID(request_id) AS request_id, BIN_TO_UUID(actor_id) AS actor_id,

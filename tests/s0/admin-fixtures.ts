@@ -11,7 +11,7 @@ import type {
 } from '../../packages/api-server/src/admin/admin-store.ts';
 import type { AuditAppendInput, AuditEventRow, AuditStorePort } from '../../packages/api-server/src/admin/audit-store.ts';
 
-interface Account { accountId: string; username: string; status: UserStatus; passwordHash: string; mfaCiphertext: Buffer | null; joinedAt: number }
+interface Account { accountId: string; username: string; nickname: string; avatar: string | null; status: UserStatus; passwordHash: string; mfaCiphertext: Buffer | null; joinedAt: number }
 
 export class FakeAdminStore implements AdminStorePort {
   root: RootState = { initialized: false, rootAccountId: null, bootstrapExpiresAt: null, bootstrapConsumed: false, rootVersion: 0 };
@@ -31,7 +31,7 @@ export class FakeAdminStore implements AdminStorePort {
   addAccount(input: { username: string; passwordHash: string; status?: UserStatus; mfaCiphertext?: Buffer | null }): string {
     const accountId = randomUUID();
     this.accounts.set(accountId, {
-      accountId, username: input.username, status: input.status ?? 'active',
+      accountId, username: input.username, nickname: input.username, avatar: null, status: input.status ?? 'active',
       passwordHash: input.passwordHash, mfaCiphertext: input.mfaCiphertext ?? null, joinedAt: 1_700_000_000_000,
     });
     return accountId;
@@ -137,11 +137,20 @@ export class FakeAdminStore implements AdminStorePort {
       .filter(account => input.query.length === 0 || account.username.startsWith(input.query))
       .sort((a, b) => a.username.localeCompare(b.username));
     const users = matching.slice(input.offset, input.offset + input.limit).map(account => ({
-      account_id: account.accountId, username: account.username, nickname: account.username,
+      account_id: account.accountId, username: account.username, nickname: account.nickname,
+      avatar: account.avatar,
       status: account.status, joined_at: account.joinedAt,
       roles: [...this.grants.values()].filter(grant => grant.accountId === account.accountId).map(grant => grant.role),
     }));
     return { users, total: matching.length };
+  }
+
+  async updateUserProfile(input: { accountId: string; nickname: string; avatar: string | null }): Promise<boolean> {
+    const account = this.accounts.get(input.accountId);
+    if (!account) return false;
+    account.nickname = input.nickname;
+    account.avatar = input.avatar;
+    return true;
   }
 
   async setUserStatus(input: { accountId: string; status: UserStatus }): Promise<{ previous: UserStatus | null }> {

@@ -93,7 +93,7 @@ const useStyles = makeStyles({
   brand: { padding: '6px 8px 10px', whiteSpace: 'nowrap' },
   nav: { display: 'flex', flexDirection: 'column', gap: '2px', flexGrow: 1, minHeight: 0 },
   // 底色与图标间距按顶栏同一节奏给定，不依赖组件默认值，避免同一条侧栏在版本升级后变成一排灰块。
-  navItem: { backgroundColor: 'transparent', columnGap: '8px' },
+  navItem: { backgroundColor: 'transparent' },
   navActive: { backgroundColor: tokens.colorBrandBackground2 },
   rail: {
     display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
@@ -166,16 +166,10 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
       {items.map(item => (
         <NavItem
           key={item.key}
-          as="a"
-          href={tabHref(base, item.key)}
           value={item.key}
           icon={item.icon}
           className={tab === item.key ? mergeClasses(styles.navItem, styles.navActive) : styles.navItem}
-          onClick={(event) => {
-            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            go(item.key);
-          }}
+          onClick={() => go(item.key)}
         >
           {item.label}
         </NavItem>

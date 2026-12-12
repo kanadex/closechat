@@ -122,6 +122,37 @@ test('sensitive writes need a single-use action token bound to the target', asyn
   assert.equal(context.audit.events.at(-1)?.metadata.previous_status, 'active');
 });
 
+test('an admin edits nickname and avatar with a bound token and audit', async () => {
+  const context = await setup();
+  const session = await context.service.login({ username: 'alice', password, totp: codeFor(context.secret), ip: '127.0.0.1' });
+  assert.ok('token' in session);
+  const target = context.store.addAccount({ username: 'hugo', passwordHash: await hashPassword(password) });
+
+  await expectFailure(context.service.updateUserProfile(session.actor, {
+    accountId: target, nickname: 'Hugo', avatar: null, actionToken: '',
+  }), 428, 'action_token_required');
+  await expectFailure(context.service.updateUserProfile(session.actor, {
+    accountId: target, nickname: '   ', avatar: null, actionToken: 'x',
+  }), 400, 'invalid_nickname');
+  await expectFailure(context.service.updateUserProfile(session.actor, {
+    accountId: target, nickname: 'Hugo', avatar: 'data:image/png;base64,AAAA', actionToken: 'x',
+  }), 400, 'invalid_avatar');
+
+  const reauth = await context.service.reauth(session.actor, {
+    password, totp: codeFor(context.secret, 1), action: 'user.profile.update', target_id: target,
+  });
+  await context.service.updateUserProfile(session.actor, {
+    accountId: target, nickname: 'Hugo', avatar: null, actionToken: reauth.token,
+  });
+  assert.equal(context.store.accounts.get(target)?.nickname, 'Hugo');
+  assert.equal(context.audit.events.at(-1)?.action, 'user.profile.update');
+  assert.equal(context.audit.events.at(-1)?.metadata.nickname, 'Hugo');
+
+  await expectFailure(context.service.updateUserProfile(session.actor, {
+    accountId: target, nickname: 'Hugo 2', avatar: null, actionToken: reauth.token,
+  }), 401, 'action_token_invalid');
+});
+
 test('a viewer cannot change status even with a valid token', async () => {
   const context = await setup();
   const viewerId = context.store.addAccount({ username: 'erin', passwordHash: await hashPassword(password), mfaCiphertext: sealMfaCredential(kek, generateTotpSecret(), 0) });

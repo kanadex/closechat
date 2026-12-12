@@ -8,7 +8,8 @@ import {
   adminPasswordIssues, can, invitationLimits, reauthNeedsPassword, strongestRole, userStatuses,
   type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
 } from '@closechat/shared/admin';
-import { normalizeUsername } from '@closechat/shared/profile';
+import { normalizeUsername, parseAvatarDataUrl } from '@closechat/shared/profile';
+import sharp from 'sharp';
 import { hashPassword, verifyPassword } from '../password.ts';
 import { createDummyHash } from '../password.ts';
 import type { AuditEventRow, AuditStorePort } from './audit-store.ts';
@@ -64,6 +65,7 @@ export interface IssuedSession {
 
 const sensitivePermission: Record<SensitiveAction, AdminPermission> = {
   'user.status.change': 'users.status',
+  'user.profile.update': 'users.status',
   'invitation.create': 'invitations.write',
   'invitation.revoke': 'invitations.write',
   'grant.create': 'grants.write',
@@ -306,6 +308,34 @@ export class AdminService {
     };
   }
 
+  async updateUserProfile(actor: AdminActor, input: { accountId: string; nickname: unknown; avatar: unknown; actionToken: string }): Promise<void> {
+    this.requirePermission(actor, 'users.status');
+    const nickname = typeof input.nickname === 'string' ? input.nickname.trim() : '';
+    if (!nickname || nickname.length > 48) throw new AdminError('invalid_nickname', 400, '昵称需为 1–48 个字符');
+    const parsed = parseAvatarDataUrl(input.avatar);
+    if (!parsed.ok) throw new AdminError(parsed.error, 400, '头像格式无效或超过 512 KiB');
+    let avatar: string | null = null;
+    if (parsed.avatar) {
+      try {
+        const bytes = Buffer.from(parsed.avatar.base64.slice(parsed.avatar.base64.indexOf(',') + 1), 'base64');
+        const image = sharp(bytes, { limitInputPixels: 2_000_000, failOn: 'error' });
+        const metadata = await image.metadata();
+        if (!metadata.width || !metadata.height || metadata.width * metadata.height > 2_000_000
+          || !['png', 'jpeg', 'webp'].includes(metadata.format ?? '')) throw new Error('invalid_avatar');
+        const webp = await image.rotate().resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 82 }).toBuffer();
+        avatar = 'data:image/webp;base64,' + webp.toString('base64');
+      } catch { throw new AdminError('invalid_avatar', 400, '头像无法解码或尺寸超限'); }
+    }
+    await this.requireActionToken(actor, 'user.profile.update', input.accountId, input.actionToken);
+    const saved = await this.store.updateUserProfile({ accountId: input.accountId, nickname, avatar });
+    if (!saved) throw new AdminError('not_found', 404, '账号不存在');
+    await this.record({
+      actorId: actor.account_id, action: 'user.profile.update', targetType: 'account', targetId: input.accountId,
+      outcome: 'success', metadata: { nickname, avatar_changed: 1 },
+    });
+  }
+
   async setUserStatus(actor: AdminActor, input: { accountId: string; status: unknown; actionToken: string }): Promise<void> {
     this.requirePermission(actor, 'users.status');
     if (!(userStatuses as readonly unknown[]).includes(input.status)) throw new AdminError('invalid_status', 400, '账号状态无效');
@@ -422,9 +452,9 @@ export class AdminService {
     });
   }
 
-  async listAudit(actor: AdminActor, input: { limit: number; offset: number; action: string | null }) {
+  async listAudit(actor: AdminActor, input: { limit: number; offset: number; action: string | null; from: number | null; to: number | null }) {
     this.requirePermission(actor, 'audit.read');
-    return this.audit.list({ limit: input.limit, offset: input.offset, action: input.action });
+    return this.audit.list({ limit: input.limit, offset: input.offset, action: input.action, from: input.from, to: input.to });
   }
 
   async exportAudit(actor: AdminActor, input: { sinceHours: number }): Promise<{ lines: string[]; count: number }> {

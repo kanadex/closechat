@@ -34,6 +34,7 @@ export interface AdminUserRow {
   account_id: string;
   username: string;
   nickname: string;
+  avatar: string | null;
   status: UserStatus;
   joined_at: number;
   roles: AdminRole[];
@@ -71,7 +72,7 @@ export type AdminStorePort = Pick<AdminStore,
   | 'readRootState' | 'redeemBootstrap' | 'findCredential' | 'activeRoles' | 'saveMfa'
   | 'createSession' | 'readSession' | 'touchSession' | 'revokeSession' | 'revokeAllSessions'
   | 'issueActionToken' | 'consumeActionToken' | 'consumeEnrollmentTicket'
-  | 'searchUsers' | 'setUserStatus' | 'listInvitations' | 'createInvitation' | 'revokeInvitation'
+  | 'searchUsers' | 'setUserStatus' | 'updateUserProfile' | 'listInvitations' | 'createInvitation' | 'revokeInvitation'
   | 'listGrants' | 'createGrant' | 'revokeGrant' | 'findAccountIdByUsername' | 'findUsername' | 'transferRoot'>;
 
 export class AdminStore {
@@ -301,13 +302,13 @@ export class AdminStore {
   async searchUsers(input: { query: string; limit: number; offset: number }): Promise<{ users: AdminUserRow[]; total: number }> {
     const like = input.query.length > 0 ? input.query + '%' : null;
     const [rows] = await this.business.execute(
-      `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.status,
+      `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.avatar_base64 AS avatar, u.status,
               UNIX_TIMESTAMP(u.joined_at) * 1000 AS joined_at,
               GROUP_CONCAT(g.role ORDER BY g.role) AS roles
          FROM users u
          LEFT JOIN admin_grants g ON g.account_id = u.account_id AND (g.expires_at IS NULL OR g.expires_at > UTC_TIMESTAMP(3))
         WHERE (? IS NULL OR u.username LIKE ?)
-        GROUP BY u.account_id, u.username, u.nickname, u.status, u.joined_at
+        GROUP BY u.account_id, u.username, u.nickname, u.avatar_base64, u.status, u.joined_at
         ORDER BY u.joined_at DESC, u.username ASC LIMIT ? OFFSET ?`,
       [like, like, input.limit, input.offset],
     );
@@ -318,10 +319,31 @@ export class AdminStore {
     return {
       users: (rows as Array<Record<string, any>>).map(row => ({
         account_id: row.account_id, username: row.username, nickname: row.nickname,
+        avatar: row.avatar ?? null,
         status: row.status, joined_at: Number(row.joined_at), roles: rolesOf(row.roles),
       })),
       total: Number((countRows as Array<{ total: number }>)[0]?.total ?? 0),
     };
+  }
+
+  async updateUserProfile(input: { accountId: string; nickname: string; avatar: string | null }): Promise<boolean> {
+    const connection = await this.business.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows] = await connection.execute(
+        'SELECT account_id FROM users WHERE account_id = UUID_TO_BIN(?) FOR UPDATE', [input.accountId],
+      );
+      if (!(rows as Array<{ account_id: Buffer }>).length) { await connection.rollback(); return false; }
+      await connection.execute(
+        'UPDATE users SET nickname = ?, avatar_base64 = ?, updated_at = NOW(3) WHERE account_id = UUID_TO_BIN(?)',
+        [input.nickname, input.avatar, input.accountId],
+      );
+      await connection.commit();
+      return true;
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      throw error;
+    } finally { connection.release(); }
   }
 
   async setUserStatus(input: { accountId: string; status: UserStatus; now: number }): Promise<{ previous: UserStatus | null }> {

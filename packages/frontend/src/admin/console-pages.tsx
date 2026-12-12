@@ -5,8 +5,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Badge, Button, Field, Input, Spinner, Table, TableBody, TableCell, TableHeader,
-  TableHeaderCell, TableRow, Text, makeStyles, tokens,
+  Avatar, Badge, Button, Field, Input, ProgressBar, Spinner, Text, makeStyles, tokens,
 } from '@fluentui/react-components';
 import {
   adminAuditActions, adminRolesForDisplay, auditActionLabel, userStatusLabels,
@@ -15,6 +14,8 @@ import {
 import {
   AdminError, adminApi, type AuditEvent, type GrantRow, type InvitationRow, type AdminUserRow,
 } from './admin-api.ts';
+import { UserDetailDialog } from './user-detail.tsx';
+import { AdminDataTable } from './admin-data-table.tsx';
 import { useActionToken } from './reauth.tsx';
 import { formatDateTime } from '../format.ts';
 import { ChoiceMenu } from '../surface-motion.tsx';
@@ -23,13 +24,14 @@ import { useAppToast } from '../feedback.tsx';
 
 const useStyles = makeStyles({
   page: {
-    padding: '16px', overflowY: 'auto', overflowX: 'auto', minHeight: 0,
+    padding: '16px', overflowY: 'auto', overflowX: 'hidden', minHeight: 0,
     display: 'flex', flexDirection: 'column', gap: '16px',
     '@media (max-width: 600px)': { padding: '12px 8px' },
   },
   header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' },
   section: { display: 'flex', flexDirection: 'column', gap: '10px' },
-  formRow: { display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'flex-end' },
+  formRow: { display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' },
+  toolbarInput: { minWidth: '180px' },
   field: { minWidth: '160px' },
   table: { width: '100%' },
   cell: { verticalAlign: 'top', overflowWrap: 'anywhere' },
@@ -61,6 +63,7 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState('');
+  const [detail, setDetail] = useState<AdminUserRow | null>(null);
   const token = useActionToken();
   const toast = useAppToast();
 
@@ -98,54 +101,22 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
         <Text size={200} className={styles.muted}>共 {total} 个账号 · 角色来自授权表，根身份独立记录</Text>
       </div>
       <form className={styles.formRow} onSubmit={(event) => { event.preventDefault(); setOffset(0); void load(query.trim().toLowerCase(), 0); }}>
-        <Field label="用户名前缀" className={styles.field}>
-          <Input value={query} onChange={(_, data) => setQuery(data.value)} placeholder="精确前缀，留空为全部" />
-        </Field>
+        <Input className={styles.toolbarInput} aria-label="用户名前缀" value={query}
+          onChange={(_, data) => setQuery(data.value)} placeholder="用户名前缀，留空为全部" />
         <Button type="submit" appearance="secondary">查询</Button>
       </form>
       {phase === 'loading' ? <LoadingState label="正在加载用户" /> : null}
       {phase === 'error' ? <ErrorState message={error} onRetry={() => void load(query, offset)} /> : null}
       {phase === 'ready' && rows.length === 0 ? <EmptyState title="没有匹配的账号" description="按用户名前缀查询" /> : null}
-      {rows.length > 0 ? (
-        <Table size="small" className={styles.table} aria-label="用户列表">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>用户名</TableHeaderCell>
-              <TableHeaderCell>状态</TableHeaderCell>
-              <TableHeaderCell>角色</TableHeaderCell>
-              <TableHeaderCell>加入时间</TableHeaderCell>
-              <TableHeaderCell>操作</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map(user => (
-              <TableRow key={user.account_id}>
-                <TableCell className={styles.cell}>
-                  <Text weight="semibold">{user.username}</Text>
-                  {user.is_root ? <Badge size="small" appearance="outline" color="brand" style={{ marginLeft: '6px' }}>根</Badge> : null}
-                  {user.nickname && user.nickname !== user.username
-                    ? <div><Text size={100} className={styles.muted}>{user.nickname}</Text></div> : null}
-                </TableCell>
-                <TableCell className={styles.cell}>{userStatusLabels[user.status]}</TableCell>
-                <TableCell className={styles.cell}>
-                  {user.is_root ? '根管理员' : user.roles.length
-                    ? user.roles.map(role => adminRolesForDisplay[role as AdminRole] ?? role).join('、') : '—'}
-                </TableCell>
-                <TableCell className={styles.cell}>{formatDateTime(user.joined_at)}</TableCell>
-                <TableCell className={styles.cell}>
-                  {user.is_root || user.status === 'closed' ? <Text size={200} className={styles.muted}>不可操作</Text> : (
-                    <Button size="small" appearance="secondary" disabled={busyId === user.account_id}
-                      icon={busyId === user.account_id ? <Spinner size="tiny" /> : null}
-                      onClick={() => void changeStatus(user, user.status === 'active' ? 'suspended' : 'active')}>
-                      {user.status === 'active' ? '停用' : '恢复'}
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
+      {rows.length > 0 ? <AdminDataTable items={rows} getRowId={user => user.account_id} ariaLabel="用户列表" minWidth={820}
+        columns={[
+          { key: 'username', label: '用户名', minWidth: 170, render: user => <div><Text weight="semibold">{user.username}</Text>{user.is_root ? <Badge size="small" appearance="outline" color="brand">根</Badge> : null}{user.nickname && user.nickname !== user.username ? <Text size={100} className={styles.muted}>{user.nickname}</Text> : null}</div> },
+          { key: 'avatar', label: '头像', minWidth: 80, render: user => <Avatar name={user.nickname || user.username} size={28} {...(user.avatar ? { image: { src: user.avatar } } : { initials: (user.nickname || user.username).slice(0, 2).toUpperCase() })} /> },
+          { key: 'status', label: '状态', minWidth: 90, render: user => userStatusLabels[user.status] },
+          { key: 'roles', label: '角色', minWidth: 120, render: user => user.is_root ? '根管理员' : user.roles.length ? user.roles.map(role => adminRolesForDisplay[role as AdminRole] ?? role).join('、') : '—' },
+          { key: 'joined', label: '加入时间', minWidth: 170, render: user => formatDateTime(user.joined_at) },
+          { key: 'actions', label: '操作', minWidth: 180, render: user => <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}><Button size="small" appearance="subtle" onClick={() => setDetail(user)}>详情</Button>{user.is_root || user.status === 'closed' ? <Text size={200} className={styles.muted}>不可操作</Text> : <Button size="small" appearance="secondary" disabled={busyId === user.account_id} icon={busyId === user.account_id ? <Spinner size="tiny" /> : null} onClick={() => void changeStatus(user, user.status === 'active' ? 'suspended' : 'active')}>{user.status === 'active' ? '停用' : '恢复'}</Button>}</div> },
+        ]} /> : null}
       <div className={styles.pager}>
         <Button size="small" appearance="secondary" disabled={offset === 0}
           onClick={() => { const next = Math.max(0, offset - pageSize); setOffset(next); void load(query, next); }}>上一页</Button>
@@ -154,6 +125,23 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
           onClick={() => { const next = offset + pageSize; setOffset(next); void load(query, next); }}>下一页</Button>
       </div>
       {token.dialog}
+      <UserDetailDialog user={detail} onClose={() => setDetail(null)} busy={busyId === detail?.account_id}
+        statusLabels={userStatusLabels} formatDateTime={formatDateTime}
+        onChangeStatus={(user, status) => { void changeStatus(user, status); }}
+        onSaveProfile={async (user, patch) => {
+          setBusyId(user.account_id);
+          try {
+            const actionToken = await token.ask('user.profile.update', user.account_id);
+            if (!actionToken) return;
+            await adminApi.updateUserProfile(user.account_id, { ...patch, action_token: actionToken });
+            const result = await adminApi.users(query, pageSize, offset);
+            setRows(result.users);
+            setTotal(result.total);
+            setDetail(result.users.find(row => row.account_id === user.account_id) ?? null);
+            toast.success('账号资料已保存');
+          } catch (failure) { toast.error('账号资料保存失败', errorText(failure)); throw failure; }
+          finally { setBusyId(''); }
+        }} />
     </div>
   );
 }
@@ -232,21 +220,27 @@ export function InvitationsPage({ actor }: { actor: AdminActor }) {
       {canWrite ? (
         <section className={styles.section}>
           <div className={styles.formRow}>
-            <Field label="可用次数" className={styles.field}>
-              <Input type="number" value={maxUses} min={1} max={100} onChange={(_, data) => setMaxUses(data.value)} />
-            </Field>
-            <Field label="有效期（小时）" className={styles.field}>
-              <Input type="number" value={lifetime} min={1} max={8760} onChange={(_, data) => setLifetime(data.value)} />
-            </Field>
+            <Input className={styles.toolbarInput} type="number" aria-label="可用次数" value={maxUses} min={1} max={100}
+              contentBefore={<Text size={200} className={styles.muted}>可用次数</Text>}
+              onChange={(_, data) => setMaxUses(data.value)} />
+            <Input className={styles.toolbarInput} type="number" aria-label="有效期（小时）" value={lifetime} min={1} max={8760}
+              contentBefore={<Text size={200} className={styles.muted}>有效期</Text>}
+              contentAfter={<Text size={200} className={styles.muted}>小时</Text>}
+              onChange={(_, data) => setLifetime(data.value)} />
             <Button appearance="primary" disabled={busy} onClick={() => void create()}
-              icon={busy ? <Spinner size="tiny" /> : null}>{busy ? '创建中…' : '创建邀请码'}</Button>
+              icon={busy ? <Spinner size="tiny"/> : null}>{busy ? '创建中…' : '创建邀请码'}</Button>
           </div>
+          <Text size={100} className={styles.muted}>可用次数 1–100 次；有效期 1–8760 小时，默认 168（7 天）</Text>
           <FormError message={problem} />
           {created ? (
             <div className={styles.banner}>
               <Text size={200} weight="semibold">新邀请码（只显示这一次）</Text>
               <div className={styles.code}>{created.code}</div>
-              <Text size={200} className={styles.muted}>有效期至 {formatDateTime(created.expires_at)}，请立即转存。</Text>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <Text size={200} className={styles.muted}>有效期至 {formatDateTime(created.expires_at)}，请立即转存。</Text>
+                <Button size="small" appearance="secondary"
+                  onClick={() => { void navigator.clipboard.writeText(created.code).then(() => toast.success('邀请码已复制')).catch(() => toast.error('复制失败', '浏览器未授予剪贴板权限')); }}>复制</Button>
+              </div>
             </div>
           ) : null}
         </section>
@@ -255,39 +249,16 @@ export function InvitationsPage({ actor }: { actor: AdminActor }) {
       {phase === 'loading' ? <LoadingState label="正在加载邀请码" /> : null}
       {phase === 'error' ? <ErrorState message={error} onRetry={() => void load(offset)} /> : null}
       {phase === 'ready' && rows.length === 0 ? <EmptyState title="暂无邀请码" description="创建邀请码后才能注册新账号" /> : null}
-      {rows.length > 0 ? (
-        <Table size="small" aria-label="邀请码列表">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>状态</TableHeaderCell>
-              <TableHeaderCell>使用</TableHeaderCell>
-              <TableHeaderCell>有效期至</TableHeaderCell>
-              <TableHeaderCell>创建时间</TableHeaderCell>
-              <TableHeaderCell>操作</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map(invitation => {
-              const view = status(invitation);
-              return (
-                <TableRow key={invitation.invitation_id}>
-                  <TableCell className={styles.cell}>
-                    <Badge size="small" appearance="tint" color={view.color}>{view.label}</Badge>
-                  </TableCell>
-                  <TableCell className={styles.cell}>{invitation.used_count} / {invitation.max_uses}</TableCell>
-                  <TableCell className={styles.cell}>{invitation.expires_at ? formatDateTime(invitation.expires_at) : '长期'}</TableCell>
-                  <TableCell className={styles.cell}>{formatDateTime(invitation.created_at)}</TableCell>
-                  <TableCell className={styles.cell}>
-                    {canWrite && !invitation.revoked_at
-                      ? <Button size="small" appearance="secondary" onClick={() => void revoke(invitation)}>撤销</Button>
-                      : <Text size={200} className={styles.muted}>—</Text>}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      ) : null}
+      {rows.length > 0 ? <AdminDataTable items={rows} getRowId={row => row.invitation_id} ariaLabel="邀请码列表" minWidth={680}
+        columns={[
+          { key: 'status', label: '状态', minWidth: 90, render: invitation => { const view = status(invitation); return <Badge size="small" appearance="tint" color={view.color}>{view.label}</Badge>; } },
+          { key: 'uses', label: '使用', minWidth: 90, render: invitation => invitation.used_count + ' / ' + invitation.max_uses },
+          { key: 'expires', label: '有效期至', minWidth: 170, render: invitation => invitation.expires_at ? formatDateTime(invitation.expires_at) : '长期' },
+          { key: 'created', label: '创建时间', minWidth: 170, render: invitation => formatDateTime(invitation.created_at) },
+          { key: 'actions', label: '操作', minWidth: 100, render: invitation => canWrite && !invitation.revoked_at
+            ? <Button size="small" appearance="secondary" onClick={() => void revoke(invitation)}>撤销</Button>
+            : <Text size={200} className={styles.muted}>—</Text> },
+        ]} /> : null}
       <div className={styles.pager}>
         <Button size="small" appearance="secondary" disabled={offset === 0}
           onClick={() => { const next = Math.max(0, offset - pageSize); setOffset(next); void load(next); }}>上一页</Button>
@@ -378,17 +349,15 @@ export function GrantsPage({ actor }: { actor: AdminActor }) {
       {canWrite ? (
         <section className={styles.section}>
           <div className={styles.formRow}>
-            <Field label="用户名" className={styles.field}>
-              <Input value={form.username} onChange={(_, data) => setForm(previous => ({ ...previous, username: data.value }))} />
-            </Field>
-            <Field label="角色" className={styles.field}>
-              <ChoiceMenu value={form.role}
-                options={(Object.keys(adminRolesForDisplay) as AdminRole[]).map(value => ({ value, label: adminRolesForDisplay[value] }))}
-                onChange={role => setForm(previous => ({ ...previous, role }))} />
-            </Field>
-            <Field label="有效期（天，0 为长期）" className={styles.field}>
-              <Input type="number" value={form.days} min={0} max={365} onChange={(_, data) => setForm(previous => ({ ...previous, days: data.value }))} />
-            </Field>
+            <Input className={styles.toolbarInput} aria-label="用户名" placeholder="用户名" value={form.username}
+              onChange={(_, data) => setForm(previous => ({ ...previous, username: data.value }))} />
+            <ChoiceMenu value={form.role}
+              options={(Object.keys(adminRolesForDisplay) as AdminRole[]).map(value => ({ value, label: adminRolesForDisplay[value] }))}
+              onChange={role => setForm(previous => ({ ...previous, role }))} />
+            <Input className={styles.toolbarInput} type="number" aria-label="有效期（天，0 为长期）" value={form.days} min={0} max={365}
+              contentBefore={<Text size={200} className={styles.muted}>有效期</Text>}
+              contentAfter={<Text size={200} className={styles.muted}>天</Text>}
+              onChange={(_, data) => setForm(previous => ({ ...previous, days: data.value }))} />
             <Button appearance="primary" disabled={busy} onClick={() => void grant()}
               icon={busy ? <Spinner size="tiny" /> : null}>{busy ? '授予中…' : '授予角色'}</Button>
           </div>
@@ -399,35 +368,14 @@ export function GrantsPage({ actor }: { actor: AdminActor }) {
       {phase === 'loading' ? <LoadingState label="正在加载授权" /> : null}
       {phase === 'error' ? <ErrorState message={error} onRetry={() => void load(offset)} /> : null}
       {phase === 'ready' && rows.length === 0 ? <EmptyState title="暂无授权" description="除根管理员外，所有管理权限都来自这里" /> : null}
-      {rows.length > 0 ? (
-        <Table size="small" aria-label="授权列表">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>用户名</TableHeaderCell>
-              <TableHeaderCell>角色</TableHeaderCell>
-              <TableHeaderCell>授予时间</TableHeaderCell>
-              <TableHeaderCell>到期</TableHeaderCell>
-              <TableHeaderCell>操作</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map(row => (
-              <TableRow key={row.grant_id}>
-                <TableCell className={styles.cell}>
-                  {row.username}
-                </TableCell>
-                <TableCell className={styles.cell}>{adminRolesForDisplay[row.role as AdminRole] ?? row.role}</TableCell>
-                <TableCell className={styles.cell}>{formatDateTime(row.granted_at)}</TableCell>
-                <TableCell className={styles.cell}>{row.expires_at ? formatDateTime(row.expires_at) : '长期'}</TableCell>
-                <TableCell className={styles.cell}>
-                  {canWrite ? <Button size="small" appearance="secondary" onClick={() => void revoke(row)}>撤销</Button>
-                    : <Text size={200} className={styles.muted}>—</Text>}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
+      {rows.length > 0 ? <AdminDataTable items={rows} getRowId={row => row.grant_id} ariaLabel="授权列表" minWidth={680}
+        columns={[
+          { key: 'username', label: '用户名', minWidth: 140, render: row => row.username },
+          { key: 'role', label: '角色', minWidth: 120, render: row => adminRolesForDisplay[row.role as AdminRole] ?? row.role },
+          { key: 'granted', label: '授予时间', minWidth: 170, render: row => formatDateTime(row.granted_at) },
+          { key: 'expires', label: '到期', minWidth: 160, render: row => row.expires_at ? formatDateTime(row.expires_at) : '长期' },
+          { key: 'actions', label: '操作', minWidth: 100, render: row => canWrite ? <Button size="small" appearance="secondary" onClick={() => void revoke(row)}>撤销</Button> : <Text size={200} className={styles.muted}>—</Text> },
+        ]} /> : null}
       <div className={styles.pager}>
         <Button size="small" appearance="secondary" disabled={offset === 0}
           onClick={() => { const next = Math.max(0, offset - pageSize); setOffset(next); void load(next); }}>上一页</Button>
@@ -464,6 +412,9 @@ export function AuditPage({ actor }: { actor: AdminActor }) {
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [action, setAction] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [exportProgress, setExportProgress] = useState(0);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
@@ -472,7 +423,9 @@ export function AuditPage({ actor }: { actor: AdminActor }) {
   const load = useCallback(async (nextOffset: number, nextAction: string) => {
     setPhase('loading');
     try {
-      const result = await adminApi.audit({ limit: 30, offset: nextOffset, ...(nextAction ? { action: nextAction } : {}) });
+      const from = fromDate ? new Date(fromDate + 'T00:00:00').getTime() : undefined;
+      const to = toDate ? new Date(toDate + 'T00:00:00').getTime() + 24 * 60 * 60 * 1000 : undefined;
+      const result = await adminApi.audit({ limit: 30, offset: nextOffset, ...(nextAction ? { action: nextAction } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
       setRows(result.events);
       setTotal(result.total);
       setPhase('ready');
@@ -480,23 +433,36 @@ export function AuditPage({ actor }: { actor: AdminActor }) {
       setError(errorText(failure));
       setPhase('error');
     }
-  }, []);
+  }, [fromDate, toDate]);
 
   useEffect(() => { void load(0, ''); }, [load]);
 
   const exportAudit = async () => {
     setExporting(true);
+    setExportProgress(0);
     try {
-      const response = await fetch(adminApi.auditExportUrl(168), { credentials: 'same-origin' });
-      if (!response.ok) throw new Error('导出失败');
-      const blob = await response.blob();
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('GET', adminApi.auditExportUrl(168));
+        request.withCredentials = true;
+        request.responseType = 'blob';
+        request.onprogress = event => {
+          if (event.lengthComputable) setExportProgress(Math.round(event.loaded / event.total * 100));
+        };
+        request.onerror = () => reject(new Error('网络不可用，请重试'));
+        request.onload = () => request.status === 200
+          ? resolve(request.response as Blob)
+          : reject(new Error('审计导出失败，状态码 ' + request.status));
+        request.send();
+      });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       link.download = 'closechat-audit.ndjson';
       link.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       await load(offset, action);
+      toast.success('审计导出完成', blob.size + ' 字节');
     } catch (failure) { toast.error('审计导出失败', errorText(failure)); }
     finally { setExporting(false); }
   };
@@ -505,56 +471,33 @@ export function AuditPage({ actor }: { actor: AdminActor }) {
     <div className={styles.page}>
       <div className={styles.header}>
         <Button appearance="secondary" disabled={exporting} onClick={() => void exportAudit()}
-          icon={exporting ? <Spinner size="tiny" /> : null}>导出近 7 天（NDJSON）</Button>
+          icon={exporting ? <Spinner size="tiny" /> : null}>{exporting ? '正在导出…' : '导出近 7 天（NDJSON）'}</Button>
       </div>
+      {exporting ? <ProgressBar value={exportProgress / 100} aria-label="审计导出进度" /> : null}
       <div className={styles.filterRow}>
-        <Field label="操作类型" className={styles.field}>
-          <ChoiceMenu value={action} selectedLabel={action ? auditActionLabel(action) : '全部操作'}
-            options={[{ value: '', label: '全部操作' }, ...adminAuditActions.map(value => ({ value, label: auditActionLabel(value) + '（' + value + '）' }))]}
-            onChange={next => { setAction(next); setOffset(0); void load(0, next); }} />
-        </Field>
+        <Input className={styles.toolbarInput} type="date" aria-label="开始日期" value={fromDate}
+          contentBefore={<Text size={200} className={styles.muted}>开始</Text>}
+          onChange={(_, data) => setFromDate(data.value)} />
+        <Input className={styles.toolbarInput} type="date" aria-label="结束日期" value={toDate}
+          contentBefore={<Text size={200} className={styles.muted}>结束</Text>}
+          onChange={(_, data) => setToDate(data.value)} />
+        <ChoiceMenu value={action} selectedLabel={action ? auditActionLabel(action) : '全部操作'}
+          options={[{ value: '', label: '全部操作' }, ...adminAuditActions.map(value => ({ value, label: auditActionLabel(value) + '（' + value + '）' }))]}
+          onChange={next => setAction(next)} />
+        <Button appearance="secondary" onClick={() => { setOffset(0); void load(0, action); }}>筛选</Button>
         <Text size={200} className={styles.muted}>共 {total} 条 · 导出字段为白名单，不含消息正文与密钥</Text>
       </div>
       {phase === 'loading' ? <LoadingState label="正在加载审计" /> : null}
       {phase === 'error' ? <ErrorState message={error} onRetry={() => void load(offset, action)} /> : null}
       {phase === 'ready' && rows.length === 0 ? <EmptyState title="暂无审计记录" description="管理写操作与认证事件会出现在这里" /> : null}
-      {rows.length > 0 ? (
-        <Table size="small" aria-label="审计事件">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>时间</TableHeaderCell>
-              <TableHeaderCell>操作</TableHeaderCell>
-              <TableHeaderCell>操作者</TableHeaderCell>
-              <TableHeaderCell>对象</TableHeaderCell>
-              <TableHeaderCell>结果</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map(event => (
-              <TableRow key={event.event_id}>
-                <TableCell className={styles.cell}>{formatDateTime(event.occurred_at)}</TableCell>
-                <TableCell className={styles.cell}>
-                  {auditActionLabel(event.action)}
-                  <div><Text size={100} className={styles.muted}>{event.action}</Text></div>
-                  {Object.keys(event.metadata).length ? (
-                    <div><Text size={100} className={styles.muted}>
-                      {Object.entries(event.metadata).map(([key, value]) => key + '=' + value).join(' · ')}
-                    </Text></div>
-                  ) : null}
-                </TableCell>
-                <TableCell className={styles.cell}>{event.actor_username ?? '—'}</TableCell>
-                <TableCell className={styles.cell}>{event.target_type}{event.target_id ? ' · ' + event.target_id.slice(0, 8) : ''}</TableCell>
-                <TableCell className={styles.cell}>
-                  <Badge size="small" appearance="tint"
-                    color={event.outcome === 'success' ? 'success' : event.outcome === 'denied' ? 'warning' : 'danger'}>
-                    {event.outcome === 'success' ? '成功' : event.outcome === 'denied' ? '拒绝' : '失败'}
-                  </Badge>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
+      {rows.length > 0 ? <AdminDataTable items={rows} getRowId={event => event.event_id} ariaLabel="审计事件" minWidth={820}
+        columns={[
+          { key: 'time', label: '时间', minWidth: 165, render: event => formatDateTime(event.occurred_at) },
+          { key: 'action', label: '操作', minWidth: 220, render: event => <div>{auditActionLabel(event.action)}<Text size={100} className={styles.muted}>{event.action}</Text>{Object.keys(event.metadata).length ? <Text size={100} className={styles.muted}>{Object.entries(event.metadata).map(([key, value]) => key + '=' + value).join(' · ')}</Text> : null}</div> },
+          { key: 'actor', label: '操作者', minWidth: 130, render: event => event.actor_username ?? '—' },
+          { key: 'target', label: '对象', minWidth: 130, render: event => event.target_type + (event.target_id ? ' · ' + event.target_id.slice(0, 8) : '') },
+          { key: 'outcome', label: '结果', minWidth: 80, render: event => <Badge size="small" appearance="tint" color={event.outcome === 'success' ? 'success' : event.outcome === 'denied' ? 'warning' : 'danger'}>{event.outcome === 'success' ? '成功' : event.outcome === 'denied' ? '拒绝' : '失败'}</Badge> },
+        ]} /> : null}
       <div className={styles.pager}>
         <Button size="small" appearance="secondary" disabled={offset === 0}
           onClick={() => { const next = Math.max(0, offset - 30); setOffset(next); void load(next, action); }}>上一页</Button>
