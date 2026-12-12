@@ -8,7 +8,7 @@
 2. mysql2 连接使用 timezone: 'Z' 只影响驱动对 DATE 的构造，不能把 DATETIME 直接交给 new Date 再当成 UTC。那会把数据库会话墙钟再平移一次，消息气泡和资料日期因此出现偏移。
 3. 服务端返回 epoch 毫秒；WebSocket、HTTP 历史、会话摘要和资料接口使用同一单位。
 4. 浏览器用 Intl.DateTimeFormat 和浏览器实际 IANA 时区显示。同一 epoch 在上海显示 20:15，在 UTC 显示 12:15，在纽约显示 07:15，不需要任何服务器偏移。
-5. 日期分隔、今天/昨天和列表时间同样按浏览器本地日历计算，不能把消息按服务器日期预先切好。
+5. 日期分隔、今天/昨天和列表时间同样按浏览器本地日历计算，不能把消息按服务器日期预先切好。规则集中在 `packages/shared/src/time-format.ts`，术语、阶梯与分段判据见 [时间轴分段与相对时间标签](../chat/TIME-LADDER-AND-TIMELINE-SEPARATORS.md)。
 
 ## 禁止
 

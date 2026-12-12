@@ -1,7 +1,12 @@
 /*
- * Time and identity formatting for list rows and chat bubbles. Every function takes the
- * reference time so the output is stable in tests and never depends on render order.
+ * Time and identity formatting for list rows and chat bubbles. Calendar-relative labels
+ * are delegated to @closechat/shared/time-format so the DIVIDER, the bubble stamp and the
+ * conversation list cannot drift apart. Every function takes the reference time so the
+ * output is stable in tests and never depends on render order.
  */
+import {
+  formatCompactTime as compactInZone, formatDayLabel as dayLabelInZone, formatRelativeTime as relativeInZone,
+} from '@closechat/shared/time-format';
 
 const pad = (value: number): string => String(value).padStart(2, '0');
 
@@ -39,25 +44,20 @@ export function previousStartOfDay(value: number): number {
   return startOfDay(date.getTime());
 }
 
-export function formatDayDivider(value: number, now = Date.now()): string {
-  const day = startOfDay(value);
-  const today = startOfDay(now);
-  if (day === today) return '今天';
-  if (day === previousStartOfDay(now)) return '昨天';
-  const date = new Date(day);
-  const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  return (sameYear ? '' : date.getFullYear() + '年') + (date.getMonth() + 1) + '月' + date.getDate() + '日';
+/** Day divider label: 今天 / 昨天 / 星期三 / 12-09 / 2024-12-09. */
+export function formatDayDivider(value: number, now = Date.now(), timeZone = browserTimeZone()): string {
+  return dayLabelInZone(value, { now, timeZone });
 }
 
-export function formatListTime(value: number, now = Date.now()): string {
+/** Conversation row label: the clock today, the date afterwards. */
+export function formatListTime(value: number, now = Date.now(), timeZone = browserTimeZone()): string {
   if (!value) return '';
-  const day = startOfDay(value);
-  const today = startOfDay(now);
-  if (day === today) return formatClock(value);
-  if (day === previousStartOfDay(now)) return '昨天';
-  const date = new Date(value);
-  if (date.getFullYear() === new Date(now).getFullYear()) return pad(date.getMonth() + 1) + '-' + pad(date.getDate());
-  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+  return compactInZone(value, { now, timeZone });
+}
+
+/** Bubble stamp: 今天 keeps the clock alone, older rows carry their date. */
+export function formatMessageStamp(value: number, now = Date.now(), timeZone = browserTimeZone()): string {
+  return relativeInZone(value, { now, timeZone }).text;
 }
 
 export function formatJoined(value: string | undefined): string {
@@ -84,6 +84,7 @@ export function truncate(value: string, limit: number): string {
   return value.length > limit ? value.slice(0, limit) + '…' : value;
 }
 
+/** Absolute stamp for the administration console, where an audit needs the full date. */
 export function formatDateTime(value: number): string {
   if (!value) return '—';
   const date = new Date(value);

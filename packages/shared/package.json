@@ -12,7 +12,8 @@
     "./projection": "./src/projection.ts",
     "./client-crypto": "./src/client-crypto.ts",
     "./aes": "./src/aes.ts",
-    "./admin": "./src/admin.ts"
+    "./admin": "./src/admin.ts",
+    "./time-format": "./src/time-format.ts"
   },
   "dependencies": {
     "zod": "^3.25.0"

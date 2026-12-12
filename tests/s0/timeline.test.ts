@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDisplayRows, rowSequence, type DisplayRow } from '../../packages/frontend/src/pages/timeline-rows.ts';
+import { timelineGapMs } from '../../packages/shared/src/time-format.ts';
 import { mergeTimeline, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
 
 const DAY = 86_400_000;
@@ -55,15 +56,51 @@ test('an anchored row falls back to its own slot when the anchor is not loaded',
     ['m6', 'system@9']);
 });
 
+const label = (row: DisplayRow): string =>
+  row.kind === 'divider' ? 'divider:' + row.separator
+    : row.kind === 'message' ? 'm' + row.message.seq
+      : row.kind === 'notice' ? 'recall@' + row.seq : 'edge';
+
 test('day dividers follow the slot a row occupies', () => {
   const rows = buildDisplayRows([
     message(1, { at: 0 }),
     message(2, { at: DAY }),
     message(3, { at: DAY, is_recalled: true }),
     carrier(4, 3),
-  ]);
-  assert.deepEqual(rows.map(row => row.kind === 'divider' ? 'divider' : row.kind === 'notice' ? 'recall@' + row.seq : 'm' + row.message.seq),
-    ['divider', 'm1', 'divider', 'm2', 'recall@3']);
+  ], { timeZone: 'UTC' });
+  assert.deepEqual(rows.map(label), ['divider:day', 'm1', 'divider:day', 'm2', 'recall@3']);
+});
+
+test('a long silence inside one day opens a block, a short one does not', () => {
+  const base = Date.parse('2026-12-13T08:00:00Z');
+  const rows = buildDisplayRows([
+    message(1, { at: base }),
+    message(2, { at: base + 60_000 }),
+    message(3, { at: base + 60_000 + timelineGapMs }),
+    message(4, { at: base + DAY }),
+  ], { timeZone: 'UTC' });
+  assert.deepEqual(rows.map(label),
+    ['divider:day', 'm1', 'm2', 'divider:gap', 'm3', 'divider:day', 'm4']);
+});
+test('an unusable instant does not turn every later row into a calendar change', () => {
+  const base = Date.parse('2026-12-13T08:00:00Z');
+  const rows = buildDisplayRows([
+    message(1, { at: base }),
+    message(2, { at: Number.NaN }),
+    message(3, { at: base + 30_000 }),
+    message(4, { at: base + 60_000 }),
+  ], { timeZone: 'UTC' });
+  assert.deepEqual(rows.map(label), ['divider:day', 'm1', 'm2', 'm3', 'm4']);
+});
+
+test('a system row never splits or duplicates the day it belongs to', () => {
+  const base = Date.parse('2026-12-13T08:00:00Z');
+  const rows = buildDisplayRows([
+    message(1, { at: base }),
+    { key: 'message:9', seq: 9, own: false, from: 'acc-b', at: base + 1_000, status: 'sent', text: '',
+      system: { kind: 'friend_added' }, anchor: 1 },
+  ], { timeZone: 'UTC' });
+  assert.deepEqual(rows.map(label), ['divider:day', 'm1', 'recall@9']);
 });
 
 test('a merged timeline keeps the redaction and the writer identity', () => {

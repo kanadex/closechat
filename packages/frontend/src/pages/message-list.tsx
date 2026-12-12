@@ -17,10 +17,12 @@ import type { Conversation } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
 import { AppMenu } from '../surface-motion.tsx';
 import { AvatarView, EmptyState, ErrorState, LoadingState } from '../ui.tsx';
-import { formatClock, formatDayDivider, normalizeMessageEnding } from '../format.ts';
+import { separatorLabel } from '@closechat/shared/time-format';
+import { browserTimeZone, formatMessageStamp, normalizeMessageEnding } from '../format.ts';
 import type { ChatTimeline, TimelineMessage } from './chat-timeline.ts';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
 import { buildDisplayRows, type DisplayRow } from './timeline-rows.ts';
+import { useCalendarClock } from '../calendar-clock.ts';
 
 const useStyles = makeStyles({
   scroller: {
@@ -49,15 +51,29 @@ const useStyles = makeStyles({
     width: 'fit-content', maxWidth: '100%',
   },
   bubbleOwn: { backgroundColor: tokens.colorBrandBackground2, color: tokens.colorNeutralForeground1 },
-  bubbleMeta: { fontSize: tokens.fontSizeBase100, color: tokens.colorNeutralForeground3, marginTop: '2px', display: 'flex', gap: '6px', alignItems: 'center' },
+  // 这一行的高度必须与发出去之后一致：发送中只有转圈，发送后多出操作按钮，
+  // 高度一旦变化，上面所有消息都会被顶动。
+  bubbleMeta: {
+    fontSize: tokens.fontSizeBase100, color: tokens.colorNeutralForeground3, marginTop: '2px',
+    display: 'flex', gap: '6px', alignItems: 'center', minHeight: '24px',
+  },
   bubbleMetaOwn: { flexDirection: 'row-reverse' },
+  bubbleSpinner: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '24px', height: '24px' },
   retry: { fontSize: tokens.fontSizeBase100, color: tokens.colorPaletteRedForeground1, cursor: 'pointer', background: 'none', border: 'none', padding: 0, textDecoration: 'underline' },
   messageActions: {
     display: 'inline-flex', alignItems: 'center',
     '@media (hover: hover) and (pointer: fine)': { opacity: 0 },
     '@media (pointer: coarse), (max-width: 767px)': { display: 'none' },
   },
-  messageInteractive: { ':hover': { '& .closechat-message-actions': { opacity: 1 } }, ':focus-within': { '& .closechat-message-actions': { opacity: 1 } } },
+  messageStamp: {
+    // 桌面端由悬浮控制可见性；移动端只隐藏文字，盒子与行高保持不变，避免气泡区变矮。
+    '@media (pointer: coarse), (max-width: 767px)': { visibility: 'hidden' },
+    '@media (hover: hover) and (pointer: fine)': { opacity: 0 },
+  },
+  messageInteractive: {
+    ':hover': { '& .closechat-message-actions': { opacity: 1 }, '& .closechat-message-stamp': { opacity: 1 } },
+    ':focus-within': { '& .closechat-message-actions': { opacity: 1 }, '& .closechat-message-stamp': { opacity: 1 } },
+  },
   highlighted: { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '3px', borderRadius: tokens.borderRadiusMedium },
   systemActor: { border: 0, background: 'none', color: tokens.colorBrandForegroundLink, cursor: 'pointer', padding: 0, font: 'inherit' },
   quote: {
@@ -73,6 +89,8 @@ const useStyles = makeStyles({
 
 interface MessageRowProps {
   message: TimelineMessage;
+  /** Reference instant for calendar labels; changes only when the local day changes. */
+  now: number;
   highlighted: boolean;
   canReply: boolean;
   canRecall: boolean;
@@ -94,7 +112,7 @@ interface MessageRowProps {
 
 /* 一行只按自己的数据重渲染：输入框里的每个字都不该碰到这里。 */
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
-  const { message, highlighted, recallPending, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
+  const { message, now, highlighted, recallPending, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
   const styles = useStyles();
   const own = message.own;
   const name = own ? selfName : peerName;
@@ -154,9 +172,14 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           </span> : null}
         </div>
         <div className={mergeClasses(styles.bubbleMeta, own && styles.bubbleMetaOwn)}>
-          <time>{formatClock(message.at)}</time>
+          {/* 精确时间只在桌面端悬浮时出现：移动端没有指针，靠分隔条定位即可。 */}
+          <time className={mergeClasses(styles.messageStamp, 'closechat-message-stamp')}
+            dateTime={Number.isFinite(message.at) ? new Date(message.at).toISOString() : undefined}>
+            {formatMessageStamp(message.at, now)}
+          </time>
           {message.status === 'uploading' || message.status === 'sending'
-            ? <span role="status" aria-label={message.status === 'uploading' ? '正在上传图片' : '正在发送消息'}>
+            ? <span role="status" className={styles.bubbleSpinner}
+              aria-label={message.status === 'uploading' ? '正在上传图片' : '正在发送消息'}>
               <Spinner size="tiny" />
             </span> : null}
           {message.status === 'failed' ? <>
@@ -234,6 +257,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const { timeline, conversation, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
   const styles = useStyles();
   const toast = useAppToast();
+  // One clock for every label on this screen, so a divider and its bubbles cannot disagree.
+  const now = useCalendarClock();
   const container = useRef<HTMLDivElement>(null);
     const [target, setTarget] = useState<number>();
   const [highlight, setHighlight] = useState<number>();
@@ -245,10 +270,10 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   timelineRef.current = timeline;
 
   const rows = useMemo(() => {
-    const body = buildDisplayRows(timeline.messages);
+    const body = buildDisplayRows(timeline.messages, { timeZone: browserTimeZone() });
     if (!body.length) return body;
     const edge: DisplayRow = { kind: 'edge', edge: timeline.hasOlder ? 'older' : 'start',
-      key: 'edge:' + (timeline.hasOlder ? 'older' : 'start'), at: body[0]!.at, day: 0 };
+      key: 'edge:' + (timeline.hasOlder ? 'older' : 'start'), at: body[0]!.at };
     return [edge, ...body];
   }, [timeline.hasOlder, timeline.messages]);
   const jumpTo = useCallback((seq: number) => {
@@ -338,12 +363,15 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
           : <span className={styles.dividerText}>没有更多</span>}
       </div>;
     }
-    if (row.kind === 'divider') return <div key={row.key} className={styles.divider} data-row-key={row.key}>
-      <span className={styles.dividerText}>{formatDayDivider(row.at)}</span>
+    if (row.kind === 'divider') return <div key={row.key} className={styles.divider} data-row-key={row.key}
+      data-separator={row.separator}>
+      <span className={styles.dividerText}>
+        {separatorLabel(row.separator, row.at, { now })}
+      </span>
     </div>;
     if (row.kind === 'notice') return <NoticeRow key={row.key} row={row}
       selfName={selfName} peerName={peerName} onProfile={props.onProfile} />;
-    return <MessageRow key={row.key} message={row.message} highlighted={highlight === row.message.seq}
+    return <MessageRow key={row.key} message={row.message} now={now} highlighted={highlight === row.message.seq}
       canReply={conversation.is_friend} canRecall={props.canRecall} recallPending={timeline.recallPending === row.message.seq}
       accountId={accountId} selfName={selfName} selfAvatar={selfAvatar} peerName={peerName} peerAvatar={peerAvatar}
       onProfile={props.onProfile} onReply={props.onReply} onRecall={callbacks.recall} onRetry={callbacks.retry}

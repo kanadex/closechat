@@ -16,6 +16,7 @@ import { useAppToast } from '../feedback.tsx';
 import { friendsStore, upsertConversation, useStore } from '../stores.ts';
 import { navigate } from '../router.tsx';
 import { formatListTime } from '../format.ts';
+import { useCalendarClock } from '../calendar-clock.ts';
 import {
   AvatarView, ConfirmDialog, EmptyState, ErrorState, LoadingState, PageHeader, PresenceBadge,
 } from '../ui.tsx';
@@ -45,6 +46,7 @@ const relationshipLabel: Record<Lookup['relationship'], string> = {
 
 export function FriendsPage() {
   const styles = useStyles();
+  const now = useCalendarClock();
   const state = useStore(friendsStore);
   const [addOpen, setAddOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -149,7 +151,7 @@ export function FriendsPage() {
                 <div className={styles.rowMain}>
                   <Text className={styles.ellipsis} weight="semibold">{request.username}</Text>
                   <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-                    {formatListTime(request.requested_at)} 请求添加你为好友
+                    {formatListTime(request.requested_at, now)} 请求添加你为好友
                   </Text>
                 </div>
                 <div className={styles.actions}>

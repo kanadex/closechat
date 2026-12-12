@@ -12,6 +12,7 @@ import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
 import { navigate } from '../router.tsx';
 import { formatListTime } from '../format.ts';
+import { useCalendarClock } from '../calendar-clock.ts';
 import { AvatarView, EmptyState, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
 import { ChatPane } from './chat-pane.tsx';
 import { currentDeviceKey, openConversations } from '../secure-projection.ts';
@@ -77,6 +78,7 @@ function summaryOf(conversation: Conversation, accountId: string): string {
 
 export function MessagesPage({ conversationId }: { conversationId?: string }) {
   const styles = useStyles();
+  const now = useCalendarClock();
   const root = useRef<HTMLDivElement>(null);
   const listPane = useRef<HTMLElement>(null);
   const [width, saveWidth] = useLayoutPreference('listWidth');
@@ -140,7 +142,7 @@ export function MessagesPage({ conversationId }: { conversationId?: string }) {
                 </Text>
               </span>
               <span className={mergeClasses(styles.rowMeta, styles.rowMetaNarrow)}>
-                <Text size={100} className={styles.compactHidden} style={{ color: tokens.colorNeutralForeground3 }}>{formatListTime(conversation.last_message_at)}</Text>
+                <Text size={100} className={styles.compactHidden} style={{ color: tokens.colorNeutralForeground3 }}>{formatListTime(conversation.last_message_at, now)}</Text>
                 {conversation.unread > 0 ? <Badge size="small" appearance="filled" data-unread={conversation.unread} aria-label={'未读 ' + conversation.unread}>
                   {conversation.unread > 99 ? '99+' : conversation.unread}
                 </Badge> : null}

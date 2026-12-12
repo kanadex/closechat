@@ -452,6 +452,17 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.ok(sendBox && editorBox && sendBox.x >= editorBox.x + editorBox.width,
     'send button stays right of the editor column');
   assert.equal(await mobile.getByRole('separator', { name: '调整发送区域高度' }).isVisible(), false);
+  // 移动端不显示精确时间，但必须保留它的盒子：气泡区高度不能因为隐藏文字而变矮。
+  const mobileStamp = mobile.getByLabel('消息历史').locator('time').first();
+  const mobileStampBox = await mobileStamp.boundingBox();
+  const mobileStampStyle = await mobileStamp.evaluate(node => {
+    const style = getComputedStyle(node);
+    return { visibility: style.visibility, display: style.display };
+  });
+  assert.ok(mobileStampBox && mobileStampBox.height > 0 && mobileStampBox.width > 0,
+    'mobile keeps the stamp box: ' + JSON.stringify(mobileStampBox));
+  assert.notEqual(mobileStampStyle.display, 'none', 'mobile must not remove the stamp from layout');
+  assert.equal(mobileStampStyle.visibility, 'hidden', 'mobile hides the stamp text only');
 
   await editor.fill('浏览器图文夹具');
   await editor.press('Home');
