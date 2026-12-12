@@ -50,8 +50,11 @@ jobs:
           version=$(node -p "require('./package.json').version")
           archive=$(ls release/closechat-$version-${{ matrix.platform }}.* | head -n1)
           mkdir -p unpacked
+          # Git Bash ships neither unzip nor a tar that reads zip. Every hosted runner has
+          # Python, whose standard library reads both formats without extra tooling.
+          if command -v python3 >/dev/null 2>&1; then python=python3; else python=python; fi
           case "$archive" in
-            *.zip) unzip -q "$archive" -d unpacked ;;
+            *.zip) "$python" -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$archive" unpacked ;;
             *) tar -xzf "$archive" -C unpacked ;;
           esac
           test -f unpacked/packages/api-server/dist/server.js

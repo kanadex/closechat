@@ -1,8 +1,17 @@
 # 当前交接
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
+P.S.历史轮次里的本机路径与 `_audit/` 引用是当时工作环境的记录；`_audit/` 刻意不入库，克隆仓库后它不存在属正常状态
 
-历史轮次里的本机路径与 `_audit/` 引用是当时工作环境的记录，不再逐条改写；`_audit/` 刻意不入库，克隆仓库后不存在属正常状态。
+## 2026-12-12 Windows 归档校验不再依赖 unzip
+
+**现象。** `package.yml` 的 Windows 任务停在 `unzip: command not found`（exit 127），位置是“归档只带编译产物”这一步。
+
+**根因。** 该步骤用 `shell: bash`，在 windows runner 上是 Git Bash：既没有 `unzip`，其 `tar` 也是 GNU tar，读不了 zip。PR #3 只改了四个 md 文件，与这次失败无关；失败来自工作流自身对 `unzip` 的依赖，只是要等 Windows 任务走到这一步才暴露。
+
+**修复。** zip 改用 Python 标准库 `zipfile` 解压（三平台 hosted runner 均自带），tar.gz 仍用 `tar -xzf`。四条断言一条未删：`dist/server.js`、`dist/admin-server.js`、`start.sh`、`node --check`。
+
+**验证。** 本机确认 `unzip` 不存在；用与 `package.mjs` 相同的 `tar -a` 生成 zip，再在 Git Bash 执行同一段脚本，输出 `SIM_OK`。期间发现 `Compress-Archive` 生成的条目带反斜杠，不能作为模拟来源，已用 bsdtar。
 
 ## 2026-12-12 协作入口重写与本机路径清理
 
