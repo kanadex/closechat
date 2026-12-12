@@ -13,6 +13,7 @@
 
 - 发布门禁是 `pnpm run check`：环境变量契约、三包类型检查、全部离线测试、浏览器夹具契约。
 - 需要真实服务的集成只认隔离夹具：`127.0.0.1` 上的 `closechat_test`、`closechat_keys_test`、`closechat_audit_test` 与 Redis 库 15，用例在连接前拒绝其他主机或库名。CI 是这条链路的权威结论来源。
+- 改环境变量键、默认值或注释：只改 `packages/api-server/src/config-schema.ts`，再跑 `pnpm run env:example`；模板不许手改。规则见 [配置真源](docs/operations/CONFIGURATION-SCHEMA.md)。
 - 没有新增数据库结构时不得执行 `db:sync`；DDL 不随启动执行。
 - 手工验收由维护者执行。没在真机或真实服务上跑过的项写"未验证"，不写成已通过。
 

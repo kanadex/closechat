@@ -52,6 +52,21 @@ export function validateEnvironment(env: Record<string, string>, local = false):
   const publicOrigin = origin('PUBLIC_URL');
   const adminOrigin = origin('ADMIN_URL');
   if (publicOrigin && adminOrigin && publicOrigin === adminOrigin) errors.push('Public and administration origins must differ');
+  // Optional allowlists: every entry is a canonical origin, and the canonical one is present.
+  for (const [base, key] of [[publicOrigin, 'PUBLIC_ORIGINS'], [adminOrigin, 'ADMIN_ORIGINS']] as const) {
+    const raw = read(key).trim();
+    const entries = raw && raw.toLowerCase() !== 'self'
+      ? raw.split(',').map(value => value.trim()).filter(Boolean)
+      : [];
+    for (const entry of entries) {
+      let url: URL | undefined;
+      try { url = new URL(entry); } catch { url = undefined; }
+      if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+        errors.push('Expected a canonical HTTPS origin in CLOSECHAT_' + key + ': ' + entry);
+      }
+    }
+    if (entries.length && base && !entries.includes(base)) errors.push('CLOSECHAT_' + key + ' must include the canonical origin');
+  }
 
   if (!read('DB_MYSQL_HOST') || !validPort(read('DB_MYSQL_PORT')) || !read('DB_MYSQL_USER')) errors.push('Invalid MySQL endpoint or identity');
   if (read('DB_LAYOUT') !== 'single' && read('DB_LAYOUT') !== 'separate') errors.push('CLOSECHAT_DB_LAYOUT must be single or separate');

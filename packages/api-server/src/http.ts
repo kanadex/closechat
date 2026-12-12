@@ -404,11 +404,15 @@ export interface WsUpstream {
   hopSecret: string;
 }
 
-export function createChatIngress(dependencies: ChatApiDependencies, wsOrigin: string, upgrade?: ChatUpgradeHandler, upstream?: WsUpstream) {
-  const origin = new URL(wsOrigin);
-  if (!['http:', 'https:'].includes(origin.protocol) || wsOrigin !== origin.origin) {
-    throw new Error('WebSocket origin must be a canonical HTTP or HTTPS origin');
-  }
+export function createChatIngress(dependencies: ChatApiDependencies, wsOrigins: string | readonly string[], upgrade?: ChatUpgradeHandler, upstream?: WsUpstream) {
+  const candidates = (Array.isArray(wsOrigins) ? wsOrigins : [wsOrigins as string]).map(value => {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || value !== url.origin) {
+      throw new Error('WebSocket origin must be a canonical HTTP or HTTPS origin');
+    }
+    return url.origin;
+  });
+  const accepted = new Set(candidates);
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, createChatApi(dependencies).callback());
   server.on('upgrade', (request, socket, head) => {
     const path = requestPath(request.url);
@@ -425,7 +429,7 @@ export function createChatIngress(dependencies: ChatApiDependencies, wsOrigin: s
     const sameHost = Boolean(dependencies.devPage) && (() => {
       try { return new URL(requestOrigin).host === request.headers.host; } catch { return false; }
     })();
-    if (requestOrigin !== origin.origin && !sameHost) return deny('403 Forbidden');
+    if (!accepted.has(requestOrigin) && !sameHost) return deny('403 Forbidden');
     if (upgrade) {
       try { upgrade(request, socket, head); } catch { socket.destroy(); }
       return;

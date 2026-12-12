@@ -60,6 +60,33 @@ export function hostForUrl(host: string): string {
 export function originFor(host: string, port: number): string {
   return new URL('http://' + hostForUrl(host) + ':' + port).origin;
 }
+/**
+ * Canonical origin plus an optional comma-separated allowlist. Every entry must be a
+ * canonical origin; the canonical one is always included, so a mirror entry can be added
+ * or removed without ever changing the address the service advertises.
+ */
+export function readOriginList(env: NodeJS.ProcessEnv, canonicalKey: string, listKey: string): string[] {
+  const canonical = (env[canonicalKey] ?? '').trim();
+  if (!canonical) throw new Error('缺少环境变量 ' + canonicalKey);
+  const raw = (env[listKey] ?? '').trim();
+  // 'self' is the shipped default: it means exactly the canonical origin, with no extra entry.
+  const extra = raw && raw.toLowerCase() !== 'self'
+    ? raw.split(',').map(value => value.trim()).filter(Boolean)
+    : [];
+  const origins = [...new Set([canonical, ...extra])];
+  for (const value of origins) {
+    let url: URL;
+    try { url = new URL(value); } catch { throw new Error(listKey + ' 含非法来源: ' + value); }
+    if (!['http:', 'https:'].includes(url.protocol) || value !== url.origin) {
+      throw new Error(listKey + ' 只接受规范 origin，不能带路径、查询或凭据: ' + value);
+    }
+    if (url.protocol !== 'https:' && env.NODE_ENV === 'production') {
+      throw new Error('生产环境的 ' + listKey + ' 必须是 HTTPS: ' + value);
+    }
+  }
+  return origins;
+}
+
 export function classifyAdapter(adapter: Adapter): Reachability {
   const address = adapter.address.toLowerCase();
   if (adapter.internal || address === '::1' || address.startsWith('127.')) return 'loopback';

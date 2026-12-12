@@ -7,10 +7,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
-import { reconcileEnvFile } from './env-reconcile.ts';
+import { ensureEnvFile, reconcileEnvFile } from './env-reconcile.ts';
 import { log } from './log.ts';
 
-export const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+// A packaged install cannot infer its root from the module location; CLOSECHAT_ROOT is the
+// only override, so every reader of .env, keys and data resolves the same directory.
+export const workspaceRoot = process.env.CLOSECHAT_ROOT?.trim() || resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 export function resolveEnvironment(root = workspaceRoot, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...inherited };
@@ -23,12 +25,30 @@ export function resolveEnvironment(root = workspaceRoot, inherited: NodeJS.Proce
   return env;
 }
 
-export function loadEnvironment(): void {
-  Object.assign(process.env, resolveEnvironment());
-  // New versions may add keys to .env.example. Append only what the local file has never
-  // seen; the values take effect on the next start.
-  const reconciled = reconcileEnvFile(workspaceRoot);
+/**
+ * Boot-time configuration: create .env on a development host, refuse on production, then
+ * load the workspace and secrets files. Exposed with an explicit root so fixtures can run
+ * it against a temporary directory instead of the maintainer's workspace.
+ */
+export function bootstrapEnvironment(root = workspaceRoot, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const bootstrapped = ensureEnvFile(root, inherited);
+  if (bootstrapped === 'refused') {
+    throw new Error('缺少 .env：生产环境请先运行 pnpm run env:init 并填写凭据');
+  }
+  if (bootstrapped === 'created') {
+    log('env', '.env 不存在，已按开发默认值创建', { path: '.env' });
+  }
+  const reconciled = reconcileEnvFile(root);
   if (reconciled.added.length) {
     log('env', '.env → 补齐缺失项', { count: reconciled.added.length, keys: reconciled.added.join(',') });
   }
+  if (reconciled.commentsUpdated) log('env', '.env → 已刷新受管注释区块');
+  if (reconciled.commented.length) {
+    log('warn', '.env 中存在仅注释的键，当前不生效', { keys: reconciled.commented.join(',') });
+  }
+  return resolveEnvironment(root, inherited);
+}
+
+export function loadEnvironment(): void {
+  Object.assign(process.env, bootstrapEnvironment());
 }

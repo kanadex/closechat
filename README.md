@@ -43,6 +43,10 @@ pnpm check:frontend           # 前端专项类型与测试
 pnpm check:browser            # 同一组夹具契约在 Chromium 与 WebKit 各跑一遍
 pnpm check:release            # pnpm check 与真实跨包集成
 
+pnpm run env:init             # 首次创建 env 或者同步新键值和注释喵(生产环境需要手动执行)
+pnpm run env:example          # 改完 schema 后重新生成 .env.example 模板，模板入库但请不要手动编辑喵
+pnpm run check:env            # 校验模板与 schema 一致（已含在 pnpm run check）
+
 pnpm run test:integration     # 使用已配置的隔离 MySQL、Redis 和浏览器
 pnpm run test:local           # 用 WSL 创建并重建专用测试库后运行集成（这相当于 CI 上的 pnpm run test:integration）
 
@@ -56,6 +60,7 @@ pnpm run db:plan              # 生成只读数据库结构计划
 pnpm run db:check             # 只读结构校验
 pnpm run db:sync -- --digest=<sha256> # 应用与本次审阅摘要一致的数据库计划
 
+pnpm run env:init             # 创建 .env，或补齐缺失的环境变量键
 pnpm run secrets:init         # 补齐本机密钥材料
 pnpm run dev                   # 开发服务器（聊天 17880、管理 17883）
 pnpm run admin:reset-mfa -- <用户名> --confirm

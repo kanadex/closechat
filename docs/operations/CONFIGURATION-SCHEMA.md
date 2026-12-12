@@ -1,0 +1,131 @@
+# 配置真源与模板生成
+
+环境变量有三类读者：跑开发机的维护者、按文档部署的运维、以及启动时自动补齐缺失键的进程。过去这三者各拿一份文本，注释、默认值与区段标题迟早会互相不一致。现在它们读同一份声明。
+
+## 1 真源在哪
+
+`packages/api-server/src/config-schema.ts` 是唯一真源。每个键在所属区段里声明为 `{ key, value, comments }`，`value` 就是开发默认值，`comments` 就是写进文件的注释行。
+
+- **`.env.example` 是产物**，由 `scripts/build-env-example.mjs` 从 schema 渲染，仍然入库、仍然给人看。
+- **启动补齐**（`env-reconcile.ts`）也从 schema 取键、默认值与注释，不再解析模板文本。
+- **`.env` 是运维的活配置**，只追加缺失键，既有行一字不改。
+
+`.env.example` 没有变成废物：它是分发物与人的入口，只是不再允许手工编辑。改键、改默认值、改注释都改 schema，然后重新生成。
+
+## 2 日常操作
+
+```powershell
+pnpm run env:example                         # 改完 schema 后重新生成模板
+pnpm run check:env                           # 只检查，模板与 schema 不一致就失败
+pnpm run env:init                            # 首次创建 .env，或补齐缺失键
+pnpm run check                               # 门禁已包含 check:env
+```
+
+模板文件开头有两行生成声明，写明它由 schema 产出、不要手改。`.env.example` 仍然入库：部署者在运行任何命令之前就需要看到全部键与注释，它属于“分发输入”，和 `pnpm-lock.yaml` 同类。防止它过期的不是人工纪律，而是 `check:env` 这条硬闸门。
+
+`--check` 是这条链唯一的防漂移闸门：谁绕过生成器手改模板，CI 直接红。
+
+## 3 注释写在哪
+
+只在 schema 的 `comments` 数组里。一条注释只属于一个键，会同时出现在：
+
+| 去处 | 形态 |
+| --- | --- |
+| `.env.example` | 键上方，逐行 `#` 开头 |
+| 升级时追加进 `.env` | 同一批注释行随键一起写入 |
+| 文档 | 引用同一段措辞，不另写一遍 |
+
+这解决了旧行为里的一个真实缺口：模板中被注释掉的键（例如 `#CLOSECHAT_PUBLIC_ORIGINS=...`）不会进入补齐全集，因为解析器只认 `KEY=` 行；那些注释于是成了孤儿，既不会被追加，也不会跟随任何键。
+
+## 4 可选键用显式默认值，而不是注释掉
+
+模板纪律禁止“只有键名没有值”的条目：空值会被代码落回默认，漏写与写空看起来一样。可选键因此用保留字表达“不额外启用”。
+
+```dotenv
+CLOSECHAT_PUBLIC_ORIGINS=self
+CLOSECHAT_ADMIN_ORIGINS=self
+```
+
+`self` 表示只允许主入口，解析时展开成 `CLOSECHAT_PUBLIC_URL` / `CLOSECHAT_ADMIN_URL` 本身。这样它是生效键、有确定默认值，升级时会被追加，运维打开 `.env` 就能看见这个开关存在。
+
+
+## 5 启动时的自举与拒绝
+
+`.env` 不存在时按环境分流：
+
+| 环境 | 行为 |
+| --- | --- |
+| `NODE_ENV` 不是 `production` | 按 schema 写出 `.env`（含注释、0600），日志一行说明，然后继续启动 |
+| `NODE_ENV=production` | 拒绝启动，提示先运行 `pnpm run env:init` 并填写凭据 |
+
+生产拒绝的理由：模板里的默认值是开发值（`NODE_ENV=development`、回环数据库、空凭据）。在服务器上自动生成，会把“没配好”变成“看起来能启动的开发部署”，而这正好会跳过 HTTPS 强制、WS 来源校验与 Secure cookie。
+
+因此部署文档要求生产显式设置 `NODE_ENV=production`；这一条有测试固定：`tests/s0/env-bootstrap.test.ts` 覆盖开发自建、生产拒绝、既有文件不变三种情形。
+
+## 5 补齐语义（升级契约）
+
+1. 只追加本地 `.env` 从未出现过的键；被注释掉的键也算“已出现”，不会被追加第二次。
+2. 既有行不重写、不重排、不删除。
+3. 追加内容带区段标题与键注释；补出来的值本次进程读不到，重启后生效。
+4. `.env.example` 不再是补齐的前提：即便本地没有模板文件，补齐仍按 schema 执行。
+
+
+## 6 受管注释区块
+
+运维的 `.env` 里，schema 拥有的注释被两个哨兵包住；只有哨兵之间的行会被更新：
+
+```dotenv
+# >>> closechat managed: CLOSECHAT_PUBLIC_ORIGINS
+# 可选：额外允许的来源，逗号分隔的规范 origin；self 表示只允许上面的主入口。
+# 例：https://chat.example.com,https://m.example.com
+# <<< closechat managed
+CLOSECHAT_PUBLIC_ORIGINS=self
+```
+
+规则：
+
+| 位置 | 是否会被改写 |
+| --- | --- |
+| 两个哨兵之间的行 | 会，换成 schema 当前文本 |
+| 键值行 | 不会 |
+| 哨兵之外的注释 | 不会，视为运维自己的内容 |
+| `#KEY=` 这种被注释掉的键 | 不会，且会被报告为“当前不生效” |
+
+旧文件没有哨兵时，首次同步只把**与 schema 声明完全一致**的注释行收进区块；对不上的行留在区块之外。因此手写备注不会丢，只是不再受生成器管理。
+
+同步发生在 `env:init` 与进程启动时；两者都会打印一行说明。它是唯一会改写既有 `.env` 行的操作，且改写范围被哨兵限制。
+
+## 6 校验分层
+
+| 阶段 | 检查什么 | 失败表现 |
+| --- | --- | --- |
+| `check:env` | 模板与 schema 是否一致 | 提示重新生成 |
+| `check:workspace` | 模板能否直接跑、无真实凭据、无机器路径、来源列表合法 | 列出具体键 |
+| `check:local` | 本机 `.env` 的必填值与来源列表 | 列出具体键 |
+| 启动校验 | `readOriginList` 等运行时解析 | 进程拒绝启动并指出值 |
+
+## 7 新增一个键的步骤
+
+1. 在 schema 对应区段加一条 `{ key, value, comments }`；
+2. 在读取点使用 `readRequiredEnv` 或显式默认值；
+3. 如果它是行为开关，在 `validateEnvironment` 或对应解析函数里加取值校验；
+4. 重新生成模板，跑 `pnpm run check`；
+5. 在相关设计文档写一行默认值与切换后果。
+
+第 3 步缺了，空值与拼写错误就会静默落回默认；第 4 步缺了，模板与代码开始漂移。
+
+## 8 与运维的关系
+
+运维看到的仍然是一份扁平 `.env`：注释、区段、默认值与手写时完全一样。差别只在于这些内容来自 schema，而不是某个人上次编辑时顺手写的。
+
+因此升级时不需要“复制模板覆盖”这种危险动作：补齐只追加缺失键，运维的值永远不会被模板冲掉。
+
+## 9 判据
+
+| 检查 | 证据 |
+| --- | --- |
+| 模板与真源一致 | `node scripts/build-env-example.mjs --check` |
+| 补齐只追加 | `tests/s0/workspace.test.ts`「appends missing keys with their schema comments」 |
+| 注释随键进入 `.env` | 同一用例断言注释行出现在追加结果里 |
+| 注释键不重复追加 | 同一用例断言注释键只出现一次 |
+| `self` 等于主入口 | `tests/s0/listener.test.ts`「origin lists keep the canonical entry」 |

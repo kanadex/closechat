@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateEnvironment } from '../../scripts/check-workspace.ts';
 import { reconcileEnvFile } from '../../packages/api-server/src/env-reconcile.ts';
+import { envSections } from '../../packages/api-server/src/config-schema.ts';
 
 const fixture = () => parseEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
 
@@ -68,27 +69,24 @@ test('rejects wrong database and populated example secrets', () => {
   assert.equal(validateEnvironment(env).length, 4);
 });
 
-test('environment reconcile appends only keys the local file has never seen', () => {
+test('environment reconcile appends missing keys with their schema comments', () => {
   const dir = mkdtempSync(join(tmpdir(), 'closechat-env-'));
-  writeFileSync(join(dir, '.env.example'), [
-    '# ---------- 运行时 ----------',
-    '# 说明行',
-    'NODE_ENV=development',
-    'CLOSECHAT_HOST=127.0.0.1',
-    '',
-    '# ---------- 新增 ----------',
-    '# 区段说明',
-    'CLOSECHAT_NEW_PORT=19000',
-    'CLOSECHAT_ANOTHER=1',
-  ].join('\n'));
-  writeFileSync(join(dir, '.env'), 'NODE_ENV=production\n# CLOSECHAT_ANOTHER=0\n');
+  // 本地只保留一个键，并把另一个键注释掉；注释掉的键算“已出现”。
+  writeFileSync(join(dir, '.env'), 'NODE_ENV=production\n# CLOSECHAT_REDIS_PREFIX=closechat:\n');
   const result = reconcileEnvFile(dir);
-  assert.deepEqual(result.added, ['CLOSECHAT_HOST', 'CLOSECHAT_NEW_PORT']);
+  assert.ok(result.added.includes('CLOSECHAT_HOST'), 'a missing key is appended');
+  assert.ok(!result.added.includes('CLOSECHAT_REDIS_PREFIX'), 'a commented key counts as present');
   const after = read(join(dir, '.env'), 'utf8');
-  assert.ok(after.startsWith('NODE_ENV=production\n'));
-  assert.equal(after.match(/CLOSECHAT_ANOTHER=/g)?.length, 1, 'a commented key counts as present and is not appended twice');
-  assert.ok(after.includes('# ---------- 新增 ----------'), 'the section note travels with its key');
-  assert.deepEqual(reconcileEnvFile(dir).added, [], 'a second run adds nothing');
+  assert.equal(after.match(/^NODE_ENV=production$/gm)?.length, 1, 'the existing value line is kept');
+  assert.ok(after.includes('NODE_ENV=production'), 'its value is untouched even when a managed block is inserted above');
+  assert.ok(after.includes('# ---------- 运行时 ----------'), 'the section header travels with its keys');
+  const extra = envSections.flatMap(section => section.entries).find(entry => entry.key === 'CLOSECHAT_PUBLIC_ORIGINS')!;
+  for (const line of extra.comments) assert.ok(after.includes(line), 'the key keeps the comment defined in the schema');
+  assert.equal(after.match(/CLOSECHAT_REDIS_PREFIX=/g)?.length, 1, 'the commented key is not appended twice');
+  assert.ok(after.includes('CLOSECHAT_PUBLIC_ORIGINS=self'), 'the optional list ships an explicit default');
+  const again = reconcileEnvFile(dir);
+  assert.deepEqual(again.added, [], 'a second run adds nothing');
+  assert.ok(again.commented.includes('CLOSECHAT_REDIS_PREFIX'), 'a commented key is reported as not in effect');
 });
 
 test('local configuration requires a database password', () => {

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  classifyAdapter, describeAddresses, hostForUrl, originFor, primaryUrl, readBindAddress, readListenerConfig, readPort,
+  classifyAdapter, describeAddresses, hostForUrl, originFor, primaryUrl, readBindAddress, readListenerConfig, readOriginList, readPort,
 } from '../../packages/api-server/src/listener.ts';
 import type { Adapter } from '../../packages/api-server/src/listener.ts';
 
@@ -105,4 +105,19 @@ test('port configuration is read only from a valid integer', () => {
   assert.throws(() => readPort('CLOSECHAT_TEST_PORT'), /Invalid port/);
   delete process.env.CLOSECHAT_TEST_PORT;
   assert.throws(() => readPort('CLOSECHAT_TEST_PORT'), /Missing required environment variable/);
+});
+
+
+test('origin lists keep the canonical entry and reject malformed mirrors', () => {
+  const env = { NODE_ENV: 'production', CLOSECHAT_PUBLIC_URL: 'https://chat.example.com', CLOSECHAT_PUBLIC_ORIGINS: 'https://m.example.com, https://chat.example.com' } as NodeJS.ProcessEnv;
+  assert.deepEqual(readOriginList(env, 'CLOSECHAT_PUBLIC_URL', 'CLOSECHAT_PUBLIC_ORIGINS'),
+    ['https://chat.example.com', 'https://m.example.com']);
+  assert.throws(() => readOriginList({ ...env, CLOSECHAT_PUBLIC_ORIGINS: 'https://m.example.com/path' },
+    'CLOSECHAT_PUBLIC_URL', 'CLOSECHAT_PUBLIC_ORIGINS'), /规范 origin/);
+  assert.throws(() => readOriginList({ ...env, CLOSECHAT_PUBLIC_ORIGINS: 'http://m.example.com' },
+    'CLOSECHAT_PUBLIC_URL', 'CLOSECHAT_PUBLIC_ORIGINS'), /HTTPS/);
+  assert.deepEqual(readOriginList({ NODE_ENV: 'production', CLOSECHAT_PUBLIC_URL: 'https://chat.example.com', CLOSECHAT_PUBLIC_ORIGINS: 'self' } as NodeJS.ProcessEnv,
+    'CLOSECHAT_PUBLIC_URL', 'CLOSECHAT_PUBLIC_ORIGINS'), ['https://chat.example.com'], 'self means the canonical origin only');
+  assert.deepEqual(readOriginList({ NODE_ENV: 'production', CLOSECHAT_PUBLIC_URL: 'https://chat.example.com' } as NodeJS.ProcessEnv,
+    'CLOSECHAT_PUBLIC_URL', 'CLOSECHAT_PUBLIC_ORIGINS'), ['https://chat.example.com'], 'missing list falls back to the canonical origin');
 });

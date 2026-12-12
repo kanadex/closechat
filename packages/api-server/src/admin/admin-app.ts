@@ -16,7 +16,7 @@ export interface AdminAppDependencies {
   service: AdminService;
   adminPath: string;
   webRoot?: string;
-  adminOrigin?: string;
+  adminOrigins?: readonly string[];
   /** Development only: serves the console UI and its hot reload socket on this listener. */
   devPage?: () => DevPage | undefined;
   isProduction: boolean;
@@ -61,7 +61,7 @@ function compile(pattern: string): RegExp {
 }
 
 export function createAdminApp(dependencies: AdminAppDependencies): Koa {
-  const { service, adminPath, webRoot, adminOrigin, devPage, isProduction } = dependencies;
+  const { service, adminPath, webRoot, adminOrigins, devPage, isProduction } = dependencies;
   const routes: Array<{ method: string; pattern: RegExp; keys: string[]; handler: Handler; session: boolean }> = [];
   const route = (method: string, path: string, handler: Handler, session = true) => {
     const keys = [...path.matchAll(/:([A-Za-z]+)/g)].map(match => match[1]!);
@@ -243,7 +243,10 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
       if (ctx.method !== 'GET') {
         const origin = ctx.get('origin');
         const host = ctx.get('host');
-        const allowed = new Set([adminOrigin, host ? 'http://' + host : '', host ? 'https://' + host : ''].filter(Boolean) as string[]);
+        // Production accepts only configured origins; the Host fallback exists for the
+        // development page, where the bind address is not what the browser used.
+        const allowed = new Set([...(adminOrigins ?? []),
+          ...(devPage ? [host ? 'http://' + host : '', host ? 'https://' + host : ''] : [])].filter(Boolean) as string[]);
         if (origin && !allowed.has(origin)) {
           ctx.status = 403;
           ctx.body = { code: 'origin_rejected', message: '来源不被接受', data: null, request_id: ctx.state.requestId };

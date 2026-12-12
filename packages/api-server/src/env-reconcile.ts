@@ -4,106 +4,88 @@
  * reordered or duplicated, so a working local configuration survives an upgrade untouched.
  * Values written here are read by the next start, not by the process that wrote them.
  */
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { envSections, renderEnvExample } from './config-schema.ts';
+import { syncManagedComments } from './env-comments.ts';
 
-const keyLine = /^\s*(?:#\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
-const sectionHeader = /^#\s*-{2,}.*-{2,}\s*$/;
-const activeKey = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+const activeKeyLine = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+const commentedKeyLine = /^\s*#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 
-interface KeyEntry {
-  name: string;
-  /** Comment lines directly above the key in the template; they travel with it. */
-  lead: string[];
-  line: string;
-}
-
-interface Section {
-  /** Header line plus the note block under it, so an appended key never arrives without context. */
-  intro: string[];
-  keys: KeyEntry[];
-}
-
-function presentKeys(content: string): Set<string> {
-  const names = new Set<string>();
+/**
+ * A commented key still counts as present: the operator wrote it on purpose and the appender
+ * must not add a second line. It is reported separately because a commented key is not a
+ * working setting.
+ */
+function presentKeys(content: string): { active: Set<string>; commented: Set<string> } {
+  const active = new Set<string>();
+  const commented = new Set<string>();
   for (const line of content.split(/\r?\n/)) {
-    const match = keyLine.exec(line);
-    if (match) names.add(match[1]!);
+    const live = activeKeyLine.exec(line);
+    if (live) { active.add(live[1]!); continue; }
+    const off = commentedKeyLine.exec(line);
+    if (off) commented.add(off[1]!);
   }
-  return names;
-}
-
-function splitSections(template: string): Section[] {
-  const lines = template.split(/\r?\n/);
-  const sections: Section[] = [];
-  let current: Section = { intro: [], keys: [] };
-  let pending: string[] = [];
-
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!;
-    if (line.trimStart().startsWith('#')) {
-      if (sectionHeader.test(line)) {
-        if (current.intro.length || current.keys.length) sections.push(current);
-        current = { intro: [line], keys: [] };
-        let next = index + 1;
-        for (; next < lines.length; next++) {
-          const candidate = lines[next]!;
-          if (!candidate.trimStart().startsWith('#') || sectionHeader.test(candidate)) break;
-          current.intro.push(candidate);
-        }
-        index = next - 1;
-        pending = [];
-      } else {
-        pending.push(line);
-      }
-      continue;
-    }
-    if (line.trim() === '') { pending = []; continue; }
-    const match = activeKey.exec(line);
-    if (match) {
-      current.keys.push({ name: match[1]!, lead: pending, line });
-      pending = [];
-    } else {
-      pending = [];
-    }
-  }
-  if (current.intro.length || current.keys.length) sections.push(current);
-  return sections;
+  for (const name of active) commented.delete(name);
+  return { active, commented };
 }
 
 export interface EnvReconcileResult {
   envPath: string | null;
   added: string[];
+  /** Keys the local file contains only as a commented-out line; they are not in effect. */
+  commented: string[];
+  /** True when a managed comment block was refreshed. */
+  commentsUpdated?: boolean;
 }
 
 export function reconcileEnvFile(workspaceRoot: string, dryRun = false): EnvReconcileResult {
-  if (process.env.CLOSECHAT_ENV_RECONCILE === '0') return { envPath: null, added: [] };
-  const templatePath = resolve(workspaceRoot, '.env.example');
+  if (process.env.CLOSECHAT_ENV_RECONCILE === '0') return { envPath: null, added: [], commented: [] };
   const envPath = resolve(workspaceRoot, '.env');
-  if (!existsSync(templatePath) || !existsSync(envPath)) return { envPath: null, added: [] };
+  if (!existsSync(envPath)) return { envPath: null, added: [], commented: [] };
 
-  const template = readFileSync(templatePath, 'utf8');
   const existing = readFileSync(envPath, 'utf8');
   const normalized = existing.replace(/\r\n/g, '\n');
-  const known = presentKeys(existing);
+  const { active, commented } = presentKeys(existing);
+  // A commented line still blocks the appender: adding a second line for the same key would
+  // leave two truths in one file. The key is reported as dormant instead.
+  const known = new Set([...active, ...commented]);
 
   const blocks: string[] = [];
   const added: string[] = [];
-  for (const section of splitSections(template)) {
-    const missing = section.keys.filter(entry => !known.has(entry.name));
+  for (const section of envSections) {
+    const missing = section.entries.filter(entry => !known.has(entry.key));
     if (!missing.length) continue;
     const block: string[] = [];
-    const intro = section.intro.join('\n');
-    if (intro && !normalized.includes(intro)) block.push(...section.intro);
+    if (section.header && !normalized.includes(section.header)) block.push(section.header);
+    for (const line of section.intro) if (!normalized.includes(line)) block.push(line);
     for (const entry of missing) {
-      block.push(...entry.lead, entry.line);
-      added.push(entry.name);
+      block.push(...entry.comments, entry.key + '=' + entry.value);
+      added.push(entry.key);
     }
+    // 区段末尾的说明也要跟着走，否则追加出来的块只有键、没有上下文。
+    for (const line of section.outro ?? []) if (!normalized.includes(line)) block.push(line);
     blocks.push(block.join('\n'));
   }
-  if (!added.length) return { envPath, added: [] };
-
+  const offOnly = [...commented].filter(name => !active.has(name));
   const header = '\n# ===== 以下由启动流程按 .env.example 补齐，既有配置未被改动，请按需填写 =====\n';
-  if (!dryRun) appendFileSync(envPath, header + blocks.join('\n\n') + '\n', 'utf8');
-  return { envPath, added };
+  const appended = blocks.length ? existing + header + blocks.join('\n\n') + '\n' : existing;
+  // 注释区块可以就地更新；键值行与哨兵之外的任何内容都不动。
+  const synced = syncManagedComments(appended.replace(/\r\n/g, '\n'), envSections.flatMap(section => section.entries));
+  if (!added.length && !synced.changed) return { envPath, added: [], commented: offOnly, commentsUpdated: false };
+  if (!dryRun) writeFileSync(envPath, synced.content, 'utf8');
+  return { envPath, added, commented: offOnly, commentsUpdated: synced.changed };
+}
+
+/**
+ * Creates .env on a development host that has none, so a first checkout boots. Production
+ * refuses instead: the shipped defaults are development values, and creating them on a
+ * server would turn a missing file into a silently downgraded deployment.
+ */
+export function ensureEnvFile(workspaceRoot: string, env: NodeJS.ProcessEnv = process.env): 'created' | 'existing' | 'refused' {
+  const envPath = resolve(workspaceRoot, '.env');
+  if (existsSync(envPath)) return 'existing';
+  if (env.NODE_ENV === 'production') return 'refused';
+  writeFileSync(envPath, renderEnvExample(), { encoding: 'utf8', mode: 0o600 });
+  return 'created';
 }

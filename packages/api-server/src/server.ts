@@ -28,7 +28,7 @@ import type { DevPage } from './dev-page.ts';
 import { workspaceRoot } from './config.ts';
 import { log } from './log.ts';
 import { join } from 'node:path';
-import { originFor, hostForUrl, readListenerConfig, readRequiredEnv } from './listener.ts';
+import { originFor, hostForUrl, readListenerConfig, readOriginList, readRequiredEnv } from './listener.ts';
 
 async function main(): Promise<void> {
   loadEnvironment();
@@ -41,8 +41,10 @@ async function main(): Promise<void> {
 
   const wsPath = readRequiredEnv('CLOSECHAT_WS_PATH');
   const adminPath = readRequiredEnv('CLOSECHAT_ADMIN_PATH');
-  const origin = development ? originFor(host, listenPort) : readRequiredEnv('CLOSECHAT_PUBLIC_URL');
-  if (!development && !origin.startsWith('https://')) throw new Error('Production public URL requires HTTPS');
+  const origins = development
+    ? [originFor(host, listenPort)]
+    : readOriginList(process.env, 'CLOSECHAT_PUBLIC_URL', 'CLOSECHAT_PUBLIC_ORIGINS');
+  if (!development && !origins[0]!.startsWith('https://')) throw new Error('Production public URL requires HTTPS');
 
   const targets = resolveDatabaseTargets(process.env, false, ['business', 'keys']);
   if (targets.some(target => target.client !== 'mysql')) throw new Error('聊天运行时需要 MySQL 仓储');
@@ -120,7 +122,7 @@ async function main(): Promise<void> {
     // The client is part of this workspace; a packaged install can still point elsewhere.
     ...(serveBuilt ? { webRoot: process.env.CLOSECHAT_WEB_ROOT?.trim() || join(workspaceRoot, 'packages', 'frontend', 'dist') } : {}),
     devPage: () => devPage.current,
-  }, origin, gateway.handleUpgrade);
+  }, origins, gateway.handleUpgrade);
 
   // Development serves the client from this listener: one port for page, API, WebSocket and
   // hot reload, exactly like production. The built tree is used only for dev:build.
@@ -199,7 +201,7 @@ async function main(): Promise<void> {
     await once(ingress.listen(listenPort, host), 'listening');
     log('boot', '聊天 ↑', {
       address: hostForUrl(host) + ':' + listenPort, pid: process.pid,
-      page: serveBuilt ? 'built' : 'dev', api: API_BASE_PATH, ws: wsPath,
+      page: serveBuilt ? 'built' : 'dev', api: API_BASE_PATH, ws: wsPath, origins: origins.join(','),
       fingerprint: handshake.fingerprintHex(),
       ...(development ? {} : { public: origin }),
     });

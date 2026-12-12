@@ -19,6 +19,7 @@ import { AdminStore } from './admin-store.ts';
 import { AuditStore } from './audit-store.ts';
 import { AdminService } from './admin-service.ts';
 import { createAdminApp } from './admin-app.ts';
+import { readOriginList } from '../listener.ts';
 import { startDevPage } from '../dev-page.ts';
 import type { DevPage } from '../dev-page.ts';
 import { log } from '../log.ts';
@@ -32,8 +33,10 @@ async function main(): Promise<void> {
   const { host, port: listenPort } = readListenerConfig('admin', development);
 
   const adminPath = readRequiredEnv('CLOSECHAT_ADMIN_PATH');
-  const adminOrigin = development ? undefined : readRequiredEnv('CLOSECHAT_ADMIN_URL');
-  if (adminOrigin && !adminOrigin.startsWith('https://')) throw new Error('Production admin URL requires HTTPS');
+  const adminOrigins = development
+    ? undefined
+    : readOriginList(process.env, 'CLOSECHAT_ADMIN_URL', 'CLOSECHAT_ADMIN_ORIGINS');
+  if (adminOrigins && !adminOrigins[0]!.startsWith('https://')) throw new Error('Production admin URL requires HTTPS');
   // dev:build keeps the development settings but serves the built tree.
   const serveBuilt = !development || process.env.CLOSECHAT_DEV_SERVE_BUILT === '1';
   const webRoot = serveBuilt
@@ -120,7 +123,7 @@ async function main(): Promise<void> {
   const app = createAdminApp({
     service, adminPath, isProduction: !development,
     ...(webRoot ? { webRoot } : {}),
-    ...(adminOrigin ? { adminOrigin } : {}),
+    ...(adminOrigins ? { adminOrigins } : {}) ,
     devPage: () => devPage.current,
   });
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 15_000 }, app.callback());
@@ -138,7 +141,7 @@ async function main(): Promise<void> {
   log('boot', '管理 ↑', {
     address: hostForUrl(host) + ':' + listenPort, pid: process.pid, path: adminPath,
     page: serveBuilt ? 'built' : 'dev',
-    ...(development || !adminOrigin ? {} : { public: adminOrigin }),
+    ...(development || !adminOrigins ? {} : { public: adminOrigins[0] }),
   });
 
 
