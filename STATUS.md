@@ -2,6 +2,29 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+历史轮次里的本机路径与 `_audit/` 引用是当时工作环境的记录，不再逐条改写；`_audit/` 刻意不入库，克隆仓库后不存在属正常状态。
+
+## 2026-12-12 协作入口重写与本机路径清理
+
+**现象。** 克隆仓库后 `AGENTS.md` 第一步就指向 `_audit/README.md`，而该目录在 `.gitignore` 里：站内 85 条 Markdown 链接有 6 条断在这里，其中一条是开工必读。另有 5 处文档写了维护者本机的绝对路径。
+
+**根因。** 协作入口把"维护者本机纪律"当成了唯一入口，项目自身的约定反而没有落点。`_audit` 只在本机维护这件事，`scripts/check-workspace.ts` 的注释里写着，入口文档没写。
+
+**修复。**
+
+- `AGENTS.md` 重写为项目约定：三条不可违反的前提（服务端可解密故不是端到端加密、线上只发设备封包、聊天进程与管理进程隔离）、发布门禁、Git 危险操作边界、交接格式。
+- `_audit/` 改为条件性阅读：目录存在则以其中纪律优先，不存在则跳过，不再要求贡献者索取一个刻意不入库的目录。
+- 原"禁止 Git 写操作"改为"未经人类核查并批准，不得自主提交、回滚等危险操作"：约束的是自主性，对任何 agent 都成立，不随使用者习惯变化。
+- 本机绝对路径 5 处（`STATUS.md` 2 处、`docs/operations/03` 3 处）改为仓库根相对写法；`_bin/verify-dev.mjs` 一节注明该目录不入库。
+- `docs/operations/03` 末尾一段悬空的 `test:integration` 代码块删除：端口 3308/3307，与上文 3306 是同一段命令的矛盾版本。
+- `STATUS.md` 4 处与 `docs/chat/MESSAGE-TRANSPORT-SECRECY.md` 1 处指向 `_audit/` 的链接降级为文字引用。
+
+验证：`git diff --check` 干净；站内 85 条 Markdown 链接逐条解析，断链 0（改前 6）；盘符绝对路径命中 0（`tests/s0/local-paths.test.ts` 的故意夹具与一条正则字面量除外）。
+
+未验证：类型检查、离线套件、夹具契约与真实集成。本机未安装依赖，`pnpm run check` 没有运行。
+
+下一步（单一动作，人工闸门）：维护者确认 `AGENTS.md` 的三条前提与 Git 边界是否为对外口径；确认后补上 `_audit` 十条纪律里对 PR 有效的部分——外部贡献者读不到那批内容，却仍要满足它们。
+
 ## 2026-12-09 发送行重复与原地升级（根因）
 
 **现象。** 新增的“发送行原地升级专项”断言同一节点为 false，同一会话发送后列表里出现两条同内容消息。
@@ -202,7 +225,7 @@ CI 为什么没发现：夹具此前完全没有任何未读断言；这次新�
 
 覆盖范围：会话列表、打开会话、历史响应、已读回执、好友接受/删除推送、好友列表、好友请求、资料卡、自助资料读写、WS `sync.response` 与 `conversation.update`。系统行（撤回、好友接受、发送失败）本就与普通消息同一封包队列，未新增明文通道。
 
-新增 [前置 01 消息传输安全与保密边界](_audit/01-消息传输安全与保密边界.md)，其余前置章节顺延为 02–17，索引与交叉链接已核对；新增 [docs 传输保密](docs/chat/MESSAGE-TRANSPORT-SECRECY.md)。
+新增前置 01「消息传输安全与保密边界」（`_audit/01-消息传输安全与保密边界.md`），其余前置章节顺延为 02–17，索引与交叉链接已核对；新增 [docs 传输保密](docs/chat/MESSAGE-TRANSPORT-SECRECY.md)。
 
 验证：三包无产物类型检查通过；离线套件 156 项通过（含新增 `tests/s0/transport-secrecy.test.ts` 3 项）；网关 13 项通过（新增"帧内无明文"断言）；隔离 MySQL/Redis HTTP 集成 2 项通过。浏览器夹具新增"会话列表原始 JSON 不含 `data:image` 且摘要只有 ciphertext"断言，本机未运行 Chromium 分支。
 
@@ -403,7 +426,6 @@ CI 运行日志证明镜像可从 Chainguard registry 拉取。本轮 workflow �
 下一步（单一动作，人工闸门）：审阅 `.local/db-plan.json` 后执行下面两行，然后刷新已开的聊天页验收。
 
 ```powershell
-Set-Location 'D:\my213\closechat'
 pnpm run db:plan
 pnpm run db:sync -- --digest=f75999ad7423dea77ba51f909319973fd826ee3ece18b640c573d245bbe80ff0
 ```
@@ -428,7 +450,7 @@ pnpm run db:sync -- --digest=f75999ad7423dea77ba51f909319973fd826ee3ece18b640c57
 - 图片改为浏览器编码 WebP、每张图片独立 AES-256-GCM 密钥加密后直传：S3 走预签 PUT，本地走同源 PUT。服务端初始化媒体、完成大小与 SHA-256 校验，消息只携带媒体 ID、尺寸和字节数。无对象存储时文件落在 `<DATA_ROOT>/media/<yyyy-mm>/<shard>/<media_id>/original.enc` 与 `preview.enc`；有对象存储时桶内键完全相同。CORS 或预签失败会回退到同契约的服务端加密上传。
 - 前端反馈统一到 `AppToastProvider` 与 `useAppToast`：登录、注册、图片、好友、资料、设置、审计导出等请求级失败走右上角 Fluent Toaster；非好友禁发、媒体结构未升级、会话失效走阻断对话框；字段错误留在 Field。错误码映射集中在 `describeError`，含 SQL、schema、约束、对象键等内部词的消息统一兜底。聊天与管理不再各建一套 Toaster。
 - 消息操作在粗指针与 767px 以下常显，补上复制；会话行改为可键盘操作的容器，去掉嵌套 button。原型索引同步说明图片直传、失败反馈与移动操作。
-- 新增前置章节 [用户反馈与错误展示](_audit/16-用户反馈与错误展示.md) 和实现文档 [反馈规范](docs/ui/FEEDBACK-AND-ERROR-DISPLAY.md)；本轮事故记录见 [_audit/coding-log/2026-12-07-对象存储简化与前端反馈失当](_audit/coding-log/2026-12-07-对象存储简化与前端反馈失当/00-README.md)（30 篇）。
+- 新增前置章节「用户反馈与错误展示」（`_audit/16-用户反馈与错误展示.md`）和实现文档 [反馈规范](docs/ui/FEEDBACK-AND-ERROR-DISPLAY.md)；本轮事故记录见 `_audit/coding-log/2026-12-07-对象存储简化与前端反馈失当/00-README.md`（30 篇）。
 
 验证记录：`pnpm run check` 128 项通过；api-server、ws-server、frontend 的 `tsc -p` 均为 0；`node scripts/check-workspace.ts --local` 与 `git diff --check` 均为 0。新增媒体测试覆盖源站签名、无路径与带路径外显交付、预签 PUT、本地/桶轮换和完整性；反馈测试覆盖错误码映射与内部词过滤。
 
@@ -487,7 +509,7 @@ pnpm run db:sync -- --digest=f75999ad7423dea77ba51f909319973fd826ee3ece18b640c57
 
 ## 2026-12-06 密钥路径不再从别的机器带过来
 
-Ubuntu 上启动报 `ENOENT D:\my213\closechat\.local\keys\server-rsa.pem`：`secrets:init` 在 Windows 上把绝对路径写进了 `secrets.env`，整目录复制到服务器后路径原样跟过去。
+Ubuntu 上启动报 `ENOENT <仓库根>\.local\keys\server-rsa.pem`：`secrets:init` 在 Windows 上把绝对路径写进了 `secrets.env`，整目录复制到服务器后路径原样跟过去。
 
 现在 `signingKeyFile()` 统一解析：相对路径以仓库根为基准；绝对路径存在才用，不存在回退到本机 `.local/keys/server-rsa.pem`；两者都没有才报错并给出生成命令。`secrets:init` 写入的也改成相对路径 `.local/keys/server-rsa.pem`。`tests/s0/local-paths.test.ts` 3 项通过。
 
@@ -562,7 +584,7 @@ env 键与文档段落），当前两个监听仍是明文 HTTP。
 | `tests/s0/listener.test.ts` | 8 项通过 |
 | `tsc -p packages/api-server` | 0 错误 |
 
-代码处置（详细见 [_audit/coding-log/2026-12-06-局域网访问与自以为是](_audit/coding-log/2026-12-06-局域网访问与自以为是/00-README.md)）：
+代码处置（详细见 `_audit/coding-log/2026-12-06-局域网访问与自以为是/00-README.md`）：
 
 - 新增 `packages/api-server/src/listener.ts`，绑定校验、IPv6 方括号、开发态 origin、网卡分类与启动地址行只有这一份实现，
   聊天、管理两个入口与 `scripts/dev.mjs` 共用。
