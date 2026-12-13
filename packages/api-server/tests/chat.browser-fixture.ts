@@ -491,20 +491,38 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await editor.fill('浏览器图文夹具');
   await editor.press('Home');
   const endpoint = process.env.CLOSECHAT_TEST_S3_ENDPOINT;
-  // 直传和同源回退都要失败，失败提示才会出现；只断一条会被另一条悄悄补上。
-  // 直传可能落在任意对象存储域名，不只测试端点；凡是离开应用源的 PUT 一并断掉。
-  const abortUpload = (url: URL) => url.href.includes('/api/v1/media/uploads/') || !url.href.startsWith(base);
-  let injectedFailures = 0;
-  await desktop.context().route(abortUpload, route => { injectedFailures++; return route.abort(); });
-  await desktop.locator('input[type=file]').setInputFiles({ name: 'wide.png', mimeType: 'image/png', buffer: fixture.image });
+  mark('image failure: draft and transport');
+  const initPath = EP.media.uploadInit(conversationId);
+  const relayPath = EP.media.upload(conversationId);
+  const abortUpload = (url: URL) => url.origin === base && (url.pathname === initPath || url.pathname === relayPath);
+  const injected = new Set<string>();
   const sendButton = desktop.getByRole('button', { name: '发送', exact: true });
-  await waitForNumber(async () => Number(await sendButton.isEnabled()), value => value === 1, 'send button enables after attaching an image');
-  await Promise.all([desktop.getByText('图片发送失败', { exact: true }).waitFor(), sendButton.click()]);
-  assert.ok(injectedFailures > 0, 'upload failure reached the transport');
-  await desktop.context().unroute(abortUpload);
   const failedRow = desktop.locator('[data-row-key^="local:"]').filter({ has: desktop.getByText('浏览器图文夹具', { exact: true }) });
   const retryFailed = failedRow.getByRole('button', { name: '发送失败，点击重试' });
-  await retryFailed.waitFor();
+  await desktop.bringToFront();
+  await desktop.context().route(abortUpload, route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const stage = new URL(route.request().url()).pathname === initPath ? 'init' : 'relay';
+    injected.add(stage);
+    mark('image failure: blocked ' + stage);
+    return route.abort('failed');
+  });
+  try {
+    await desktop.locator('input[type=file]').setInputFiles({ name: 'wide.png', mimeType: 'image/png', buffer: fixture.image });
+    await editor.locator('[data-draft-image] img').evaluate(async image => (image as HTMLImageElement).decode());
+    await waitForNumber(async () => Number(await sendButton.isEnabled()), value => value === 1, 'send button enables after attaching an image');
+    // Match the rendered Fluent title, not a transient text node elsewhere on the page.
+    const failureTitle = desktop.locator('.fui-ToastTitle').filter({ hasText: /^图片发送失败$/u });
+    await Promise.all([failureTitle.waitFor({ state: 'visible' }), retryFailed.waitFor(), sendButton.click()]);
+    assert.deepEqual([...injected], ['init', 'relay'], 'initialization and relay must both fail');
+    mark('image failure: toast and retry visible');
+  } catch (error) {
+    console.error('[fixture] upload failure state', { blocked: [...injected], draft: await editor.locator('[data-draft-image]').count(),
+      local: await failedRow.count(), retry: await retryFailed.isVisible() });
+    throw error;
+  } finally {
+    await desktop.context().unroute(abortUpload);
+  }
   const puts: Array<{ variant: string; status: number }> = [];
   let fallbackRequests = 0;
   const onUploadResponse = (response: import('playwright').Response) => {
