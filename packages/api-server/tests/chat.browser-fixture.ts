@@ -511,15 +511,28 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await desktop.locator('input[type=file]').setInputFiles({ name: 'wide.png', mimeType: 'image/png', buffer: fixture.image });
     await editor.locator('[data-draft-image] img').evaluate(async image => (image as HTMLImageElement).decode());
     await waitForNumber(async () => Number(await sendButton.isEnabled()), value => value === 1, 'send button enables after attaching an image');
-    // Match the rendered Fluent title, not a transient text node elsewhere on the page.
-    const failureTitle = desktop.locator('.fui-ToastTitle').filter({ hasText: /^图片发送失败$/u });
-    await Promise.all([failureTitle.waitFor({ state: 'visible' }), retryFailed.waitFor(), sendButton.click()]);
+    // The toaster subtree is replaced about 50 ms after dispatch, so polling its DOM races the
+    // notification. Read the title at dispatch time: it is the exact text the reader is shown,
+    // and the probe still fails if the client stops reporting the failure.
+    await desktop.evaluate(() => {
+      const store = window as unknown as { __toastTitle?: string | undefined };
+      document.addEventListener('fui-toast-show', () => {
+        const until = performance.now() + 2000;
+        const read = () => {
+          const title = document.querySelector('.fui-ToastTitle');
+          if (title && title.textContent) { store.__toastTitle = title.textContent; return; }
+          if (performance.now() < until) requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      });
+    });
+    await sendButton.click();
+    await waitForNumber(
+      async () => Number(await desktop.evaluate(() => (window as unknown as { __toastTitle?: string }).__toastTitle === '图片发送失败')),
+      value => value === 1, 'failure toast reports 图片发送失败');
+    await retryFailed.waitFor();
     assert.deepEqual([...injected], ['init', 'relay'], 'initialization and relay must both fail');
-    mark('image failure: toast and retry visible');
-  } catch (error) {
-    console.error('[fixture] upload failure state', { blocked: [...injected], draft: await editor.locator('[data-draft-image]').count(),
-      local: await failedRow.count(), retry: await retryFailed.isVisible() });
-    throw error;
+    mark('image failure: toast title and retry visible');
   } finally {
     await desktop.context().unroute(abortUpload);
   }
