@@ -267,9 +267,50 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const [viewer, setViewer] = useState<{ id: string; seq: number; open: boolean }>();
   const focusedTarget = useRef<number>();
   const lastScrollTop = useRef(0);
+  // A scrollTop write cancels the native fling and the iOS rubber band. These refs keep the
+  // content effects out of the way while a finger or momentum owns the scroller.
+  const touching = useRef(false);
+  const lastScrollAt = useRef(0);
+  const atBottom = useRef(true);
+  const forcePin = useRef(false);
   const glowTimer = useRef(0);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
+
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    let settle = 0;
+    const start = () => { touching.current = true; window.clearTimeout(settle); };
+    const end = () => {
+      touching.current = false;
+      lastScrollAt.current = performance.now();
+      window.clearTimeout(settle);
+      // The bounce settles after the finger lifts; shift then, not during the drag.
+      settle = window.setTimeout(() => {
+        const element = container.current;
+        if (!element || !pendingShift.current) return;
+        element.scrollTop += pendingShift.current;
+        pendingShift.current = 0;
+        lastScrollTop.current = element.scrollTop;
+      }, 220);
+    };
+    element.addEventListener('touchstart', start, { passive: true });
+    element.addEventListener('touchend', end, { passive: true });
+    element.addEventListener('touchcancel', end, { passive: true });
+    element.addEventListener('pointerdown', start);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    return () => {
+      window.clearTimeout(settle);
+      element.removeEventListener('touchstart', start);
+      element.removeEventListener('touchend', end);
+      element.removeEventListener('touchcancel', end);
+      element.removeEventListener('pointerdown', start);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+  }, []);
 
   const rows = useMemo(() => {
     const body = buildDisplayRows(timeline.messages, { timeZone: browserTimeZone() });
@@ -346,8 +387,18 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     jumpTo,
     toBottom() {
       setTarget(undefined);
-      if (timelineRef.current.hasNewer) void timelineRef.current.load('latest');
-      else timelineRef.current.follow(true);
+      const element = container.current;
+      if (timelineRef.current.hasNewer) {
+        // Wait for the newer page; the pin lands as soon as those rows exist.
+        forcePin.current = true;
+        void timelineRef.current.load('latest');
+      } else if (element) {
+        element.scrollTop = element.scrollHeight;
+        lastScrollTop.current = element.scrollTop;
+      }
+      // A programmatic move emits no movement of its own, so the follow state is set here.
+      atBottom.current = true;
+      timelineRef.current.follow(true);
     },
   }), [jumpTo]);
 
@@ -356,12 +407,15 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (!element) return;
     const movement = element.scrollTop - lastScrollTop.current;
     lastScrollTop.current = element.scrollTop;
+    lastScrollAt.current = performance.now();
+    atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
     if (movement !== 0) timeline.scroll(element, movement);
   }
 
   // One compensation per prepend: when older rows arrive while the reader sits at the top,
   // add exactly the height they inserted. This is a single write, never a per-frame loop.
   const beforeRows = useRef({ height: 0, count: 0 });
+  const pendingShift = useRef(0);
   useLayoutEffect(() => {
     const element = container.current;
     if (!element) return;
@@ -369,18 +423,39 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     const grew = rows.length > previous.count;
     if (grew && previous.count > 0 && element.scrollTop < 80) {
       const inserted = element.scrollHeight - previous.height;
-      if (inserted > 0) element.scrollTop += inserted;
+      // Writing scrollTop while a finger owns the scroller ends the iOS rubber band mid-drag,
+      // so the adjustment waits for the bounce to settle and then keeps the reading anchor.
+      if (inserted > 0) {
+        if (touching.current) pendingShift.current += inserted;
+        else element.scrollTop += inserted;
+      }
     }
     beforeRows.current = { height: element.scrollHeight, count: rows.length };
   }, [rows]);
 
-  // Pinning is an explicit intent; the browser owns everything else, including momentum.
+  // Pinning is an explicit intent, never a consequence of being near the bottom: a fling must
+  // not turn into a jump, and the iOS bounce must survive. Rows pin only when they actually
+  // grew while the viewport sat at the bottom and the scroller has settled.
+  const pinCount = useRef(0);
+  const lastPinTick = useRef(timeline.pinTick);
   useLayoutEffect(() => {
     const element = container.current;
-    if (!element || !timeline.following || timeline.hasNewer) return;
+    if (!element) return;
+    const grew = rows.length > pinCount.current;
+    // The first filled render has no reader position yet: it opens at the newest row.
+    const initial = pinCount.current === 0 && rows.length > 0 && !timeline.hasNewer;
+    pinCount.current = rows.length;
+    // A send (or the explicit button) pins regardless of where the reader was; ordinary row
+    // growth only pins when the viewport already sat at the bottom and the scroller settled.
+    const requested = forcePin.current || timeline.pinTick !== lastPinTick.current;
+    forcePin.current = false;
+    lastPinTick.current = timeline.pinTick;
+    const settled = performance.now() - lastScrollAt.current > 160;
+    const pin = requested || initial || (grew && settled && !touching.current && atBottom.current && !timeline.hasNewer);
+    if (!pin) return;
     element.scrollTop = element.scrollHeight;
     lastScrollTop.current = element.scrollTop;
-  }, [rows, timeline.following, timeline.hasNewer]);
+  }, [rows, timeline.hasNewer, timeline.pinTick]);
 
   // A jump is the only case that moves the scroller towards a row.
   useLayoutEffect(() => {

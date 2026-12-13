@@ -424,6 +424,14 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   }
   // The browser now owns the scroller: every loaded row exists, off-screen ones are skipped
   // by content-visibility instead of being swapped for spacer blocks.
+  // Parked 40 px above the newest row (inside the follow threshold) the viewport must stay put:
+  // a finger or a fling still owns the scroller, so no content write may teleport it down.
+  const parked = await list.evaluate(async node => {
+    node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight - 40);
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return Math.round(node.scrollHeight - node.scrollTop - node.clientHeight);
+  });
+  assert.ok(parked >= 36, 'a position 40 px above the newest row must not snap to the bottom: ' + parked);
   const mounted = await list.locator('[data-seq]').count();
   assert.ok(mounted >= 50, 'loaded history is rendered: ' + mounted);
   const hasSpacer = await list.locator('[data-timeline-row]').evaluateAll(rows => rows.some(row => row.getBoundingClientRect().height === 0));

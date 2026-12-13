@@ -2,6 +2,32 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-14 聊天列表滚动：跳底与回弹被吃掉
+
+**现象。** 安卓上手指快速滚到接近最新时，列表会突然硬跳到底部；iOS 在列表两端越界时，惯性回弹被立刻“归位”。
+
+**根因。** 两处叠加。其一，`chat-timeline.scroll()` 在距底部 48 px 内就把 `following` 置为真，而 `MessageListView` 的钉底 effect 依赖了 `timeline.following`，状态一翻转就无条件写 `scrollTop = scrollHeight`，于是一次手势中途被整个吞掉。其二，越界时仍会触发 `load(older|newer)`，新行插入后的补偿写或钉底写都发生在回弹进行中，直接把原生回弹终止。
+
+**修复。** 钉底改为显式意图：只有“内容确实增长 + 视口已在底部（≤2 px）+ 距上次滚动超过 160 ms + 没有按住手指”才写；发送消息用新的 `pinTick` 信号钉底，首屏渲染同样钉底一次，“回到最新消息”按钮直接写并显式 `follow(true)`。上翻补偿在手指按住时先记账，抬手 220 ms 后一次性补上，避免在回弹中途写 `scrollTop`。`timeline.following` 不再参与钉底判定，但它仍决定按钮是否出现。
+
+**验证。** 新增回归断言：停在距底部 40 px（旧阈值内）两帧后距离必须仍在 36 px 以上，即不得被吸到底部。`pnpm run check:frontend` 41 项通过，`pnpm run check:browser` 26 项契约通过，隔离 MySQL/Redis/Edge 集成 3 项通过（含分页、引用定位、前插锚点、发送钉底、重载、回到最新）。三包类型检查与 `git diff --check` 通过。
+
+**未验证。** 真机 Android Chrome 与 iOS Safari 的手感（惯性、回弹、多指）；自动化只覆盖 Chromium/Edge 的程序化滚动与指针事件。下一步：在真机上用一条长会话核对“临近底部不跳”和“两端回弹完整”。
+
+## 2026-12-14 CI 第 28 步限流：本地绿、CI 红的真正原因
+
+**现象。** CI 在 `desktop paste` 之后等待消息“图后”超时；同一时刻日志出现 `stage=init`、`stage=relay` 的 `rate_limited`。
+
+**根因。** `mediaUpload` 预算是每 `(来源 IP, 账号)` 每分钟 12 次。媒体夹具与浏览器夹具用的是同两个账号（`owner` / `peer`），媒体阶段在浏览器阶段之前已经消耗掉一部分：本机实测浏览器阶段启动前 `pair` 计数为 8、`source` 为 10。CI 配置了 MinIO，会额外执行整段 S3 上传用例，把 `owner` 的计数推过 12；于是粘贴图片的那次 init 被限流，回退 relay 同样被限流，图片没上传，消息永远不出现。本机没配 S3，这一段整体跳过，计数停在 12 以下，所以一直绿。这不是“CI 环境玄学”，是夹具自身流量触发了产品限流。
+
+**复现。** 把 `mediaUpload.pair` 临时改为 9，本机立刻在同一个第 28 步出现相同的 `rate_limited` 与相同超时。
+
+**修复。** 浏览器阶段开始前清空本次运行命名空间内的 `mediaUpload` 计数（前缀含 `randomUUID`，不会影响其他运行）。产品预算保持 12 不变，断言一条未放宽；有没有 S3 都走同一条路径。给 `verifyChatBrowser` 传新 `limiter` 无效，因为媒体上传用的是 `ChatImages` 构造时捕获的限流器，这一点已写进注释，避免下次再走弯路。
+
+**验证。** `pair=9` 与恢复默认 `pair=12` 两次隔离集成各 3 项通过、退出码 0；第 28 步恢复，29–39 全部走到；`git diff --check` 与 api-server 类型检查通过。
+
+**未验证。** 远端 Linux Chromium + MinIO 的 CI 结果。
+
 ## 2026-12-14 CI 第 28 步限流：本地绿、CI 红的真正原因
 
 **现象。** CI 在 `desktop paste` 之后等待消息“图后”超时；同一时刻日志出现 `stage=init`、`stage=relay` 的 `rate_limited`。

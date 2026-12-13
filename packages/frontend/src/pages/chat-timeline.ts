@@ -80,6 +80,8 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const [recallPending, setRecallPending] = useState<number>();
   const following = useRef(true);
   const [isFollowing, setIsFollowing] = useState(true);
+  // Sending is an explicit "take me to the newest row" intent, distinct from being near the bottom.
+  const [pinTick, setPinTick] = useState(0);
   const follow = useCallback((value: boolean) => {
     if (following.current === value) return;
     following.current = value;
@@ -289,6 +291,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     if (added.length) {
       if (bounds.current.newer) void load('latest');
       else follow(true);
+      setPinTick(tick => tick + 1);
     }
   }
 
@@ -324,7 +327,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
 
   return { messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
     pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
-    requestRecall, recallPending };
+    pinTick, requestRecall, recallPending };
 }
 
 export type ChatTimeline = ReturnType<typeof useChatTimeline>;
