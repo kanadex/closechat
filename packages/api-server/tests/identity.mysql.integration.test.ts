@@ -450,6 +450,11 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal((await store.drain(credentials.get(peer)!.deviceId, 0, 30)).some(row => row.seq === privateMessage.seq), false);
       assert.equal((await store.conversationFor(peer, conversationId))?.last_seq, privateMessage.seq - 1);
       if (process.env.CLOSECHAT_TEST_BROWSER === '1') {
+        // The media phase spends the same two accounts' upload budget. Start the browser phase
+        // with an empty window so fixture setup traffic cannot throttle the scenario. The
+        // namespace is random per run, so this never touches counters of another run.
+        const spent = await redis.keys('*{mediaUpload}:*');
+        if (spent.length) await redis.del(...spent);
         await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 120_000 }, browserTest =>
           verifyChatBrowser(browserTest, { pool: business, store, sessions, limiter, media: active, conversationId, image: source,
             users: [{ name: winner.username, id: owner, deviceId: credentials.get(owner)!.deviceId },
