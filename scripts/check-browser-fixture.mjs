@@ -97,6 +97,28 @@ const checks = [];
 const check = (name, run) => checks.push({ name, run });
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 
+check('chat clock follows visible messages and yields to the next timestamp', async page => {
+  await page.goto(new URL('../dev/ui/chat/index.html', import.meta.url).href);
+  await page.locator('[data-state=long]').click();
+  await page.locator('#message-container').evaluate(async root => {
+    root.style.scrollBehavior = 'auto';
+    const clock = root.querySelector('.clock span'), top = root.getBoundingClientRect().top;
+    const rows = root.querySelectorAll('[data-at]'), next = root.querySelectorAll('[data-clock]')[1];
+    const move = async (row, gap) => {
+      root.scrollTop += row.getBoundingClientRect().top - top - gap;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    };
+    for (const index of [0, 1, 2, 1]) {
+      await move(rows[index], -2);
+      if (clock.textContent !== rows[index].dataset.at || Math.abs(clock.getBoundingClientRect().top - top - 12) > 1)
+        throw new Error('clock mismatch at ' + index + ': ' + clock.textContent + '/' + (clock.getBoundingClientRect().top - top));
+    }
+    await move(next, 20);
+    if (Math.abs(clock.getBoundingClientRect().bottom + 4 - next.getBoundingClientRect().top) > 1) throw new Error('missing clock push');
+    if (getComputedStyle(root.querySelector('[data-notice]')).position === 'sticky') throw new Error('notice sticks');
+  });
+});
+
 check('required marker still matches getByLabel', async page => {
   const input = await page.getByLabel(/^密码\s*\*?$/u).getAttribute('id');
   assert(input === 'pass', 'unexpected label target ' + input);

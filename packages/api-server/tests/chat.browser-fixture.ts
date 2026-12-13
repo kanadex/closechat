@@ -397,6 +397,19 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   for (const fraction of [0.85, 0.2, 0.65, 0.1, 0.5]) {
     await list.evaluate((list, ratio) => { list.scrollTop = (list.scrollHeight - list.clientHeight) * ratio; }, fraction);
     await assertViewport('rapid scroll at ' + fraction);
+    await list.evaluate(async root => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const pill = root.querySelector<HTMLElement>('[data-floating-time]')!;
+      const top = root.getBoundingClientRect().top;
+      const first = Array.from(root.querySelectorAll<HTMLElement>('[data-message-at]')).find(row => row.getBoundingClientRect().bottom > top);
+      const next = Array.from(root.querySelectorAll<HTMLElement>('[data-separator]')).find(row => row.getBoundingClientRect().top > top + 12);
+      const boundary = next?.getBoundingClientRect().top ?? Infinity;
+      if (pill.hidden || getComputedStyle(pill).pointerEvents !== 'none') throw new Error('missing or interactive floating clock');
+      if (Math.abs(pill.getBoundingClientRect().top - Math.min(top + 12, boundary - pill.offsetHeight - 4)) > 1)
+        throw new Error('floating clock position');
+      if (first && first.getBoundingClientRect().top < boundary && first.querySelector('time')?.textContent !== pill.textContent)
+        throw new Error('floating clock does not match first visible message');
+    });
   }
   // The browser now owns the scroller: every loaded row exists, off-screen ones are skipped
   // by content-visibility instead of being swapped for spacer blocks.

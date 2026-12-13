@@ -33,6 +33,8 @@ const useStyles = makeStyles({
   // Rows keep their real height: placeholder heights would make scrollHeight wrong and
   // break the browser's own scroll anchoring, which is what caused the iOS rubber band snap.
   measuredRow: { display: 'flex', flexDirection: 'column', paddingBottom: '8px' },
+  clockLayer: { position: 'sticky', top: '12px', height: 0, zIndex: 2, display: 'flex', justifyContent: 'center',
+    alignItems: 'flex-start', pointerEvents: 'none', overflowAnchor: 'none' },
   spacer: { flexShrink: 0 },
   divider: { display: 'flex', justifyContent: 'center', margin: '8px 0 4px' },
   dividerText: {
@@ -136,7 +138,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   return <AppMenu open={menuOpen} onOpenChange={(_, data) => setMenuOpen(data.open)}
     {...(menuTarget ? { positioning: { target: menuTarget } } : {})}>
     <div className={mergeClasses(styles.bubbleRow, styles.messageInteractive, own && styles.bubbleRowOwn, highlighted && styles.highlighted)}
-      tabIndex={-1} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
+      tabIndex={-1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
       {avatar}
       <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn)}>
         <div className={mergeClasses(styles.bubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage)}
@@ -276,6 +278,62 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       key: 'edge:' + (timeline.hasOlder ? 'older' : 'start'), at: body[0]!.at };
     return [edge, ...body];
   }, [timeline.hasOlder, timeline.messages]);
+  const floating = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const root = container.current, pill = floating.current;
+    if (!root || !pill) return;
+    const markers = root.querySelectorAll<HTMLElement>('[data-separator]');
+    const messages = root.querySelectorAll<HTMLElement>('[data-message-at]');
+    let previous: HTMLElement | undefined;
+    let stamp: number | undefined;
+    let frame = 0;
+    // Both lists are in visual order. The original markers keep their space for scroll anchoring.
+    function firstAfter(nodes: NodeListOf<HTMLElement>, edge: number, side: 'top' | 'bottom') {
+      let low = 0, high = nodes.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (nodes[mid]!.getBoundingClientRect()[side] <= edge) low = mid + 1;
+        else high = mid;
+      }
+      return low;
+    }
+    const update = () => {
+      frame = 0;
+      const box = root.getBoundingClientRect();
+      const pin = box.top + 12;
+      const index = firstAfter(markers, pin, 'top');
+      const marker = markers[index - 1];
+      const next = markers[index]?.getBoundingClientRect().top ?? Infinity;
+      const message = messages[firstAfter(messages, box.top, 'bottom')];
+      const at = message && message.getBoundingClientRect().top < Math.min(next, box.bottom)
+        ? Number(message.dataset.messageAt) : Number(marker?.dataset.separatorAt);
+      if (previous !== marker) {
+        if (previous) previous.style.visibility = '';
+        if (marker) marker.style.visibility = 'hidden';
+        previous = marker;
+      }
+      pill.hidden = !marker;
+      if (!marker) return;
+      if (stamp !== at) {
+        pill.textContent = formatMessageStamp(at, now);
+        stamp = at;
+      }
+      pill.style.transform = `translateY(${Math.min(0, next - pin - pill.offsetHeight - 4)}px)`;
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(root);
+    if (pill.parentElement?.nextElementSibling) observer.observe(pill.parentElement.nextElementSibling);
+    root.addEventListener('scroll', schedule, { passive: true });
+    update();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      root.removeEventListener('scroll', schedule);
+      if (previous) previous.style.visibility = '';
+    };
+  }, [rows, now]);
+
   const jumpTo = useCallback((seq: number) => {
     focusedTarget.current = undefined;
     setTarget(seq);
@@ -364,7 +422,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       </div>;
     }
     if (row.kind === 'divider') return <div key={row.key} className={styles.divider} data-row-key={row.key}
-      data-separator={row.separator}>
+      data-separator-at={row.at} data-separator={row.separator}>
       <span className={styles.dividerText}>
         {separatorLabel(row.separator, row.at, { now })}
       </span>
@@ -387,12 +445,17 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
 
   return <>
     <div className={styles.scroller} ref={container} onScroll={scrolled} aria-label="消息历史" aria-busy={Boolean(timeline.busy)}>
+      <div className={styles.clockLayer} aria-hidden="true">
+        <span ref={floating} hidden className={styles.dividerText} data-floating-time="" />
+      </div>
+      <div data-history-body="">
       {timeline.phase === 'loading' ? <LoadingState label="正在加载历史" /> : null}
       {timeline.phase === 'error' ? <ErrorState message={timeline.problem || '历史消息加载失败'} onRetry={() => void timeline.load('latest')} /> : null}
       {empty ? <EmptyState title="发条消息开始聊天" description={conversation.is_friend ? '按 Enter 发送，Shift+Enter 换行' : '重新成为好友后才能发送'} /> : null}
       {rows.map(row => <div key={row.key} className={styles.measuredRow} data-timeline-row={row.key}>
         {renderRow(row)}
       </div>)}
+      </div>
     </div>
     {timeline.pageError ? <ErrorState message={timeline.pageError.message}
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}

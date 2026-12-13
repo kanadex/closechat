@@ -9,6 +9,8 @@ Start-Process ./dev/ui/queue/index.html
 
 ## 聊天原型
 
+选择「长文本」往返滚动，核对 12 px 顶距、同段换时和下一枚时间胶囊连续推顶；系统行随内容离开。正式行为见[时间轴规则](../../docs/chat/TIME-LADDER-AND-TIMELINE-SEPARATORS.md)。
+
 在 [聊天原型](chat/index.html) 查看消息、回复、图片和撤回。新增独立交互域使用自己的子目录与入口，索引保留到该区域的链接。
 
 ## 上传队列原型
