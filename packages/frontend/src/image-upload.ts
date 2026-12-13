@@ -1,6 +1,6 @@
 /*
  * 浏览器先把图片编码成 WebP，再用每张图片独立的 AES-256-GCM 密钥加密。
- * S3 模式直接 PUT 到预签地址，本地模式 PUT 到同源媒体端点；服务端只验证密文大小与摘要。
+ * 先按压缩大图申请复用，未命中才加密上传；S3 不可用时重新申请本地票据。
  */
 import { api, ApiError, type ImageUploadTicket } from './api.ts';
 import type { ImageAttachment } from '@closechat/shared/protocol';
@@ -116,17 +116,35 @@ export async function prepareAndUploadImage(conversationId: string, file: Blob, 
   try {
     const original = await encode(bitmap, 2560, 0.87);
     const preview = await encode(bitmap, 512, 0.76);
-    const ticket: ImageUploadTicket = await api.initImage(conversationId, {
-      width: original.width, height: original.height,
-      original: { size: original.blob.size + envelopeHeader },
-      preview: { size: preview.blob.size + envelopeHeader },
-    }, signal);
-    const [sealedOriginal, sealedPreview] = await Promise.all([
-      encryptImageVariant(ticket.key, ticket.key_prefix + '/original.enc', await original.blob.arrayBuffer()),
-      encryptImageVariant(ticket.key, ticket.key_prefix + '/preview.enc', await preview.blob.arrayBuffer()),
-    ]);
-    await uploadImageVariants(ticket, { original: sealedOriginal.envelope, preview: sealedPreview.envelope }, signal, progress);
-    return await api.completeImage(ticket.media_id, { original: sealedOriginal.sha256, preview: sealedPreview.sha256 }, signal);
+    const bytes = await original.blob.arrayBuffer();
+    const proofInput = new Blob(['closechat/media/proof/v1:', bytes]);
+    const digest = await sha256Hex(new Uint8Array(bytes));
+    const proof = await sha256Hex(new Uint8Array(await proofInput.arrayBuffer()));
+    const previewBytes = await preview.blob.arrayBuffer();
+    for (let local = false; ; local = true) {
+      signal?.throwIfAborted();
+      const ticket = await api.initImage(conversationId, {
+        width: original.width, height: original.height, digest, proof, local,
+        original: { size: bytes.byteLength + envelopeHeader },
+        preview: { size: previewBytes.byteLength + envelopeHeader },
+      }, signal);
+      if ('attachment' in ticket) {
+        progress?.(1);
+        return ticket.attachment;
+      }
+      const [full, small] = await Promise.all([
+        encryptImageVariant(ticket.key, ticket.key_prefix + '/original.enc', bytes),
+        encryptImageVariant(ticket.key, ticket.key_prefix + '/preview.enc', previewBytes),
+      ]);
+      try {
+        await uploadImageVariants(ticket, { original: full.envelope, preview: small.envelope }, signal, progress);
+        return await api.completeImage(ticket.media_id, { original: full.sha256, preview: small.sha256 }, signal);
+      } catch (error) {
+        if (signal?.aborted || local || ticket.mode !== 's3') throw error;
+        if (error instanceof ApiError && [401, 409, 422, 429].includes(error.status)) throw error;
+        progress?.(0);
+      }
+    }
   } finally {
     bitmap.close();
   }

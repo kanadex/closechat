@@ -98,6 +98,14 @@ export interface ImageDownloadTicket {
   direct_url: string | null;
 }
 
+export interface CloudPage {
+  used: number;
+  quota: number;
+  auto: boolean;
+  items: Array<{ image: ImageAttachment; conversationId: string; seq: number; time: number; sent: boolean; reclaim: number; refs: number; revision: string | null }>;
+  next?: string;
+}
+
 export interface ImageAttachment {
   id: string;
   kind: 'image';
@@ -138,7 +146,7 @@ export type ServerFrame =
 export type ErrorCode =
   | 'auth_required' | 'auth_failed' | 'protocol_mismatch' | 'invalid_frame'
   | 'not_a_member' | 'not_friends' | 'secret_unsupported' | 'duplicate_conflict' | 'rate_limited'
-  | 'invalid_reply' | 'invalid_attachment' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal';
+  | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal';
 
 export interface DeliveredMessage {
   conversation_id: string;

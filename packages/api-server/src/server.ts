@@ -13,7 +13,7 @@ import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire, projectConversation } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
 import { readMySqlSchema } from './schema-reconcile.ts';
-import { isDeferredMessageColumn, isPendingChatMessageExtension, planSchema } from './schema-reconcile.ts';
+import { isDeferredCloudAction, isDeferredMessageColumn, isPendingChatMessageExtension, planSchema } from './schema-reconcile.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { AdmissionLimiter, createAdmissionRedis } from './rate-limit.ts';
 import { createChatIngress } from './http.ts';
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
           && plan.actions.every(action => isPendingChatMessageExtension(action) || isDeferredMessageColumn(action));
         if (plan.blockers.length || (plan.actions.length && !pendingExtension)) throw new Error('Database schema requires review: ' + role + ' · run pnpm db:plan');
         if (role === 'business') {
-          mediaReady = !plan.actions.length || plan.actions.every(isDeferredMessageColumn);
+          mediaReady = plan.actions.every(action => isDeferredMessageColumn(action) || isDeferredCloudAction(action));
           anchorReady = mediaReady && !plan.actions.some(isDeferredMessageColumn);
           store.setMessageExtensionReady(mediaReady);
           store.setMessageAnchorReady(anchorReady);

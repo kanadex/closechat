@@ -6,6 +6,7 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
+import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
 import { messageSummary, placedImages, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeviceKeyStore, type HistoryQuery, type MessageStore, type RecallInput, type StoredMessage, type SystemMessageInput } from '@closechat/shared/chat-store';
@@ -132,6 +133,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const connection = await this.business.getConnection();
     try {
       await connection.beginTransaction();
+      if (images.length) await lockCloud(connection, input.senderAccountId);
       await this.lockConversation(connection, input);
       const existing = await this.findByClientId(connection, input.senderDeviceId, input.clientMsgId);
       if (existing) {
@@ -165,6 +167,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         const descriptor = typeof media.descriptor === 'string' ? JSON.parse(media.descriptor) as { attachment: ImageAttachment } : media.descriptor;
         placed[images.indexOf(image)] = { offset: image.offset, attachment: descriptor.attachment };
       }
+      if (images.length) await enforceCapacity(connection, input.senderAccountId, images.map(image => image.media_id));
       if (input.inlineMedia) content.inline_media = placed;
       else if (placed[0]) content.attachment = placed[0].attachment;
       const stored = await this.insertMessage(connection, input, content);
@@ -218,6 +221,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       }
       await connection.execute('UPDATE messages SET recalled_at = UTC_TIMESTAMP(3) WHERE conversation_id = UUID_TO_BIN(?) AND seq = ?',
         [input.conversationId, input.seq]);
+      await releaseMessage(connection, input.conversationId, input.seq);
       // 撤回提示不落在时间线末尾：锚点指向被撤回的那一行，显示位置与原来的气泡相同。
       const system = await this.insertMessage(connection, { ...input, clientMsgId: randomUUID(), chatType: 'cloud', body: '' },
         { text: '', system: { kind: 'recall', target_seq: input.seq } }, undefined, input.seq);

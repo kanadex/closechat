@@ -400,9 +400,9 @@ export class MediaStorage {
     return this.local.id;
   }
 
-  async planUpload(keys: readonly string[], sizes: readonly number[], allowMultipart = false): Promise<UploadPlan> {
-    await this.recoverPrimary();
-    if (this.primary && !this.resumeAt && this.primary.presignPut) {
+  async planUpload(keys: readonly string[], sizes: readonly number[], allowMultipart = false, localOnly = false): Promise<UploadPlan> {
+    if (!localOnly) await this.recoverPrimary();
+    if (!localOnly && this.primary && !this.resumeAt && this.primary.presignPut) {
       const primary = this.primary;
       const targets: UploadTarget[] = [];
       try {
@@ -444,6 +444,20 @@ export class MediaStorage {
 
   async signDownload(backendId: string, key: string): Promise<string | null> {
     return await this.locations.get(backendId)?.presignGet?.(key) ?? null;
+  }
+
+  async verifyLocation(backendId: string, prefix: string,
+    variants: Record<'original' | 'preview', { size: number; sha256: string }>): Promise<boolean> {
+    const store = this.locations.get(backendId);
+    if (!store) return false;
+    try {
+      for (const variant of ['preview', 'original'] as const) {
+        const info = variants[variant];
+        const bytes = await store.get(prefix + '/' + variant + '.enc', info.size);
+        if (!bytes || bytes.length !== info.size || createHash('sha256').update(bytes).digest('hex') !== info.sha256) return false;
+      }
+      return true;
+    } catch { return false; }
   }
 
   async get(backendId: string, key: string, size: number, sha256: string): Promise<Buffer | null> {

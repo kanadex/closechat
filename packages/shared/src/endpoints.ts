@@ -29,6 +29,7 @@ export const EP = {
     reject: API_BASE_PATH + '/friends/reject',
     remove: API_BASE_PATH + '/friends/remove',
   },
+  cloudFiles: API_BASE_PATH + '/media/files',
   media: {
     root: API_BASE_PATH + '/media',
     upload: (conversationId: string) => API_BASE_PATH + '/media/uploads/' + encodeURIComponent(conversationId),

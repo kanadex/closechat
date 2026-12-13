@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { claimExpired, cloudFiles } from '../src/media/cloud.ts';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
@@ -191,8 +192,9 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal((await request(uploadPath, undefined, source)).status, 401);
       assert.equal((await request(uploadPath, outsider, source)).status, 404);
       assert.equal((await request(uploadPath, owner, Buffer.from('<svg/>'))).status, 422);
-      const upload = async () => {
-        const response = await request(uploadPath, owner, source);
+      const upload = async (background?: string) => {
+        const input = background ? await sharp({ create: { width: 800, height: 100, channels: 3, background } }).png().toBuffer() : source;
+        const response = await request(uploadPath, owner, input);
         assert.equal(response.status, 201);
         const data = (await response.json() as { data: ImageAttachment }).data;
         assert.deepEqual([data.width, data.height], [800, 100]);
@@ -227,7 +229,68 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal(stored?.[0], 1);
       assert.equal(stored?.includes(Buffer.from('RIFF')), false);
 
-      const legacy = await upload();
+      const copy = await upload();
+      await sendMedia(copy, 'duplicate-bytes', '');
+      assert.notEqual(copy.id, localImage.id);
+      const sentFiles = await cloudFiles(business, owner, { scope: 'sent' });
+      assert.equal(sentFiles.used, localImage.bytes);
+      assert.equal(sentFiles.items.length, 2);
+      assert.ok(sentFiles.items.every(item => item.reclaim === 0));
+      const received = await cloudFiles(business, peer, { scope: 'received', conversationId });
+      assert.equal(received.used, 0);
+      assert.equal(received.items.length, 2);
+      await assert.rejects(cloudFiles(business, peer, { remove: copy.id }), /not_found/);
+      const remaining = await cloudFiles(business, owner, { remove: copy.id });
+      assert.equal(remaining.items[0]?.reclaim, localImage.bytes);
+      assert.equal((await request(preview, peer)).status, 200);
+      assert.equal((await request(EP.media.object(copy.id, 'preview'), peer)).status, 404);
+      const sendPeer = (id: string) => store.append({ conversationId, senderAccountId: peer,
+        senderDeviceId: credentials.get(peer)!.deviceId, clientMsgId: 'peer-' + id, chatType: 'cloud', body: '', mediaId: id, now: Date.now() });
+      const asPeer = async (bytes: Buffer) => {
+        const response = await request(uploadPath, peer, bytes);
+        assert.equal(response.status, 201);
+        return (await response.json() as { data: ImageAttachment }).data;
+      };
+      const sharedImage = await asPeer(source);
+      await sendPeer(sharedImage.id);
+      const [sharedLocations] = await business.execute(`SELECT backend_id, key_prefix FROM media_objects
+        WHERE media_id IN (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?))`, [localImage.id, copy.id, sharedImage.id]);
+      assert.deepEqual(sharedLocations, [location, location, location]);
+      assert.equal(await claimExpired(business, copy.id, location!.backend_id, location!.key_prefix), false);
+      assert.equal(await claimExpired(business, localImage.id, location!.backend_id, location!.key_prefix), false);
+      assert.equal((await cloudFiles(business, peer, {})).used, localImage.bytes);
+      const other = await asPeer(await sharp({ create: { width: 220, height: 220, channels: 3, background: '#224466' } }).png().toBuffer());
+      // Simulate a full historical ledger without writing a multi-gigabyte fixture.
+      await business.execute(`UPDATE media_objects SET descriptor=JSON_SET(descriptor,'$.attachment.bytes',5368709120)
+        WHERE media_id=UUID_TO_BIN(?)`, [sharedImage.id]);
+      await assert.rejects(sendPeer(other.id), /quota_exceeded/);
+      assert.equal((await cloudFiles(business, peer, { auto: true })).used, 5368709120);
+      await sendPeer(other.id);
+      assert.equal((await cloudFiles(business, peer, { auto: false })).used, other.bytes);
+      assert.equal((await request(EP.media.object(sharedImage.id, 'preview'), peer)).status, 404);
+      assert.equal(await claimExpired(business, sharedImage.id, location!.backend_id, location!.key_prefix), false);
+      const [survivors] = await business.execute('SELECT BIN_TO_UUID(media_id) AS id FROM media_objects WHERE backend_id=? AND key_prefix=?',
+        [location!.backend_id, location!.key_prefix]);
+      assert.deepEqual(survivors, [{ id: localImage.id }]);
+      assert.equal((await request(preview, peer)).status, 200);
+
+      const repeated = await upload('#b16582');
+      await sendMedia(repeated, 'group-first', '');
+      const beforeGroup = await cloudFiles(business, owner, { related: repeated.id });
+      const another = await upload('#b16582');
+      await sendMedia(another, 'group-second', '');
+      await assert.rejects(cloudFiles(business, owner, { remove: repeated.id, revision: beforeGroup.items[0]!.revision }), /references_changed/);
+      const relatedFiles = await cloudFiles(business, owner, { related: repeated.id });
+      assert.equal(relatedFiles.items.length, 2);
+      assert.ok(relatedFiles.items.every(item => item.refs === 2 && item.reclaim === 0));
+      await assert.rejects(cloudFiles(business, peer, { related: repeated.id }), /not_found/);
+      const [[physical]] = await business.query('SELECT key_prefix FROM media_objects WHERE media_id=UUID_TO_BIN(?)', [repeated.id]) as [[{ key_prefix: string }], unknown];
+      const afterGroup = await cloudFiles(business, owner, { remove: repeated.id, revision: relatedFiles.items[0]!.revision });
+      assert.equal(relatedFiles.used - afterGroup.used, repeated.bytes);
+      for (const suffix of ['/original.enc', '/preview.enc']) assert.ok(await localStore.get(physical.key_prefix + suffix, 1000000));
+      await active.cleanExpired();
+      for (const suffix of ['/original.enc', '/preview.enc']) assert.equal(await localStore.get(physical.key_prefix + suffix, 1000000), null);
+      const legacy = await upload('#773322');
       await sendMedia(legacy, 'legacy', 'legacy image');
       const [[legacyRow]] = await business.query('SELECT key_prefix FROM media_objects WHERE media_id = UUID_TO_BIN(?)', [legacy.id]) as [[{ key_prefix: string }], unknown];
       const legacyKey = Buffer.from(hkdfSync('sha256', Buffer.from(key, 'base64url'), '', 'closechat/media/v1', 32));
@@ -341,10 +404,10 @@ test('schema source is replayable and supports registration transactions', async
         await first.abortMultipart(abandonedKey, abandoned.uploadId);
         assert.equal(await first.get(abandonedKey, originalSize), null);
 
-        const s3Image = await upload();
+        const s3Image = await upload('#225588');
         await sendMedia(s3Image, 'primary', '');
         active = makeImages(new MediaStorage(localStore, next, [first]));
-        const rotatedImage = await upload();
+        const rotatedImage = await upload('#889933');
         await sendMedia(rotatedImage, 'rotation', 'new bucket');
         for (const [attachment, backend] of [[s3Image, first], [rotatedImage, next]] as const) {
           const [[target]] = await business.query('SELECT backend_id, key_prefix FROM media_objects WHERE media_id = UUID_TO_BIN(?)', [attachment.id]) as [[{ backend_id: string; key_prefix: string }], unknown];

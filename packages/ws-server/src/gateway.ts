@@ -326,7 +326,7 @@ export class ChatGateway {
         if (notice) await this.publishCommitted(notice, participants);
         return;
       }
-      if (code !== 'duplicate_conflict' && code !== 'invalid_attachment' && code !== 'invalid_reply' && code !== 'not_a_member' && code !== 'message_upgrade_pending') throw error;
+      if (code !== 'duplicate_conflict' && code !== 'quota_exceeded' && code !== 'invalid_attachment' && code !== 'invalid_reply' && code !== 'not_a_member' && code !== 'message_upgrade_pending') throw error;
       this.fail(session.socket, code, frame.request_id, code);
       return;
     }

@@ -3,7 +3,7 @@
  * page must be listed here; the check runs on the raw path and does not depend on React.
  */
 export const reservedPaths = ['login', 'register', 'welcome', 'messages', 'friends', 'settings', 'queue',
-  'api', 'admin', 'ws', 'health', 'assets', 'profiles'];
+  'files', 'api', 'admin', 'ws', 'health', 'assets', 'profiles'];
 
 const validName = (value: string): value is string =>
   /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value) && value.length <= 39;

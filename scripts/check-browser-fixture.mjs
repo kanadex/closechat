@@ -119,6 +119,32 @@ check('chat clock follows visible messages and yields to the next timestamp', as
   });
 });
 
+check('cloud files prototype fits phone and desktop widths', async page => {
+  await page.goto(new URL('../dev/ui/files/index.html', import.meta.url).href);
+  for (const width of [320, 600, 960]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.locator('#theme').click();
+    await page.locator('#mode').selectOption({ label: '空间已满' });
+    await page.locator('main').waitFor();
+    await page.evaluate(() => {
+      const [first, second] = document.querySelectorAll('section[data-day]');
+      const header = first.firstElementChild;
+      const h = header.getBoundingClientRect().height;
+      const boundary = second.getBoundingClientRect().top + scrollY;
+      for (const fraction of [1.5, .75, .5, .25, 0, .5, 1.5]) {
+        scrollTo(0, boundary - fraction * h);
+        const a = header.getBoundingClientRect(), b = second.firstElementChild.getBoundingClientRect();
+        if (Math.abs(a.top - Math.min(0, (fraction - 1) * h)) > 1 || Math.abs(b.top - fraction * h) > 1)
+          throw new Error('incorrect push-off at ' + fraction + ': ' + a.top + '/' + b.top);
+      }
+      scrollTo(0, 0);
+    });
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) {
+      throw new Error('files overflow at ' + width);
+    }
+  }
+});
+
 check('required marker still matches getByLabel', async page => {
   const input = await page.getByLabel(/^密码\s*\*?$/u).getAttribute('id');
   assert(input === 'pass', 'unexpected label target ' + input);

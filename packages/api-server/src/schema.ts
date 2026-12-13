@@ -143,6 +143,13 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       "CONSTRAINT messages_conversation_fk FOREIGN KEY (conversation_id) REFERENCES conversations (conversation_id)",
       "CONSTRAINT messages_sender_fk FOREIGN KEY (sender_account_id) REFERENCES users (account_id)",
     ] },
+    { name: 'cloud_policy', columns: {
+      owner_id: 'BINARY(16) NOT NULL',
+      auto_release: 'BOOLEAN NOT NULL DEFAULT FALSE',
+    }, constraints: [
+      'PRIMARY KEY (owner_id)',
+      'CONSTRAINT cloud_policy_owner_fk FOREIGN KEY (owner_id) REFERENCES users (account_id)',
+    ] },
     { name: 'media_objects', columns: {
       media_id: 'BINARY(16) NOT NULL',
       conversation_id: 'BINARY(16) NOT NULL',
@@ -155,6 +162,8 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
     }, constraints: [
       'PRIMARY KEY (media_id)',
       'KEY media_unpublished (message_seq, expires_at)',
+      'KEY media_usage (owner_id, message_seq)',
+      'KEY media_location (backend_id, key_prefix)',
       'CONSTRAINT media_owner_fk FOREIGN KEY (owner_id) REFERENCES users (account_id)',
       'CONSTRAINT media_conversation_fk FOREIGN KEY (conversation_id) REFERENCES conversations (conversation_id)',
       'CONSTRAINT media_message_fk FOREIGN KEY (conversation_id, message_seq) REFERENCES messages (conversation_id, seq)',

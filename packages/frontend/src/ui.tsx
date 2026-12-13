@@ -13,6 +13,7 @@ import {
 } from '@fluentui/react-components';
 import { EyeRegular, EyeOffRegular, WeatherMoonRegular, WeatherSunnyRegular, ChatRegular, PeopleRegular, SettingsRegular, SignOutRegular, ChevronLeftRegular, ChevronRightRegular, ArrowUploadRegular } from '@fluentui/react-icons';
 import { useThemeMode, type ThemeMode } from './theme.tsx';
+import { FolderRegular } from '@fluentui/react-icons';
 import { Link, navigate } from './router.tsx';
 import { initials } from './format.ts';
 import { desktopLayout, useLayoutPreference } from './ui-preferences/layout.ts';
@@ -280,7 +281,7 @@ const useShellStyles = makeStyles({
   narrowNav: { '@media (max-width: 720px)': { flexDirection: 'row', padding: '0 8px 8px' } },
 });
 
-export type Section = 'messages' | 'friends' | 'settings' | 'queue';
+export type Section = 'messages' | 'friends' | 'settings' | 'queue' | 'files';
 
 
 export function AppShell({ section, unread, pendingRequests, account, onSignOut, children }: {
@@ -306,6 +307,12 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         <div className={mergeClasses(styles.brand, collapsed && styles.railBrand)}>
           <Text weight="semibold" className={collapsed ? styles.railText : undefined}>CloseChat</Text>
           <div className={styles.brandActions}>
+            <span className={styles.mobileQueue}>
+              <Button appearance="subtle" icon={<FolderRegular />} aria-label="文件"
+                aria-current={section === 'files' ? 'page' : undefined}
+                className={section === 'files' ? styles.mobileQueueCurrent : undefined}
+                onClick={() => navigate('/files')} />
+            </span>
             <span className={styles.mobileQueue}>
               <Button appearance="subtle" icon={<ArrowUploadRegular />} aria-label="上传队列"
                 aria-current={section === 'queue' ? 'page' : undefined}
@@ -337,6 +344,10 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         </nav>
         <div className={styles.spacer} />
         <div className={mergeClasses(styles.queueNav, styles.hideNarrowQueue)}>
+          <Link to="/files" label="文件" current={section === 'files'}
+            className={mergeClasses(styles.navItem, section === 'files' && styles.navItemActive, collapsed && styles.railLink)}>
+            <span className={styles.navLabel}><FolderRegular /><span className={collapsed ? styles.railText : undefined}>文件</span></span>
+          </Link>
           <Link to="/queue" label="队列" current={section === 'queue'}
             className={mergeClasses(styles.navItem, section === 'queue' && styles.navItemActive, collapsed && styles.railLink)}>
             <span className={styles.navLabel}>
@@ -419,4 +430,3 @@ const useCredentialStyles = makeStyles({
   input: { width: '100%', minWidth: 0, '& input::-ms-reveal': { display: 'none' } },
   row: { display: 'flex', width: '100%', minWidth: 0 },
 });
-

@@ -13,6 +13,10 @@ Start-Process ./dev/ui/queue/index.html
 
 在 [聊天原型](chat/index.html) 查看消息、回复、图片和撤回。新增独立交互域使用自己的子目录与入口，索引保留到该区域的链接。
 
+## 文件与云空间
+
+`Start-Process ./dev/ui/files/index.html` 打开[离线原型](files/index.html)。切换主题、空列表、断线和空间已满，核对窄屏入口、筛选和清理确认。正式 [Files 页面](../../packages/frontend/src/pages/files.tsx) 复用聊天预览和设备票据，合成数据不参与 [云空间裁决](../../docs/media/CLOUD-FILES.md)。
+
 ## 上传队列原型
 
 [队列原型](queue/index.html) 是独立静态页，没有外层控制条。场景与主题用查询参数切换：

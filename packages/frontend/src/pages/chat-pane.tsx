@@ -78,6 +78,7 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
       };
       const inline: Record<string, string> = {
         invalid_attachment: '这张图片已失效，请重新选择图片',
+  quota_exceeded: '云空间不足，请到文件中清理后重试',
         invalid_reply: '原消息已无法引用，请取消引用后重发',
       };
       if (blocking[code]) setBlocking(blocking[code]);
@@ -114,7 +115,17 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const openProfile = useCallback((username: string) => { if (username) setProfileName(username); }, []);
   const quoteJump = useCallback((sourceSeq: number) => setReturnTo(sourceSeq), []);
   const path = usePath();
-  const back = new URLSearchParams(path.split('?')[1]).get('from') === 'friends' ? '/friends' : backTo;
+  const params = new URLSearchParams(path.split('?')[1]);
+  const back = params.get('from') === 'files' ? '/files' : params.get('from') === 'friends' ? '/friends' : backTo;
+  const lastFile = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (timeline.phase !== 'ready' || lastFile.current === path) return;
+    const query = new URLSearchParams(path.split('?')[1]);
+    const seq = Number(query.get('seq')), media = query.get('media');
+    if (query.get('from') !== 'files' || !Number.isSafeInteger(seq) || seq < 1 || !media || !/^[a-f0-9-]{36}$/i.test(media)) return;
+    lastFile.current = path;
+    listRef.current?.jumpTo(seq, media);
+  }, [path, timeline.phase]);
   const subtitle = conversation.is_friend ? undefined : <Badge size="small" appearance="outline" color="warning">非好友</Badge>;
   const blockedReason = !conversation.is_friend ? '已删除好友，无法发送消息'
     : status.state !== 'ready' ? '连接中，暂不能发送'

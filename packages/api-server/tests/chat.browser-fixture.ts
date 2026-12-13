@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
 import type { Pool } from 'mysql2/promise';
 import { chromium, type Page } from 'playwright';
+import { EP } from '@closechat/shared/endpoints';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { DeviceHandshake, loadServerKeys } from '../src/handshake.ts';
 import { createServer } from 'node:http';
@@ -117,14 +118,24 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   }).callback());
   server.on('upgrade', gateway.handleUpgrade);
   server.listen(0, '127.0.0.1');
-  t.after(async () => { await gateway.close(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  let closeBrowser: (() => Promise<void>) | undefined;
+  t.after(async () => {
+    mark('closing browser');
+    try { await closeBrowser?.(); } finally {
+      mark('closing gateway');
+      await gateway.close();
+      mark('closing HTTP');
+      await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+      mark('fixture closed');
+    }
+  });
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const base = 'http://127.0.0.1:' + address.port;
   // CI uses the bundled Chromium; a workstation without it can point at an installed browser.
   const browser = await chromium.launch(process.env.CLOSECHAT_TEST_BROWSER_CHANNEL ? { channel: process.env.CLOSECHAT_TEST_BROWSER_CHANNEL } : {});
-  t.after(() => browser.close());
+  closeBrowser = () => browser.close();
 
   const submitLogin = async (page: Page, username: string, credential: string): Promise<void> => {
     page.setDefaultTimeout(10_000);
@@ -479,17 +490,18 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
 
   await editor.fill('浏览器图文夹具');
   await editor.press('Home');
-  await desktop.locator('input[type=file]').setInputFiles({ name: 'wide.png', mimeType: 'image/png', buffer: fixture.image });
   const endpoint = process.env.CLOSECHAT_TEST_S3_ENDPOINT;
   // 直传和同源回退都要失败，失败提示才会出现；只断一条会被另一条悄悄补上。
   // 直传可能落在任意对象存储域名，不只测试端点；凡是离开应用源的 PUT 一并断掉。
   const abortUpload = (url: URL) => url.href.includes('/api/v1/media/uploads/') || !url.href.startsWith(base);
-  await desktop.route(abortUpload, route => route.abort());
+  let injectedFailures = 0;
+  await desktop.context().route(abortUpload, route => { injectedFailures++; return route.abort(); });
+  await desktop.locator('input[type=file]').setInputFiles({ name: 'wide.png', mimeType: 'image/png', buffer: fixture.image });
   const sendButton = desktop.getByRole('button', { name: '发送', exact: true });
   await waitForNumber(async () => Number(await sendButton.isEnabled()), value => value === 1, 'send button enables after attaching an image');
-  await sendButton.click();
-  await desktop.getByText('图片发送失败', { exact: true }).waitFor();
-  await desktop.unroute(abortUpload);
+  await Promise.all([desktop.getByText('图片发送失败', { exact: true }).waitFor(), sendButton.click()]);
+  assert.ok(injectedFailures > 0, 'upload failure reached the transport');
+  await desktop.context().unroute(abortUpload);
   const failedRow = desktop.locator('[data-row-key^="local:"]').filter({ has: desktop.getByText('浏览器图文夹具', { exact: true }) });
   const retryFailed = failedRow.getByRole('button', { name: '发送失败，点击重试' });
   await retryFailed.waitFor();
@@ -787,6 +799,72 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await unreadRow.getByText(sender.name, { exact: true }).click();
   await mobile.getByRole('textbox', { name: '输入消息' }).waitFor();
 
+  mark('cloud files: sealed listing, filters and removal');
+  const fileTab = await desktop.context().newPage();
+  await fileTab.goto(desktop.url());
+  const filesResponse = fileTab.waitForResponse(response => new URL(response.url()).pathname === EP.cloudFiles);
+  await fileTab.getByRole('link', { name: '文件', exact: true }).click();
+  const wireFiles = await filesResponse;
+  assert.equal(wireFiles.request().method(), 'POST');
+  const filePayload = await wireFiles.json();
+  assert.deepEqual(Object.keys(filePayload.data), ['packet']);
+  assert.equal(typeof filePayload.data.packet, 'string');
+  assert.ok(!JSON.stringify(filePayload).includes(conversationId));
+  await mobile.getByRole('button', { name: '返回', exact: true }).click();
+  await mobile.getByRole('button', { name: '文件', exact: true }).click();
+  const filePanel = (page: Page) => page.getByRole('region', { name: '文件管理' });
+  for (const page of [fileTab, mobile]) {
+    const panel = filePanel(page);
+    await panel.getByText(/已用 .*5 GiB/).waitFor();
+    const dayHeading = panel.locator('[data-file-day] > h3').first();
+    await dayHeading.waitFor();
+    assert.equal(await dayHeading.evaluate(node => getComputedStyle(node).position), 'sticky');
+    await panel.locator('[data-file-direction=sent]').first().waitFor();
+    const received = panel.locator('[data-file-direction=received]');
+    await received.first().waitFor();
+    assert.equal(await received.getByRole('button', { name: '移除' }).count(), 0);
+    assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  }
+  const filesDesktop = filePanel(fileTab);
+  const cleanup = filesDesktop.getByRole('switch', { name: '空间不足时自动清理' });
+  if (await cleanup.isChecked()) await filesDesktop.getByText('空间不足时自动清理', { exact: true }).click();
+  await filesDesktop.locator('input[role=switch]:not(:checked)').waitFor({ state: 'attached' });
+  await filesDesktop.getByText('空间不足时自动清理', { exact: true }).click();
+  await fileTab.getByRole('dialog').getByRole('button', { name: '开启' }).click();
+  await filesDesktop.locator('input[role=switch]:checked').waitFor({ state: 'attached' });
+  await filesDesktop.getByText('空间不足时自动清理', { exact: true }).click();
+  await filesDesktop.locator('input[role=switch]:not(:checked)').waitFor({ state: 'attached' });
+  await filesDesktop.getByLabel('方向').selectOption('sent');
+  await filesDesktop.getByLabel('会话', { exact: true }).selectOption(conversationId);
+  await filesDesktop.getByRole('button', { name: '筛选', exact: true }).click();
+  await filesDesktop.locator('[data-file-direction=received]').first().waitFor({ state: 'detached' });
+  const firstFile = filesDesktop.locator('[data-file-direction=sent]').first();
+  await firstFile.waitFor();
+  assert.equal(await filesDesktop.locator('[data-file-direction=received]').count(), 0);
+  await firstFile.getByRole('button', { name: '查看大图' }).click();
+  await fileTab.getByAltText('聊天图片大图').waitFor();
+  await fileTab.keyboard.press('Escape');
+  await fileTab.getByRole('dialog').waitFor({ state: 'hidden' });
+  const removedId = await firstFile.locator('[data-media-preview]').getAttribute('data-media-preview');
+  assert.ok(removedId);
+  const removedPreview = `[data-media-preview="${removedId}"]`;
+  await filePanel(mobile).locator(removedPreview).waitFor();
+  await firstFile.getByRole('button', { name: '查看关联', exact: true }).click();
+  await filesDesktop.getByRole('button', { name: '关联发送记录 · 返回全部文件' }).waitFor();
+  await filesDesktop.locator('[data-file-direction=sent]').nth(1).waitFor();
+  await firstFile.getByRole('button', { name: '全部移除', exact: true }).click();
+  await fileTab.getByRole('dialog').getByText(/其他人独立发送的副本不受影响/).waitFor();
+  await fileTab.keyboard.press('Escape');
+  await fileTab.getByRole('dialog').waitFor({ state: 'hidden' });
+  await firstFile.getByRole('button', { name: '移除', exact: true }).click();
+  await fileTab.getByRole('dialog').getByRole('button', { name: '移除', exact: true }).click();
+  await filesDesktop.locator(removedPreview).waitFor({ state: 'detached' });
+  await filePanel(mobile).getByRole('button', { name: '刷新' }).click();
+  await filePanel(mobile).locator(removedPreview).waitFor({ state: 'detached' });
+  await firstFile.waitFor();
+  await fileTab.close();
+  await desktop.bringToFront();
+
   await fixture.pool.execute(
     "UPDATE friends SET status = 'removed' WHERE (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)) OR (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?))",
     [sender.id, receiver.id, receiver.id, sender.id],
@@ -804,19 +882,23 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const secondTab = await browserContext.newPage();
   const thirdTab = await browserContext.newPage();
   await Promise.all([secondTab.goto(route), thirdTab.goto(route)]);
+  mark('joined tabs: waiting for history');
   for (const page of [secondTab, thirdTab]) {
     page.setDefaultTimeout(20_000);
     await page.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
     await page.getByText('你们已不是好友，历史消息仍然保留。', { exact: true }).waitFor({ timeout: 20_000 });
   }
   assert.equal(socketStarts.get(sender.id), count, 'joining tabs do not authenticate another physical connection');
+  mark('closing owner and reloading follower');
   await desktop.close();
   await thirdTab.reload();
   await thirdTab.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
   assert.equal(socketStarts.get(sender.id), count, 'closing the first tab leaves the shared socket alive');
+  mark('logout confirmation');
   await secondTab.getByRole('button', { name: '账户菜单' }).click();
   await secondTab.getByRole('menuitem', { name: '退出登录' }).click();
   await secondTab.getByRole('dialog', { name: '退出登录' }).getByRole('button', { name: '退出', exact: true }).click();
+  mark('waiting for both login routes');
   await Promise.all([secondTab.waitForURL('**/login', { timeout: 20_000 }), thirdTab.waitForURL('**/login', { timeout: 20_000 })]);
   assert.deepEqual(pageErrors, [], 'browser runtime errors');
 }

@@ -235,7 +235,7 @@ const NoticeRow = memo(function NoticeRow({ row, selfName, peerName, onProfile }
 });
 
 export interface MessageListHandle {
-  jumpTo(seq: number): void;
+  jumpTo(seq: number, media?: string): void;
   toBottom(): void;
 }
 
@@ -334,7 +334,9 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     };
   }, [rows, now]);
 
-  const jumpTo = useCallback((seq: number) => {
+  const mediaTarget = useRef<string | undefined>(undefined);
+  const jumpTo = useCallback((seq: number, media?: string) => {
+    mediaTarget.current = media;
     focusedTarget.current = undefined;
     setTarget(seq);
     timelineRef.current.locate(seq);
@@ -391,7 +393,9 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     }
     if (focusedTarget.current !== target) {
       focusedTarget.current = target;
-      node.scrollIntoView({ block: 'center' });
+      const media = mediaTarget.current ? node.querySelector<HTMLElement>(`[data-media-preview="${CSS.escape(mediaTarget.current)}"]`) : null;
+      (media ?? node).scrollIntoView({ block: 'center' });
+      media?.animate([{ outline: '3px solid Highlight' }, { outline: '3px solid transparent' }], 1600);
       node.focus({ preventScroll: true });
       setHighlight(target);
       window.clearTimeout(glowTimer.current);

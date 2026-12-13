@@ -4,6 +4,53 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { CLOUD_QUOTA, planRelease } from '../../packages/api-server/src/media/cloud.ts';
+
+test('cloud quota: same bytes once per sender, even across a multi-image retry', () => {
+  const a = { fingerprint: 'a', bytes: CLOUD_QUOTA };
+  const b = { fingerprint: 'b', bytes: 1 };
+  assert.equal(planRelease([], [a, a], false).growth, CLOUD_QUOTA);
+  assert.equal(planRelease([a], [a], false).growth, 0);
+  assert.throws(() => planRelease([a], [b], false), /quota_exceeded/);
+  assert.throws(() => planRelease([a], [a, b], true), /quota_exceeded/);
+  assert.deepEqual(planRelease([a], [b], true).release, [a.fingerprint]);
+});
+
+test('cloud quota: all bounded combinations protect requested groups and evict the shortest eligible prefix', () => {
+  const groups = [2, 5, 3].map((bytes, index) => ({ bytes, fingerprint: String(index) }));
+  for (let mask = 0; mask < 8; mask++) {
+    const protectedItems = groups.filter((_, i) => mask & (1 << i));
+    const eligible = groups.filter(item => !protectedItems.includes(item));
+    for (let size = 1; size <= 12; size++) {
+      for (let limit = 1; limit <= 22; limit++) {
+        const newItem = { fingerprint: 'new', bytes: size };
+        const batch = [...protectedItems, newItem, newItem];
+        const needed = 10 + size - limit;
+        const available = eligible.reduce((sum, item) => sum + item.bytes, 0);
+        if (needed > available) {
+          assert.throws(() => planRelease(groups, batch, true, limit), /quota_exceeded/);
+          continue;
+        }
+        const result = planRelease(groups, batch, true, limit);
+        assert.equal(result.growth, size);
+        const removed = eligible.slice(0, result.release.length);
+        assert.deepEqual(result.release, removed.map(item => item.fingerprint));
+        const freed = removed.reduce((sum, item) => sum + item.bytes, 0);
+        assert.ok(freed >= needed);
+        if (removed.length) assert.ok(freed - removed.at(-1)!.bytes < needed);
+      }
+    }
+  }
+});
+
+test('cloud quota: legacy overage preserves reads and repeats; evict only unprotected oldest groups', () => {
+  const groups = ['old', 'recent', 'newest'].map(fingerprint => ({ fingerprint, bytes: 4 }));
+  assert.equal(planRelease(groups, [groups[0]!], false, 10).used, 12);
+  const extra = { fingerprint: 'new', bytes: 2 };
+  assert.deepEqual(planRelease(groups, [groups[0]!, extra], true, 10).release, ['recent']);
+  assert.deepEqual(planRelease(groups, [{ ...extra, bytes: 3 }], true, 10).release, ['old', 'recent']);
+  assert.throws(() => planRelease(groups, [{ ...extra, bytes: 11 }], true, 10), /quota_exceeded/);
+});
 import { deliverOnPublicBase, LocalMediaStore, MediaStorage, S3MediaStore, type MediaStore } from '../../packages/api-server/src/media/storage.ts';
 
 import { encodePlaintext, sealMessage } from '../../packages/shared/src/crypto.ts';
@@ -193,6 +240,14 @@ test('read-through verifies exact size and digest; local paths reject traversal 
   const storage = new MediaStorage(local, bucket.store);
   await assert.rejects(local.put('../private.enc', bytes), /invalid_media_key/);
   await local.put(key, bytes);
+  const prefix = key.slice(0, key.lastIndexOf('/'));
+  const info = { size: bytes.length, sha256: digest };
+  const pair = { original: info, preview: info };
+  assert.equal(await storage.verifyLocation('local', prefix, pair), false);
+  await local.put(previewKey, bytes);
+  assert.equal(await storage.verifyLocation('local', prefix, pair), true);
+  assert.equal(await storage.verifyLocation(bucket.store.id, prefix, pair), false);
+  assert.equal(await storage.verifyLocation('local', prefix, { ...pair, original: { ...info, sha256: '0'.repeat(64) } }), false);
   await assert.rejects(local.put(key, Buffer.from('overwrite')), { code: 'EEXIST' });
   await assert.rejects(local.get(key, 1), /media_size_mismatch/);
   assert.deepEqual(await storage.get(bucket.store.id, key, bytes.length, digest), bytes);

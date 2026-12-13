@@ -133,7 +133,13 @@ export function isDeferredMessageColumn(action: SchemaAction): boolean {
     action.sql.startsWith('ALTER TABLE ' + quote('mysql', 'messages') + ' ADD COLUMN ' + quote('mysql', column) + ' '));
 }
 
+export function isDeferredCloudAction(action: SchemaAction): boolean {
+  if (action.table === 'cloud_policy') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
+  return action.table === 'media_objects' && /^CREATE INDEX `media_(usage|location)` ON `media_objects` /.test(action.sql);
+}
+
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
+  if (isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
   if (action.table !== 'messages') return false;
   const columns = Object.keys(chatMessageExtensionColumns);

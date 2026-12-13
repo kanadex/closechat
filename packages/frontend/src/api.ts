@@ -169,6 +169,9 @@ const send = <T>(path: string, body: unknown, method = 'POST') => call<T>(path, 
 let refreshInFlight: Promise<SessionIdentity> | null = null;
 
 export const api = {
+  cloudFiles: (body: { scope?: 'all' | 'sent' | 'received'; conversationId?: string; since?: number; until?: number;
+    cursor?: string; remove?: string; revision?: string; related?: string; auto?: boolean }, signal?: AbortSignal) =>
+    call<{ packet: string }>(EP.cloudFiles, { method: 'POST', body: JSON.stringify(body), signal: signal ?? null, cache: 'no-store' }),
   register: (input: { username: string; password: string; confirmation: string; invitationCode: string }) =>
     send<{ accountId: string; username: string }>(EP.auth.register, input),
   async login(username: string, password: string, deviceId: string): Promise<SessionIdentity> {
@@ -206,9 +209,11 @@ export const api = {
   friendAction: (action: 'request' | 'accept' | 'reject' | 'remove', username: string) => send<{ status: string }>(EP.friends[action], { username }),
   conversations: () => call<{ conversations: WireConversation[] }>(EP.conversations.list),
   openConversation: (username: string) => send<{ conversation_id: string; conversation: WireConversation | null }>(EP.conversations.open, { username }),
-  initImage: (conversationId: string, input: { width: number; height: number; original: { size: number }; preview: { size: number } }, signal?: AbortSignal) =>
-    call<ImageUploadTicket>(EP.media.uploadInit(conversationId), { method: 'POST', body: JSON.stringify({
+  initImage: (conversationId: string, input: { width: number; height: number; original: { size: number }; preview: { size: number };
+    digest?: string; proof?: string; local?: boolean }, signal?: AbortSignal) =>
+    call<ImageUploadTicket | { attachment: ImageAttachment }>(EP.media.uploadInit(conversationId), { method: 'POST', body: JSON.stringify({
       width: input.width, height: input.height, variants: { original: input.original, preview: input.preview }, multipart: true,
+      digest: input.digest, proof: input.proof, local: input.local,
     }), signal: signal ?? null }),
   putImageBytes(url: string, bytes: Blob, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void): Promise<void> {
     const local = !/^https?:\/\//i.test(url);
@@ -365,6 +370,8 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       image_too_large: '图片过大，请选择 10 MiB 以内的图片',
       image_length_required: '图片上传不完整，请重新选择',
       incomplete_image_upload: '图片上传不完整，请重新选择',
+      quota_exceeded: '文件空间不足，请清理后再上传',
+      references_changed: '发送记录已变化，请刷新文件列表后重新确认',
       media_upload_busy: '图片服务繁忙，请稍后再试',
       media_read_busy: '图片服务繁忙，请稍后再试',
       media_unavailable: '图片暂时无法加载',
