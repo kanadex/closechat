@@ -667,6 +667,22 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await focusEditor.fill('');
   mark('引用消息焦点通过');
 
+  mark('发送方式下拉专项');
+  await desktop.getByRole('button', { name: '发送方式' }).click();
+  await desktop.getByRole('menuitemradio', { name: '按 Ctrl+Enter 发送' }).click();
+  await focusEditor.fill('组合键消息');
+  await focusEditor.press('Enter');
+  assert.equal(await desktop.locator('[data-row-key]').filter({ hasText: '组合键消息' }).count(), 0,
+    'Enter must break the line instead of sending in Ctrl+Enter mode');
+  assert.equal(((await focusEditor.textContent()) ?? '').includes('组合键消息'), true,
+    'draft must remain after Enter in Ctrl+Enter mode');
+  await desktop.keyboard.press('Control+Enter');
+  await desktop.locator('[data-send-state="sent"]').filter({ hasText: '组合键消息' }).first().waitFor();
+  // 恢复默认发送方式，避免影响后续步骤。
+  await desktop.getByRole('button', { name: '发送方式' }).click();
+  await desktop.getByRole('menuitemradio', { name: '按 Enter 发送' }).click();
+  mark('发送方式下拉通过');
+
   mark('viewer');
   const viewer = mobile.getByRole('dialog', { name: '聊天图片' });
   const full = viewer.getByAltText('聊天图片大图');

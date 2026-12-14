@@ -149,6 +149,8 @@ SharedWorker / Web Locks 选主（会话所有者）
 
 引用消息是用户点的「回复」，下一步就是打字，所以选择回复后把焦点还给编辑区（`focus({ preventScroll: true })`）。这条不改变上面两条：进入会话的首次聚焦仍只在桌面端，发送后仍然不调用 `focus()`。
 
+桌面端可在发送按钮右侧的下拉框切换「按 Enter 发送」（默认，Shift+Enter 换行）与「按 Ctrl+Enter 发送」（Enter 换行，Ctrl/⌘+Enter 发送）；偏好只存在本机，移动端不显示入口、行为不变。
+
 ## 14 浏览器集成专项
 
 `identity.mysql.integration.test.ts` 中的真实聊天页面夹具覆盖以下回归，并用中文步骤行输出进度。它们随 `pnpm run test:integration` 和 `pnpm run test:local` 一起执行。
@@ -157,6 +159,7 @@ SharedWorker / Web Locks 选主（会话所有者）
 | --- | --- | --- |
 | 桌面输入焦点专项 | 点击发送按钮发出文字 | `document.activeElement` 仍是编辑区 |
 | 引用消息焦点专项 | 先让编辑区失焦，再点某条消息的「回复」；在引用状态的开头退格 | 编辑区重新获得焦点且光标在正文末尾；开头退格取消引用且正文保留，非开头退格只删字 |
+| 发送方式下拉专项 | 选「按 Ctrl+Enter 发送」后按 Enter，再按 Ctrl+Enter | Enter 只换行不发送，Ctrl+Enter 发出；之后恢复 Enter 发送 |
 | 发送行原地升级专项 | 观察待发气泡到收到 ACK / message.new | 同一 DOM 节点从 `sending` 变为 `sent`，过程中不能出现第二行或节点替换 |
 | 发送后滚动到底部专项 | 先把历史滚到顶部再发送 | 新消息确认后，视口距列表底部不超过 2px |
 | 移动端焦点与输入视口 | 320px 视口点击发送 | 编辑区仍有焦点、模拟浏览器 visual viewport 几何不变，且新消息后贴底 |

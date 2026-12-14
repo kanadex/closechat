@@ -4,18 +4,20 @@
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
 import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties } from 'react';
-import { Button, Text, makeStyles, tokens } from '@fluentui/react-components';
-import { DismissRegular, ImageRegular } from '@fluentui/react-icons';
+import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { ChevronDownRegular, DismissRegular, ImageRegular } from '@fluentui/react-icons';
 import { MAX_IMAGE_UPLOAD_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
 import { normalizeMessageEnding } from '../format.ts';
 import { randomUuid } from '../platform-crypto.ts';
 import { sharedChat } from '../session-channel.ts';
+import { AppMenu } from '../surface-motion.tsx';
 
 import { croppedPreviewImage, previewSize } from './chat-images.tsx';
 
 import { usePaneResize } from '../ui.tsx';
 import { composerHeightBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
+import { enterSends, useSendMode } from '../ui-preferences/send.ts';
 
 const desktopPreviewScale = 0.28;
 const mobilePreviewScale = 0.22;
@@ -38,7 +40,13 @@ const useStyles = makeStyles({
     gridTemplateAreas: '"tools tools" "editor send"', gridTemplateColumns: 'minmax(0, 1fr) auto', gridTemplateRows: 'auto minmax(0, 1fr)',
     [narrow]: { paddingTop: '8px', gridTemplateAreas: '"tools editor send"', gridTemplateColumns: 'auto minmax(0, 1fr) auto', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'end' } },
   tools: { gridArea: 'tools', justifySelf: 'start', [narrow]: { width: '36px', minWidth: '36px', height: '36px', padding: 0 } },
-  send: { gridArea: 'send', alignSelf: 'end', whiteSpace: 'nowrap', [narrow]: { height: '36px' } },
+  sendArea: { gridArea: 'send', alignSelf: 'end', display: 'inline-flex', justifyContent: 'stretch', position: 'relative', verticalAlign: 'middle' },
+  send: { whiteSpace: 'nowrap', borderTopRightRadius: 0, borderBottomRightRadius: 0,
+    borderRightColor: tokens.colorNeutralStrokeOnBrand, ':hover': { borderRightColor: tokens.colorNeutralStrokeOnBrand },
+    ':hover:active, :active:focus-visible': { borderRightColor: tokens.colorNeutralStrokeOnBrand },
+    [narrow]: { height: '36px' } },
+  sendMode: { minWidth: '24px', width: '28px', padding: 0, borderLeftWidth: 0, borderTopLeftRadius: 0, borderBottomLeftRadius: 0,
+    [narrow]: { display: 'none' } },
   editor: { gridArea: 'editor', minWidth: 0, minHeight: 0, overflowY: 'auto', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap',
     lineHeight: '22px', padding: '2px 0', caretColor: tokens.colorNeutralForeground1, outline: 'none',
     '& [data-draft-image]': { ...draftPreviewFrame, display: 'inline-block', verticalAlign: 'baseline',
@@ -118,6 +126,7 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
   const [hasDraft, setHasDraft] = useState(false);
   const [draftImages, setDraftImages] = useState<Array<{ id: string; image: DraftImage }>>([]);
   const [height, saveHeight] = useLayoutPreference('composerHeight');
+  const [sendMode, setSendMode] = useSendMode();
   const pane = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -141,6 +150,17 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     savedRange.current = undefined;
     setHasDraft(false);
     onClearReply();
+  }
+
+  function focusEditorAtSavedRange() {
+    const element = editor.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    const range = savedRange.current;
+    if (!range || !element.contains(range.commonAncestorContainer)) return;
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
   }
 
   useEffect(() => {
@@ -369,11 +389,31 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
               return;
             }
           }
-          if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); }
+          // 移动端保持原样（Enter 发送），桌面端由发送按钮旁的下拉框决定。
+          const mobile = window.matchMedia(mobileQuery).matches;
+          if (enterSends(mobile ? 'enter' : sendMode, event)) { event.preventDefault(); void submit(); }
         }} />
       {/* 发送按钮不能抢走编辑区焦点：iOS 会因此收起键盘，桌面端也会丢失光标。 */}
-      <Button className={styles.send} appearance="primary" disabled={!canSend || !hasDraft}
-        onPointerDown={event => event.preventDefault()} onClick={() => void submit()}>发送</Button>
+      <div className={styles.sendArea}>
+        <Button className={styles.send} appearance="primary" disabled={!canSend || !hasDraft}
+          onPointerDown={event => event.preventDefault()} onClick={() => void submit()}>发送</Button>
+        <AppMenu positioning={{ position: 'above', align: 'end' }}
+          checkedValues={{ sendMode: [sendMode] }} onCheckedValueChange={(_, data) => {
+            const next = data.checkedItems[0];
+            if (next !== 'enter' && next !== 'ctrl-enter') return;
+            setSendMode(next);
+            focusEditorAtSavedRange();
+          }}>
+          <MenuTrigger disableButtonEnhancement>
+            <Button className={styles.sendMode} appearance="primary" icon={<ChevronDownRegular />}
+              aria-label="发送方式" title="发送方式" />
+          </MenuTrigger>
+          <MenuPopover><MenuList>
+            <MenuItemRadio name="sendMode" value="enter">按 Enter 发送</MenuItemRadio>
+            <MenuItemRadio name="sendMode" value="ctrl-enter">按 Ctrl+Enter 发送</MenuItemRadio>
+          </MenuList></MenuPopover>
+        </AppMenu>
+      </div>
     </div>
   </div>;
 }
