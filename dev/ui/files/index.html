@@ -1,64 +1,124 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>文件 · 离线原型</title><style>
-body{font:14px/1.6 system-ui;margin:16px auto;padding:0 14px;max-width:900px;background:Canvas;color:CanvasText;accent-color:#1682ca}
-header,form,article,footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px}header{justify-content:space-between}
-button,input,select{font:inherit;padding:5px 9px;border-radius:5px;border:1px solid GrayText;max-width:100%;box-sizing:border-box}
-article{border-top:1px solid GrayText;padding:14px 0}article div{flex:1;min-width:128px;overflow-wrap:anywhere}
-.day{position:sticky;top:0;z-index:2;margin:0;padding:10px 0;background:Canvas;color:CanvasText;font:600 15px/22px system-ui;text-align:left}
-progress{width:100%}form{margin:16px 0}dialog{max-width:min(80vw,420px);color:inherit;background:Canvas;border:1px solid GrayText;border-radius:8px}
-.photo{width:84px;height:76px;background:linear-gradient(145deg,#94dafa 54%,#275847 55% 70%,#74a074 71%)}dialog .photo{width:65vw;max-width:380px;height:45vh}
-</style><body><header>离线原型 · 虚构数据<select id="mode" aria-label="场景"><option>默认</option><option>空列表</option><option>加载中</option><option>断线</option><option>失败</option><option>空间已满</option></select><button id="theme">切换深浅</button></header>
-<header><h2>文件</h2><button id="reset">重置演示</button></header><main></main><dialog><section></section><footer><button onclick="this.closest('dialog').close()">关闭</button><button id="yes">确认</button></footer></dialog>
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件　离线原型</title>
+<style>
+*{box-sizing:border-box}
+body{font:14px/1.5 system-ui;margin:0;background:Canvas;color:CanvasText;height:100vh;height:100dvh;display:flex;flex-direction:column;accent-color:#1682ca}
+header,nav,form,footer,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,nav{padding:10px 16px;border-bottom:1px solid #8884;justify-content:space-between}
+button,input,select{font:inherit;min-width:0;max-width:100%;padding:5px 10px;border:1px solid #8888;border-radius:5px;background:Canvas;color:CanvasText}
+button{cursor:pointer} button:hover{background:color-mix(in srgb,CanvasText 8%,Canvas)}
+h2{margin:0;font-size:18px} .crumb,.more{border-color:transparent} .more{padding:4px;min-width:32px}
+.crumb{padding:0;background:none;color:inherit;font-size:18px;font-weight:700}
+main{min-height:0;flex:1;overflow:auto;scrollbar-gutter:stable;scroll-padding-top:44px}
+.body{margin:auto;max-width:max(960px,calc(100% - 560px));padding:12px 16px 28px}
+.loading{height:100%;display:grid;place-items:center}
+form{margin:16px 0;align-items:end}form label{flex:1 1 140px;min-width:0;display:grid;gap:5px}
+progress{width:100%;margin:8px 0} .day{position:sticky;top:0;z-index:2;margin:0;padding:10px 0;font:600 15px/22px system-ui;background:Canvas}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,410px),1fr));gap:12px;padding-bottom:12px}
+article{display:grid;grid-template-columns:clamp(60px,20%,84px) minmax(0,1fr) auto;align-items:center;gap:8px;border:1px solid #8885;box-shadow:0 1px 3px #0002;border-radius:8px;padding:10px}
+article .line,footer{justify-content:space-between;flex-wrap:nowrap;align-items:start} strong,small{overflow-wrap:anywhere;min-width:0}
+article footer{align-items:center;gap:4px} article strong,article small{display:block} footer button,.more{flex-shrink:0}
+.photo{width:100%;aspect-ratio:1;background:linear-gradient(145deg,#94dafa 54%,#275847 55% 70%,#74a074 71%)}
+.photo.pending{display:grid;place-items:center;background:color-mix(in srgb,CanvasText 6%,Canvas);padding:0;font-size:13px}
+.ring{width:16px;height:16px;border:2px solid #8886;border-top-color:Highlight;border-radius:50%;animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.ring{animation:none}}
+dialog{max-width:min(86vw,420px);color:inherit;background:Canvas;border:1px solid #8888;border-radius:10px}
+dialog .photo{width:65vw;max-width:350px;height:45vh} dialog footer{margin-top:18px;justify-content:end}
+[popover]{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid #8886;border-radius:8px;box-shadow:0 4px 14px #0002}
+[role=menuitem]{display:flex;gap:10px;width:100%;border:none;align-items:center} svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+</style><body>
+<header>离线原型　虚构数据<select id="mode" aria-label="场景"><option>默认</option><option>空列表</option><option>加载中</option><option>断线</option><option>失败</option><option>空间已满</option><option>缩略图加载</option><option>缩略图失败</option></select><button id="theme">切换深浅</button><button id="reset">重置演示</button></header>
+<nav><div class="line" id="heading"></div><button id="refresh">刷新</button></nav>
+<main id="files-scroll" aria-label="文件管理"></main>
+<div id="menu" popover role="menu"></div>
+<dialog><section></section><footer><button onclick="this.closest('dialog').close()">关闭</button><button id="yes">确认</button></footer></dialog>
 <script>
-const main=document.querySelector("main"), modal=document.querySelector("dialog"), mode=document.querySelector("#mode"), yes=document.querySelector("#yes");
-let files,auto,limit,used;
-let related=null;
-document.querySelector("#theme").onclick=()=>document.body.style.colorScheme=document.body.style.colorScheme==="dark"?"light":"dark";
-function ask(text,fn){modal.querySelector("section").innerHTML=text;yes.hidden=!fn;yes.onclick=()=>{modal.close();fn()};modal.showModal()}
+const $=s=>document.querySelector(s), main=$("main"), modal=$("dialog"), mode=$("#mode"), yes=$("#yes"), menu=$("#menu");
+let files,auto,used,related=null;
+const views=new Map();
+const defaults=()=>({scope:"",peer:"",start:"",end:"",top:0,limit:20});
+$("#theme").onclick=()=>document.body.style.colorScheme=document.body.style.colorScheme==="dark"?"light":"dark";
+function ask(text,fn){
+  modal.querySelector("section").innerHTML=text;yes.hidden=!fn;yes.onclick=()=>{modal.close();fn()};modal.showModal();
+}
 function init(){
-  related=null;
-  auto=false;limit=20;used=mode.selectedIndex===5?5120:80;
+  views.clear();related=null;auto=false;used=mode.selectedIndex===5?5120:80;
   files=Array.from({length:24},(_,i)=>({id:i,group:i===4||i===8?0:i,sent:i%2===0,peer:i%3?"moss":"long-example-username-for-small-screens",date:`2026-10-0${6-Math.floor(i/4)}`}));
   if(mode.selectedIndex===1){files=[];used=0}
-  if(mode.selectedIndex===2){main.textContent="正在加载文件…";return}
-  if([3,4].includes(mode.selectedIndex)){main.innerHTML="无法读取文件 <button>重试</button>";main.querySelector("button").onclick=reset;return}
-  main.innerHTML=`<output></output><progress max="5120"></progress><label><input type="checkbox">空间不足时自动清理</label>
-  <form><select name="scope" aria-label="方向"><option>全部</option><option>已发送</option><option>已接收</option></select><select name="peer" aria-label="会话"><option value="">全部会话</option><option>moss</option><option>long-example-username-for-small-screens</option></select>
-  <label>开始日期 <input type="date" name="start"></label><label>结束日期 <input type="date" name="end"></label><button type="reset">清空筛选</button></form><section></section>`;
-  const toggle=main.querySelector("input");toggle.onclick=e=>{if(auto){auto=false;return}e.preventDefault();ask("发送时空间不足，将按最后发送时间从早到晚清理同一内容的所有发送记录中的图片，直至空间足够。双方将无法再下载。",()=>{auto=toggle.checked=true})};
-  main.querySelector("form").onchange=()=>{limit=20;render()};main.querySelector("form").onreset=()=>setTimeout(render);render()
+  openPage(null);
+}
+function openPage(id){
+  if(views.has(related))views.get(related).top=main.scrollTop;
+  related=id;
+  if(!views.has(id))views.set(id,defaults());
+  const state=views.get(id);
+  $("#heading").innerHTML=id===null?"<h2>文件</h2>":`<button class="crumb">文件</button> / <h2>关联记录</h2>`;
+  if(id!==null)$(".crumb").onclick=()=>openPage(null);
+  if(mode.selectedIndex===2){main.innerHTML=`<div class="loading">正在加载文件…</div>`;return}
+  if([3,4].includes(mode.selectedIndex)){main.innerHTML=`<div class="loading"><div>无法读取文件 <button>重试</button></div></div>`;main.querySelector("button").onclick=reset;return}
+  main.innerHTML=`<div class="body"><output></output><progress max="5120"></progress><label><input type="checkbox">空间不足时自动清理</label>
+    <form>${id===null?'<label>方向<select name="scope"><option value="">全部</option><option value="sent">已发送</option><option value="received">已接收</option></select></label>':""}
+    <label>会话<select name="peer"><option value="">全部会话</option><option>moss</option><option>long-example-username-for-small-screens</option></select></label>
+    <label>开始日期<input type="date" name="start"></label><label>结束日期<input type="date" name="end"></label>
+    <button>筛选</button><button type="reset">清空筛选</button></form><div id="list"></div></div>`;
+  const toggle=main.querySelector("input"), form=main.querySelector("form");
+  toggle.checked=auto;toggle.onclick=e=>{if(auto){auto=false;return}e.preventDefault();ask("空间不足时按最后发送时间清理本人整组附件。其他人独立发送的附件不受影响。",()=>{auto=toggle.checked=true})};
+  for(const field of form.elements)if(field.name)field.value=state[field.name];
+  form.onsubmit=e=>{e.preventDefault();Object.assign(state,Object.fromEntries(new FormData(form)),{limit:20,top:0});render();main.scrollTop=0};
+  form.onreset=()=>{Object.assign(state,defaults());render();main.scrollTop=0};
+  render();main.scrollTop=state.top;
+}
+function showMenu(trigger,file,refs){
+  menu.replaceChildren();
+  const item=(label,path,run)=>{
+    const b=document.createElement("button");b.setAttribute("role","menuitem");
+    b.innerHTML=`<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>${label}`;
+    b.onclick=()=>{menu.hidePopover();trigger.focus({preventScroll:true});run()};menu.append(b);
+  };
+  if(related===null&&refs>1)item("查看关联","M9 8L6 8A4 4 0 0 0 6 16H9 M15 8H18A4 4 0 0 1 18 16H15 M7 12H17",()=>openPage(file.id));
+  item("移除","M3 6H21 M9 6V3H15V6 M6 6L7 21H17L18 6",()=>ask(`只移除此条，释放 ${refs===1?8:0} MiB。其他发送记录不受影响。`,()=>{
+    files=files.filter(x=>x!==file);if(refs===1)used-=8;
+    if(related===file.id){views.delete(related);openPage(null)}else render();
+  }));
+  if(refs>1)item("全部移除","M3 6H21 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17",()=>ask(`移除本人 ${refs} 条关联记录，释放 8 MiB。其他人独立发送的副本不受影响。`,()=>{
+    files=files.filter(x=>x.group!==file.group);used-=8;
+    if(related!==null){views.delete(related);openPage(null)}else render();
+  }));
+  menu.showPopover();const box=trigger.getBoundingClientRect();
+  menu.style.left=Math.max(4,box.right-menu.offsetWidth)+"px";
+  menu.style.top=(box.bottom+menu.offsetHeight>innerHeight?box.top-menu.offsetHeight:box.bottom)+"px";
+  menu.firstElementChild.focus();
 }
 function render(){
-  main.querySelector("output").textContent=`已用 ${used} MiB / 5 GiB · 剩余 ${5120-used} MiB`;main.querySelector("progress").value=used;
-  const {scope,peer,start,end}=main.querySelector("form").elements,list=main.querySelector("section");
-  const visible=files.filter(f=>(related===null||related===f.group)&&(!scope.selectedIndex||scope.selectedIndex===(f.sent?1:2))&&(!peer.value||peer.value===f.peer)&&start.value<=f.date&&(!end.value||f.date<=end.value));
+  main.querySelector("output").textContent=`已用 ${used} MiB / 5 GiB，剩余 ${5120-used} MiB`;main.querySelector("progress").value=used;
+  const state=views.get(related), {scope,peer,start,end,limit}=state,list=$("#list");
+  const group=files.find(x=>x.id===related)?.group;
+  const visible=files.filter(f=>(related===null||group===f.group)&&(!scope||scope===(f.sent?"sent":"received"))&&(!peer||peer===f.peer)&&start<=f.date&&(!end||f.date<=end));
   list.textContent=visible.length?"":"没有匹配的文件，请调整筛选条件";
-  if(related!==null){
-    const back=document.createElement("button");back.textContent="返回全部文件";
-    back.onclick=()=>{related=null;render()};list.append(back);
-  }
   let section;
   for(const f of visible.slice(0,limit)){
     if(section?.dataset.day!==f.date){
       section=document.createElement("section"); section.dataset.day=f.date; list.append(section);
-      const heading=document.createElement("h3");heading.className="day";heading.textContent=f.date;section.append(heading);
+      section.innerHTML=`<h3 class="day">${f.date}</h3><div class="cards"></div>`;
     }
     const refs=files.filter(x=>x.group===f.group).length;
-    const row=document.createElement("article");section.append(row);row.innerHTML=`<button aria-label="查看大图" class="photo"></button><div>${f.sent?"发给":"来自"} ${f.peer}<br>${f.date} · 8 MiB<br>${f.sent?(refs>1?`我发送了 ${refs} 次 · 只移除此条释放 0 B`:"可释放 8 MiB"):"不占用我的空间"}</div>${f.sent?"<button>移除</button>":""}`;
+    const row=document.createElement("article");section.lastElementChild.append(row);row.dataset.fileId=f.id;
+    row.innerHTML=`<button aria-label="查看大图" class="photo"></button>
+      <div><strong>${f.sent?"发给":"来自"} ${f.peer}</strong>
+      <small>10:${59-f.id}　8 MiB<br>1280 × 960　WebP</small>
+      <small>${f.sent?(refs>1?`已发 ${refs} 次，单条释放 0 B`:"可释放 8 MiB"):"不占空间"}</small></div><footer><button>定位</button>${f.sent?'<button class="more" aria-label="文件操作" aria-haspopup="menu">•••</button>':""}</footer>`;
     row.firstChild.onclick=()=>ask(`<div class="photo"></div>`);
-    if(f.sent)row.lastChild.onclick=()=>ask(`只移除此条，释放 ${refs>1?0:8} MiB。其他发送记录不受影响。`,()=>{
-      files=files.filter(x=>x!==f);if(refs===1)used-=8;render();
-    });
-    const action=(label,fn)=>{const b=document.createElement("button");b.textContent=label;b.onclick=fn;row.append(b)};
-    action("定位",()=>ask(`<p>${f.peer} · ${f.date} · 消息 ${f.id+1}</p><div class="photo"></div>`));
-    if(f.sent&&refs>1){
-      if(related===null)action("查看关联",()=>{main.querySelector("form").reset();related=f.group;render()});
-      action("全部移除",()=>ask(`移除本人 ${refs} 条关联记录，释放 8 MiB。其他人独立发送的附件不受影响。`,()=>{
-        files=files.filter(x=>x.group!==f.group);used-=8;related=null;render();
-      }));
+    if(mode.selectedIndex>=6){
+      const frame=row.firstChild;frame.classList.add("pending");frame.removeAttribute("aria-label");
+      if(mode.selectedIndex===6){frame.disabled=true;frame.innerHTML='<span class="ring" role="status" aria-label="正在加载图片"></span>'}
+      else {frame.innerHTML="<span>重新加载</span>";frame.onclick=()=>{frame.classList.remove("pending");frame.textContent="";frame.setAttribute("aria-label","查看大图");frame.onclick=()=>ask(`<div class="photo"></div>`)}}
     }
+    if(f.sent)row.querySelector(".more").onclick=e=>showMenu(e.currentTarget,f,refs);
+    row.querySelector("footer button").onclick=()=>ask(`<p>${f.peer}　${f.date}　消息 ${f.id+1}</p><div class="photo"></div>`);
   }
-  if(visible.length>limit){const more=document.createElement("button");more.textContent="加载更多";more.onclick=()=>{limit+=2;render()};list.append(more)}
+  if(visible.length>limit){const more=document.createElement("button");more.textContent="加载更多";more.onclick=()=>{state.limit+=20;render()};list.append(more)}
 }
-function reset(){mode.selectedIndex=0;init()}document.querySelector("#reset").onclick=reset;mode.onchange=init;init();
+function reset(){mode.selectedIndex=0;init()}
+$("#reset").onclick=reset;$("#refresh").onclick=()=>openPage(related);mode.onchange=init;init();
 </script></body></html>

@@ -7,11 +7,11 @@ import { useCallback, useEffect, useSyncExternalStore, type MouseEvent, type Rea
 
 const listeners = new Set<() => void>();
 
+import { currentPath } from './route-path.ts';
+export { currentPath, tabResume } from './route-path.ts';
+
 function notify(): void { for (const listener of listeners) listener(); }
 
-export function currentPath(): string {
-  return typeof window === 'undefined' ? '/' : window.location.pathname + window.location.search;
-}
 
 export function navigate(to: string, options: { replace?: boolean } = {}): void {
   if (typeof window === 'undefined') return;

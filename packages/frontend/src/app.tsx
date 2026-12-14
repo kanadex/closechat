@@ -10,7 +10,7 @@ import { bootSession, signOut } from './session.ts';
 import { SocketProvider } from './socket-context.tsx';
 import { AppShell, ConfirmDialog, type Section } from './ui.tsx';
 import { PageTransition, RouteProgress } from './motion.tsx';
-import { matchRoute, navigate, usePath } from './router.tsx';
+import { matchRoute, navigate, tabResume, usePath } from './router.tsx';
 import { LoginPage, RegisterPage } from './pages/auth.tsx';
 import { OnboardingPage, hasFinishedOnboarding } from './pages/onboarding.tsx';
 import { MessagesPage } from './pages/messages.tsx';
@@ -47,6 +47,7 @@ function queryValue(search: string, key: string): string {
 export function App() {
   const path = usePath();
   const session = useStore(sessionStore);
+  useEffect(() => tabResume.visit(session.phase === 'authenticated' ? session.identity?.session_id : undefined, path), [session.phase, session.identity, path]);
   const conversations = useStore(conversationsStore);
   const friends = useStore(friendsStore);
   const [signOutOpen, setSignOutOpen] = useState(false);
@@ -113,13 +114,14 @@ export function App() {
       return <OnboardingPage />;
     }
 
+    const related = matchRoute('/files/related/:id', path)?.id;
     const section: Section = path.startsWith('/queue') ? 'queue'
-      : matchRoute('/files', path) ? 'files'
+      : (related || matchRoute('/files', path)) ? 'files'
       : path.startsWith('/friends') ? 'friends' : path.startsWith('/settings') ? 'settings' : 'messages';
     const conversationMatch = matchRoute('/messages/:id', path);
     const page = username ? <ProfilePage key={username} username={username} authenticated />
       : section === 'queue' ? <QueuePage />
-      : section === 'files' ? <FilesPage />
+      : section === 'files' ? (related ? <FilesPage key={related} related={related} /> : <FilesPage key="files" />)
       : section === 'friends' ? <FriendsPage />
       : section === 'settings' ? <SettingsPage />
         : conversationMatch ? <MessagesPage conversationId={conversationMatch.id!} /> : <MessagesPage />;

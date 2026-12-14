@@ -15,6 +15,8 @@ Start-Process ./dev/ui/queue/index.html
 
 ## 文件与云空间
 
+在[离线原型](files/index.html)检查卡片菜单与固定标题栏。滚动 `#files-scroll` 检查日期标题推顶；正式页面从文件操作菜单进入关联记录，切至队列再回来，最后通过标题栏返回父页核对筛选和阅读位置。
+
 `Start-Process ./dev/ui/files/index.html` 打开[离线原型](files/index.html)。切换主题、空列表、断线和空间已满，核对窄屏入口、筛选和清理确认。正式 [Files 页面](../../packages/frontend/src/pages/files.tsx) 复用聊天预览和设备票据，合成数据不参与 [云空间裁决](../../docs/media/CLOUD-FILES.md)。
 
 ## 上传队列原型

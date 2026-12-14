@@ -14,7 +14,7 @@ import {
 import { EyeRegular, EyeOffRegular, WeatherMoonRegular, WeatherSunnyRegular, ChatRegular, PeopleRegular, SettingsRegular, SignOutRegular, ChevronLeftRegular, ChevronRightRegular, ArrowUploadRegular } from '@fluentui/react-icons';
 import { useThemeMode, type ThemeMode } from './theme.tsx';
 import { FolderRegular } from '@fluentui/react-icons';
-import { Link, navigate } from './router.tsx';
+import { Link, navigate, tabResume } from './router.tsx';
 import { initials } from './format.ts';
 import { desktopLayout, useLayoutPreference } from './ui-preferences/layout.ts';
 import { outboxStore, useStore } from './stores.ts';
@@ -311,13 +311,13 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
               <Button appearance="subtle" icon={<FolderRegular />} aria-label="文件"
                 aria-current={section === 'files' ? 'page' : undefined}
                 className={section === 'files' ? styles.mobileQueueCurrent : undefined}
-                onClick={() => navigate('/files')} />
+                onClick={() => navigate(tabResume.destination('/files'))} />
             </span>
             <span className={styles.mobileQueue}>
               <Button appearance="subtle" icon={<ArrowUploadRegular />} aria-label="上传队列"
                 aria-current={section === 'queue' ? 'page' : undefined}
                 className={section === 'queue' ? styles.mobileQueueCurrent : undefined}
-                onClick={event => { navigate('/queue'); event.currentTarget.blur(); }} />
+                onClick={event => { navigate(tabResume.destination('/queue')); event.currentTarget.blur(); }} />
               {pendingUploads ? <Badge size="small" appearance="filled" data-upload-total={pendingUploads}
                 aria-label={'待上传 ' + pendingUploads} className={styles.mobileBadge}
                 style={{ pointerEvents: 'none' }}>{pendingUploads > 99 ? '99+' : pendingUploads}</Badge> : null}
@@ -331,7 +331,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         </div>
         <nav className={mergeClasses(styles.nav, styles.narrowNav)} aria-label="主导航">
           {items.map(item => (
-            <Link key={item.key} to={item.to} label={item.label} current={section === item.key}
+            <Link key={item.key} to={tabResume.destination(item.to)} label={item.label} current={section === item.key}
               className={mergeClasses(styles.navItem, section === item.key && styles.navItemActive, collapsed && styles.railLink)}>
               <span className={styles.navLabel}>
                 {item.icon}
@@ -344,11 +344,11 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         </nav>
         <div className={styles.spacer} />
         <div className={mergeClasses(styles.queueNav, styles.hideNarrowQueue)}>
-          <Link to="/files" label="文件" current={section === 'files'}
+          <Link to={tabResume.destination('/files')} label="文件" current={section === 'files'}
             className={mergeClasses(styles.navItem, section === 'files' && styles.navItemActive, collapsed && styles.railLink)}>
             <span className={styles.navLabel}><FolderRegular /><span className={collapsed ? styles.railText : undefined}>文件</span></span>
           </Link>
-          <Link to="/queue" label="队列" current={section === 'queue'}
+          <Link to={tabResume.destination('/queue')} label="队列" current={section === 'queue'}
             className={mergeClasses(styles.navItem, section === 'queue' && styles.navItemActive, collapsed && styles.railLink)}>
             <span className={styles.navLabel}>
               <ArrowUploadRegular />
@@ -383,14 +383,32 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
   );
 }
 
-export function PageHeader({ title, subtitle, actions }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode }) {
+const usePageHeaderStyles = makeStyles({
+  ancestor: { color: 'inherit', textDecorationLine: 'none', fontWeight: 'inherit', fontSize: 'inherit',
+    ':hover': { color: tokens.colorNeutralForeground2 }, ':focus-visible': { outlineOffset: '3px' } },
+});
+
+export function PageHeader({ title, subtitle, actions, ancestors }: {
+  title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; ancestors?: readonly { label: string; to: string }[];
+}) {
+  const styles = usePageHeaderStyles();
   return (
     <header style={{
       display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
-      padding: '12px 16px', borderBottom: '1px solid ' + tokens.colorNeutralStroke2, minHeight: '56px',
+      flexShrink: 0, padding: '12px 16px', borderBottom: '1px solid ' + tokens.colorNeutralStroke2, minHeight: '56px',
     }}>
       <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, gap: '2px' }}>
+        {ancestors?.length ? <nav aria-label="页面层级" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          {ancestors.map(entry => <span key={entry.to} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Text weight="semibold" size={400} style={{ color: tokens.colorNeutralForeground1 }}>
+              <Link className={styles.ancestor} to={entry.to}>{entry.label}</Link>
+            </Text>
+            <ChevronRightRegular aria-hidden="true" />
+          </span>)}
+          <Text aria-current="page" weight="semibold" size={400}>{title}</Text>
+        </nav> : (
         <Text weight="semibold" size={400} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</Text>
+        )}
         {subtitle ? <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{subtitle}</Text> : null}
       </div>
       {actions ? <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>{actions}</div> : null}

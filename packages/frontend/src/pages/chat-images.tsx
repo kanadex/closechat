@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { Button, DialogSurface, Spinner, makeStyles, tokens } from '@fluentui/react-components';
 import { AddRegular, DismissRegular, SubtractRegular } from '@fluentui/react-icons';
 import type { ImageAttachment } from '@closechat/shared/protocol';
-import { api } from '../api.ts';
+import { api, mediaReadDelay } from '../api.ts';
+import { MediaScheduler } from '../media-scheduler.ts';
 import { sessionStore, useStore } from '../stores.ts';
 import { AppDialog } from '../surface-motion.tsx';
 import { ErrorState } from '../ui.tsx';
@@ -17,6 +18,7 @@ const useStyles = makeStyles({
     width: 'min(var(--preview-width), 64vw)', maxWidth: '100%', aspectRatio: 'var(--preview-ratio)',
     backgroundColor: tokens.colorNeutralBackground3, borderRadius: tokens.borderRadiusMedium,
   },
+  thumbnailState: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' },
   imageButton: { position: 'absolute', inset: 0, padding: 0, width: '100%', height: '100%', minWidth: 0, border: 0, overflow: 'hidden' },
   previewImage: croppedPreviewImage,
   surface: { inset: 0, width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', padding: 0, margin: 0,
@@ -33,47 +35,98 @@ export function previewSize(width: number, height: number, scale = 1) {
   return { '--preview-width': frame.width * scale + 'px', '--preview-ratio': String(frame.ratio) };
 }
 
-function useImageUrl(id: string, variant: 'preview' | 'original') {
+type Variant = 'preview' | 'original';
+const imageReads = new WeakMap<Uint8Array, MediaScheduler>();
+
+function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => void, visible = true) {
   const authKey = useStore(sessionStore).device?.authKey;
   const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const priority = useRef(visible);
+  useLayoutEffect(() => {
+    priority.current = visible;
+    if (authKey) imageReads.get(authKey)?.pump();
+  }, [visible, authKey]);
   useEffect(() => {
-    const controller = new AbortController();
     let objectUrl = '';
     setUrl('');
     setFailed(false);
     if (!authKey) return;
-    void api.image(id, variant, authKey, controller.signal).then(image => {
-      if (controller.signal.aborted) return;
+    let reads = imageReads.get(authKey);
+    if (!reads) {
+      reads = new MediaScheduler((mediaId, kind, signal, reserve) =>
+        api.image(mediaId, kind, authKey, signal, reserve), mediaReadDelay);
+      imageReads.set(authKey, reads);
+    }
+    const release = reads.subscribe(id, variant, image => {
+      if (!image) { setFailed(true); return; }
       objectUrl = URL.createObjectURL(image);
+      onSize?.(image.size);
       setUrl(objectUrl);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [attempt, authKey, id, variant]);
+    }, () => priority.current);
+    return () => { release(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [attempt, authKey, id, variant, onSize]);
   return { url, failed, retry: () => setAttempt(value => value + 1) };
 }
 
-export function ImageFrame({ attachment, onOpen }: { attachment: ImageAttachment; onOpen?: () => void }) {
+// Only mounted frames own URLs. Eviction unmounts the preview and revokes its URL.
+const offscreen = new Map<HTMLDivElement, { bytes: number; evict: () => void }>();
+function retainPreview(node: HTMLDivElement, bytes: number, evict: () => void) {
+  offscreen.set(node, { bytes, evict });
+  let total = 0;
+  for (const entry of offscreen.values()) total += entry.bytes;
+  for (const [frame, entry] of offscreen) {
+    if (offscreen.size <= 32 && total <= 8 * 1024 * 1024) break;
+    offscreen.delete(frame);
+    total -= entry.bytes;
+    entry.evict();
+  }
+}
+
+export function ImageFrame({ attachment, onOpen, thumbnail }: { attachment: ImageAttachment; thumbnail?: boolean; onOpen?: () => void }) {
   const styles = useStyles();
   const [image, observe] = useState<HTMLDivElement | null>(null);
   const [near, setNear] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [loaded, setLoaded] = useState(0);
+  const key = useStore(sessionStore).device?.authKey;
+  const enabled = !!onOpen;
+  useLayoutEffect(() => { setLoaded(0); }, [attachment.id, key, enabled]);
+  useLayoutEffect(() => {
+    if (!image || near || !loaded || !enabled) return;
+    retainPreview(image, loaded, () => setLoaded(0));
+    return () => { offscreen.delete(image); };
+  }, [image, near, loaded, enabled]);
   useEffect(() => {
-    if (!onOpen || !image || near) return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) setNear(true);
-    }, { rootMargin: '320px' });
-    observer.observe(image);
-    return () => observer.disconnect();
-  }, [image, near, onOpen]);
-  return <div className={styles.imageFrame} style={previewSize(attachment.width, attachment.height) as CSSProperties} ref={observe} data-media-preview={attachment.id}>
-    {near && onOpen ? <PreviewImage id={attachment.id} onOpen={onOpen} /> : null}
+    if (!enabled || !image) return;
+    let enter: number | undefined;
+    const visibility = new IntersectionObserver(entries => {
+      setVisible(entries.at(-1)?.isIntersecting ?? false);
+    });
+    const margin = new IntersectionObserver(entries => {
+      window.clearTimeout(enter);
+      const visible = entries.at(-1)?.isIntersecting ?? false;
+      if (!visible || !thumbnail) setNear(visible);
+      else enter = window.setTimeout(() => setNear(true), 40);
+    }, { rootMargin: thumbnail ? '80px' : '320px' });
+    visibility.observe(image);
+    margin.observe(image);
+    return () => { visibility.disconnect(); margin.disconnect(); window.clearTimeout(enter); };
+  }, [image, enabled, thumbnail]);
+  const geometry = thumbnail ? { width: '100%', aspectRatio: '1' } : previewSize(attachment.width, attachment.height);
+  return <div className={styles.imageFrame} style={geometry as CSSProperties} ref={observe} data-media-preview={attachment.id}>
+    {(visible || near || loaded > 0) && onOpen ? <PreviewImage key={attachment.id} visible={visible} onSize={setLoaded} id={attachment.id} thumbnail={!!thumbnail} onOpen={onOpen} /> : null}
   </div>;
 }
 
-function PreviewImage({ id, onOpen }: { id: string; onOpen: () => void }) {
+function PreviewImage({ id, onOpen, thumbnail, onSize, visible }: { id: string; onOpen: () => void; thumbnail: boolean; onSize: (size: number) => void; visible: boolean }) {
   const styles = useStyles();
-  const image = useImageUrl(id, 'preview');
+  const image = useImageUrl(id, 'preview', onSize, visible);
+  if (!image.url && thumbnail) return <div className={styles.thumbnailState}>
+    {image.failed ? <Button size="small" appearance="secondary" style={{ minWidth: 0, paddingInline: 6 }} onClick={image.retry}>重新加载</Button>
+      : <Spinner size="tiny" aria-label="正在加载图片" />}
+  </div>;
   if (!image.url) return image.failed ? <Button appearance="subtle" onClick={image.retry}>重试加载</Button> : <Spinner size="tiny" label="正在加载图片" />;
   return <Button appearance="subtle" className={styles.imageButton} aria-label="查看大图" onClick={onOpen}>
     <img src={image.url} className={styles.previewImage} alt="聊天图片" />

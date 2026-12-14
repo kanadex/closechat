@@ -14,6 +14,7 @@ import {
 import { ArrowReplyRegular, MoreHorizontalRegular } from '@fluentui/react-icons';
 import { placedImages, type ImageAttachment } from '@closechat/shared/protocol';
 import type { Conversation } from '../api.ts';
+import { currentPath, tabResume } from '../router.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { AppMenu } from '../surface-motion.tsx';
 import { AvatarView, EmptyState, ErrorState, LoadingState } from '../ui.tsx';
@@ -262,7 +263,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   // One clock for every label on this screen, so a divider and its bubbles cannot disagree.
   const now = useCalendarClock();
   const container = useRef<HTMLDivElement>(null);
-    const [target, setTarget] = useState<number>();
+  const [target, setTarget] = useState<number>();
   const [highlight, setHighlight] = useState<number>();
   const [viewer, setViewer] = useState<{ id: string; seq: number; open: boolean }>();
   const focusedTarget = useRef<number>();
@@ -436,6 +437,34 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   // Pinning is an explicit intent, never a consequence of being near the bottom: a fling must
   // not turn into a jump, and the iOS bounce must survive. Rows pin only when they actually
   // grew while the viewport sat at the bottom and the scroller has settled.
+  const restoring = useRef(timeline.resume);
+  const conversationId = conversation.conversation_id;
+  const { resumeKey } = timeline;
+  useLayoutEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    return () => {
+      const destination = currentPath().split('?')[0];
+      if (!destination || /^\/(?:messages|login|register)(?:\/|$)/.test(destination)) return;
+      if (restoring.current) {
+        tabResume.save(resumeKey, restoring.current);
+        return;
+      }
+      if (!element.clientHeight || (!timelineRef.current.hasNewer && element.scrollHeight - element.scrollTop - element.clientHeight <= 2)) return;
+      const viewport = element.getBoundingClientRect();
+      const rows = element.querySelectorAll<HTMLElement>('[data-seq]');
+      for (const row of Array.from(rows)) {
+        const seq = Number(row.dataset.seq);
+        if (!Number.isSafeInteger(seq) || seq <= 0 || seq === Number.MAX_SAFE_INTEGER) continue;
+        const rect = row.getBoundingClientRect();
+        if (rect.top >= viewport.bottom) break;
+        if (rect.bottom <= viewport.top) continue;
+        tabResume.save(resumeKey, { conversationId, seq, offset: rect.top - viewport.top });
+        break;
+      }
+    };
+  }, [conversationId, resumeKey]);
+
   const pinCount = useRef(0);
   const lastPinTick = useRef(timeline.pinTick);
   useLayoutEffect(() => {
@@ -450,12 +479,27 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     const requested = forcePin.current || timeline.pinTick !== lastPinTick.current;
     forcePin.current = false;
     lastPinTick.current = timeline.pinTick;
+    const anchor = restoring.current;
+    if (anchor) {
+      if (timeline.phase !== 'ready' && !requested) return;
+      restoring.current = undefined;
+      if (!requested && target === undefined && !touching.current) {
+        const row = element.querySelector<HTMLElement>(`[data-seq="${anchor.seq}"]`);
+        if (row) {
+          element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
+          lastScrollTop.current = element.scrollTop;
+          atBottom.current = !timeline.hasNewer && element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
+          timeline.follow(atBottom.current);
+          return;
+        }
+      }
+    }
     const settled = performance.now() - lastScrollAt.current > 160;
     const pin = requested || initial || (grew && settled && !touching.current && atBottom.current && !timeline.hasNewer);
     if (!pin) return;
     element.scrollTop = element.scrollHeight;
     lastScrollTop.current = element.scrollTop;
-  }, [rows, timeline.hasNewer, timeline.pinTick]);
+  }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, target]);
 
   // A jump is the only case that moves the scroller towards a row.
   useLayoutEffect(() => {

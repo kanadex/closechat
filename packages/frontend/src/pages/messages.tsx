@@ -3,14 +3,14 @@
  * stores, different routes and different components. Connection state is shown only in
  * this list header; the chat header answers "is the peer reachable", not "is my socket up".
  */
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Badge, Button, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { api, describeError, type Conversation } from '../api.ts';
 import { conversationsStore, sessionStore, useStore } from '../stores.ts';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
-import { navigate } from '../router.tsx';
+import { navigate, tabResume } from '../router.tsx';
 import { formatListTime } from '../format.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
 import { AvatarView, EmptyState, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
@@ -88,6 +88,31 @@ export function MessagesPage({ conversationId }: { conversationId?: string }) {
   }, 'x', 12);
   const state = useStore(conversationsStore);
   const accountId = sessionStore.get().identity?.account_id ?? '';
+  const listBody = useRef<HTMLDivElement>(null);
+  const listKey = `messages:list:${accountId}`;
+  useLayoutEffect(() => {
+    const body = listBody.current;
+    if (!body) return;
+    const restore = () => {
+      if (!body.clientHeight || !body.querySelector('[data-conversation]')) return;
+      const saved = tabResume.read<{ id: string; offset: number; top: number }>(listKey);
+      if (!saved) return;
+      const row = body.querySelector<HTMLElement>(`[data-conversation="${CSS.escape(saved.id)}"]`);
+      body.scrollTop = row ? body.scrollTop + row.getBoundingClientRect().top - body.getBoundingClientRect().top - saved.offset : saved.top;
+      tabResume.drop(listKey);
+    };
+    restore();
+    const observer = new ResizeObserver(restore);
+    observer.observe(body);
+    return () => {
+      observer.disconnect();
+      if (!body.clientHeight || !sessionStore.get().identity) return;
+      const top = body.getBoundingClientRect().top;
+      const row = Array.from(body.querySelectorAll<HTMLElement>('[data-conversation]')).find(node => node.getBoundingClientRect().bottom > top);
+      if (row) tabResume.save(listKey, { id: row.dataset.conversation!, offset: row.getBoundingClientRect().top - top, top: body.scrollTop });
+    };
+  }, [listKey, state.phase]);
+
 
   const load = useCallback(async () => {
     const current = conversationsStore.get();
@@ -115,13 +140,13 @@ export function MessagesPage({ conversationId }: { conversationId?: string }) {
       {listProfile ? <ProfileDialog key={listProfile} username={listProfile} onClose={() => setListProfile(null)} /> : null}
       <section ref={listPane} aria-label="会话列表" className={mergeClasses(styles.listPane, conversationId ? styles.hiddenNarrow : '')}>
         <div className={styles.listHeader}><PageHeader title="消息" actions={<ConnectionStatus />} /></div>
-        <div className={styles.listBody}>
+        <div ref={listBody} className={styles.listBody}>
           {state.phase === 'loading' || state.phase === 'idle' ? <LoadingState label="正在加载会话" /> : null}
           {state.phase === 'error' ? <ErrorState message={state.error || '会话列表加载失败'} onRetry={() => void load()} /> : null}
           {state.phase === 'ready' && state.conversations.length === 0
             ? <EmptyState title="暂无消息" description="在好友列表中选择联系人即可开始聊天" /> : null}
           {state.conversations.map(conversation => (
-            <div key={conversation.conversation_id} role="button" tabIndex={0}
+            <div data-conversation={conversation.conversation_id} key={conversation.conversation_id} role="button" tabIndex={0}
               className={mergeClasses(styles.row, conversation.conversation_id === conversationId ? styles.rowActive : '')}
               aria-label={conversation.peer_username} aria-current={conversation.conversation_id === conversationId ? 'true' : undefined}
               onClick={() => navigate('/messages/' + conversation.conversation_id)}

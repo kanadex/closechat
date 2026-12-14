@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { profileHref, profileUsername } from '../../packages/frontend/src/route-path.ts';
+import { tabResume, profileHref, profileUsername } from '../../packages/frontend/src/route-path.ts';
+
+test('tab resume keeps only destinations and bounded snapshots of the active session', () => {
+  tabResume.visit('a', '/messages/one?from=files&seq=42');
+  tabResume.visit('a', '/files/related/picture');
+  tabResume.visit('a', '/settings');
+  assert.equal(tabResume.destination('/messages'), '/messages/one');
+  assert.equal(tabResume.destination('/files'), '/files/related/picture');
+  for (let i = 0; i < 13; i++) tabResume.save(String(i), i);
+  assert.equal(tabResume.read('0'), undefined);
+  assert.equal(tabResume.read('12'), 12);
+  tabResume.visit('b', '/messages');
+  assert.equal(tabResume.destination('/files'), '/files');
+  assert.equal(tabResume.read('12'), undefined);
+  tabResume.visit(undefined, '/login');
+  tabResume.save('stale', 1);
+  assert.equal(tabResume.read('stale'), undefined);
+});
 
 test('top-level pages are never read as usernames', () => {
   for (const path of ['/messages', '/friends', '/settings', '/queue', '/login', '/welcome']) {

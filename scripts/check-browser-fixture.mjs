@@ -121,23 +121,43 @@ check('chat clock follows visible messages and yields to the next timestamp', as
 
 check('cloud files prototype fits phone and desktop widths', async page => {
   await page.goto(new URL('../dev/ui/files/index.html', import.meta.url).href);
-  for (const width of [320, 600, 960]) {
+  for (const [width, expected] of [[320,1], [600,1], [960,2], [1600,2], [1920,3], [2560,4]]) {
     await page.setViewportSize({ width, height: 760 });
     await page.locator('#theme').click();
     await page.locator('#mode').selectOption({ label: '空间已满' });
     await page.locator('main').waitFor();
+    const columns = await page.locator('.cards').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+    if (columns !== expected) throw new Error(`${width}px: expected ${expected} columns, got ${columns}`);
+    await page.locator('article:has(.more)').first().evaluate(row => {
+      const bounds = row.getBoundingClientRect();
+      const parts = [...row.querySelectorAll('.photo, footer button')].map(el => el.getBoundingClientRect());
+      if (parts.length !== 3 || parts.some((rect, i) => Math.abs(rect.top + rect.bottom - bounds.top - bounds.bottom) > 2 || (i && rect.left < parts[i - 1].right))) throw new Error('card actions not centered');
+      const body = row.closest('.body').getBoundingClientRect();
+      const panel = row.closest('main');
+      if (Math.abs(body.left + body.right - 2 * panel.getBoundingClientRect().left - panel.clientWidth) > 2 || (panel.clientWidth >= 1100 && body.width >= panel.clientWidth)) throw new Error('lost centered content width');
+    });
+    for (const label of ['缩略图加载', '缩略图失败']) {
+      await page.locator('#mode').selectOption({ label });
+      await page.locator('.photo.pending').first().evaluate(frame => {
+        const a = frame.getBoundingClientRect(), b = frame.firstElementChild.getBoundingClientRect();
+        if (Math.abs(a.left + a.right - b.left - b.right) > 2 || Math.abs(a.top + a.bottom - b.top - b.bottom) > 2) throw new Error('thumbnail not centered');
+      });
+    }
+    await page.locator('#mode').selectOption({ label: '空间已满' });
     await page.evaluate(() => {
       const [first, second] = document.querySelectorAll('section[data-day]');
       const header = first.firstElementChild;
       const h = header.getBoundingClientRect().height;
-      const boundary = second.getBoundingClientRect().top + scrollY;
+      const scroll = document.querySelector('#files-scroll');
+      const top = scroll.getBoundingClientRect().top + scroll.clientTop;
+      const boundary = second.getBoundingClientRect().top - top + scroll.scrollTop;
       for (const fraction of [1.5, .75, .5, .25, 0, .5, 1.5]) {
-        scrollTo(0, boundary - fraction * h);
+        scroll.scrollTop = boundary - fraction * h;
         const a = header.getBoundingClientRect(), b = second.firstElementChild.getBoundingClientRect();
-        if (Math.abs(a.top - Math.min(0, (fraction - 1) * h)) > 1 || Math.abs(b.top - fraction * h) > 1)
+        if (Math.abs(a.top - top - Math.min(0, (fraction - 1) * h)) > 1 || Math.abs(b.top - top - fraction * h) > 1)
           throw new Error('incorrect push-off at ' + fraction + ': ' + a.top + '/' + b.top);
       }
-      scrollTo(0, 0);
+      scroll.scrollTop = 0;
     });
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) {
       throw new Error('files overflow at ' + width);

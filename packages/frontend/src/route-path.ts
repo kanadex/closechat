@@ -23,3 +23,34 @@ export function profileUsername(path: string): string | null {
   const name = segments[0]!;
   return reservedPaths.includes(name.toLowerCase()) || !validName(name) ? null : name;
 }
+
+export function currentPath(): string {
+  return typeof window === 'undefined' ? '/' : window.location.pathname + window.location.search;
+}
+
+// Tab Resume keeps navigation intent and small viewport snapshots, never mounted pages.
+const snapshots = new Map<string, unknown>();
+const destinations = new Map<string, string>();
+let owner: string | undefined;
+export const tabResume = {
+  visit(session: string | undefined, path: string) {
+    if (session !== owner) {
+      snapshots.clear();
+      destinations.clear();
+      owner = session;
+    }
+    if (!owner) return;
+    const route = path.split('?')[0]!;
+    const root = '/' + route.split('/')[1];
+    if (['/files', '/messages', '/queue', '/friends', '/settings'].includes(root)) destinations.set(root, route);
+  },
+  destination(root: string) { return destinations.get(root) ?? root; },
+  read<T>(key: string) { return snapshots.get(key) as T | undefined; },
+  save<T>(key: string, value: T) {
+    if (!owner) return;
+    snapshots.delete(key);
+    snapshots.set(key, value);
+    if (snapshots.size > 12) snapshots.delete(snapshots.keys().next().value!);
+  },
+  drop(key: string) { snapshots.delete(key); },
+};

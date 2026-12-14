@@ -13,7 +13,7 @@ import { api, type Conversation } from '../api.ts';
 import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
 import { AvatarView, PageHeader, PresenceBadge } from '../ui.tsx';
-import { navigate, usePath } from '../router.tsx';
+import { navigate, tabResume, usePath } from '../router.tsx';
 import { sessionStore, useStore } from '../stores.ts';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
@@ -116,7 +116,7 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const quoteJump = useCallback((sourceSeq: number) => setReturnTo(sourceSeq), []);
   const path = usePath();
   const params = new URLSearchParams(path.split('?')[1]);
-  const back = params.get('from') === 'files' ? '/files' : params.get('from') === 'friends' ? '/friends' : backTo;
+  const back = params.get('from') === 'files' ? tabResume.destination('/files') : params.get('from') === 'friends' ? '/friends' : backTo;
   const lastFile = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (timeline.phase !== 'ready' || lastFile.current === path) return;

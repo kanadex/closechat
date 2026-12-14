@@ -114,14 +114,17 @@ export class ApiError extends Error {
   readonly code: string;
 
   readonly status: number;
+  readonly retryAfterMs: number;
 
   readonly fields: Record<string, string>;
 
-  constructor(code: string, status: number, message: string, fields: Record<string, string> = {}) {
+  constructor(code: string, status: number, message: string, fields: Record<string, string> = {}, retryAfter: string | null = null) {
     super(message);
     this.name = 'ApiError';
     this.code = code;
     this.status = status;
+    const seconds = Number(retryAfter);
+    this.retryAfterMs = status === 429 && Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 0;
     this.fields = fields;
   }
 }
@@ -142,9 +145,19 @@ function headersFor(init: RequestInit): Headers {
   return headers;
 }
 
+// A cancelled card must not discard a cooldown already signalled by the server.
+let mediaResumeAt = 0;
+export function mediaReadDelay(): number { return mediaResumeAt - Date.now(); }
+
 async function request(path: string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(path, { ...init, headers: headersFor(init), credentials: 'same-origin' });
+    const response = await fetch(path, { ...init, headers: headersFor(init), credentials: 'same-origin' });
+    if (response.status === 429 && path.startsWith(EP.media.root + '/') && (!init.method || init.method === 'GET')) {
+      const seconds = Number(response.headers.get('retry-after'));
+      const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 2000;
+      mediaResumeAt = Math.max(mediaResumeAt, Date.now() + delay + 150);
+    }
+    return response;
   } catch (error) {
     if (init.signal?.aborted) throw error;
     throw new ApiError('network', 0, '网络不可用，请检查连接');
@@ -159,7 +172,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     const code = typeof payload?.code === 'string' ? payload.code : 'request_failed';
     const message = typeof payload?.message === 'string' ? payload.message : '请求失败';
     const fields = (payload?.data as { fields?: Record<string, string> } | null)?.fields ?? {};
-    throw new ApiError(code, response.status, message, fields);
+    throw new ApiError(code, response.status, message, fields, response.headers.get('retry-after'));
   }
   return (payload?.data ?? null) as T;
 }
@@ -292,7 +305,7 @@ export const api = {
       xhr.send(file);
     });
   },
-  async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal): Promise<Blob> {
+  async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>): Promise<Blob> {
     const { ciphertext } = await call<{ ciphertext: string }>(EP.media.download(mediaId, variant), { signal, cache: 'no-store' });
     const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
     const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket;
@@ -300,10 +313,12 @@ export const api = {
         || ticket.size <= 29 || ticket.size > MAX_IMAGE_UPLOAD_BYTES + 29 || !/^[a-f0-9]{64}$/.test(ticket.sha256)) {
       throw new Error('invalid_image_ticket');
     }
+    await reserve?.(ticket.size);
+    signal.throwIfAborted();
     const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
     async function decode(response: Response): Promise<Blob> {
       if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream' || !response.body) {
-        throw new ApiError('media_unavailable', response.status, '图片暂时无法加载');
+        throw new ApiError('media_unavailable', response.status, '图片暂时无法加载', {}, response.headers.get('retry-after'));
       }
       const reader = response.body.getReader();
       const bytes = new Uint8Array(ticket.size);

@@ -12,6 +12,9 @@ import type { MessageContent, SendMessageBody, ServerFrame } from '@closechat/sh
 import { api, describeError, type HistoryMessage } from '../api.ts';
 import type { sharedChat } from '../session-channel.ts';
 import type { OutboxView } from '../outbox.ts';
+import { currentPath, tabResume } from '../route-path.ts';
+
+export type ReadingAnchor = { conversationId: string; seq: number; offset: number };
 
 export interface TimelineMessage extends MessageContent {
   key: string;
@@ -62,6 +65,12 @@ export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage
 }
 
 export function useChatTimeline(conversationId: string, accountId: string, keys: DeviceSession, socket: typeof sharedChat, lastSeq: number) {
+  const resumeKey = `messages:history:${accountId}`;
+  const [resume] = useState(() => {
+    const anchor = tabResume.read<ReadingAnchor>(resumeKey);
+    const query = new URLSearchParams(currentPath().split('?')[1]);
+    return anchor?.conversationId === conversationId && !query.has('seq') ? anchor : undefined;
+  });
   const [windowRows, setRows] = useState<TimelineMessage[]>([]);
   const [pendingRows, setPendingRows] = useState<TimelineMessage[]>([]);
   const pendingById = useRef(new Map<string, TimelineMessage>());
@@ -176,9 +185,11 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   }, [apply, conversationId, decode, flushLive, follow]);
 
   useEffect(() => {
-    void load('latest');
+    tabResume.drop(resumeKey);
+    if (resume) void load('around', resume.seq);
+    else void load('latest');
     return () => { active.current?.abort(); active.current = undefined; };
-  }, [load]);
+  }, [load, resume, resumeKey]);
 
   const reportRead = useCallback(() => {
     const window = bounds.current;
@@ -325,7 +336,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const messages = useMemo(() => hasNewer ? windowRows : [...windowRows, ...pendingRows], [hasNewer, pendingRows, windowRows]);
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
-  return { messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
+  return { resume, resumeKey, messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
     pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
     pinTick, requestRecall, recallPending };
 }
