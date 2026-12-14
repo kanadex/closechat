@@ -2,6 +2,16 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-14 仅前端改动：代理到已有服务器
+
+**背景。** 只改前端时 `pnpm run dev` 仍要本机 MySQL/Redis 与密钥材料，没装数据库的机器开不了页面。
+
+**新增。** `pnpm run dev:frontend -- --target=<origin>` 启动独立 Vite：页面与热更新在本地，`/api` 与 WS 路径经代理转发到已有服务器。代理把发往目标的 `Origin`/`Host`/`Referer` 改写成目标 origin，并去掉响应 `Set-Cookie` 的 `Secure`；`--port`、`--ws-path`、`--origin`、`--insecure` 可调。只用于前端改动，后端仍走 `pnpm run dev`。
+
+**验证。** `tests/s0/dev-frontend.test.ts` 5 项通过（参数、URL、保留路径、`--` 分隔符、Origin/Host 改写、Cookie 去 Secure）；另用模拟目标实测（非浏览器）：`/` 返回 Vite 页面，`/api/v1/echo` 到达目标时 `host`/`origin`/`referer` 均为目标地址且响应 Cookie 无 `Secure`，WS `/ws` 握手带改写后的 Origin 并收到消息。经真实目标 `https://closechat.geometryos.cn` 实测：`/` 返回 200，`/api/v1/auth/handshake` 经代理返回 200。
+
+**未验证。** 对真实已有服务器的登录、会话、WS 与媒体全链路（本轮不启用浏览器）。
+
 ## 2026-12-14 引用消息后自动聚焦输入区
 
 **现象。** 在消息上选择「回复」后，引用条出现了，但输入区没有焦点，还要再点一次才能打字。

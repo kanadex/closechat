@@ -43,6 +43,7 @@ pnpm run db:check             # 只读校验
 # ---- 开发与构建 ----
 pnpm run dev                  # 两个端口：聊天 17880、管理 17883
 pnpm run dev:build            # 用已构建产物起同一对端口
+pnpm run dev:frontend -- --target=<已有服务器>   # 仅前端：本地 Vite 页面，API/WS 代理到已有服务器
 pnpm run build:server         # 编译后端到 packages/api-server/dist
 pnpm run build:frontend       # 构建聊天与管理两个前端入口
 pnpm run package              # 构建前后端后归档到 release/
@@ -75,6 +76,18 @@ Vite 以 middleware 模式挂在对应进程里，热更新走该端口自己的
 
 接近生产的静态检查用 `pnpm run dev:build`（等价于 `--serve-built`）：先构建，再由同一对端口提供产物。
 `--check` 只做端口回收，`--dry-run` 只打印计划。
+
+### 仅前端改动：代理到已有服务器
+
+只改前端时不需要本机数据库：Vite 单独监听 `127.0.0.1`，把 `/api` 与 WS 路径代理到已有服务器。
+
+```powershell
+pnpm run dev:frontend -- --target=http://192.168.1.185:17880
+```
+
+- 页面在 <http://127.0.0.1:17880/>（`--port` 可改），热更新来自本地 Vite；登录、设备握手与 WS 都由目标服务器处理，**账号、消息与在线状态是目标服务器的真实数据**，别在生产上给真人发测试消息。
+- 代理把发往目标的 `Origin`/`Host` 改写成目标 origin（`--origin` 可覆盖，例如目标是独立公网域名时），并把本地响应里 `Set-Cookie` 的 `Secure` 去掉，让刷新 Cookie 能在本机 http 上保存。`--insecure` 接受 https 目标的自签证书。
+- 只用于前端改动；后端改动仍用 `pnpm run dev`。`--target` 必须只写到 origin，不能带路径；WS 路径用 `--ws-path` 覆盖（同时传给前端）。
 
 ### 让内网其他设备访问
 

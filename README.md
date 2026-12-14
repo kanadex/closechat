@@ -63,6 +63,7 @@ pnpm run db:sync -- --digest=<sha256> # 应用与本次审阅摘要一致的数�
 pnpm run env:init             # 创建 .env，或补齐缺失的环境变量键
 pnpm run secrets:init         # 补齐本机密钥材料
 pnpm run dev                   # 开发服务器（聊天 17880、管理 17883）
+pnpm run dev:frontend -- --target=<已有服务器>   # 仅前端：本地页面，API/WS 代理到已有服务器
 pnpm run admin:reset-mfa -- <用户名> --confirm
 ```
 
