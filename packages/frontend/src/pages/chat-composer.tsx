@@ -162,10 +162,20 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     if (!window.matchMedia(mobileQuery).matches) editor.current?.focus();
   }, []);
 
-  // 引用消息是用户点的「回复」，下一步就是打字：把焦点还给编辑区。
+  // 引用消息是用户点的「回复」，下一步就是打字：把焦点还给编辑区，光标落在正文末尾。
   // 与「进入会话」「发送后」的静默聚焦不同，这里是一次明确的操作意图。
   useEffect(() => {
-    if (reply) editor.current?.focus({ preventScroll: true });
+    if (!reply) return;
+    const element = editor.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.collapse(false);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    savedRange.current = range.cloneRange();
   }, [reply]);
 
   const replyLatest = useRef(reply);

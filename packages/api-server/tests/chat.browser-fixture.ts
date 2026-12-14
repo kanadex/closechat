@@ -648,6 +648,22 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await waitForNumber(() => desktop.getByRole('button', { name: '取消回复' }).count(),
     count => count === 0, 'backspace at the start of a non-empty draft must cancel the quote');
   assert.equal((await focusEditor.textContent()) ?? '', '草', 'cancelling the quote must keep the draft text');
+  // 引用后光标落在正文末尾：先到开头，再点回复后直接输入，应该追加在「草」后面。
+  await focusEditor.press('Home');
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
+  await waitForNumber(() => focusEditor.evaluate(editor => {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || !selection.isCollapsed) return -1;
+    const range = selection.getRangeAt(0);
+    const beforeCaret = range.cloneRange();
+    beforeCaret.selectNodeContents(editor);
+    beforeCaret.setEnd(range.endContainer, range.endOffset);
+    return beforeCaret.toString().length;
+  }), length => length === 1, 'quoting must place the caret at the end of the draft');
+  await desktop.keyboard.insertText('尾');
+  assert.equal((await focusEditor.textContent()) ?? '', '草尾',
+    'quoting must put the caret at the end so typing appends');
+  await desktop.getByRole('button', { name: '取消回复' }).click();
   await focusEditor.fill('');
   mark('引用消息焦点通过');
 
