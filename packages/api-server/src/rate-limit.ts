@@ -33,12 +33,14 @@ const consumeScript = [
   'return 0',
 ].join('\n');
 
+export const mediaDownloadBudget = { global: 6000, source: 600, pair: 360 } as const;
+
 const budgets = {
   registration: { global: 120, source: 12, pair: 5 },
   lookup: { global: 600, source: 60, pair: 20 },
   mediaUpload: { global: 120, source: 24, pair: 12 },
-  mediaDownload: { global: 3000, source: 300, pair: 180 },
-  mediaRelay: { global: 3000, source: 300, pair: 180 },
+  mediaDownload: mediaDownloadBudget,
+  mediaRelay: mediaDownloadBudget,
   adminLogin: { global: 60, source: 10, pair: 5 },
 } as const;
 

@@ -840,9 +840,25 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
 
   mark('cloud files: sealed listing, filters and removal');
   const fileTab = await desktop.context().newPage();
-  await fileTab.goto(desktop.url());
+  await fileTab.goto(base + '/queue');
+  await fileTab.getByRole('link', { name: '文件', exact: true }).waitFor();
+  const burstRoute = (url: URL) => url.pathname.endsWith('/preview/ticket');
+  const burst = new Set<string>();
+  let unblock!: () => void;
+  const pending = new Promise<void>(resolve => { unblock = resolve; });
+  await fileTab.route(burstRoute, async route => {
+    burst.add(route.request().url());
+    await pending;
+    await route.continue();
+  });
   const filesResponse = fileTab.waitForResponse(response => new URL(response.url()).pathname === EP.cloudFiles);
   await fileTab.getByRole('link', { name: '文件', exact: true }).click();
+  try {
+    await waitForNumber(async () => burst.size, n => n >= 5, 'five previews in flight');
+  } finally {
+    unblock();
+    await fileTab.unrouteAll({ behavior: 'wait' });
+  }
   const wireFiles = await filesResponse;
   assert.equal(wireFiles.request().method(), 'POST');
   const filePayload = await wireFiles.json();
@@ -861,7 +877,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await panel.locator('[data-file-direction=sent]').first().waitFor();
     const received = panel.locator('[data-file-direction=received]');
     await received.first().waitFor();
-    assert.equal(await received.getByRole('button', { name: '移除' }).count(), 0);
+    assert.equal(await received.getByRole('button', { name: '文件操作' }).count(), 0);
     assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
   }
   const filesDesktop = filePanel(fileTab);
@@ -888,22 +904,100 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.ok(removedId);
   const removedPreview = `[data-media-preview="${removedId}"]`;
   await filePanel(mobile).locator(removedPreview).waitFor();
-  await firstFile.getByRole('button', { name: '查看关联', exact: true }).click();
-  await filesDesktop.getByRole('button', { name: '关联发送记录 · 返回全部文件' }).waitFor();
+  const fileScroll = filesDesktop.locator('[data-files-scroll]');
+  const shown = firstFile.locator('[data-media-preview] img');
+  await shown.waitFor();
+  const initialUrl = await shown.evaluate(async el => { const img = el as HTMLImageElement; await img.decode(); return img.src; });
+  let extraTickets = 0;
+  const countTicket = (req: import('playwright').Request) => {
+    if (new URL(req.url()).pathname === EP.media.download(removedId, 'preview')) extraTickets++;
+  };
+  fileTab.on('request', countTicket);
+  const originalSize = fileTab.viewportSize()!;
+  const oldScroll = await fileScroll.evaluate(node => node.scrollTop);
+  await fileTab.setViewportSize({ width: originalSize.width, height: 210 });
+  await fileScroll.evaluate(node => { node.scrollTop = 0; });
+  await waitForNumber(() => firstFile.evaluate(el => {
+    const scroll = el.closest('[data-files-scroll]')!;
+    return el.getBoundingClientRect().top - scroll.getBoundingClientRect().bottom;
+  }), gap => gap > 80, 'file leaves preview margin');
+  await fileTab.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  assert.equal(await shown.getAttribute('src', { timeout: 2000 }), initialUrl);
+  await fileTab.setViewportSize(originalSize);
+  await fileScroll.evaluate((node, y) => { node.scrollTop = y; }, oldScroll);
+  await shown.scrollIntoViewIfNeeded();
+  assert.equal(await shown.getAttribute('src'), initialUrl);
+  fileTab.off('request', countTicket);
+  assert.equal(extraTickets, 0);
+  const savedY = await fileScroll.evaluate(node => node.scrollTop);
+  await firstFile.getByRole('button', { name: '文件操作', exact: true }).click();
+  await fileTab.getByRole('menuitem', { name: '查看关联', exact: true }).click();
+  const crumbs = filesDesktop.getByRole('navigation', { name: '页面层级' });
+  await crumbs.getByText('关联记录', { exact: true }).waitFor();
+  await fileTab.getByRole('link', { name: '队列', exact: true }).click();
+  await filesDesktop.waitFor({ state: 'hidden' });
+  await fileTab.getByRole('link', { name: '文件', exact: true }).click();
+  await crumbs.getByText('关联记录', { exact: true }).waitFor();
   await filesDesktop.locator('[data-file-direction=sent]').nth(1).waitFor();
-  await firstFile.getByRole('button', { name: '全部移除', exact: true }).click();
+  await firstFile.getByRole('button', { name: '文件操作', exact: true }).click();
+  await fileTab.getByRole('menuitem', { name: '全部移除', exact: true }).click();
   await fileTab.getByRole('dialog').getByText(/其他人独立发送的副本不受影响/).waitFor();
   await fileTab.keyboard.press('Escape');
   await fileTab.getByRole('dialog').waitFor({ state: 'hidden' });
-  await firstFile.getByRole('button', { name: '移除', exact: true }).click();
+  await crumbs.getByRole('link', { name: '文件', exact: true }).click();
+  await crumbs.waitFor({ state: 'hidden' });
+  await filesDesktop.locator(removedPreview).waitFor();
+  assert.equal(await filesDesktop.getByLabel('方向').inputValue(), 'sent');
+  await waitForNumber(() => fileScroll.evaluate(node => node.scrollTop), y => Math.abs(y - savedY) <= 2, 'restore parent files scroll');
+  await firstFile.getByRole('button', { name: '文件操作', exact: true }).click();
+  await fileTab.getByRole('menuitem', { name: '移除', exact: true }).click();
   await fileTab.getByRole('dialog').getByRole('button', { name: '移除', exact: true }).click();
   await filesDesktop.locator(removedPreview).waitFor({ state: 'detached' });
   await filePanel(mobile).getByRole('button', { name: '刷新' }).click();
   await filePanel(mobile).locator(removedPreview).waitFor({ state: 'detached' });
   await firstFile.waitFor();
+  const cachedImage = filesDesktop.locator('[data-file-direction=sent] [data-media-preview] img').first();
+  await cachedImage.waitFor();
+  const cachedId = await cachedImage.evaluate(image => image.closest('[data-media-preview]')!.getAttribute('data-media-preview'));
+  assert.ok(cachedId);
+  let cachedTickets = 0;
+  const countCached = (request: import('playwright').Request) => {
+    if (new URL(request.url()).pathname === EP.media.download(cachedId, 'preview')) cachedTickets++;
+  };
+  fileTab.on('request', countCached);
+  await fileTab.getByRole('link', { name: '队列', exact: true }).click();
+  await filesDesktop.waitFor({ state: 'hidden' });
+  await fileTab.getByRole('link', { name: '文件', exact: true }).click();
+  await filesDesktop.locator(`[data-media-preview="${cachedId}"] img`).waitFor();
+  fileTab.off('request', countCached);
+  assert.equal(cachedTickets, 0, 'cached preview survives top-level tab round trip');
+  mark('file preview recovers after a rate limited ticket');
+  const previewRoute = (url: URL) => url.pathname.endsWith('/preview/ticket');
+  let receivedAt = 0;
+  let limitedPath = '';
+  const starts: number[] = [];
+  const retryTab = await desktop.context().newPage();
+  const blockedPreview = retryTab.waitForResponse(response => previewRoute(new URL(response.url())) && response.status() === 429);
+  await retryTab.route(previewRoute, async route => {
+    if (receivedAt) { starts.push(Date.now()); return route.continue(); }
+    await route.fulfill({ status: 429, headers: { 'Retry-After': '1' }, json: { code: 'rate_limited', message: 'rate_limited', data: null } });
+  });
+  await retryTab.goto(fileTab.url());
+  const limited = await blockedPreview;
+  receivedAt = Date.now();
+  limitedPath = new URL(limited.url()).pathname;
+  assert.equal(limited.headers()['retry-after'], '1');
+  await waitForNumber(async () => starts.length, value => value >= 1, 'automatic retry after a ticket limit');
+  assert.ok(starts[0]! - receivedAt >= 1000, `preview cooldown: ${starts[0]! - receivedAt}ms`);
+  const limitedId = limitedPath.split('/').at(-3)!;
+  const retryPanel = retryTab.getByRole('region', { name: '文件管理' });
+  const recovered = retryPanel.locator(`[data-media-preview="${limitedId}"] img`);
+  await recovered.waitFor();
+  await recovered.evaluate(async image => { await (image as HTMLImageElement).decode(); });
+  await retryTab.unroute(previewRoute);
+  await retryTab.close();
   await fileTab.close();
   await desktop.bringToFront();
-
   await fixture.pool.execute(
     "UPDATE friends SET status = 'removed' WHERE (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)) OR (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?))",
     [sender.id, receiver.id, receiver.id, sender.id],

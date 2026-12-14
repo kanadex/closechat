@@ -255,3 +255,68 @@ test('read-through verifies exact size and digest; local paths reject traversal 
   await local.delete(key);
   assert.equal(await storage.get('local', key, bytes.length, digest), null);
 });
+import { MediaScheduler } from '../../packages/frontend/src/media-scheduler.ts';
+import { mediaDownloadBudget } from '../../packages/api-server/src/rate-limit.ts';
+
+test('media scheduler: preview byte window refills immediately when a transfer finishes', async () => {
+  const releases = new Map<string, () => void>();
+  let reserved = 0;
+  let started = 0;
+  const scheduler = new MediaScheduler(async (id, _variant, _signal, reserve) => {
+    started++;
+    await reserve(1_000_000);
+    reserved++;
+    await new Promise<void>(resolve => releases.set(id, resolve));
+    return new Blob(['ok']);
+  }, () => 0);
+  const releasesSubscriptions: Array<() => void> = [];
+  for (let i = 0; i < 5; i++) releasesSubscriptions.push(scheduler.subscribe('p' + i, 'preview', () => undefined, () => true));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(started, 5);
+  assert.equal(reserved, 4);
+  releases.get('p0')?.();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(reserved, 5);
+  for (let i = 1; i < 5; i++) releases.get('p' + i)?.();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  for (const unsubscribe of releasesSubscriptions) unsubscribe();
+});
+test('media scheduler: completed previews are reused from the bounded memory cache', async () => {
+  let calls = 0;
+  let delivered = 0;
+  const scheduler = new MediaScheduler(async () => {
+    calls++;
+    return new Blob(['preview']);
+  }, () => 0);
+  const release = scheduler.subscribe('same', 'preview', () => { delivered++; }, () => true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  release();
+  const reuse = scheduler.subscribe('same', 'preview', () => { delivered++; }, () => true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls, 1);
+  assert.equal(delivered, 2);
+  reuse();
+});
+
+test('media scheduler: admitted byte reservation continues during a new-ticket cooldown', async () => {
+  let cooldown = 0;
+  const releaseFirst = new Map<string, () => void>();
+  const scheduler = new MediaScheduler(async (id, _variant, _signal, reserve) => {
+    await reserve(3_000_000);
+    await new Promise<void>(resolve => releaseFirst.set(id, resolve));
+    return new Blob(['ok']);
+  }, () => cooldown);
+  const first = scheduler.subscribe('first', 'preview', () => undefined, () => true);
+  const second = scheduler.subscribe('second', 'preview', () => undefined, () => true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  cooldown = 1000;
+  releaseFirst.get('first')?.();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(releaseFirst.has('second'), 'second reservation should proceed while cooldown blocks only new tickets');
+  first(); second();
+  scheduler.pump();
+});
+
+test('media download budget is raised to 360 per pair minute with room for source traffic', () => {
+  assert.deepEqual(mediaDownloadBudget, { global: 6000, source: 600, pair: 360 });
+});
