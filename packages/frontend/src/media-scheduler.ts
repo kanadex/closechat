@@ -6,8 +6,16 @@ type Download = (id: string, variant: Variant, signal: AbortSignal, reserve: (by
 type Task = { id: string; variant: Variant; controller: AbortController; listeners: Map<Consumer, () => boolean>;
   running: boolean; retries: number; bytes: number; grant?: () => void; reject?: () => void };
 const MiB = 1024 ** 2;
-const PREVIEW_CACHE_ENTRIES = 64;
-const PREVIEW_CACHE_BYTES = 16 * MiB;
+const PREVIEW_CACHE_ENTRIES = 512;
+const PREVIEW_CACHE_BYTES = 64 * MiB;
+const ORIGINAL_CACHE_ENTRIES = 16;
+const ORIGINAL_CACHE_BYTES = 64 * MiB;
+interface CacheBucket {
+  entries: Map<string, { blob: Blob; bytes: number }>;
+  bytes: number;
+  maxEntries: number;
+  maxBytes: number;
+}
 function lane(max: number, budget: number) {
   return { max, budget, limit: max, active: 0, bytes: 0, successes: 0, reducedUntil: 0 };
 }
@@ -15,8 +23,10 @@ function lane(max: number, budget: number) {
 export class MediaScheduler {
   private lanes = { preview: lane(8, 4 * MiB), original: lane(2, 20 * MiB) };
   private tasks = new Map<string, Task>();
-  private cache = new Map<string, { blob: Blob; bytes: number }>();
-  private cacheBytes = 0;
+  private caches: Record<Variant, CacheBucket> = {
+    preview: { entries: new Map(), bytes: 0, maxEntries: PREVIEW_CACHE_ENTRIES, maxBytes: PREVIEW_CACHE_BYTES },
+    original: { entries: new Map(), bytes: 0, maxEntries: ORIGINAL_CACHE_ENTRIES, maxBytes: ORIGINAL_CACHE_BYTES },
+  };
   private starts: number[] = [];
   private resumeAt = 0;
   private wake?: ReturnType<typeof setTimeout>;
@@ -30,10 +40,11 @@ export class MediaScheduler {
 
   subscribe(id: string, variant: Variant, listener: Consumer, visible: () => boolean) {
     const name = variant + id;
-    const cached = this.cache.get(name);
+    const bucket = this.caches[variant];
+    const cached = bucket.entries.get(id);
     if (cached) {
-      this.cache.delete(name);
-      this.cache.set(name, cached);
+      bucket.entries.delete(id);
+      bucket.entries.set(id, cached);
       listener(cached.blob);
       return () => {};
     }
@@ -114,17 +125,18 @@ export class MediaScheduler {
     if (Number.isFinite(wake)) this.wake = setTimeout(() => this.pump(), Math.ceil(wake));
   }
 
-  private remember(name: string, blob: Blob) {
-    if (blob.size > PREVIEW_CACHE_BYTES) return;
-    const previous = this.cache.get(name);
-    if (previous) { this.cache.delete(name); this.cacheBytes -= previous.bytes; }
-    this.cache.set(name, { blob, bytes: blob.size });
-    this.cacheBytes += blob.size;
-    while (this.cache.size > PREVIEW_CACHE_ENTRIES || this.cacheBytes > PREVIEW_CACHE_BYTES) {
-      const oldest = this.cache.entries().next().value;
+  private remember(variant: Variant, id: string, blob: Blob) {
+    const bucket = this.caches[variant];
+    if (blob.size > bucket.maxBytes) return;
+    const previous = bucket.entries.get(id);
+    if (previous) { bucket.entries.delete(id); bucket.bytes -= previous.bytes; }
+    bucket.entries.set(id, { blob, bytes: blob.size });
+    bucket.bytes += blob.size;
+    while (bucket.entries.size > bucket.maxEntries || bucket.bytes > bucket.maxBytes) {
+      const oldest = bucket.entries.entries().next().value;
       if (!oldest) break;
-      this.cache.delete(oldest[0]);
-      this.cacheBytes -= oldest[1].bytes;
+      bucket.entries.delete(oldest[0]);
+      bucket.bytes -= oldest[1].bytes;
     }
   }
 
@@ -135,7 +147,7 @@ export class MediaScheduler {
     let retry = false;
     try {
       blob = await this.download(id, variant, controller.signal, bytes => this.reserve(task, bytes));
-      if (blob && variant === 'preview' && !controller.signal.aborted) this.remember(variant + id, blob);
+      if (blob && !controller.signal.aborted) this.remember(variant, id, blob);
       if (!controller.signal.aborted && ++lane.successes >= lane.limit) {
         lane.limit = Math.min(lane.limit + 1, lane.max);
         lane.successes = 0;

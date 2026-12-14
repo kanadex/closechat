@@ -67,7 +67,13 @@ flowchart TD
 
 ## 预览下载与限流恢复
 
-文件卡片调用 `ImageFrame` 的 `thumbnail` 模式，读取服务端 `preview` 变体；只有用户点击打开查看器时才读取 `original` 大图。文件缩略图进入视口附近 80 px 并停留 40 ms 才订阅，聊天图片预加载距离为 320 px。未完成的请求在最后一个订阅离开时取消。已加载的预览由仍挂载的图片框保留，离屏队列最多 32 张且 Blob 合计不超过 8 MiB；调度器另外在内存中缓存最多 64 张、合计不超过 16 MiB 的预览 Blob，供离屏淘汰后返回或切换到同页其他 Tab 时直接复用。缓存不包含查看器大图，不写入持久存储，；它按设备密钥挂在调度器上，同一浏览器页面内切换顶层 Tab、路由或重新进入文件列表时仍可复用。整页刷新、退出登录或设备密钥对象被释放后缓存不再可达；缓存额度超出时淘汰最久未用的预览 Blob。撤销对象 URL 不等于删除缓存 Blob，这部分内存仍受有界额度约束。
+文件卡片调用 `ImageFrame` 的 `thumbnail` 模式，读取服务端 `preview` 变体；只有用户点击打开查看器时才读取 `original` 大图。文件缩略图进入视口附近 80 px 并停留 40 ms 才订阅，聊天图片预加载距离为 320 px。未完成的请求在最后一个订阅离开时取消。已加载的预览由仍挂载的图片框保留，离屏队列最多 32 张且 Blob 合计不超过 8 MiB；调度器在内存中分别缓存预览（最多 512 张、合计不超过 64 MiB）和查看器大图（最多 16 张、合计不超过 64 MiB），两个额度互不挤占。预览缓存在离屏淘汰后返回、切换同页其他 Tab 或重新进入文件页时直接复用；大图查看器再次打开同一媒体时也直接复用，不重新申请票据。两者都按设备密钥挂在调度器上，不写入持久存储；整页刷新、关闭页面、退出登录、切换设备或额度淘汰后需要重新授权加载（整页刷新不再命中内存缓存）。缓存额度超出时淘汰最久未用的条目；撤销对象 URL 不等于删除缓存 Blob，这部分内存仍受有界额度约束。整页刷新后内存缓存失效，但下载链路会先重新申请并校验服务器票据，再命中独立的本地加密持久缓存；其存储、密钥、配额与失效矩阵见 [加密媒体持久缓存](ENCRYPTED-MEDIA-CACHE.md)。
+
+### 页面刷新、持久化与失效
+
+页面内命中由内存调度器负责，整页刷新后由本地加密缓存负责。两层的职责、IndexedDB 结构、作用域密钥、256 MiB 上限与回收规则记录在[加密媒体持久缓存](ENCRYPTED-MEDIA-CACHE.md)。下载前仍先申请并校验服务器票据，服务端继续检查会话成员、撤回与账号状态，因此缓存不会绕过授权；命中时不再下载密文，未命中或条目损坏时按正常流程重新获取并验证 WebP。
+
+持久缓存只保存 AES-GCM 密文，密钥不可导出并按 accountId:deviceId 作用域存放在 IndexedDB；退出登录或切换账号会清除对应作用域与其他作用域。下载响应继续使用 cache: no-store。测试必须覆盖刷新后命中、票据重新申请、撤回后拒绝、摘要变化、密文篡改、登录切换、LRU 淘汰与按时间清理。当前实现与专项测试见 [media-cache.ts](../../packages/frontend/src/media-cache.ts) 和 [media-cache.test.ts](../../packages/frontend/test/media-cache.test.ts)。
 
 下载调度实现在 [media-scheduler.ts](../../packages/frontend/src/media-scheduler.ts)，由 [chat-images.tsx](../../packages/frontend/src/pages/chat-images.tsx) 调用。它只决定何时开始下载任务以及同时允许多少密文字节在途；鉴权、票据、授权读取、设备解包和 WebP 校验仍由现有的 [api.image](../../packages/frontend/src/api.ts) 与 [images.ts](../../packages/api-server/src/media/images.ts) 完成。
 
@@ -91,7 +97,7 @@ flowchart TD
 ### 不照搬的建议
 
 - 下载阶段不增加先 HEAD 再签 URL：附件去重发生在上传阶段，下载票据已经完成授权和对象定位；额外 HEAD 只会多消耗一次媒体请求，不减少实际读取的密文。
-- 不把密文下载改成一年强缓存：当前对象路径按媒体记录生成，访问仍受消息撤回、会话成员和账号状态约束；下载使用 `cache: no-store`。离屏保留的是当前页面内存中的 Blob 和对象 URL；预览 Blob 缓存随整页刷新、退出登录、设备密钥变化或额度淘汰而失效，不写入持久存储。
+- 不把密文下载改成一年强缓存：当前对象路径按媒体记录生成，访问仍受消息撤回、会话成员和账号状态约束；下载使用 `cache: no-store`。离屏保留的是当前页面内存中的 Blob 和对象 URL；内存 Blob 随整页刷新、退出登录、设备密钥变化或额度淘汰而失效。跨刷新复用由独立的加密持久缓存完成，磁盘中只有密文，不存在明文回退。
 - 当前只有一个浏览器页面内的调度器，没有独立媒体 worker，也没有跨浏览器标签协调；WebSocket 与媒体读取已经是分开的连接路径，但大文件跑满带宽时仍需依赖浏览器的网络栈和部署环境。
 - Telegram 官方文档可以核对的是：`autoDownloadSettings` 的 `small_queue_active_operations_max` 与 `large_queue_active_operations_max` 按同一数据中心的小文件/大文件限制并行下载数。官方文档没有公开确认“在途字节预算”的具体算法，也不能据此断言所有客户端都只按字节限流。这里采用的是适合 CloseChat 的双队列、字节预算和滑动窗口策略，不是对 Telegram 内部实现的复制。参考：[Telegram files](https://core.telegram.org/api/files)、[autoDownloadSettings](https://core.telegram.org/constructor/autoDownloadSettings)。
 - 当前只有图片附件；未来视频、文档不应直接套用图片预览调度器，应按类型、密文大小和查看器生命周期另建队列。预览和大图层级也不会替代服务端速率限制。

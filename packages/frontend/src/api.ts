@@ -6,6 +6,7 @@
 import { EP } from '@closechat/shared/endpoints';
 import { MAX_IMAGE_UPLOAD_BYTES, type ConversationState, type DeviceCiphertext, type FriendRequestState, type FriendState, type ImageAttachment, type ImageDownloadTicket } from '@closechat/shared/protocol';
 import { base64ToBytes, openMessage, type HandshakeTransport } from '@closechat/shared/client-crypto';
+import { mediaCache } from './media-cache.ts';
 
 export interface SessionIdentity {
   account_id: string;
@@ -313,6 +314,9 @@ export const api = {
         || ticket.size <= 29 || ticket.size > MAX_IMAGE_UPLOAD_BYTES + 29 || !/^[a-f0-9]{64}$/.test(ticket.sha256)) {
       throw new Error('invalid_image_ticket');
     }
+    signal.throwIfAborted();
+    const cached = await mediaCache.read({ mediaId, variant, digest: ticket.sha256 }, signal);
+    if (cached) return cached;
     await reserve?.(ticket.size);
     signal.throwIfAborted();
     const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
@@ -343,13 +347,17 @@ export const api = {
       signal.throwIfAborted();
       return new Blob([plain], { type: 'image/webp' });
     }
+    const persist = async (blob: Blob) => {
+      await mediaCache.write({ mediaId, variant, digest: ticket.sha256 }, blob).catch(() => undefined);
+      return blob;
+    };
     if (ticket.direct_url) {
       try {
-        return await decode(await fetch(ticket.direct_url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-          cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }));
+        return await persist(await decode(await fetch(ticket.direct_url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })));
       } catch { signal.throwIfAborted(); }
     }
-    return decode(await request(EP.media.object(mediaId, variant), { signal, cache: 'no-store' }));
+    return persist(await decode(await request(EP.media.object(mediaId, variant), { signal, cache: 'no-store' })));
   },
   history: (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number } = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();

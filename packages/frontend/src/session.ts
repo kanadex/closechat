@@ -4,6 +4,7 @@ import { sessionStore, conversationsStore, friendsStore } from './stores.ts';
 import { randomUuid } from './platform-crypto.ts';
 import { onOwnerSession, requestOwner } from './session-channel.ts';
 import { openProfile } from './secure-projection.ts';
+import { mediaCache } from './media-cache.ts';
 
 const deviceStoragePrefix = 'closechat.device.';
 
@@ -37,6 +38,7 @@ export function forgetFingerprint(): void {
 
 function resetSession(problem = '') {
   setAccessToken('');
+  void mediaCache.leaveScope();
   conversationsStore.set({ phase: 'idle', conversations: [], error: '' });
   friendsStore.set({ phase: 'idle', friends: [], requests: [], error: '' });
   sessionStore.set({ identity: null, device: null, profile: null, phase: 'unauthenticated', problem });
@@ -54,6 +56,7 @@ onOwnerSession(event => {
   if (!storedFingerprint()) {
     try { localStorage.setItem(fingerprintKey, fingerprint); } catch { /* Private mode. */ }
   }
+  void mediaCache.activateScope(identity.account_id + ':' + identity.device_id);
   sessionStore.set({ identity: { account_id: identity.account_id, username: identity.username,
     device_id: identity.device_id, session_id: identity.session_id }, device, profile, phase: 'authenticated', problem: '' });
 });

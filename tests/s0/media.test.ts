@@ -317,6 +317,45 @@ test('media scheduler: admitted byte reservation continues during a new-ticket c
   scheduler.pump();
 });
 
+test('media scheduler: completed originals are reused from the separate original cache', async () => {
+  let calls = 0;
+  let delivered = 0;
+  const scheduler = new MediaScheduler(async () => {
+    calls++;
+    return new Blob(['original']);
+  }, () => 0);
+  const first = scheduler.subscribe('large', 'original', () => undefined, () => true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  first();
+  const before = calls;
+  const second = scheduler.subscribe('large', 'original', () => { delivered++; }, () => true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls, before, 'an original opened before must not request another ticket');
+  assert.equal(delivered, 1);
+  second();
+});
+
+
 test('media download budget is raised to 360 per pair minute with room for source traffic', () => {
   assert.deepEqual(mediaDownloadBudget, { global: 6000, source: 600, pair: 360 });
+});
+
+test('media scheduler: completed previews survive more than the old 64-entry multi-page cap', async () => {
+  let calls = 0;
+  const scheduler = new MediaScheduler(async () => {
+    calls++;
+    return new Blob(['preview']);
+  }, () => 0);
+  for (let i = 0; i < 100; i++) {
+    const release = scheduler.subscribe('page-' + i, 'preview', () => undefined, () => true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    release();
+  }
+  const before = calls;
+  let delivered = 0;
+  const release = scheduler.subscribe('page-0', 'preview', () => { delivered++; }, () => true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls, before, 'a preview loaded several pages ago must not request another ticket');
+  assert.equal(delivered, 1);
+  release();
 });
