@@ -620,6 +620,53 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     remaining => remaining <= 2, 'timeline follows the sent message to the bottom');
   mark('发送后滚动到底部通过');
 
+  mark('引用消息焦点专项');
+  const replyRow = desktop.locator('[data-seq]').filter({ has: desktop.getByText('发送专项消息', { exact: true }) });
+  // 先让输入区失焦，后面的聚焦才只能来自「回复」这个动作，而不是残留状态。
+  await focusEditor.evaluate(editor => (editor as HTMLElement).blur());
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), false,
+    'editor must lose focus before the reply test');
+  await replyRow.hover();
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
+  await waitForNumber(() => focusEditor.evaluate(editor => document.activeElement === editor ? 1 : 0),
+    value => value === 1, 'quoting a message must return focus to the composer');
+  // 同 QQ：引用着消息时，在最开头退格取消引用，不删正文、焦点不动。
+  await focusEditor.press('Backspace');
+  await waitForNumber(() => desktop.getByRole('button', { name: '取消回复' }).count(),
+    count => count === 0, 'backspace at the start of the draft must cancel the quote');
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), true,
+    'cancelling the quote must leave focus in the composer');
+  // 非开头退格只删字；移到开头再退格才取消引用，正文保留。
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
+  await focusEditor.fill('草稿');
+  await focusEditor.press('Backspace');
+  assert.equal((await focusEditor.textContent()) ?? '', '草');
+  assert.equal(await desktop.getByRole('button', { name: '取消回复' }).count(), 1,
+    'backspace before the text must not cancel the quote');
+  await focusEditor.press('Home');
+  await focusEditor.press('Backspace');
+  await waitForNumber(() => desktop.getByRole('button', { name: '取消回复' }).count(),
+    count => count === 0, 'backspace at the start of a non-empty draft must cancel the quote');
+  assert.equal((await focusEditor.textContent()) ?? '', '草', 'cancelling the quote must keep the draft text');
+  // 引用后光标落在正文末尾：先到开头，再点回复后直接输入，应该追加在「草」后面。
+  await focusEditor.press('Home');
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
+  await waitForNumber(() => focusEditor.evaluate(editor => {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || !selection.isCollapsed) return -1;
+    const range = selection.getRangeAt(0);
+    const beforeCaret = range.cloneRange();
+    beforeCaret.selectNodeContents(editor);
+    beforeCaret.setEnd(range.endContainer, range.endOffset);
+    return beforeCaret.toString().length;
+  }), length => length === 1, 'quoting must place the caret at the end of the draft');
+  await desktop.keyboard.insertText('尾');
+  assert.equal((await focusEditor.textContent()) ?? '', '草尾',
+    'quoting must put the caret at the end so typing appends');
+  await desktop.getByRole('button', { name: '取消回复' }).click();
+  await focusEditor.fill('');
+  mark('引用消息焦点通过');
+
   mark('viewer');
   const viewer = mobile.getByRole('dialog', { name: '聊天图片' });
   const full = viewer.getByAltText('聊天图片大图');
