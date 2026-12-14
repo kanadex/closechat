@@ -630,7 +630,25 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await replyRow.getByRole('button', { name: '回复', exact: true }).click();
   await waitForNumber(() => focusEditor.evaluate(editor => document.activeElement === editor ? 1 : 0),
     value => value === 1, 'quoting a message must return focus to the composer');
-  await desktop.getByRole('button', { name: '取消回复' }).click();
+  // 同 QQ：引用着消息时，在最开头退格取消引用，不删正文、焦点不动。
+  await focusEditor.press('Backspace');
+  await waitForNumber(() => desktop.getByRole('button', { name: '取消回复' }).count(),
+    count => count === 0, 'backspace at the start of the draft must cancel the quote');
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), true,
+    'cancelling the quote must leave focus in the composer');
+  // 非开头退格只删字；移到开头再退格才取消引用，正文保留。
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
+  await focusEditor.fill('草稿');
+  await focusEditor.press('Backspace');
+  assert.equal((await focusEditor.textContent()) ?? '', '草');
+  assert.equal(await desktop.getByRole('button', { name: '取消回复' }).count(), 1,
+    'backspace before the text must not cancel the quote');
+  await focusEditor.press('Home');
+  await focusEditor.press('Backspace');
+  await waitForNumber(() => desktop.getByRole('button', { name: '取消回复' }).count(),
+    count => count === 0, 'backspace at the start of a non-empty draft must cancel the quote');
+  assert.equal((await focusEditor.textContent()) ?? '', '草', 'cancelling the quote must keep the draft text');
+  await focusEditor.fill('');
   mark('引用消息焦点通过');
 
   mark('viewer');

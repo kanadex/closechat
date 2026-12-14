@@ -87,6 +87,19 @@ function readDraft(root: Node, images: ReadonlyMap<string, DraftImage>) {
   return { text, placements };
 }
 
+// 光标在编辑区内容的最开头（折叠选区、前面没有文字、图片或换行）。
+function caretAtDraftStart(element: HTMLElement): boolean {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || !selection.isCollapsed) return false;
+  const range = selection.getRangeAt(0);
+  if (!element.contains(range.startContainer)) return false;
+  const before = range.cloneRange();
+  before.selectNodeContents(element);
+  before.setEnd(range.startContainer, range.startOffset);
+  const content = before.cloneContents();
+  return !content.querySelector('[data-draft-image], br') && (content.textContent ?? '').length === 0;
+}
+
 interface ComposerProps {
   conversationId: string;
   isFriend: boolean;
@@ -154,6 +167,26 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
   useEffect(() => {
     if (reply) editor.current?.focus({ preventScroll: true });
   }, [reply]);
+
+  const replyLatest = useRef(reply);
+  replyLatest.current = reply;
+  const clearReplyLatest = useRef(onClearReply);
+  clearReplyLatest.current = onClearReply;
+  // 移动端软键盘的退格有时在 keydown 里拿不到 Backspace（keyCode 229），用 beforeinput 兜底；
+  // 桌面端已由 keydown 处理并 preventDefault，不会走到这里。
+  useEffect(() => {
+    const element = editor.current;
+    if (!element) return;
+    const beforeInput = (event: Event) => {
+      const input = event as InputEvent;
+      if (input.inputType !== 'deleteContentBackward' || input.isComposing) return;
+      if (!replyLatest.current || !element || !caretAtDraftStart(element)) return;
+      event.preventDefault();
+      clearReplyLatest.current();
+    };
+    element.addEventListener('beforeinput', beforeInput);
+    return () => element.removeEventListener('beforeinput', beforeInput);
+  }, []);
 
   function updateDraft(updateImages = false) {
     const element = editor.current;
@@ -317,7 +350,15 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
         aria-multiline="true" aria-label="输入消息" aria-disabled={!isFriend}
         onInput={() => updateDraft()} onPaste={paste} onDrop={event => event.preventDefault()} onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (event.key === 'Backspace' && !window.matchMedia(mobileQuery).matches && removePreviousImage()) { event.preventDefault(); return; }
+          if (event.key === 'Backspace') {
+            if (!window.matchMedia(mobileQuery).matches && removePreviousImage()) { event.preventDefault(); return; }
+            // 同 QQ：引用着消息时，在输入区最开头退格是取消引用，不删正文。
+            if (reply && editor.current && caretAtDraftStart(editor.current)) {
+              event.preventDefault();
+              onClearReply();
+              return;
+            }
+          }
           if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); }
         }} />
       {/* 发送按钮不能抢走编辑区焦点：iOS 会因此收起键盘，桌面端也会丢失光标。 */}
