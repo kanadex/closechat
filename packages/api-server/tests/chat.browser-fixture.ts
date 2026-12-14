@@ -620,6 +620,19 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     remaining => remaining <= 2, 'timeline follows the sent message to the bottom');
   mark('发送后滚动到底部通过');
 
+  mark('引用消息焦点专项');
+  const replyRow = desktop.locator('[data-seq]').filter({ has: desktop.getByText('发送专项消息', { exact: true }) });
+  // 先让输入区失焦，后面的聚焦才只能来自「回复」这个动作，而不是残留状态。
+  await focusEditor.evaluate(editor => (editor as HTMLElement).blur());
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), false,
+    'editor must lose focus before the reply test');
+  await replyRow.hover();
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
+  await waitForNumber(() => focusEditor.evaluate(editor => document.activeElement === editor ? 1 : 0),
+    value => value === 1, 'quoting a message must return focus to the composer');
+  await desktop.getByRole('button', { name: '取消回复' }).click();
+  mark('引用消息焦点通过');
+
   mark('viewer');
   const viewer = mobile.getByRole('dialog', { name: '聊天图片' });
   const full = viewer.getByAltText('聊天图片大图');

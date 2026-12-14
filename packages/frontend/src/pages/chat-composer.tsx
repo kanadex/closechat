@@ -149,6 +149,12 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     if (!window.matchMedia(mobileQuery).matches) editor.current?.focus();
   }, []);
 
+  // 引用消息是用户点的「回复」，下一步就是打字：把焦点还给编辑区。
+  // 与「进入会话」「发送后」的静默聚焦不同，这里是一次明确的操作意图。
+  useEffect(() => {
+    if (reply) editor.current?.focus({ preventScroll: true });
+  }, [reply]);
+
   function updateDraft(updateImages = false) {
     const element = editor.current;
     if (!element) return;
