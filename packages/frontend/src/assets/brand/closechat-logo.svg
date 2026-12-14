@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">CloseChat</title>
+  <desc id="desc">两只相叠的对话气泡，前一只里有锁孔，表示加密私聊。</desc>
+  <defs>
+    <linearGradient id="tile" x1="24" y1="16" x2="226" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0b3558"/>
+      <stop offset="0.52" stop-color="#0f6cbd"/>
+      <stop offset="1" stop-color="#1b9c96"/>
+    </linearGradient>
+    <linearGradient id="front" x1="108" y1="76" x2="196" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2cc4b5"/>
+      <stop offset="1" stop-color="#0d6f77"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.26" cy="0.18" r="0.8">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#041d31" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="62" fill="url(#tile)"/>
+  <rect x="16" y="16" width="224" height="224" rx="62" fill="url(#glow)"/>
+  <g filter="url(#shadow)">
+    <path d="M58 74c0-13.8 11.2-25 25-25h64c13.8 0 25 11.2 25 25v62c0 13.8-11.2 25-25 25h-37l-37 28c-5.4 4.1-13 0.2-13-6.7V161c-7.7-3.8-13-11.8-13-21.1V74Z" fill="#fff" fill-opacity="0.93"/>
+    <circle cx="115" cy="98" r="7" fill="#0f6cbd"/>
+    <circle cx="139" cy="98" r="7" fill="#1b9c96"/>
+    <circle cx="163" cy="98" r="7" fill="#0b3558" fill-opacity="0.3"/>
+    <path d="M92 92c0-12.7 10.3-23 23-23h62c14.4 0 26 11.6 26 26v60c0 14.4-11.6 26-26 26h-11v23c0 7.1-8.2 10.8-13.7 6.4l-32.3-29.4H115c-12.7 0-23-10.3-23-23V92Z" fill="url(#front)" stroke="#dffaf4" stroke-width="4"/>
+    <circle cx="148" cy="119" r="16" fill="#e8fffa"/>
+    <path d="M142 129h12l5 24c0.7 3.5-2 6.7-5.6 6.7h-10.8c-3.6 0-6.3-3.2-5.6-6.7l5-24Z" fill="#e8fffa"/>
+  </g>
+  <path d="M44 72c8-24 27-36 53-40" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="5" stroke-linecap="round"/>
+</svg>

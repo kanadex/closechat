@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { tabResume, profileHref, profileUsername } from '../../packages/frontend/src/route-path.ts';
+import { tabResume, profileHref, profileUsername, settingsSection } from '../../packages/frontend/src/route-path.ts';
 
 test('tab resume keeps only destinations and bounded snapshots of the active session', () => {
   tabResume.visit('a', '/messages/one?from=files&seq=42');
@@ -33,4 +33,16 @@ test('a plain segment and the /profiles alias still resolve to a username', () =
 test('reserved names get the alias route when rendered as a link', () => {
   assert.equal(profileHref('queue'), '/profiles/queue');
   assert.equal(profileHref('kanadex'), '/kanadex');
+});
+test('settings subpages keep one route tree across desktop and mobile', () => {
+  assert.equal(settingsSection('/settings'), 'root');
+  assert.equal(settingsSection('/settings/profile'), 'profile');
+  assert.equal(settingsSection('/settings/profile/edit'), 'profile/edit');
+  assert.equal(settingsSection('/settings/security/fingerprint'), 'security/fingerprint');
+  assert.equal(settingsSection('/settings/data/cache-content?from=chat'), 'data/cache-content');
+  assert.equal(settingsSection('/settings/about/'), 'about');
+  assert.equal(settingsSection('/settings/unknown'), 'root');
+  for (const path of ['/settings/profile', '/settings/profile/edit', '/settings/security/fingerprint', '/settings/data/cache-content']) {
+    assert.equal(profileUsername(path), null, path + ' must stay inside settings, not become a profile');
+  }
 });

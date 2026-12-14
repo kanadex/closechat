@@ -3,6 +3,7 @@
 ```powershell
 Start-Process ./dev/ui/chat/index.html
 Start-Process ./dev/ui/queue/index.html
+Start-Process ./dev/ui/settings/index.html
 ```
 
 从工作区根目录执行。这是一个独立静态页：不构建、不连接服务端、不读取真实账号，全部数据是页面内的合成夹具。
@@ -52,6 +53,23 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 | 入口与角标 | 桌面在账户行上方，移动端在顶栏主题按钮左侧，数量取活动条目数 |
 | 路由 | `/queue`，与聊天同级；桌面入口是导航项，移动端入口在顶栏 |
 
+## 设置、个性化与关于原型
+
+[设置原型](settings/index.html) 是离线静态页，覆盖桌面左栏与移动列表两种布局、资料概要、隐私、安全、本地缓存、缓存内容、个性化与关于。点击设置导航或卡片切换页面；窄屏进入子页后左栏隐藏，标题栏出现返回设置的入口。缓存页可以模拟清理本地缓存，个性化页可切换主题卡片和强调色，关于页的标志可拖动或用方向键旋转。正式设置缓存页还会用 `tabResume` 保存页号和滚动锚点，原型只演示视觉。
+
+| 原型里的东西 | 正式实现 |
+| --- | --- |
+| 桌面设置左栏与移动列表 | [settings.tsx](../../packages/frontend/src/pages/settings.tsx)，同一路由按桌面与移动断点切换展示 |
+| 账户卡片、资料概要、编辑资料 | 设置页的 `/settings/profile` 与 `/settings/profile/edit`，复用 `profile-fields.tsx`；右侧正文与文件页一样限宽居中，子页切换只过渡右侧内容区 |
+| 隐私可见范围 | `/settings/privacy` 调用 `api.updateProfile({ privacy })`，字段来自服务端真实隐私契约 |
+| 安全与服务器指纹 | `/settings/security` 与 `/settings/security/fingerprint`，读取 `rememberedFingerprint()` |
+| 本地缓存占用与清理 | `/settings/data` 与 `/settings/data/cache-content`，数据来自 `mediaCache.stats()` 与 `mediaCache.list()`；缩略图复用共享 `ImageFrame`/内存 Blob 缓存并分页 |
+| 外观模式与强调色 | [theme.tsx](../../packages/frontend/src/theme.tsx)，写入 `closechat.theme` 与 `closechat.accent` |
+| 关于页仓库入口、版本、技术栈、开发者 | [about.tsx](../../packages/frontend/src/pages/about.tsx)，版本号下方、技术栈上方展示带 GitHub 图标的仓库地址 https://github.com/kanadex/closechat 和复制地址按钮；版本由构建注入，开发者顺序为 xfy2412、ddddqe2、kanadex；前两位链接 GitHub 并使用简洁 Octocat 矢量标记，kanadex 链接个人主页并使用音乐音符标记 |
+| 立体标志 | 关于页 `Logo3D`，原型同步 24 层贴合原标志轮廓的玻璃厚度切片、表面高光与整块舞台拖动；不加外层外壳、边框和焦点外框；重置视角按钮默认占位隐藏，拖动时隐藏、惯性停止后淡入，再次拖动重新隐藏并在停止后出现，点击复位并淡出 |
+
+原型使用合成账号、合成缓存占用和假头像字母，不读取真实账号、缓存或服务端。正式页面的资料保存、隐私保存、指纹清除、缓存清理确认、错误提示与真实 IndexedDB/WebFetch 不复制到原型中；原型中的“清理”只改变页面内的合成列表。正式实现使用 Fluent 卡片、字段和确认对话框，原型用原生按钮与选择框表达交互位置。设置页桌面拖拽宽度与刷新恢复由 [布局偏好](../../packages/frontend/src/ui-preferences/layout.ts) 负责，原型只表达分栏关系。
+
 ## 切换什么
 
 - **视图**：聊天、好友、资料引导。三者在正式实现里是不同路由，原型用同一切换条并列比较。
@@ -96,3 +114,4 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 - 正式组件是唯一实现；原型只用于在动手前定版式和状态。改动自定义版式、状态机或动效时，原型与正式组件同轮更新，差异写在本页。
 - 原型不是正式页面，原型截图也不能当验收证据；验收必须在真实浏览器里走完注册→登录→资料→加好友→互发→删好友→重加。
 - 页面不连服务端是刻意设计：它验证的是布局与状态表达，不是业务准入。
+- 设置与关于原型同样只用合成数据；正式缓存条目、设置项和开发者资料以代码及设置文档为准。

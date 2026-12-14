@@ -273,7 +273,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.equal(await conversationsPane.isVisible(), true);
   const layoutKey = 'closechat.ui-layout.v1';
   const storedLayout = await desktop.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null'), layoutKey);
-  assert.deepEqual(storedLayout, { sidebarCollapsed: false, listWidth: 72, composerHeight: 148 });
+  assert.deepEqual(storedLayout, { sidebarCollapsed: false, listWidth: 72, composerHeight: 148, settingsPaneWidth: 252 });
   await desktop.reload();
   await desktop.getByRole('button', { name: '折叠侧栏' }).waitFor();
   await splitHeight.waitFor();
@@ -1018,6 +1018,86 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await filesDesktop.locator(`[data-media-preview="${cachedId}"] img`).waitFor();
   fileTab.off('request', countCached);
   assert.equal(cachedTickets, 0, 'cached preview survives top-level tab round trip');
+  mark('encrypted preview cache survives reload');
+  let reloadTickets = 0;
+  let reloadObjectRequests = 0;
+  const countReload = (request: import('playwright').Request) => {
+    const url = new URL(request.url());
+    if (url.pathname === EP.media.download(cachedId, 'preview')) reloadTickets++;
+    if (url.pathname === EP.media.object(cachedId, 'preview') || url.pathname.endsWith('/' + cachedId + '/preview.enc')) reloadObjectRequests++;
+  };
+  fileTab.on('request', countReload);
+  const reloadTicketResponse = fileTab.waitForResponse(response => new URL(response.url()).pathname === EP.media.download(cachedId, 'preview') && response.status() === 200);
+  await fileTab.reload();
+  await reloadTicketResponse;
+  const reloadedPreview = fileTab.getByRole('region', { name: '文件管理' }).locator('[data-media-preview="' + cachedId + '"] img');
+  await reloadedPreview.waitFor();
+  await reloadedPreview.evaluate(async image => { await (image as HTMLImageElement).decode(); });
+  await waitForNumber(async () => reloadTickets, value => value >= 1, 'reload revalidates the cached preview ticket');
+  assert.equal(reloadObjectRequests, 0, 'reload decrypts the local encrypted cache without fetching ciphertext again');
+  fileTab.off('request', countReload);
+  mark('settings: cache scroll resume, footer alignment and glass logo');
+  const settingsPage = await desktop.context().newPage();
+  settingsPage.on('pageerror', error => pageErrors.push(error.message));
+  await settingsPage.setViewportSize({ width: 960, height: 320 });
+  await settingsPage.goto(base + '/settings/data/cache-content');
+  const settingsBody = settingsPage.locator('[data-settings-body]');
+  await settingsPage.locator('[data-cache-entry]').first().waitFor();
+  const settingsUsername = (await settingsPage.locator('[data-settings-username]').first().innerText()).trim();
+  assert.ok(settingsUsername.length > 0 && !settingsUsername.startsWith('@'), 'settings lists the username without an @ prefix: ' + settingsUsername);
+  const aligned = await settingsPage.evaluate(() => ({
+    footer: document.querySelector('[data-settings-footer]')?.getBoundingClientRect().top,
+    account: document.querySelector('[data-account-bar]')?.getBoundingClientRect().top,
+  }));
+  assert.ok(aligned.footer !== undefined && aligned.account !== undefined && Math.abs(aligned.footer - aligned.account) <= 1,
+    'settings footer line aligns with the shell account line: ' + JSON.stringify(aligned));
+  assert.equal(await settingsPage.locator('[data-settings-split]').evaluate(node => getComputedStyle(node).cursor), 'ew-resize');
+  const cacheScrollTop = await settingsBody.evaluate(node => {
+    node.scrollTop = Math.min(80, Math.max(0, node.scrollHeight - node.clientHeight));
+    return node.scrollTop;
+  });
+  assert.ok(cacheScrollTop > 0, 'cache content overflows the narrow viewport for the scroll-resume assertion');
+  await settingsPage.getByRole('navigation', { name: '设置分类' }).getByRole('link', { name: '本地缓存', exact: true }).click();
+  await settingsPage.getByRole('button', { name: '查看缓存内容', exact: true }).click();
+  await settingsPage.locator('[data-cache-entry]').first().waitFor();
+  await waitForNumber(async () => settingsBody.evaluate(node => node.scrollTop), value => Math.abs(value - cacheScrollTop) <= 2, 'restore settings cache scroll');
+  await settingsPage.goto(base + '/settings/about');
+  const glass = settingsPage.locator('[data-logo-glass]');
+  await glass.waitFor();
+  assert.ok(Number(await glass.getAttribute('data-logo-slices')) >= 24, 'the logo exposes its glass thickness slices');
+  const resetButton = settingsPage.locator('button', { hasText: '重置视角' });
+  const faceState = async () => resetButton.evaluate(node => {
+    const slot = node.parentElement!;
+    return { visibility: getComputedStyle(node).visibility, opacity: Number(getComputedStyle(slot).opacity),
+      height: slot.getBoundingClientRect().height };
+  });
+  const initialReset = await faceState();
+  assert.equal(initialReset.visibility, 'hidden', 'reset button starts hidden');
+  assert.ok(initialReset.height > 0, 'hidden reset button keeps its layout space');
+  const beforeRotation = await glass.getAttribute('data-rotation-y');
+  const stage = await glass.boundingBox();
+  assert.ok(stage);
+  await settingsPage.mouse.move(stage!.x + 10, stage!.y + stage!.height / 2);
+  await settingsPage.mouse.down();
+  await settingsPage.mouse.move(stage!.x + 120, stage!.y + stage!.height / 2, { steps: 5 });
+  await waitForNumber(async () => (await faceState()).opacity, value => value === 0, 'reset button stays hidden while dragging');
+  await settingsPage.mouse.up();
+  assert.notEqual(await glass.getAttribute('data-rotation-y'), beforeRotation, 'dragging from the edge rotates the glass logo');
+  await waitForNumber(async () => (await faceState()).opacity, value => value === 1, 'reset button fades in after inertia stops');
+  await resetButton.click();
+  await waitForNumber(async () => (await faceState()).opacity, value => value === 0, 'reset button fades out after reset');
+  await waitForNumber(async () => Number(await glass.getAttribute('data-rotation-y')), value => Math.round(value) === -22, 'reset restores the default angle');
+  await settingsPage.mouse.move(stage!.x + 10, stage!.y + stage!.height / 2);
+  await settingsPage.mouse.down();
+  await settingsPage.mouse.move(stage!.x + 120, stage!.y + stage!.height / 2, { steps: 5 });
+  await waitForNumber(async () => (await faceState()).opacity, value => value === 0, 'reset button hides again while dragging after it appeared');
+  await settingsPage.mouse.up();
+  await waitForNumber(async () => (await faceState()).opacity, value => value === 1, 'reset button reappears after the second inertia stops');
+  const repositoryLink = settingsPage.getByRole('link', { name: '打开 CloseChat 仓库' });
+  assert.equal(await repositoryLink.getAttribute('href'), 'https://github.com/kanadex/closechat', 'about page exposes the repository link');
+  assert.equal(await repositoryLink.getAttribute('target'), '_blank', 'repository link opens separately');
+  await settingsPage.getByRole('button', { name: '复制地址' }).waitFor();
+  await settingsPage.close();
   mark('file preview recovers after a rate limited ticket');
   const previewRoute = (url: URL) => url.pathname.endsWith('/preview/ticket');
   let receivedAt = 0;

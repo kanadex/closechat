@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 
 // Build-only configuration: in development the API process hosts Vite in middleware mode,
 // so this file never starts a listener and needs no proxy or port.
@@ -15,9 +16,11 @@ function byPackage(id: string): string | undefined {
 }
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
+const packageVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version as string;
 
 export default defineConfig({
   envDir: root,
+  define: { __APP_VERSION__: JSON.stringify(packageVersion) },
   plugins: [react()],
   build: {
     outDir: 'dist',

@@ -23,10 +23,12 @@ test('layout preferences persist three independent values across reloads', () =>
   store.set('sidebarCollapsed', false);
   store.set('listWidth', 208);
   store.set('composerHeight', 186);
+  store.set('settingsPaneWidth', 312);
   const restored = createLayoutPreferences(fake.storage);
   assert.equal(restored.get('sidebarCollapsed'), false);
   assert.equal(restored.get('listWidth'), 208);
   assert.equal(restored.get('composerHeight'), 186);
+  assert.equal(restored.get('settingsPaneWidth'), 312);
 });
 
 test('layout preference storage projects only the allowed fields and bounds dimensions', () => {
@@ -36,7 +38,7 @@ test('layout preference storage projects only the allowed fields and bounds dime
   assert.equal(store.get('listWidth'), 60);
   assert.equal(store.get('composerHeight'), 132);
   store.set('composerHeight', 99999);
-  assert.deepEqual(JSON.parse(fake.data()!), { sidebarCollapsed: true, listWidth: 60, composerHeight: 1200 });
+  assert.deepEqual(JSON.parse(fake.data()!), { sidebarCollapsed: true, listWidth: 60, composerHeight: 1200, settingsPaneWidth: 252 });
   Reflect.apply(store.set, undefined, ['extra', 'ignored']);
   assert.equal(fake.writes(), 1);
 });

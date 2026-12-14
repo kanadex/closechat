@@ -54,3 +54,22 @@ export const tabResume = {
   },
   drop(key: string) { snapshots.delete(key); },
 };
+export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'privacy' | 'security' | 'security/fingerprint'
+  | 'data' | 'data/cache-content' | 'appearance' | 'about';
+
+export function settingsSection(path: string): SettingsSection {
+  const raw = path.split('?')[0]!.replace(/\/+$/, '');
+  const suffix = raw.startsWith('/settings') ? raw.slice('/settings'.length).replace(/^\/+/, '') : '';
+  switch (suffix) {
+    case 'profile': return 'profile';
+    case 'profile/edit': return 'profile/edit';
+    case 'privacy': return 'privacy';
+    case 'security': return 'security';
+    case 'security/fingerprint': return 'security/fingerprint';
+    case 'data': return 'data';
+    case 'data/cache-content': return 'data/cache-content';
+    case 'appearance': return 'appearance';
+    case 'about': return 'about';
+    default: return 'root';
+  }
+}

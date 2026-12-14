@@ -84,7 +84,7 @@ function ProfileActions({ profile, refresh, onClose }: { profile: ProfileView; r
 
   return <>
     {relationship === 'guest' ? <Button appearance="primary" onClick={() => navigate('/login?next=' + encodeURIComponent(profileHref(profile.username)))}>登录后添加好友</Button> : null}
-    {relationship === 'self' ? <Button onClick={() => { onClose?.(); navigate('/settings'); }}>编辑资料与隐私</Button> : null}
+    {relationship === 'self' ? <Button onClick={() => { onClose?.(); navigate('/settings/profile'); }}>编辑资料与隐私</Button> : null}
     {relationship === 'available' ? <Button appearance="primary" disabled={busy} onClick={() => void act('request')}>添加好友</Button> : null}
     {relationship === 'pending_in' ? <>
       <Button appearance="primary" disabled={busy} onClick={() => void act('accept')}>接受好友请求</Button>

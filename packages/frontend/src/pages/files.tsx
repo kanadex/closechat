@@ -12,11 +12,12 @@ import { currentDeviceKey, openDeviceValue } from '../secure-projection.ts';
 import { conversationsStore, useStore } from '../stores.ts';
 import { ConfirmDialog, EmptyState, ErrorState, LoadingState, PageHeader } from '../ui.tsx';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
+import { captureScroll, restoreScroll, type ScrollSnapshot } from '../scroll-resume.ts';
 
 type Item = CloudPage['items'][number];
 type Filter = { scope: 'all' | 'sent' | 'received'; conversationId: string; start: string; end: string };
 const initial: Filter = { scope: 'all', conversationId: '', start: '', end: '' };
-type FileView = { draft: Filter; filter: Filter; pages: number; top: number; anchor?: { id: string; offset: number } };
+type FileView = { draft: Filter; filter: Filter; pages: number } & ScrollSnapshot;
 type Action = { cursor?: string; remove?: string; revision?: string; auto?: boolean };
 
 const useStyles = makeStyles({
@@ -56,17 +57,7 @@ function query(filter: Filter) {
 }
 
 function viewport(root: HTMLDivElement, draft: Filter, filter: Filter, pages: number): FileView {
-  const top = root.scrollTop;
-  const bounds = root.getBoundingClientRect();
-  const view: FileView = { draft, filter, pages, top };
-  if (!top) return view;
-  for (const card of root.querySelectorAll<HTMLElement>('[data-file-id]')) {
-    const box = card.getBoundingClientRect();
-    if (box.bottom <= bounds.top + 42) continue;
-    if (box.top < bounds.bottom) view.anchor = { id: card.dataset.fileId!, offset: box.top - bounds.top };
-    break;
-  }
-  return view;
+  return { draft, filter, pages, ...captureScroll(root, '[data-file-id]', 'data-file-id') };
 }
 
 export function FilesPage({ related }: { related?: string }) {
@@ -157,10 +148,7 @@ export function FilesPage({ related }: { related?: string }) {
     const view = restore.current;
     if (!root || !page || !view) return;
     restore.current = undefined;
-    const card = view.anchor && root.querySelector<HTMLElement>(`[data-file-id="${CSS.escape(view.anchor.id)}"]`);
-    root.scrollTop = card && view.anchor
-      ? root.scrollTop + card.getBoundingClientRect().top - root.getBoundingClientRect().top - view.anchor.offset
-      : view.top;
+    restoreScroll(root, view, '[data-file-id]', 'data-file-id');
   }, [page]);
 
   const latest = useRef({ draft, filter, page });

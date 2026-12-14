@@ -16,7 +16,7 @@ import { useThemeMode, type ThemeMode } from './theme.tsx';
 import { FolderRegular } from '@fluentui/react-icons';
 import { Link, navigate, tabResume } from './router.tsx';
 import { initials } from './format.ts';
-import { desktopLayout, useLayoutPreference } from './ui-preferences/layout.ts';
+import { accountBarHeight, desktopLayout, useLayoutPreference } from './ui-preferences/layout.ts';
 import { outboxStore, useStore } from './stores.ts';
 import { pendingAttachmentCount } from './queue-model.ts';
 
@@ -269,7 +269,8 @@ const useShellStyles = makeStyles({
   navLabel: { display: 'flex', alignItems: 'center', gap: '8px',
     [desktop]: { '& > svg': { width: '1.2em', height: '1.2em', flexShrink: 0 } } },
   spacer: { flexGrow: 1 },
-  account: { borderTop: '1px solid ' + tokens.colorNeutralStroke2, minWidth: 0, padding: '4px 0' },
+  account: { borderTop: '1px solid ' + tokens.colorNeutralStroke2, minWidth: 0, padding: '4px 0',
+    height: accountBarHeight + 'px', boxSizing: 'border-box', display: 'flex', alignItems: 'center' },
   queueNav: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '0 8px 8px' },
   navButton: { width: '100%', border: 'none', background: 'transparent', fontFamily: 'inherit',
     cursor: 'pointer', textAlign: 'start', boxSizing: 'border-box',
@@ -360,7 +361,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
             </Badge> : null}
           </Link>
         </div>
-        <div className={styles.account}>
+        <div className={styles.account} data-account-bar="">
           <AppMenu positioning={{ position: 'above', align: 'start' }}>
             <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" className={mergeClasses(styles.accountTrigger, collapsed && styles.railAccount)} aria-label="账户菜单">

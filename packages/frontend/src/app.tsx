@@ -135,7 +135,7 @@ export function App() {
           account={{ username: session.profile.username, nickname: session.profile.nickname, avatar: session.profile.avatar }}
           onSignOut={() => setSignOutOpen(true)}
         >
-          <PageTransition path={path}>{page}</PageTransition>
+          <PageTransition path={path.startsWith('/settings') ? '/settings' : path}>{page}</PageTransition>
         </AppShell>
         <ConfirmDialog
           open={signOutOpen}

@@ -1,15 +1,19 @@
-/* Persists only the three desktop layout preferences. Storage failures leave the current layout usable. */
+/* Persists desktop layout preferences and the settings pane width. Storage failures leave the current layout usable. */
 import { useSyncExternalStore } from 'react';
 
 export const layoutStorageKey = 'closechat.ui-layout.v1';
 const formerListMinimum = 180;
 export const listWidthBounds = { min: formerListMinimum / 3, max: 1200 } as const;
 export const composerHeightBounds = { min: 104, max: 1200 } as const;
+export const settingsPaneWidthBounds = { min: 180, max: 480 } as const;
+/** Bottom account row of the shell. Settings reuses the same height so both top borders line up. */
+export const accountBarHeight = 57;
 export const desktopLayout = '(min-width: 768px)';
 
-type Layout = { sidebarCollapsed: boolean; listWidth: number; composerHeight: number };
+type Layout = { sidebarCollapsed: boolean; listWidth: number; composerHeight: number; settingsPaneWidth: number };
 type LayoutStorage = Pick<Storage, 'getItem' | 'setItem'>;
-const defaults: Layout = { sidebarCollapsed: true, listWidth: Math.round(formerListMinimum * 0.52), composerHeight: 132 };
+const defaults: Layout = { sidebarCollapsed: true, listWidth: Math.round(formerListMinimum * 0.52), composerHeight: 132,
+  settingsPaneWidth: 252 };
 
 function bounded(value: unknown, bounds: { min: number; max: number }, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -22,6 +26,7 @@ function project(value: unknown): Layout {
     sidebarCollapsed: typeof layout.sidebarCollapsed === 'boolean' ? layout.sidebarCollapsed : defaults.sidebarCollapsed,
     listWidth: bounded(layout.listWidth, listWidthBounds, defaults.listWidth),
     composerHeight: bounded(layout.composerHeight, composerHeightBounds, defaults.composerHeight),
+    settingsPaneWidth: bounded(layout.settingsPaneWidth, settingsPaneWidthBounds, defaults.settingsPaneWidth),
   };
 }
 

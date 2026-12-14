@@ -242,6 +242,14 @@ pnpm run test:integration
 
 `check:browser` 在 CI 里安装 Chromium 与 WebKit 后才执行，并设置 `CLOSECHAT_BROWSER_REQUIRE_WEBKIT=1`：缺少 WebKit 时直接失败，不静默跳过。
 
+### 云配额、自动清理与加密缓存夹具
+
+隔离集成在 [identity.mysql.integration.test.ts](../../packages/api-server/tests/identity.mysql.integration.test.ts) 中模拟 5 GiB 历史账本，不写入多 GB 文件：验证超限发送被拒绝且不产生半成品、自动清理关闭时不删任何内容、开启后本次超限提交可按保留组清理并重试成功、被清理组对象在物理清理后不可再下载，以及共享物理位置的其他记录仍然保留。协议与数据库只使用 127.0.0.1 的 closechat_test、closechat_keys_test、closechat_audit_test 与 Redis 库 15；不连接任何部署库。
+
+[聊天浏览器夹具](../../packages/api-server/tests/chat.browser-fixture.ts) 在文件页打开预览后整页刷新，重新观察该媒体 ID 的票据请求必须发生、密文对象请求不得增加，以证明刷新后仍通过服务器授权并使用本地加密缓存，没有退回到重复下载密文。离线缓存专项 [media-cache.test.ts](../../packages/frontend/test/media-cache.test.ts) 覆盖加密、作用域清理、篡改、LRU 和按时间清理。设置路由与面板宽度的回归分别在 route-path 与 layout-preferences 测试中。
+
+这些断言在隔离 MySQL、Redis、媒体存储和真实浏览器中运行；没有实际执行过 remote CI 时，交接只能写待 CI 验证，不能把本地结构或离线单测写成 CI 已通过。
+
 ## 无服务时的浏览器契约检查
 
 完整集成需要 MySQL、Redis、对象存储与 Chromium。只装了浏览器而没有这些服务时，先跑这一条：

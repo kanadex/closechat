@@ -80,6 +80,14 @@ export function normalizeMessageEnding(text: string, copying = false): string {
     copying || /^(?:\r\n|\r|\n)$/u.test(ending) ? '' : ending);
 }
 
+export function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  if (value < 1024) return Math.round(value) + ' B';
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KiB';
+  if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MiB';
+  return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GiB';
+}
+
 export function truncate(value: string, limit: number): string {
   return value.length > limit ? value.slice(0, limit) + '…' : value;
 }
