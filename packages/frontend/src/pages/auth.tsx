@@ -53,8 +53,8 @@ export function LoginPage({ prefill, registered }: { prefill: string; registered
     try {
       await signIn(canonical, password);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) toast.error('登录失败', new ApiError('invalid_credentials', 401, '用户名或密码不正确'));
-      else toast.error('登录失败', error);
+      // Keep the server's stable machine code visible: a device-limit or unavailable error is not a wrong password.
+      toast.error('登录失败', error);
       setBusy(false);
     }
   };

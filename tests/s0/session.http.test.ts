@@ -45,7 +45,7 @@ function refreshCookieFrom(headers: Headers): string | null {
   return raw.split(';')[0]!;
 }
 
-async function serve(t: any) {
+async function serve(t: any, options: { ensureDevice?: (accountId: string, deviceId: string, label: string) => Promise<boolean> } = {}) {
   const ports = sessionsPort();
   const sessions = new ChatSessions(secret(), secret(), 900);
   const app = createChatApi({
@@ -59,7 +59,7 @@ async function serve(t: any) {
       const claims = sessions.verifyAccess(ctx.get('authorization').slice(7));
       return claims && await ports.isSessionActive(claims.sessionId, claims.sub, claims.deviceId) ? claims : null;
     },
-    ensureDevice: async (accountId, deviceId) => accountId === 'acc-a' && deviceId === 'dev-a',
+    ensureDevice: options.ensureDevice ?? (async (accountId, deviceId) => accountId === 'acc-a' && deviceId === 'dev-a'),
   });
   const server = app.listen(0, '127.0.0.1');
   t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
@@ -88,9 +88,10 @@ test('sign-in issues a bound access token and an HttpOnly refresh cookie', async
   const unboundDevice = await api.post(EP.auth.login, { username: 'alice-dev', password: 'correct horse battery staple', device_id: 'dev-z' });
   assert.equal(unknown.status, 401);
   assert.equal(wrongPassword.status, 401);
-  assert.equal(unboundDevice.status, 401);
+  assert.equal(unboundDevice.status, 409);
+  assert.equal(unboundDevice.body.code, 'device_unavailable');
   assert.deepEqual(unknown.body.data, wrongPassword.body.data);
-  assert.deepEqual(wrongPassword.body.message, unboundDevice.body.message);
+  assert.equal(unknown.body.code, 'invalid_credentials');
 
   const ok = await api.post(EP.auth.login, { username: 'alice-dev', password: 'correct horse battery staple', device_id: 'dev-a' });
   assert.equal(ok.status, 200);
@@ -137,8 +138,8 @@ test('a device that is not bound to the account cannot obtain a session', async 
   const response = await api.post(EP.auth.login, {
     username: 'alice-dev', password: 'correct horse battery staple', device_id: 'dev-b',
   });
-  assert.equal(response.status, 401);
-  assert.equal(response.body.code, 'invalid_credentials');
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'device_unavailable');
 });
 
 test('logout revokes the session and clears the refresh cookie', async (t) => {
@@ -148,4 +149,24 @@ test('logout revokes the session and clears the refresh cookie', async (t) => {
   assert.equal((await api.post(EP.auth.logout, {}, { accessToken: login.body.data.access_token })).status, 200);
   assert.equal((await api.post(EP.auth.logout, {}, { accessToken: login.body.data.access_token })).status, 401);
   assert.equal((await api.post(EP.auth.refresh, {}, { cookie: login.cookie! })).status, 401);
+});
+test('device binding and service failures keep their own login codes', async (t) => {
+  const limited = await serve(t, { ensureDevice: async () => { throw new Error('device_limit_reached'); } });
+  const rejected = await limited.post(EP.auth.login, {
+    username: 'alice-dev', password: 'correct horse battery staple', device_id: 'dev-z',
+  });
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.body.code, 'device_limit_reached');
+  const wrong = await limited.post(EP.auth.login, {
+    username: 'alice-dev', password: 'wrong password value', device_id: 'dev-z',
+  });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.body.code, 'invalid_credentials');
+
+  const unavailable = await serve(t, { ensureDevice: async () => { throw new Error('database temporarily unavailable'); } });
+  const down = await unavailable.post(EP.auth.login, {
+    username: 'alice-dev', password: 'correct horse battery staple', device_id: 'dev-z',
+  });
+  assert.equal(down.status, 503);
+  assert.equal(down.body.code, 'login_unavailable');
 });

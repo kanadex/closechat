@@ -244,6 +244,10 @@ const useShellStyles = makeStyles({
   mobileQueue: { display: 'none', position: 'relative', alignItems: 'center',
     '@media (max-width: 720px)': { display: 'inline-flex' } },
   mobileQueueCurrent: { backgroundColor: tokens.colorNeutralBackground1Selected, fontWeight: tokens.fontWeightSemibold },
+  mobileAccount: { display: 'none', alignItems: 'center',
+    '@media (max-width: 720px)': { display: 'inline-flex' } },
+  mobileAccountTrigger: { paddingInline: '4px', gap: '6px', minWidth: 0 },
+  mobileAccountText: { maxWidth: '84px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   mobileBadge: { position: 'absolute', top: '-4px', insetInlineEnd: '-4px' },
   hideNarrowQueue: { '@media (max-width: 720px)': { display: 'none' } },
   collapseButton: { display: 'none', [desktop]: { display: 'inline-flex' } },
@@ -263,14 +267,15 @@ const useShellStyles = makeStyles({
     display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
     minHeight: '36px', padding: '0 12px', borderRadius: tokens.borderRadiusMedium,
     color: tokens.colorNeutralForeground1, textDecoration: 'none', fontSize: tokens.fontSizeBase300,
-    ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover },
+    '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
   },
   navItemActive: { backgroundColor: tokens.colorNeutralBackground1Selected, fontWeight: tokens.fontWeightSemibold },
   navLabel: { display: 'flex', alignItems: 'center', gap: '8px',
     [desktop]: { '& > svg': { width: '1.2em', height: '1.2em', flexShrink: 0 } } },
   spacer: { flexGrow: 1 },
   account: { borderTop: '1px solid ' + tokens.colorNeutralStroke2, minWidth: 0, padding: '4px 0',
-    height: accountBarHeight + 'px', boxSizing: 'border-box', display: 'flex', alignItems: 'center' },
+    height: accountBarHeight + 'px', boxSizing: 'border-box', display: 'flex', alignItems: 'center',
+    '@media (max-width: 720px)': { display: 'none' } },
   queueNav: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '0 8px 8px' },
   navButton: { width: '100%', border: 'none', background: 'transparent', fontFamily: 'inherit',
     cursor: 'pointer', textAlign: 'start', boxSizing: 'border-box',
@@ -324,6 +329,19 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
                 style={{ pointerEvents: 'none' }}>{pendingUploads > 99 ? '99+' : pendingUploads}</Badge> : null}
             </span>
             <span className={collapsed ? styles.railText : undefined}><ThemeToggle /></span>
+            <span className={styles.mobileAccount}>
+              <AppMenu positioning={{ position: 'below', align: 'end' }}>
+                <MenuTrigger disableButtonEnhancement>
+                  <Button appearance="subtle" className={styles.mobileAccountTrigger} aria-label="账户菜单">
+                    <AvatarView name={account.nickname || account.username} src={account.avatar} size={28} />
+                    <Text size={200} className={mergeClasses(styles.accountName, styles.mobileAccountText)}>{account.nickname || account.username}</Text>
+                  </Button>
+                </MenuTrigger>
+                <MenuPopover><MenuList>
+                  <MenuItem icon={<SignOutRegular />} onClick={onSignOut}>退出登录</MenuItem>
+                </MenuList></MenuPopover>
+              </AppMenu>
+            </span>
             <Tooltip content={collapseLabel} relationship="label">
               <Button className={styles.collapseButton} appearance="subtle" aria-label={collapseLabel} aria-expanded={!collapsed}
                 icon={collapsed ? <ChevronRightRegular /> : <ChevronLeftRegular />} onClick={() => setCollapsed(!collapsed)} />

@@ -384,6 +384,8 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       rate_limited: '操作太频繁，请稍后再试',
       service_unavailable: '服务暂时不可用，请稍后再试',
       login_unavailable: '登录服务暂时不可用，请稍后再试',
+      device_limit_reached: '登录设备数量已达上限，请先在已有设备退出登录后再试',
+      device_unavailable: '当前设备无法完成登录绑定，请刷新页面后重试',
       registration_busy: '注册请求较多，请稍后再试',
       not_friends: '请先添加对方为好友',
       not_a_member: '这个会话已不可用',

@@ -61,7 +61,9 @@ const useStyles = makeStyles({
     display: 'block', cursor: 'ew-resize', backgroundColor: 'transparent', touchAction: 'none',
     ':focus-visible': { outline: '1px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' } } },
   content: { display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, flexGrow: 1 },
-  contentHiddenMobile: { '@media (max-width: 767px)': { display: 'none' } },
+  desktopRoot: { display: 'flex', flexDirection: 'column', minHeight: 0, flexGrow: 1,
+    '@media (max-width: 767px)': { display: 'none' } },
+  mobileRoot: { display: 'flex', flexDirection: 'column', minHeight: 0, flexGrow: 1, [desktop]: { display: 'none' } },
   body: { flexGrow: 1, overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px',
     maxWidth: '960px', width: '100%', margin: '0 auto', boxSizing: 'border-box' },
   section: { display: 'flex', flexDirection: 'column', gap: '8px' },
@@ -539,6 +541,35 @@ function RootOverview() {
   </>;
 }
 
+function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; onSignOut: () => void }) {
+  const styles = useStyles();
+  const profile = useStore(sessionStore).profile!;
+  return <>
+    <PageHeader title="设置" />
+    <div className={styles.navScroll}>
+      <Link to="/settings/profile" className={styles.accountCard}>
+        <AvatarView name={profile.nickname || profile.username} src={profile.avatar} size={52} />
+        <span className={styles.accountText}>
+          <Text weight="semibold" className={styles.ellipsis}>{profile.nickname || profile.username}</Text>
+          <Text size={200} data-settings-username="" className={mergeClasses(styles.muted, styles.ellipsis)}>{profile.username}</Text>
+        </span><ChevronRightRegular aria-hidden="true" />
+      </Link>
+      <nav className={styles.navGroup} aria-label="设置分类">
+        {navItems.map(item => {
+          const active = section === item.key || section.startsWith(item.key + '/');
+          return <Link key={item.key} to={'/settings/' + item.key} current={active}
+            className={mergeClasses(styles.navItem, active && styles.navItemActive)}>
+            <span className={styles.navIcon}>{item.icon}</span><span className={styles.navLabel}>{item.label}</span>
+          </Link>;
+        })}
+      </nav>
+    </div>
+    <div className={styles.navFooter} data-settings-footer="">
+      <Button appearance="subtle" icon={<SignOutRegular />} className={styles.signOut} onClick={onSignOut}>退出登录</Button>
+    </div>
+  </>;
+}
+
 export function SettingsPage() {
   const styles = useStyles();
   const path = usePath();
@@ -565,36 +596,18 @@ export function SettingsPage() {
 
   return <div ref={root} className={styles.root} style={{ '--settings-pane-width': split.value + 'px' } as CSSProperties}>
     <div className={styles.frame}>
-      <aside ref={navPane} className={mergeClasses(styles.navPane, section !== 'root' && styles.navHiddenMobile)} aria-label="设置导航">
-        <PageHeader title="设置" />
-        <div className={styles.navScroll}>
-          <Link to="/settings/profile" className={styles.accountCard}>
-            <AvatarView name={profile.nickname || profile.username} src={profile.avatar} size={52} />
-            <span className={styles.accountText}>
-              <Text weight="semibold" className={styles.ellipsis}>{profile.nickname || profile.username}</Text>
-              <Text size={200} data-settings-username="" className={mergeClasses(styles.muted, styles.ellipsis)}>{profile.username}</Text>
-            </span><ChevronRightRegular aria-hidden="true" />
-          </Link>
-          <nav className={styles.navGroup} aria-label="设置分类">
-            {navItems.map(item => {
-              const active = section === item.key || section.startsWith(item.key + '/');
-              return <Link key={item.key} to={'/settings/' + item.key} current={active}
-                className={mergeClasses(styles.navItem, active && styles.navItemActive)}>
-                <span className={styles.navIcon}>{item.icon}</span><span className={styles.navLabel}>{item.label}</span>
-              </Link>;
-            })}
-          </nav>
-        </div>
-        <div className={styles.navFooter} data-settings-footer="">
-          <Button appearance="subtle" icon={<SignOutRegular />} className={styles.signOut} onClick={() => setSignOutOpen(true)}>退出登录</Button>
-        </div>
+      <aside ref={navPane} className={mergeClasses(styles.navPane, styles.navHiddenMobile)} aria-label="设置导航">
+        <SettingsNavigation section={section} onSignOut={() => setSignOutOpen(true)} />
         <div className={styles.handle} role="separator" aria-orientation="vertical" aria-label="调整设置导航宽度"
           data-settings-split="" aria-valuemin={settingsPaneWidthBounds.min} aria-valuemax={settingsPaneWidthBounds.max}
           aria-valuenow={Math.round(split.value)} tabIndex={0} {...split.handle} />
       </aside>
-      <div className={mergeClasses(styles.content, section === 'root' && styles.contentHiddenMobile)}>
+      <div className={styles.content}>
         <PageTransition path={section}>
-          {section === 'root' ? <RootOverview />
+          {section === 'root' ? <>
+              <div className={styles.desktopRoot} data-settings-desktop-root=""><RootOverview /></div>
+              <div className={styles.mobileRoot} data-settings-mobile-root=""><SettingsNavigation section={section} onSignOut={() => setSignOutOpen(true)} /></div>
+            </>
             : section === 'profile' ? <ProfileSummary />
               : section === 'profile/edit' ? <ProfileEditor />
                 : section === 'privacy' ? <PrivacyPage />

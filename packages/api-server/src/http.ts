@@ -297,11 +297,30 @@ async function handleLogin(ctx: Koa.Context, dependencies: ChatApiDependencies):
     ctx.body = { code: 'login_unavailable', message: 'Sign-in is temporarily unavailable', data: null, request_id: ctx.state.requestId };
     return;
   }
-  // The response is identical for an unknown account, a wrong password and an unbound device.
-  const bound = identity !== null && await dependencies.ensureDevice!(identity.accountId, body.device_id, 'web').catch(() => false);
-  if (!identity || !bound) {
+  // Unknown accounts and wrong passwords stay indistinguishable. Device binding happens only
+  // after credentials verify, so its failures must not be reported as a wrong password.
+  if (!identity) {
     ctx.status = 401;
     ctx.body = { code: 'invalid_credentials', message: 'Sign-in was rejected', data: null, request_id: ctx.state.requestId };
+    return;
+  }
+  let bound = false;
+  try {
+    bound = await dependencies.ensureDevice!(identity.accountId, body.device_id, 'web');
+  } catch (error) {
+    const code = error instanceof Error ? error.message : '';
+    if (code === 'device_limit_reached') {
+      ctx.status = 409;
+      ctx.body = { code: 'device_limit_reached', message: 'Device limit reached', data: null, request_id: ctx.state.requestId };
+      return;
+    }
+    ctx.status = 503;
+    ctx.body = { code: 'login_unavailable', message: 'Sign-in is temporarily unavailable', data: null, request_id: ctx.state.requestId };
+    return;
+  }
+  if (!bound) {
+    ctx.status = 409;
+    ctx.body = { code: 'device_unavailable', message: 'Device binding was rejected', data: null, request_id: ctx.state.requestId };
     return;
   }
   const started = await dependencies.sessions!.start(dependencies.sessionPorts!, identity.accountId, body.device_id);
@@ -470,4 +489,3 @@ function proxyUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, up
   target.on('close', () => socket.destroy());
   socket.on('close', () => target.destroy());
 }
-

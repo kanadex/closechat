@@ -523,26 +523,79 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (rows as unknown[]).length === 1;
   }
 
+  /** Binds a login device, keeping the 10 newest active devices per account. */
   async ensureDevice(accountId: string, deviceId: string, label: string): Promise<boolean> {
-    const [mine] = await this.business.execute(
-      'SELECT 1 AS present FROM devices WHERE device_id = UUID_TO_BIN(?) AND account_id = UUID_TO_BIN(?) AND revoked_at IS NULL',
-      [deviceId, accountId],
-    );
-    if ((mine as unknown[]).length) return true;
-    const [countRows] = await this.business.execute(
-      'SELECT COUNT(*) AS total FROM devices WHERE account_id = UUID_TO_BIN(?) AND revoked_at IS NULL',
-      [accountId],
-    );
-    if (Number((countRows as Array<{ total: number }>)[0]?.total ?? 0) >= 10) return false;
-    await this.business.execute(
-      'INSERT IGNORE INTO devices (device_id, account_id, label) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?)',
-      [deviceId, accountId, label.slice(0, 128)],
-    );
-    const [confirmed] = await this.business.execute(
-      'SELECT 1 AS present FROM devices WHERE device_id = UUID_TO_BIN(?) AND account_id = UUID_TO_BIN(?) AND revoked_at IS NULL',
-      [deviceId, accountId],
-    );
-    return (confirmed as unknown[]).length > 0;
+    const conn = await this.business.getConnection();
+    let retiredDevice: string | null = null;
+    try {
+      await conn.beginTransaction();
+      const [users] = await conn.execute('SELECT 1 AS present FROM users WHERE account_id = UUID_TO_BIN(?) FOR UPDATE', [accountId]);
+      if (!(users as unknown[]).length) { await conn.rollback(); return false; }
+      const [existing] = await conn.execute(
+        'SELECT account_id = UUID_TO_BIN(?) AS mine, revoked_at IS NOT NULL AS revoked FROM devices WHERE device_id = UUID_TO_BIN(?) FOR UPDATE',
+        [accountId, deviceId],
+      );
+      const row = (existing as Array<{ mine: number | string; revoked: number | string }>)[0];
+      if (row && !Number(row.mine)) { await conn.rollback(); return false; }
+      if (row && !Number(row.revoked)) { await conn.commit(); return true; }
+      const [countRows] = await conn.execute(
+        'SELECT COUNT(*) AS total FROM devices WHERE account_id = UUID_TO_BIN(?) AND revoked_at IS NULL',
+        [accountId],
+      );
+      if (Number((countRows as Array<{ total: number }>)[0]?.total ?? 0) >= 10) {
+        const [idle] = await conn.execute(
+          'SELECT BIN_TO_UUID(d.device_id) AS device_id FROM devices d ' +
+          'WHERE d.account_id = UUID_TO_BIN(?) AND d.revoked_at IS NULL AND d.device_id <> UUID_TO_BIN(?) ' +
+          'AND NOT EXISTS (SELECT 1 FROM chat_refresh_sessions s WHERE s.account_id = d.account_id AND s.device_id = d.device_id ' +
+          'AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3)) ' +
+          'ORDER BY d.created_at ASC, d.device_id ASC LIMIT 1 FOR UPDATE',
+          [accountId, deviceId],
+        );
+        let victim = (idle as Array<{ device_id: string }>)[0];
+        if (!victim) {
+          const [oldest] = await conn.execute(
+            'SELECT BIN_TO_UUID(device_id) AS device_id FROM devices WHERE account_id = UUID_TO_BIN(?) AND revoked_at IS NULL ' +
+            'AND device_id <> UUID_TO_BIN(?) ORDER BY created_at ASC, device_id ASC LIMIT 1 FOR UPDATE',
+            [accountId, deviceId],
+          );
+          victim = (oldest as Array<{ device_id: string }>)[0];
+        }
+        if (!victim) throw new Error('device_limit_reached');
+        await conn.execute(
+          'UPDATE devices SET revoked_at = UTC_TIMESTAMP(3) WHERE account_id = UUID_TO_BIN(?) AND device_id = UUID_TO_BIN(?) AND revoked_at IS NULL',
+          [accountId, victim.device_id],
+        );
+        await conn.execute(
+          'UPDATE chat_refresh_sessions SET revoked_at = UTC_TIMESTAMP(3) WHERE account_id = UUID_TO_BIN(?) AND device_id = UUID_TO_BIN(?) AND revoked_at IS NULL',
+          [accountId, victim.device_id],
+        );
+        retiredDevice = victim.device_id;
+      }
+      if (row) {
+        await conn.execute(
+          'UPDATE devices SET revoked_at = NULL, label = ?, created_at = UTC_TIMESTAMP(3) WHERE account_id = UUID_TO_BIN(?) AND device_id = UUID_TO_BIN(?)',
+          [label.slice(0, 128), accountId, deviceId],
+        );
+      } else {
+        await conn.execute(
+          'INSERT INTO devices (device_id, account_id, label) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?)',
+          [deviceId, accountId, label.slice(0, 128)],
+        );
+      }
+      await conn.commit();
+    } catch (error) {
+      await conn.rollback().catch(() => undefined);
+      throw error;
+    } finally { conn.release(); }
+    // Key material is a separate database: retire after the device row is committed; the
+    // revoked device is already excluded from sessions and delivery even if this cleanup lags.
+    if (retiredDevice) {
+      await this.keys.execute(
+        'UPDATE device_auth_keys SET retired_at = UTC_TIMESTAMP(3) WHERE device_id = UUID_TO_BIN(?) AND retired_at IS NULL',
+        [retiredDevice],
+      ).catch(() => undefined);
+    }
+    return true;
   }
 
   async saveDeviceKey(input: { accountId: string; deviceId: string; authKey: Buffer }): Promise<{ authKeyId: string }> {

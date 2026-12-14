@@ -149,6 +149,22 @@ test('schema source is replayable and supports registration transactions', async
         const session = await sessions.start(store, accountId, deviceId);
         credentials.set(accountId, { deviceId, token: session.accessToken });
       }
+      const limitAccount = randomUUID();
+      await business.execute('INSERT INTO users (account_id, username, nickname, joined_at) VALUES (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3))',
+        [limitAccount, 'devlim-' + suffix, 'Device limit']);
+      const oldestDevice = randomUUID();
+      assert.ok(await store.ensureDevice(limitAccount, oldestDevice, 'web'));
+      for (let index = 0; index < 9; index++) assert.ok(await store.ensureDevice(limitAccount, randomUUID(), 'web'));
+      const newestDevice = randomUUID();
+      assert.ok(await store.ensureDevice(limitAccount, newestDevice, 'web'), 'the eleventh device evicts the oldest instead of blocking login');
+      const [limitRows] = await business.query('SELECT BIN_TO_UUID(device_id) AS id, revoked_at FROM devices WHERE account_id = UUID_TO_BIN(?)', [limitAccount]) as [Array<{ id: string; revoked_at: unknown }>, unknown];
+      assert.equal(limitRows.filter(row => row.revoked_at === null).length, 10);
+      assert.notEqual(limitRows.find(row => row.id === oldestDevice)?.revoked_at, null);
+      assert.equal(limitRows.find(row => row.id === newestDevice)?.revoked_at, null);
+      assert.ok(await store.ensureDevice(limitAccount, oldestDevice, 'web'), 'an evicted device can sign in again and replace the next oldest');
+      const [reactivated] = await business.query('SELECT revoked_at FROM devices WHERE account_id = UUID_TO_BIN(?) AND device_id = UUID_TO_BIN(?)', [limitAccount, oldestDevice]) as [Array<{ revoked_at: unknown }>, unknown];
+      assert.equal(reactivated[0]?.revoked_at, null);
+
       const downloadKey = randomBytes(256);
       await store.saveDeviceKey({ accountId: peer, deviceId: credentials.get(peer)!.deviceId, authKey: downloadKey });
       const localStore = new LocalMediaStore(join(cwd, 'media-root'));
