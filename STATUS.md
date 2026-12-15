@@ -2,6 +2,16 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-16 CI 文件页签滚动断言误报修复
+
+**现象与根因。** GitHub `test:integration` 在 `restore files scroll after switching to messages and back` 稳定报 5px 偏差。定位到失败行来自提交 `1ee2160` 新增的浏览器断言，而不是文件页实现回归；`packages/frontend/src/pages/files.tsx` 与 `packages/frontend/src/scroll-resume.ts` 在这三个功能提交中都没有改动。新断言用 `bottom > top + 8` 挑选文件项、容差只给 4px；实际 `FilesPage` 的 `captureScroll` 使用 `anchorHeadroom = 42`，测试测量的锚点和应用保存的锚点不是同一判定，CI 隔离 S3 环境下该偏移稳定差 5px。本地用本地媒体后端时没有跨过 4px 阈值，所以本地门禁没暴露。
+
+**修复。** 只改 [chat.browser-fixture.ts](packages/api-server/tests/chat.browser-fixture.ts)：文件页签恢复断言改用与应用相同的粘性头下 42px 可见项判定，容差改为与聊天恢复一致的 8px；没有改动文件页恢复实现、动画或页面行为。
+
+**验证。** 按用户要求本轮不重跑耗时完整门禁；只运行 `packages/api-server` 的 TypeScript 类型检查，通过。浏览器夹具需等 GitHub CI 重跑确认；本轮没有自动 commit/push，也没有修改数据库或服务。
+
+**下一步。** 维护者提交这次测试夹具修复并 push，重跑 `test:integration` 确认 CI 通过；如果 CI 仍报超过 8px 的文件滚动偏差，再按真实 S3 环境采样文件行几何定位应用侧恢复问题。
+
 ## 2026-12-16 消息菜单图标规范对齐
 
 **改动。** 对照 `/files` 附件菜单（`MenuItem icon` 左置、危险操作红色）后，将同一规范用于消息菜单：[message-list.tsx](packages/frontend/src/pages/message-list.tsx) 的共享 `MessageRow` 菜单为回复、复制、转发、查看图片、撤回、打开聊天记录、选择消息和删除补齐 Fluent 图标，并给删除项加上 `colorPaletteRedForeground1` 红色样式；[chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 多选转发的逐条/合并菜单也补上图标。因聊天页、合并转发预览页和回收站均复用 `MessageRow`/`ReadOnlyMessage`，只改这一份共享菜单即可同时覆盖。

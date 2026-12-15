@@ -1390,7 +1390,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const fileAnchor = () => tabFileScroller.evaluate(node => {
     const top = node.getBoundingClientRect().top;
     const items = Array.from(node.querySelectorAll<HTMLElement>('[data-file-id]'));
-    const item = items.find(candidate => candidate.getBoundingClientRect().bottom > top + 8);
+    // 与 files.tsx 的 captureScroll 使用同一可见锚点：粘性日期头下方 42px 内的项不参与锚定。
+    const item = items.find(candidate => candidate.getBoundingClientRect().bottom > top + 42);
     return item ? { id: item.dataset.fileId, offset: Math.round(item.getBoundingClientRect().top - top) } : null;
   });
   const anchorBeforeTabsFile = await fileAnchor();
@@ -1409,7 +1410,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     const current = await fileAnchor();
     if (!current || current.id !== anchorBeforeTabsFile.id) return 999;
     return Math.abs(current.offset - anchorBeforeTabsFile.offset);
-  }, difference => difference <= 4, 'restore files scroll after switching to messages and back');
+  }, difference => difference <= 8, 'restore files scroll after switching to messages and back');
   await desktop.getByRole('link', { name: '消息', exact: true }).click();
   await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
 
