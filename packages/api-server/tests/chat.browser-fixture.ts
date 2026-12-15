@@ -811,6 +811,25 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.equal(await mobile.getByRole('menuitem', { name: '撤回' }).count(), 0);
   await mobile.keyboard.press('Escape');
 
+  mark('lone image bubble');
+  await editor.click();
+  await pasteImage();
+  await editor.locator('[data-draft-image]').waitFor();
+  await waitForNumber(async () => Number(await sendButton.isEnabled()), value => value === 1, 'send enables for a lone pasted image');
+  const imageRows = desktop.locator('[data-row-key]').filter({ has: desktop.locator('[data-media-preview]') });
+  const imageRowsBefore = await imageRows.count();
+  await sendButton.click();
+  await waitForNumber(() => imageRows.count(), count => count === imageRowsBefore + 1, 'lone image message is appended');
+  const bareRow = imageRows.last();
+  assert.equal(await bareRow.locator('[data-media-preview]').count(), 1, 'the lone image message has exactly one image');
+  const bareBubble = bareRow.locator('[aria-haspopup="menu"]');
+  await waitForNumber(() => bareBubble.evaluate(node => getComputedStyle(node).backgroundColor === 'rgba(0, 0, 0, 0)' ? 1 : 0),
+    value => value === 1, 'lone image message renders without a bubble background');
+  assert.equal(await bareBubble.evaluate(node => getComputedStyle(node).paddingLeft), '0px',
+    'lone image message has no bubble padding on desktop');
+  assert.notEqual(await ordered.locator('[aria-haspopup="menu"]').evaluate(node => getComputedStyle(node).backgroundColor),
+    'rgba(0, 0, 0, 0)', 'multi-image message keeps its bubble');
+
   mark('middle recall');
   // 撤回中间那条：提示必须落在原气泡的位置，两侧都看得到。
   for (const text of ['中间消息前', '中间消息', '中间消息后']) {
