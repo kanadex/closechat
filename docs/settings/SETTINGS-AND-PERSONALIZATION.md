@@ -86,7 +86,7 @@ flowchart TD
 
 ### 触摸设备按压状态
 
-移动端菜单触发按钮（主题切换、账户菜单等）在弹层打开期间必须保留 Fluent 的按下/悬停视觉反馈；弹层关闭（包括直接点其他 Tab 导致关闭）后必须清除残留高亮。实现上在 `@media (hover: none)` 且触发器没有 `aria-expanded="true"` 时，将 Fluent 的 subtle 悬停/按下背景变量清零，弹层打开时不覆盖，因此按下效果保留、关闭后不粘住。会长期停留的导航项悬停背景也只在 `@media (hover: hover)` 生效。浏览器夹具必须使用真正的触摸与移动上下文（`hasTouch`、`isMobile`），只改窄视口不能覆盖触摸残留问题。
+移动端菜单触发按钮（主题切换、账户菜单等）在弹层打开期间必须保留 Fluent 的按下/悬停视觉反馈；弹层关闭（包括直接点其他 Tab 导致关闭）后必须清除残留高亮。实现上在 `@media (hover: none)` 且触发器没有 `aria-expanded="true"` 时，将 Fluent 的 subtle 悬停/按下背景变量清零；打开期间对带 `data-subtle-menu-trigger` 的 subtle 菜单触发器显式绘制 `--colorSubtleBackgroundPressed`，因为部分无悬浮环境（如 headless Chromium 的触摸模拟）在 tap 后不保留 `:hover`，只靠 Fluent 的悬停样式时打开态与空闲态看不出区别。会长期停留的导航项悬停背景也只在 `@media (hover: hover)` 生效。浏览器夹具必须使用真正的触摸与移动上下文（`hasTouch`、`isMobile`），只改窄视口不能覆盖触摸残留问题。
 
 ### 工具栏对齐约束
 

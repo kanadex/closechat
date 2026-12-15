@@ -2,6 +2,18 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-15 CI 触摸菜单按下态：无悬浮环境补显式背景
+
+**现象。** GitHub Actions 的浏览器夹具在 `theme menu trigger shows its pressed background while open` 失败：`getComputedStyle` 背景在打开前后都是 `rgba(0, 0, 0, 0)`；本机 Windows Edge 触摸模拟能通过。
+
+**根因。** 原样式只在 `aria-expanded="true"` 时“不覆盖” Fluent 的 subtle 变量，打开态背景仍依赖浏览器在 tap 后保留 `:hover`。headless Chromium/触摸模拟不保留时没有规则绘制打开态，夹具断言失败；本机 Edge 会保留，所以只在 CI 暴露。
+
+**修复。** `styles.css` 在 `@media (hover: none)` 下给带 `data-subtle-menu-trigger` 且 `aria-expanded="true"` 的 subtle 菜单触发器显式设置 `var(--colorSubtleBackgroundPressed)` 背景；主题切换、账户菜单、文件操作、更多消息操作、管理端账号菜单等 subtle 菜单触发器加上 `data-subtle-menu-trigger`。
+
+**验证。** 用本机 Edge（触摸上下文，`hasTouch`/`isMobile`）与 Chrome DevTools 触摸模拟验证：无 `:hover` 时程序化打开菜单，背景由透明变为按下色，关闭后恢复透明；`pnpm --filter @closechat/frontend run typecheck`、api-server 类型检查、`pnpm run test:frontend`、`git diff --check` 通过。
+
+**未验证。** GitHub Actions Linux Chromium 的集成夹具（需推送后看 CI）。
+
 ## 2026-12-15 移动端触摸菜单按压状态残留
 
 **现象与根因。** Edge 移动设备模拟下点击主题切换或账户菜单，弹层打开时图标出现按下效果；弹层打开期间直接点其他 Tab，弹层关闭但按压背景仍粘在触发器上，连续操作后看起来会累计。根因是触摸浏览器会保留菜单触发按钮的 `:hover` / 按下样式，Fluent subtle 按钮的 hover/pressed token 在弹层关闭后仍生效；之前的夹具只使用窄视口和鼠标/点击，没有真正触摸上下文，没有覆盖这一路径。
@@ -121,6 +133,24 @@
 本轮把调度器预览缓存上限提高到 512 张、64 MiB，保留有界 LRU 回收和离屏 DOM 回收机制；已加载页面在缓存额度内滚回直接复用 Blob，不重新请求票据。新增超过旧 64 张上限的回归测试，验证第 1 张预览在加载 100 张后仍不会重新下载。
 
 验证：`node --test tests/s0/media.test.ts` 17 项通过；`pnpm run check:frontend` 42 项通过。隔离 MySQL、Redis、Edge 的 `pnpm run test:integration` 3 项通过（41.44 秒），覆盖浏览器集成回归；尚未真机核对多页滚动及超过 512 张/64 MiB 时的淘汰表现。
+
+## 2026-12-14 桌面点击发送按钮上方空白聚焦输入区
+
+**现象。** 桌面端底栏是「编辑区 | 右侧按钮列」的网格，发送按钮贴在右列底部，上方是空白网格区域；点那里命中的是底栏容器而不是编辑区，焦点不进去，容易被当成输入区的一部分。
+
+**修复。** `ChatComposer` 在底栏 `onClick` 上兜底：桌面端且点击目标不是编辑区、按钮/链接/输入框/菜单项/分栏拖柄时，聚焦编辑区并恢复之前的选区（`savedRange`）。移动端不改变。
+
+**验证。** 前端类型检查与离线测试通过；浏览器夹具在「发送方式下拉专项」后新增「输入区空白点击专项」——先让编辑区失焦，再点击发送按钮上方空白，断言焦点回到编辑区。维护者于 2026-12-15 在 Windows Edge 经 `dev:frontend` 代理手测通过：点击发送按钮上方空白，焦点回到输入区。
+
+**未验证。** 浏览器夹具断言本身未在本机运行（待集成/CI）；移动端未改未测。
+
+## 2026-12-14 桌面发送方式下拉
+
+**新增。** 发送按钮右侧的箭头与发送按钮拼成一组（同 Fluent SplitButton：主按钮发送，右侧箭头打开菜单），可选「按 Enter 发送」（默认，Shift+Enter 换行）或「按 Ctrl+Enter 发送」（Enter 换行；Ctrl+Enter 发送，Mac 上 ⌘+Enter 等效）。选择存本机 `localStorage` 的 `closechat.ui-send.v1`；窄屏不显示入口，移动端保持原 Enter 发送。选中后把焦点还给编辑区（复用引用聚焦时记下的选区）。
+
+**验证。** `packages/frontend/test/send-preferences.test.ts` 3 项离线用例通过（默认值、持久化、坏存储回退与订阅、快捷键矩阵）；前端类型检查通过；浏览器夹具在「引用消息焦点专项」后新增「发送方式下拉专项」断言。维护者于 2026-12-14 在 Windows Edge 经 `dev:frontend` 代理手测通过：发送方式菜单切换与 Enter / Ctrl+Enter 行为正常。
+
+**未验证。** 浏览器夹具断言本身未在本机运行（待集成/CI）；移动端未改未测。
 
 ## 2026-12-14 媒体读取预算 360、预览缓存与冷却放行
 

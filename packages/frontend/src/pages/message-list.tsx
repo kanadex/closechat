@@ -194,7 +194,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
               disabled={!props.canReply} onClick={() => props.onReply(message)} />
             <MenuTrigger disableButtonEnhancement>
-              <Button appearance="subtle" size="small" icon={<MoreHorizontalRegular />} aria-label="更多消息操作"
+              <Button appearance="subtle" data-subtle-menu-trigger="true" size="small" icon={<MoreHorizontalRegular />} aria-label="更多消息操作"
                 onPointerDown={() => setMenuTarget(undefined)} onFocus={() => { if (!menuOpen) setMenuTarget(undefined); }} />
             </MenuTrigger>
           </span> : null}

@@ -220,7 +220,7 @@ export function FilesPage({ related }: { related?: string }) {
               <Button className={styles.locate} appearance="secondary" onClick={() => navigate(`/messages/${item.conversationId}?from=files&seq=${item.seq}&media=${item.image.id}`)}>定位</Button>
               {item.sent && <AppMenu>
                 <MenuTrigger disableButtonEnhancement>
-                  <Button appearance="subtle" disabled={busy} aria-label="文件操作" icon={<MoreHorizontalRegular />} />
+                  <Button appearance="subtle" data-subtle-menu-trigger="true" disabled={busy} aria-label="文件操作" icon={<MoreHorizontalRegular />} />
                 </MenuTrigger>
                 <MenuPopover><MenuList>
                   {!related && item.refs > 1 && <MenuItem icon={<LinkRegular />}
