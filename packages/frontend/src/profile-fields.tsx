@@ -8,7 +8,7 @@ import {
   Button, Field, Input, Switch, Text, Textarea, makeStyles, tokens,
 } from '@fluentui/react-components';
 import type { PrivacySettings, UserProfile } from './api.ts';
-import { AvatarView } from './ui.tsx';
+import { AvatarView, SettingRow, SettingsGroup } from './ui.tsx';
 
 export interface ProfileDraft {
   nickname: string;
@@ -89,22 +89,32 @@ export function VisibilityDropdown({ label, value, onChange }: {
   );
 }
 
-export function PrivacyFields({ privacy, onChange }: { privacy: PrivacySettings; onChange: (privacy: PrivacySettings) => void }) {
+export function PrivacyFields({ privacy, onChange, grouped }: { grouped?: boolean; privacy: PrivacySettings; onChange: (privacy: PrivacySettings) => void }) {
   const styles = useStyles();
   const set = (patch: Partial<PrivacySettings>) => onChange({ ...privacy, ...patch });
+  const fields = [['profile', '主页'], ['nickname', '昵称'], ['bio', '简介'], ['joinedAt', '加入时间']] as const;
+  const switches = [['isSearchable', '允许通过精确用户名搜索到我'], ['sharesPresence', '向好友显示在线状态']] as const;
+  if (grouped) return <>
+    <SettingsGroup title="可见范围" rows>
+      {fields.map(([key, label]) => <SettingRow key={key} title={label}>
+        <ChoiceMenu label={label + '可见范围'} options={visibilityChoices} value={privacy[key]} onChange={value => set({ [key]: value })} />
+      </SettingRow>)}
+    </SettingsGroup>
+    <SettingsGroup title="发现与在线状态" rows>
+      {switches.map(([key, label]) => <SettingRow key={key} title={label}>
+        <Switch aria-label={label} checked={privacy[key]} onChange={(_, data) => set({ [key]: data.checked })} />
+      </SettingRow>)}
+    </SettingsGroup>
+  </>;
   return (
     <>
       <div className={styles.privacyGrid}>
-        <VisibilityDropdown label="主页" value={privacy.profile} onChange={value => set({ profile: value })} />
-        <VisibilityDropdown label="昵称" value={privacy.nickname} onChange={value => set({ nickname: value })} />
-        <VisibilityDropdown label="简介" value={privacy.bio} onChange={value => set({ bio: value })} />
-        <VisibilityDropdown label="加入时间" value={privacy.joinedAt} onChange={value => set({ joinedAt: value })} />
+        {fields.map(([key, label]) => <VisibilityDropdown key={key} label={label} value={privacy[key]}
+          onChange={value => set({ [key]: value })} />)}
       </div>
       <div className={styles.switches}>
-        <Switch label="允许通过精确用户名搜索到我" checked={privacy.isSearchable}
-          onChange={(_, data) => set({ isSearchable: data.checked })} />
-        <Switch label="向好友显示在线状态" checked={privacy.sharesPresence}
-          onChange={(_, data) => set({ sharesPresence: data.checked })} />
+        {switches.map(([key, label]) => <Switch key={key} label={label} checked={privacy[key]}
+          onChange={(_, data) => set({ [key]: data.checked })} />)}
       </div>
       <Text size={200} className={styles.hint}>
         主页只展示身份与社交元信息；消息、会话、设备与密钥材料永远不会出现在这里。

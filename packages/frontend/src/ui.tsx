@@ -4,7 +4,7 @@
  * instead of defining one-off chrome, so width, spacing and theme stay consistent.
  */
 import { AppDialog, AppMenu } from './surface-motion.tsx';
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import type { AvatarSize } from '@fluentui/react-components';
 import {
   Avatar, Badge, Button, Input, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
@@ -19,6 +19,66 @@ import { initials } from './format.ts';
 import { accountBarHeight, desktopLayout, useLayoutPreference } from './ui-preferences/layout.ts';
 import { outboxStore, useStore } from './stores.ts';
 import { pendingAttachmentCount } from './queue-model.ts';
+
+const useSettingsStyles = makeStyles({
+  body: { flexGrow: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '24px',
+    padding: '20px 24px 32px', width: '100%', maxWidth: '960px', margin: '0 auto', boxSizing: 'border-box',
+    '@media (max-width: 600px)': { padding: '16px 12px 24px', gap: '20px' } },
+  group: { minWidth: 0, flexShrink: 0, width: '100%', containerType: 'inline-size', containerName: 'setting-group' },
+  heading: { margin: '0 2px 8px', fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400,
+    fontWeight: tokens.fontWeightSemibold, color: tokens.colorNeutralForeground1 },
+  panel: { display: 'flex', flexDirection: 'column', borderRadius: tokens.borderRadiusXLarge,
+    backgroundColor: tokens.colorNeutralBackground2, border: '1px solid ' + tokens.colorNeutralStroke3,
+    '--setting-inset': '16px', '@container setting-group (max-width: 400px)': { '--setting-inset': '12px' } },
+  padded: { gap: '14px', padding: 'var(--setting-inset)' },
+  row: { display: 'flex', gap: '14px', alignItems: 'center', boxSizing: 'border-box', minHeight: '56px',
+    padding: '12px 0', marginInline: 'var(--setting-inset)', minWidth: 0,
+    '& + &': { borderTop: '1px solid ' + tokens.colorNeutralStroke2 },
+    '@container setting-group (max-width: 400px)': { gap: '8px' } },
+  link: { padding: '14px var(--setting-inset)', marginInline: 0, borderRadius: tokens.borderRadiusXLarge,
+    color: 'inherit', textDecoration: 'none',
+    '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
+    ':active': { backgroundColor: tokens.colorNeutralBackground2Pressed },
+    ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '1px' } },
+  icon: { display: 'flex', flexShrink: 0, fontSize: '22px', color: tokens.colorNeutralForeground2 },
+  copy: { display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, gap: '3px', overflowWrap: 'anywhere' },
+  hint: { color: tokens.colorNeutralForeground3, lineHeight: '1.55' },
+  action: { flexShrink: 0, display: 'flex', justifyContent: 'end', minWidth: 0,
+    '& [data-choice-trigger]': { width: '188px' },
+    '@container setting-group (max-width: 400px)': { '& [data-choice-trigger]': { width: '134px' } } },
+  stacked: { '@container setting-group (max-width: 400px)': { flexDirection: 'column', alignItems: 'stretch',
+    '& [data-choice-trigger]': { width: '100%' } } },
+});
+
+export function SettingsBody({ children, bodyRef, ...attributes }: { children: ReactNode; bodyRef?: RefObject<HTMLDivElement> }) {
+  const styles = useSettingsStyles();
+  return <div {...attributes} ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
+}
+
+export function SettingsGroup({ title, rows, children }: { title: string; rows?: boolean; children: ReactNode }) {
+  const styles = useSettingsStyles();
+  return <section className={styles.group} aria-label={title} data-settings-group={title}>
+    <h2 className={styles.heading}>{title}</h2>
+    <div className={mergeClasses(styles.panel, !rows && styles.padded)}>{children}</div>
+  </section>;
+}
+
+export function SettingRow({ name, title, hint, icon, to, children, stack }: {
+  name?: string; title: string; hint?: ReactNode; icon?: ReactNode; to?: string; children?: ReactNode; stack?: boolean;
+}) {
+  const styles = useSettingsStyles();
+  const copy = <span className={styles.copy}>
+    <Text weight="medium">{title}</Text>
+    {hint ? <Text className={styles.hint} size={200}>{hint}</Text> : null}
+  </span>;
+  if (to) return <Link to={to} className={mergeClasses(styles.row, styles.link)}>
+    {icon ? <span className={styles.icon} aria-hidden="true">{icon}</span> : null}
+    {copy}<ChevronRightRegular aria-hidden="true" />
+  </Link>;
+  return <div className={mergeClasses(styles.row, stack && styles.stacked)} data-setting-row={name}>
+    {copy}{children ? <div className={styles.action}>{children}</div> : null}
+  </div>;
+}
 
 const useAuthStyles = makeStyles({
   root: {

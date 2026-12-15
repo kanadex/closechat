@@ -186,28 +186,32 @@ const DialogMotion = dialogMotion;
 
 const useChoiceStyles = makeStyles({
   trigger: { justifyContent: 'space-between', textAlign: 'start' },
-  list: { maxHeight: 'min(320px, 55vh)', overflowY: 'auto' },
+  label: { minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
+  list: { maxHeight: 'min(320px, 55vh)', maxWidth: 'min(360px, 85vw)', overflowY: 'auto', overflowWrap: 'anywhere' },
 });
 
-export function ChoiceMenu<Value extends string>({ options, value, onChange, selectedLabel }: {
+export function ChoiceMenu<Value extends string>({ options, value, onChange, selectedLabel, label, disabled }: {
   options: readonly { value: Value; label: string }[];
   value: Value;
   onChange: (value: Value) => void;
   selectedLabel?: string;
+  label?: string;
+  disabled?: boolean;
 }) {
   const styles = useChoiceStyles();
   const field = useFieldControlProps_unstable({}, { supportsLabelFor: true });
   return <AppMenu checkedValues={{ choice: [value] }} onCheckedValueChange={(_, data) => {
     const selected = options.find(option => option.value === data.checkedItems[0]);
-    if (selected) onChange(selected.value);
+    if (!disabled && selected && selected.value !== value) onChange(selected.value);
   }}>
     <MenuTrigger disableButtonEnhancement>
-      <Button {...field} type="button" appearance="secondary" className={styles.trigger} icon={<ChevronDownRegular />} iconPosition="after">
-        {selectedLabel ?? options.find(option => option.value === value)?.label}
+      <Button {...field} {...(label ? { 'aria-label': label } : {})} disabled={!!disabled}
+        data-choice-trigger={value} type="button" appearance="secondary" className={styles.trigger} icon={<ChevronDownRegular />} iconPosition="after">
+        <span className={styles.label}>{selectedLabel ?? options.find(option => option.value === value)?.label}</span>
       </Button>
     </MenuTrigger>
     <MenuPopover><MenuList className={styles.list}>
-      {options.map(option => <MenuItemRadio key={option.value} name="choice" value={option.value}>{option.label}</MenuItemRadio>)}
+      {options.map(option => <MenuItemRadio key={option.value} data-choice-value={option.value} name="choice" value={option.value}>{option.label}</MenuItemRadio>)}
     </MenuList></MenuPopover>
   </AppMenu>;
 }

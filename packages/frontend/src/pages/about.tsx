@@ -10,7 +10,7 @@ import logoUrl from '../assets/brand/closechat-logo.svg';
 import avatarXfy from '../assets/developers/xfy2412.jpg';
 import avatarDddd from '../assets/developers/ddddqe2.png';
 import avatarKanadex from '../assets/developers/kanadex.jpg';
-import { PageHeader } from '../ui.tsx';
+import { PageHeader, SettingsGroup } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
 
 const useStyles = makeStyles({
@@ -52,15 +52,14 @@ const useStyles = makeStyles({
     color: tokens.colorNeutralForeground1, overflowWrap: 'anywhere' },
   repoCopy: { flexShrink: 0 },
   section: { width: '100%', maxWidth: '880px', display: 'flex', flexDirection: 'column', gap: '12px' },
-  sectionTitle: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontWeight: tokens.fontWeightSemibold },
   stack: { display: 'flex', flexWrap: 'wrap', gap: '8px' },
   chip: { padding: '6px 12px', borderRadius: tokens.borderRadiusMedium, border: '1px solid ' + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground2, fontSize: tokens.fontSizeBase200 },
-  developers: { display: 'grid', gap: '10px', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' },
-  developer: { display: 'flex', alignItems: 'center', gap: '12px', padding: '14px', minWidth: 0,
-    border: '1px solid ' + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge,
-    backgroundColor: tokens.colorNeutralBackground2, textDecoration: 'none', color: 'inherit',
-    ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
+  developers: { display: 'flex', flexDirection: 'column' },
+  developer: { display: 'flex', alignItems: 'center', gap: '12px', paddingBlock: '12px', minWidth: 0,
+    marginInline: 'var(--setting-inset)', color: 'inherit', textDecoration: 'none',
+    '& + &': { borderTop: '1px solid ' + tokens.colorNeutralStroke2 },
+    ':hover': { color: tokens.colorBrandForeground1 } },
   avatar: { width: '48px', height: '48px', borderRadius: tokens.borderRadiusCircular, objectFit: 'cover', flexShrink: 0 },
   developerText: { display: 'flex', flexDirection: 'column', minWidth: 0, gap: '2px' },
   iconMark: { marginInlineStart: 'auto', color: tokens.colorNeutralForeground3, flexShrink: 0, display: 'block' },
@@ -298,24 +297,26 @@ export function AboutPage() {
             onClick={copyRepository}>复制地址</Button>
         </div>
       </div>
-      <section className={styles.section} aria-labelledby="about-stack">
-        <Text id="about-stack" className={styles.sectionTitle}>技术栈</Text>
-        <div className={styles.stack}>{stack.map(item => <span key={item} className={styles.chip}>{item}</span>)}</div>
-      </section>
-      <section className={styles.section} aria-labelledby="about-developers">
-        <Text id="about-developers" className={styles.sectionTitle}>开发者</Text>
-        <div className={styles.developers}>
-          {developers.map(developer => <a key={developer.login} className={styles.developer} href={developer.url}
-            target="_blank" rel="noreferrer noopener" aria-label={developer.ariaLabel}>
-            <img className={styles.avatar} src={developer.avatar} alt={developer.login + ' 的头像'} />
-            <span className={styles.developerText}>
-              <Text weight="semibold">{developer.login}</Text>
-              <Text size={200} className={styles.hint}>{developer.label}</Text>
-            </span>
-            {developer.icon === 'github' ? <GitHubMark /> : <MusicNote />}
-          </a>)}
-        </div>
-      </section>
+      <div className={styles.section}>
+        <SettingsGroup title="技术栈">
+          <div className={styles.stack}>{stack.map(item => <span key={item} className={styles.chip}>{item}</span>)}</div>
+        </SettingsGroup>
+      </div>
+      <div className={styles.section}>
+        <SettingsGroup title="开发者" rows>
+          <div className={styles.developers}>
+            {developers.map(developer => <a key={developer.login} className={styles.developer} href={developer.url}
+              target="_blank" rel="noreferrer noopener" aria-label={developer.ariaLabel}>
+              <img className={styles.avatar} src={developer.avatar} alt={developer.login + ' 的头像'} />
+              <span className={styles.developerText}>
+                <Text weight="semibold">{developer.login}</Text>
+                <Text size={200} className={styles.hint}>{developer.label}</Text>
+              </span>
+              {developer.icon === 'github' ? <GitHubMark /> : <MusicNote />}
+            </a>)}
+          </div>
+        </SettingsGroup>
+      </div>
     </div>
   </div>;
 }
