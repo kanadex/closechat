@@ -14,6 +14,13 @@
 
 **下一步（单一动作，人工闸门）。** 在隔离测试库审阅并应用 `stickers` 表结构计划（`db:plan` 后 `db:sync`），据此补跑服务端表情接口集成验证。
 
+## 2026-12-15 合并后 CI 触摸按下态断言时序问题
+
+刚刚把工作区对齐 origin/main（26b48d4）后复现远程 CI 失败为：
+主题菜单打开态背景断言实际和期望都是 rgba(0,0,0,0)。
+嗯原因是 Fluent 按钮背景有 CSS transition，测试在菜单刚可见就读取 backgroundColor，抓到了过渡首帧
+于是我把夹具改成等背景过渡完成后再读取，并把打开态按下背景规则移出 hover 媒体查询喵
+
 ## 2026-12-15 CI 触摸菜单按下态：无悬浮环境补显式背景
 
 **现象。** GitHub Actions 的浏览器夹具在 `theme menu trigger shows its pressed background while open` 失败：`getComputedStyle` 背景在打开前后都是 `rgba(0, 0, 0, 0)`；本机 Windows Edge 触摸模拟能通过。
