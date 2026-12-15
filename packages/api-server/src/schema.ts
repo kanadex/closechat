@@ -17,6 +17,8 @@ export const chatMessageExtensionColumns = {
   reply_seq: 'BIGINT UNSIGNED NULL',
   // 系统消息的落位锚点：它的显示位置跟着被锚定的那条消息，而投递顺序仍按自身 seq。
   anchor_seq: 'BIGINT UNSIGNED NULL',
+  // 转发批次：同一批逐条转发共用一个键，重试时据此返回原消息序号而不重复写入。
+  forward_batch_id: 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL',
 };
 
 export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = {
@@ -35,6 +37,7 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       joined_at_visibility: "ENUM('public', 'friends', 'self') NOT NULL DEFAULT 'self'",
       searchable: "BOOLEAN NOT NULL DEFAULT TRUE",
       shares_presence: "BOOLEAN NOT NULL DEFAULT FALSE",
+      forward_privacy: "BOOLEAN NOT NULL DEFAULT FALSE",
       created_at: "DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)",
       updated_at: "DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)",
     }, constraints: [
@@ -182,6 +185,34 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       'KEY stickers_owner (owner_id, ready, created_at)',
       'KEY stickers_expiry (ready, expires_at)',
       'CONSTRAINT stickers_owner_fk FOREIGN KEY (owner_id) REFERENCES users (account_id)',
+    ] },
+    { name: 'forward_groups', columns: {
+      group_id: 'BINARY(16) NOT NULL',
+      conversation_id: 'BINARY(16) NOT NULL',
+      seq: 'BIGINT UNSIGNED NOT NULL',
+      owner_id: 'BINARY(16) NOT NULL',
+      body_ciphertext: 'MEDIUMBLOB NOT NULL',
+      key_version: 'SMALLINT UNSIGNED NOT NULL',
+      created_at: 'DATETIME(3) NOT NULL',
+    }, constraints: [
+      'PRIMARY KEY (group_id)',
+      'UNIQUE KEY forward_groups_message (conversation_id, seq)',
+      'CONSTRAINT forward_groups_message_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)',
+      'CONSTRAINT forward_groups_owner_fk FOREIGN KEY (owner_id) REFERENCES users (account_id)',
+    ] },
+    { name: 'message_visibility', columns: {
+      account_id: 'BINARY(16) NOT NULL',
+      conversation_id: 'BINARY(16) NOT NULL',
+      seq: 'BIGINT UNSIGNED NOT NULL',
+      deleted_at: 'DATETIME(3) NULL',
+      deleted_by: 'BINARY(16) NULL',
+      updated_at: 'DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)',
+    }, constraints: [
+      'PRIMARY KEY (account_id, conversation_id, seq)',
+      'KEY message_visibility_account_deleted (account_id, deleted_at)',
+      'CONSTRAINT message_visibility_message_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)',
+      'CONSTRAINT message_visibility_account_fk FOREIGN KEY (account_id) REFERENCES users (account_id)',
+      'CONSTRAINT message_visibility_deleted_by_fk FOREIGN KEY (deleted_by) REFERENCES users (account_id)',
     ] },
     { name: 'message_deliveries', columns: {
       device_id: "BINARY(16) NOT NULL",

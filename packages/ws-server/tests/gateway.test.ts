@@ -458,3 +458,166 @@ test('a burst above the frame budget is throttled with a rate_limited error', as
   const limited = await a.next((f) => f.type === 'error' && f.code === 'rate_limited', 'rate limit');
   assert.equal(limited.code, 'rate_limited');
 });
+
+test('single and grouped forwards commit as sealed messages and retry idempotently', async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const a = await Client.open(h.url);
+  const b = await Client.open(h.url);
+  t.after(() => { a.close(); b.close(); });
+  await a.auth('token-a', 'dev-a');
+  await b.auth('token-b', 'dev-b');
+  const sender = h.fixtures.get('dev-a')!;
+  const receiver = h.fixtures.get('dev-b')!;
+  const sendText = async (id: string, text: string) => {
+    a.send({ type: 'message.send', request_id: id, client_msg_id: id, conversation_id: 'conv-1', chat_type: 'cloud',
+      ciphertext: a.seal(sender, Buffer.from(JSON.stringify({ text }))).toString('base64') });
+    return a.next(frame => frame.type === 'message.ack' && frame.client_msg_id === id, id);
+  };
+  await sendText('one', '第一件');
+  await sendText('two', '第二件');
+  const forward = (id: string, seqs: number[], mode: 'single' | 'group', clientMsgId = id) => {
+    const payload = { action: 'forward', conversation_id: 'conv-1', source_conversation_id: 'conv-1', seqs, mode };
+    a.send({
+      type: 'message.forward', request_id: id, client_msg_id: clientMsgId, conversation_id: 'conv-1',
+      source_conversation_id: 'conv-1', seqs, mode,
+      ciphertext: a.seal(sender, Buffer.from(JSON.stringify(payload))).toString('base64'),
+    });
+    return a.next(frame => frame.request_id === id && (frame.type === 'message.forward.ack' || frame.type === 'error'), id);
+  };
+  const single = await forward('single', [1, 2], 'single');
+  assert.equal(single.type, 'message.forward.ack');
+  assert.deepEqual(single.seqs, [3, 4]);
+  for (const seq of [3, 4]) {
+    const event = await b.next(frame => frame.type === 'message.new' && frame.message.seq === seq, 'forwarded ' + seq);
+    const body = JSON.parse(receiver.open(Buffer.from(event.message.ciphertext, 'base64')).toString('utf8'));
+    assert.equal(body.forward_source, undefined, 'current single forwarding is clean without source attribution');
+    assert.equal('reply_to' in body, false);
+  }
+  const repeated = await forward('single-again', [1, 2], 'single', 'single');
+  assert.equal(repeated.duplicate, true);
+  assert.deepEqual(repeated.seqs, [3, 4]);
+  await sleep(100);
+  assert.equal(b.frames.filter(frame => frame.type === 'message.new' && [3, 4].includes(frame.message.seq)).length, 2);
+
+  const grouped = await forward('group', [1, 2], 'group');
+  assert.equal(grouped.type, 'message.forward.ack');
+  assert.deepEqual(grouped.seqs, [5]);
+  const cardEvent = await b.next(frame => frame.type === 'message.new' && frame.message.seq === 5, 'grouped');
+  const card = JSON.parse(receiver.open(Buffer.from(cardEvent.message.ciphertext, 'base64')).toString('utf8'));
+  assert.equal(card.forward_group.depth, 1);
+  assert.equal(card.forward_group.total, 2);
+  assert.deepEqual(card.forward_group.preview.map((line: { text: string }) => line.text), ['第一件', '第二件']);
+  assert.equal('items' in card.forward_group, false, 'card preview must not preload the message body');
+  const groupBody = await h.store.forwardGroup('acc-b', 'conv-1', card.forward_group.group_id);
+  assert.equal(groupBody?.items.length, 2);
+  assert.equal(groupBody?.items[0]?.text, '第一件');
+  assert.equal(await h.store.forwardGroup('acc-other', 'conv-1', card.forward_group.group_id), null);
+  const repeatedGroup = await forward('group-again', [1, 2], 'group', 'group');
+  assert.equal(repeatedGroup.duplicate, true);
+  assert.deepEqual(repeatedGroup.seqs, [5]);
+  const history = await h.store.history('conv-1', { limit: 20, order: 'descending' });
+  assert.equal(history.filter(row => row.seq === 5).length, 1);
+
+  a.send({ type: 'message.forward', request_id: 'bad', client_msg_id: 'bad', conversation_id: 'conv-1',
+    source_conversation_id: 'conv-1', seqs: [1, 2], mode: 'group', ciphertext: 'AAAA' });
+  const rejected = await a.next(frame => frame.request_id === 'bad', 'invalid forward envelope');
+  assert.equal(rejected.type, 'error');
+  assert.equal(rejected.code, 'invalid_frame');
+});
+
+test('deleting messages hides them per account, enters trash, and restores only the acting account', async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const a = await Client.open(h.url);
+  const b = await Client.open(h.url);
+  const b2 = await Client.open(h.url);
+  t.after(() => { a.close(); b.close(); b2.close(); });
+  await a.auth('token-a', 'dev-a');
+  await b.auth('token-b', 'dev-b');
+  await b2.auth('token-b', 'dev-b2');
+  const sender = h.fixtures.get('dev-a')!;
+  for (const [index, text] of ['one', 'two', 'three'].entries()) {
+    a.send({ type: 'message.send', request_id: 's' + index, client_msg_id: 'm' + index, conversation_id: 'conv-1',
+      chat_type: 'cloud', ciphertext: a.seal(sender, Buffer.from(JSON.stringify({ text }))).toString('base64') });
+    await a.next(frame => frame.type === 'message.ack' && frame.client_msg_id === 'm' + index, 'send ' + index);
+  }
+  const historyOf = async (account: string) => (await h.store.history('conv-1', { viewerId: account, afterSeq: 0, limit: 10, order: 'ascending' })).map(row => row.seq);
+  const action = (client: Client, device: string, id: string, type: 'delete' | 'restore', seqs: number[]) => {
+    const payload = { action: type, conversation_id: 'conv-1', seqs };
+    client.send({
+      type: type === 'delete' ? 'message.delete' : 'message.restore', request_id: id,
+      seqs, conversation_id: 'conv-1',
+      ciphertext: client.seal(h.fixtures.get(device)!, Buffer.from(JSON.stringify(payload))).toString('base64'),
+    });
+    return client.next(frame => frame.request_id === id && (frame.type.endsWith('.ack') || frame.type === 'error'), id);
+  };
+  const deleted = await action(a, 'dev-a', 'delete-a', 'delete', [1]);
+  assert.equal(deleted.type, 'message.delete.ack');
+  assert.equal('scope' in deleted, false);
+  const event = await a.next(frame => frame.type === 'message.deleted', 'deleted event');
+  assert.deepEqual(event.seqs, [1]);
+  assert.equal(b.frames.some(frame => frame.type === 'message.deleted'), false, 'peer devices never receive my delete event');
+  assert.equal(b2.frames.some(frame => frame.type === 'message.deleted'), false, 'peer devices never receive my delete event');
+  assert.deepEqual(await historyOf('acc-a'), [2, 3]);
+  assert.deepEqual(await historyOf('acc-b'), [1, 2, 3], 'peer history is unchanged');
+  const trashA = await h.store.trash('acc-a', 10);
+  assert.deepEqual(trashA.map(entry => entry.message.seq), [1]);
+  const trashB = await h.store.trash('acc-b', 10);
+  assert.deepEqual(trashB.map(entry => entry.message.seq), [], 'peer trash is unchanged');
+
+  const restoredB = await action(b, 'dev-b', 'restore-b', 'restore', [1]);
+  assert.equal(restoredB.type, 'message.restore.ack');
+  await b.next(frame => frame.type === 'message.restored', 'restored event');
+  assert.deepEqual(await historyOf('acc-b'), [1, 2, 3]);
+  assert.deepEqual(await historyOf('acc-a'), [2, 3], 'peer restore never changes my visibility');
+  assert.deepEqual((await h.store.trash('acc-a', 10)).map(entry => entry.message.seq), [1]);
+  const peerRestoreFrames = b.frames.filter(frame => frame.type === 'message.restored').length;
+  const restoredA = await action(a, 'dev-a', 'restore-a', 'restore', [1]);
+  assert.equal(restoredA.type, 'message.restore.ack');
+  await a.next(frame => frame.type === 'message.restored', 'restored event');
+  assert.deepEqual(await historyOf('acc-a'), [1, 2, 3]);
+  assert.deepEqual((await h.store.trash('acc-a', 10)).map(entry => entry.message.seq), []);
+  assert.equal(b.frames.filter(frame => frame.type === 'message.restored').length, peerRestoreFrames, 'peer devices never receive my restore event');
+
+  a.send({ type: 'message.delete', request_id: 'bad-delete', conversation_id: 'conv-1', seqs: [2], scope: 'both', ciphertext: 'AAAA' });
+  assert.equal((await a.next(frame => frame.request_id === 'bad-delete', 'bad delete')).code, 'invalid_frame');
+  const forged = { action: 'delete', conversation_id: 'conv-1', seqs: [2], scope: 'both' };
+  a.send({ type: 'message.delete', request_id: 'forged-delete', conversation_id: 'conv-1', seqs: [2],
+    ciphertext: a.seal(sender, Buffer.from(JSON.stringify(forged))).toString('base64') });
+  assert.equal((await a.next(frame => frame.request_id === 'forged-delete', 'forged delete')).code, 'invalid_frame');
+  assert.deepEqual(await historyOf('acc-b'), [1, 2, 3], 'forged pair-delete cannot change peer visibility');
+});
+
+test('offline sync carries the account deletion snapshot and drops entries after restore', async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const a = await Client.open(h.url);
+  t.after(() => a.close());
+  await a.auth('token-a', 'dev-a');
+  const sender = h.fixtures.get('dev-a')!;
+  for (const [index, text] of ['keep', 'remove'].entries()) {
+    a.send({ type: 'message.send', request_id: 'm' + index, client_msg_id: 'm' + index, conversation_id: 'conv-1',
+      chat_type: 'cloud', ciphertext: a.seal(sender, Buffer.from(JSON.stringify({ text }))).toString('base64') });
+    await a.next(frame => frame.type === 'message.ack' && frame.client_msg_id === 'm' + index, 'send');
+  }
+  const offline = await Client.open(h.url);
+  t.after(() => offline.close());
+  await offline.auth('token-b', 'dev-b2');
+  const payload = { action: 'delete', conversation_id: 'conv-1', seqs: [2] };
+  offline.send({ type: 'message.delete', request_id: 'delete-offline', conversation_id: 'conv-1', seqs: [2],
+    ciphertext: offline.seal(h.fixtures.get('dev-b2')!, Buffer.from(JSON.stringify(payload))).toString('base64') });
+  assert.equal((await offline.next(frame => frame.request_id === 'delete-offline', 'delete ack')).type, 'message.delete.ack');
+
+  offline.send({ type: 'sync.request', request_id: 'sync-deleted', cursors: [] });
+  const firstSync = await offline.next(frame => frame.type === 'sync.response' && frame.request_id === 'sync-deleted', 'deleted sync');
+  assert.deepEqual(firstSync.deleted_messages, [{ conversation_id: 'conv-1', seq: 2, deleted_at: NOW }]);
+
+  const restorePayload = { action: 'restore', conversation_id: 'conv-1', seqs: [2] };
+  offline.send({ type: 'message.restore', request_id: 'restore-offline', conversation_id: 'conv-1', seqs: [2],
+    ciphertext: offline.seal(h.fixtures.get('dev-b2')!, Buffer.from(JSON.stringify(restorePayload))).toString('base64') });
+  assert.equal((await offline.next(frame => frame.request_id === 'restore-offline', 'restore ack')).type, 'message.restore.ack');
+  offline.send({ type: 'sync.request', request_id: 'sync-restored', cursors: [] });
+  const secondSync = await offline.next(frame => frame.type === 'sync.response' && frame.request_id === 'sync-restored', 'restored sync');
+  assert.deepEqual(secondSync.deleted_messages, []);
+});

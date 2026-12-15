@@ -28,6 +28,60 @@ export interface MessageContent {
   reply_recalled?: boolean;
   is_recalled?: boolean;
   system?: SystemMessage;
+  /** 可选逐条转发署名：当前默认不写入；显式启用时隐藏来源只保留纯文本快照。 */
+  forward_source?: ForwardSource;
+  /** 合并转发：一张聊天记录卡片，正文按需加载。 */
+  forward_group?: ForwardGroup;
+  /** 聊天记录快照中的发送者显示名，随同一设备密文正文下发，不作为实时账号资料。 */
+  forward_sender_name?: string;
+}
+
+export interface ForwardSource {
+  /** 可见来源时保存稳定账号引用，渲染时读取当前资料。 */
+  account_id?: string;
+  /** 可见来源时用于跳转资料的公开用户名；隐藏来源时不得保存。 */
+  account_username?: string;
+  /** 来源不可见或用户隐藏来源时的纯文本署名。 */
+  display_name: string;
+  conversation_id: string;
+  seq: number;
+  at: number;
+}
+
+export interface ForwardPreviewLine {
+  name: string;
+  text: string;
+}
+
+export interface ForwardGroup {
+  group_id: string;
+  title: string;
+  /** 1 表示直接转发；内层合集每嵌套一次加一，最多 MAX_FORWARD_DEPTH。 */
+  depth: number;
+  total: number;
+  preview: ForwardPreviewLine[];
+}
+
+export interface ForwardGroupItem {
+  name: string;
+  text: string;
+  at: number;
+  images: ImageAttachment[];
+  /** 内层合集只给卡片摘要；打开时再请求它的正文。 */
+  nested?: ForwardGroup;
+}
+
+export interface ForwardGroupBody {
+  title: string;
+  items: ForwardGroupItem[];
+  /** 每个发送者名称对应一份创建时头像快照，按组合并一次下发而不是每条消息重复。 */
+  avatars?: Record<string, string | null>;
+}
+
+/** 一页聊天记录共享的设备封包元数据：标题与发送者头像只在这里出现一次。 */
+export interface ForwardGroupMeta {
+  title: string;
+  avatars: Record<string, string | null>;
 }
 
 export interface SendMessageBody {
@@ -41,6 +95,32 @@ export interface MediaPlacement { media_id: string; offset: number }
 
 export const MAX_MESSAGE_IMAGES = 6;
 export const MAX_MESSAGE_TEXT = 8000;
+
+/** 单次多选上限；逐条转发与合并转发共用同一个选择集合。 */
+export const MAX_FORWARD_MESSAGES = 100;
+/** 一个聊天记录卡片里的消息条数上限。 */
+export const MAX_FORWARD_GROUP_ITEMS = 100;
+/** 卡片里所有文本快照的合计上限，超出整笔转发失败，不截断。 */
+export const MAX_FORWARD_GROUP_TEXT = 256 * 1024;
+/** 可打开的嵌套深度：更深的内层卡片可见但不能打开。 */
+export const MAX_FORWARD_DEPTH = 3;
+/** 卡片可见的预览行数；行内容按排版截断，不按字符数硬换行。 */
+export const FORWARD_CARD_LINES = 4;
+export const FORWARD_CARD_LINE_TEXT = 120;
+
+/** 卡片只显示一行：折叠空白后超长部分用省略号，不切断代理对。 */
+export function truncateForwardLine(text: string): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (compact.length <= FORWARD_CARD_LINE_TEXT) return compact;
+  let cut = FORWARD_CARD_LINE_TEXT - 1;
+  const code = compact.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return compact.slice(0, cut) + '…';
+}
+
+export function forwardCardPreview(items: readonly ForwardPreviewLine[]): ForwardPreviewLine[] {
+  return items.slice(0, FORWARD_CARD_LINES).map(item => ({ name: item.name, text: truncateForwardLine(item.text) }));
+}
 const validMediaId = (id: unknown): id is string => typeof id === 'string'
   && /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
 
@@ -77,10 +157,21 @@ function validMessageSequence(seq: unknown): seq is number {
   return typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0;
 }
 
+/** 选择集合必须非空、去重、升序且不超过单次上限；越界整笔拒绝，不截断。 */
+function validSelection(seqs: unknown): seqs is number[] {
+  if (!Array.isArray(seqs) || !seqs.length || seqs.length > MAX_FORWARD_MESSAGES) return false;
+  for (let index = 0; index < seqs.length; index += 1) {
+    if (!validMessageSequence(seqs[index])) return false;
+    if (index > 0 && (seqs[index] as number) <= (seqs[index - 1] as number)) return false;
+  }
+  return true;
+}
+
 export function messageSummary(content: MessageContent): string {
   if (content.system?.kind === 'recall' || content.is_recalled) return '撤回了一条消息';
   if (content.system?.kind === 'friend_added') return '你们已成为好友';
   if (content.system?.kind === 'not_friends') return '请先添加对方为好友';
+  if (content.forward_group) return '聊天记录';
   const text = (placedImages(content).length ? '[图片] ' : '') + content.text;
   return text.trimEnd();
 }
@@ -149,16 +240,26 @@ export type ClientFrame =
   | { type: 'sync.request'; request_id: string; cursors: Array<{ conversation_id: string; after_seq: number }> }
   | { type: 'message.send'; request_id: string; client_msg_id: string; conversation_id: string; chat_type: ChatType; ciphertext: string }
   | { type: 'message.recall'; request_id: string; conversation_id: string; seq: number; ciphertext: string }
+  | { type: 'message.forward'; request_id: string; client_msg_id: string; conversation_id: string;
+      source_conversation_id: string; seqs: number[]; mode: 'single' | 'group'; ciphertext: string }
+  | { type: 'message.delete'; request_id: string; conversation_id: string; seqs: number[]; ciphertext: string }
+  | { type: 'message.restore'; request_id: string; conversation_id: string; seqs: number[]; ciphertext: string }
   | { type: 'sync.ack'; message_ids: string[] }
   | { type: 'message.read'; conversation_id: string; seq: number }
   | { type: 'ping'; nonce: string };
 
 export type ServerFrame =
   | { type: 'connection.ready'; request_id: string; session_id: string; device_id: string; server_salt: string; protocol: number }
-  | { type: 'sync.response'; request_id: string; messages: DeliveredMessage[]; conversations: ConversationState[];
+  | { type: 'sync.response'; request_id: string; messages: DeliveredMessage[]; conversations: ConversationState[]; deleted_messages?: DeletedMessageMark[];
       friends: FriendState[]; requests: FriendRequestState[]; presence: Record<string, Presence>; cursor: number }
   | { type: 'message.ack'; request_id: string; client_msg_id: string; server_msg_id: string; seq: number; duplicate?: boolean }
   | { type: 'message.recall.ack'; request_id: string }
+  | { type: 'message.forward.ack'; request_id: string; seqs: number[]; duplicate?: boolean }
+  | { type: 'message.delete.ack'; request_id: string; conversation_id: string; seqs: number[] }
+  | { type: 'message.restore.ack'; request_id: string; conversation_id: string; seqs: number[] }
+  /** 删除/恢复只属于执行账号自己的可见性变化，仅同步给同账号其他设备，绝不通知会话另一方。 */
+  | { type: 'message.deleted'; conversation_id: string; seqs: number[] }
+  | { type: 'message.restored'; conversation_id: string; seqs: number[] }
   | { type: 'message.new'; message: DeliveredMessage }
   | { type: 'conversation.update'; conversation: ConversationState }
   | { type: 'presence.update'; account_id: string; status: Presence; devices: number }
@@ -172,7 +273,14 @@ export type ServerFrame =
 export type ErrorCode =
   | 'auth_required' | 'auth_failed' | 'protocol_mismatch' | 'invalid_frame'
   | 'not_a_member' | 'not_friends' | 'secret_unsupported' | 'duplicate_conflict' | 'rate_limited'
-  | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal';
+  | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal'
+  | 'invalid_forward' | 'forward_too_deep' | 'invalid_selection' | 'delete_forbidden';
+
+export interface DeletedMessageMark {
+  conversation_id: string;
+  seq: number;
+  deleted_at: number;
+}
 
 export interface DeliveredMessage {
   conversation_id: string;
@@ -252,6 +360,16 @@ export function parseClientFrame(input: unknown): ClientFrame | null {
     case 'message.recall':
       return limit(frame.request_id, 64) && limit(frame.conversation_id, 64) && validMessageSequence(frame.seq)
         && limit(frame.ciphertext, 1024) ? frame as ClientFrame : null;
+    case 'message.forward':
+      return limit(frame.request_id, 64) && limit(frame.client_msg_id, 64) && limit(frame.conversation_id, 64)
+        && limit(frame.source_conversation_id, 64) && (frame.mode === 'single' || frame.mode === 'group')
+        && validSelection(frame.seqs) && limit(frame.ciphertext, 1_048_576) ? frame as ClientFrame : null;
+    case 'message.delete':
+      return !('scope' in frame) && limit(frame.request_id, 64) && limit(frame.conversation_id, 64)
+        && validSelection(frame.seqs) && limit(frame.ciphertext, 1_048_576) ? frame as ClientFrame : null;
+    case 'message.restore':
+      return limit(frame.request_id, 64) && limit(frame.conversation_id, 64)
+        && validSelection(frame.seqs) && limit(frame.ciphertext, 4096) ? frame as ClientFrame : null;
     case 'sync.ack':
       return Array.isArray(frame.message_ids) && frame.message_ids.length > 0 && frame.message_ids.length <= 200
         && frame.message_ids.every(id => limit(id, 64)) ? frame as ClientFrame : null;

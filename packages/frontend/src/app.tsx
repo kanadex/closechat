@@ -118,13 +118,15 @@ export function App() {
     const section: Section = path.startsWith('/queue') ? 'queue'
       : (related || matchRoute('/files', path)) ? 'files'
       : path.startsWith('/friends') ? 'friends' : path.startsWith('/settings') ? 'settings' : 'messages';
+    const forwardRecordMatch = matchRoute('/messages/:id/forward/:groupId', path);
     const conversationMatch = matchRoute('/messages/:id', path);
     const page = username ? <ProfilePage key={username} username={username} authenticated />
       : section === 'queue' ? <QueuePage />
       : section === 'files' ? (related ? <FilesPage key={related} related={related} /> : <FilesPage key="files" />)
       : section === 'friends' ? <FriendsPage />
       : section === 'settings' ? <SettingsPage />
-        : conversationMatch ? <MessagesPage conversationId={conversationMatch.id!} /> : <MessagesPage />;
+        : forwardRecordMatch ? <MessagesPage conversationId={forwardRecordMatch.id!} forwardGroupId={forwardRecordMatch.groupId!} />
+          : conversationMatch ? <MessagesPage conversationId={conversationMatch.id!} /> : <MessagesPage />;
 
     return (
       <SocketProvider>

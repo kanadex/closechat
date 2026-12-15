@@ -18,10 +18,14 @@
 | `/settings/security/fingerprint` | 密码学指纹 | 完整指纹与清除指纹 | 安全与密码学指纹 |
 | `/settings/data` | 本地缓存 | 加密缓存占用、分布、上限与云空间区别 | 设置 |
 | `/settings/data/cache-content` | 缓存内容 | 缓存条目列表、按时间清理与确认对话框 | 本地缓存 |
+| `/settings/messages` | 消息 | 聊天记录卡片说明和消息回收站入口（当前逐条转发不署名） | 设置 |
+| `/settings/messages/trash` | 消息回收站 | 当前账号已删除的消息、只读查看与恢复 | 消息 |
 | `/settings/appearance` | 个性化 | 浅色、深色、跟随系统模式卡片与强调色选择 | 设置 |
 | `/settings/about` | 关于 | 立体标志、名称、版本、技术栈与开发者名单 | 设置 |
 
-设置内部路由解析由 [route-path.ts](../../packages/frontend/src/route-path.ts) 的 `settingsSection` 统一完成，设置页与路由测试共用同一实现。所有深层路径仍归入 `settings` 一级导航，不会被误解析为公开用户名页面。
+设置内部路由解析由 [route-path.ts](../../packages/frontend/src/route-path.ts) 的 `settingsSection` 统一完成，设置页与路由测试共用同一实现。所有深层路径仍归入 `settings` 一级导航，不会被误解析为公开用户名页面。消息设置及回收站属于同一设置资源树；回收站管理消息可见性，不等同于附件缓存或个人云空间清理。其正式行为与数据边界见[消息卡片、多选与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)。
+
+表中的 `/settings/messages` 和 `/settings/messages/trash` 已接入前端设置壳、路由解析、消息回收站页面与恢复请求。回收站正文经设备封包读取，条目复用普通聊天的 `MessageRow` 只读气泡、日期时间轴与共享图片组件；恢复走 `message.restore`，不修改附件与个人云空间。当前单条/逐条转发不写来源署名，消息页不再显示当前无效的“转发来源”开关；`users.forward_privacy`、`GET/PUT /api/v1/settings/messages` 与 `ForwardSource` 作为未来可选署名的隐私机制保留，详见[消息卡片与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)。合并记录仍使用创建时发送者名称与头像快照，不得丢失头像。消息页列表项（含回收站入口与聊天记录卡片说明）统一使用 1px 底部分隔细线，回收站入口是普通列表项，不使用大卡片或解说填充。隔离 MySQL、Redis 与 Edge 浏览器夹具（`node scripts/test-local.mjs`）已实际跑通，最终人工浏览器验收仍需维护者完成。
 
 ## 桌面与移动布局
 
@@ -134,6 +138,7 @@ flowchart TD
 | 文件 | 职责 |
 | --- | --- |
 | [settings.tsx](../../packages/frontend/src/pages/settings.tsx) | 设置壳、路由子页、资料与隐私表单、安全、缓存管理与个性化 |
+| [message-settings.tsx](../../packages/frontend/src/pages/message-settings.tsx) | 设置“消息”页、消息回收站列表、设备解包条目与恢复操作 |
 | [about.tsx](../../packages/frontend/src/pages/about.tsx) | 关于页、SVG 3D 标志、版本与开发者资料 |
 | [theme.tsx](../../packages/frontend/src/theme.tsx) | 外观模式与强调色持久化、Fluent 主题构建 |
 | [route-path.ts](../../packages/frontend/src/route-path.ts) | 设置内部路由解析与保留路径判断 |

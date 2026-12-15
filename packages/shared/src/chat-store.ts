@@ -3,7 +3,7 @@
  * Stored messages carry plaintext bodies; sealing for a device happens at the edge.
  */
 import type { MessageHeader } from './crypto.ts';
-import type { ConversationState, MessagePreview } from './protocol.ts';
+import type { ConversationState, DeletedMessageMark, ForwardGroupBody, MessagePreview } from './protocol.ts';
 import { placedImages, type ChatType, type MediaPlacement, type MessageContent, type SystemMessage } from './protocol.ts';
 
 export type StoredConversationState = Omit<ConversationState, 'peer_avatar' | 'last_message'> & {
@@ -21,6 +21,8 @@ export interface AppendInput {
   mediaId?: string;
   inlineMedia?: MediaPlacement[];
   replySeq?: number;
+  /** 转发批次幂等键；同一批次的多条消息共享它，重试时据此找回原消息。 */
+  forwardBatchId?: string;
   now: number;
 }
 
@@ -62,6 +64,60 @@ export function messageContent(message: StoredMessage): MessageContent {
 }
 
 export type RecallInput = Pick<AppendInput, 'conversationId' | 'senderAccountId' | 'senderDeviceId' | 'now'> & { seq: number };
+
+export type ForwardMode = 'single' | 'group';
+
+export interface ForwardInput {
+  /** 目标会话：转发落在接收者自己的聊天里。 */
+  conversationId: string;
+  sourceConversationId: string;
+  senderAccountId: string;
+  senderDeviceId: string;
+  clientMsgId: string;
+  /** 源会话内序号，升序去重；顺序固定为源时间升序。 */
+  seqs: number[];
+  mode: ForwardMode;
+  now: number;
+}
+
+export interface ForwardResult {
+  /** 逐条模式按源序号升序返回新建消息；合并模式只有一条。重试时返回首次提交的消息。 */
+  messages: StoredMessage[];
+  duplicate: boolean;
+}
+
+export interface DeleteInput {
+  conversationId: string;
+  accountId: string;
+  seqs: number[];
+  now: number;
+}
+
+export interface RestoreInput {
+  conversationId: string;
+  accountId: string;
+  seqs: number[];
+}
+
+export interface TrashEntry {
+  message: StoredMessage;
+  deletedAt: number;
+}
+
+export interface TrashCursor {
+  deletedAt: number;
+  conversationId: string;
+  seq: number;
+}
+
+export interface TrashFilter {
+  /** Only deleted messages from this conversation. */
+  conversationId?: string;
+  /** Inclusive lower bound on deleted_at, in milliseconds. */
+  since?: number;
+  /** Exclusive upper bound on deleted_at, in milliseconds. */
+  until?: number;
+}
 
 export type SystemMessageInput = Omit<RecallInput, 'seq'> & {
   system: Exclude<SystemMessage, { kind: 'recall' }>;
@@ -140,6 +196,16 @@ export interface MessageStore {
   pendingRequests(accountId: string): Promise<Array<{ account_id: string; username: string; nickname: string; avatar: string | null; shares_presence: boolean; requested_at: number }>>;
   append(input: AppendInput): Promise<AppendResult>;
   recall(input: RecallInput): Promise<StoredMessage | null>;
+  forward(input: ForwardInput): Promise<ForwardResult>;
+  /** Reads one level of a chat-record snapshot for a member; deeper cards are requested separately. */
+  forwardGroup(accountId: string, conversationId: string, groupId: string): Promise<ForwardGroupBody | null>;
+  /** Hides messages from the acting account(s) and puts them in those accounts' message trash. */
+  deleteMessages(input: DeleteInput): Promise<number[]>;
+  /** Restores only the acting account's visibility; the other participant's state stays untouched. */
+  restoreMessages(input: RestoreInput): Promise<number[]>;
+  trash(accountId: string, limit: number, before?: TrashCursor, filter?: TrashFilter): Promise<TrashEntry[]>;
+  /** Authoritative per-account deletion marks for offline sync reconciliation. */
+  deletedVisibility(accountId: string): Promise<DeletedMessageMark[]>;
   appendSystem(input: SystemMessageInput): Promise<StoredMessage | null>;
   history(conversationId: string, query: HistoryQuery): Promise<StoredMessage[]>;
   conversationFor(accountId: string, conversationId: string): Promise<StoredConversationState | null>;

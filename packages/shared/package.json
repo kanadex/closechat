@@ -9,6 +9,7 @@
     "./crypto": "./src/crypto.ts",
     "./protocol": "./src/protocol.ts",
     "./chat-store": "./src/chat-store.ts",
+    "./forward": "./src/forward.ts",
     "./projection": "./src/projection.ts",
     "./client-crypto": "./src/client-crypto.ts",
     "./aes": "./src/aes.ts",

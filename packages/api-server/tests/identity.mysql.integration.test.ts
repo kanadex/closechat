@@ -465,6 +465,79 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal((await store.history(conversationId, { ...resolveHistoryQuery({}), viewerId: peer })).some(row => row.seq === privateMessage.seq), false);
       assert.equal((await store.drain(credentials.get(peer)!.deviceId, 0, 30)).some(row => row.seq === privateMessage.seq), false);
       assert.equal((await store.conversationFor(peer, conversationId))?.last_seq, privateMessage.seq - 1);
+      await mediaTest.test('forwarding reuses media, charges the forwarder, survives source deletion and keeps per-account trash', async () => {
+        const fwdA = randomUUID(); const fwdB = randomUUID(); const fwdC = randomUUID();
+        await business.execute('INSERT INTO users (account_id, username, nickname, joined_at) VALUES (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3)), (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3)), (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3))',
+          [fwdA, 'fwd-a-' + suffix, 'Fwd A', fwdB, 'fwd-b-' + suffix, 'Fwd B', fwdC, 'fwd-c-' + suffix, 'Fwd C']);
+        await business.execute("INSERT INTO friends (account_id, friend_id, status, requested_by) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), 'accepted', UUID_TO_BIN(?)), (UUID_TO_BIN(?), UUID_TO_BIN(?), 'accepted', UUID_TO_BIN(?)), (UUID_TO_BIN(?), UUID_TO_BIN(?), 'accepted', UUID_TO_BIN(?)), (UUID_TO_BIN(?), UUID_TO_BIN(?), 'accepted', UUID_TO_BIN(?))",
+          [fwdA, fwdB, fwdA, fwdB, fwdA, fwdA, fwdA, fwdC, fwdA, fwdC, fwdA, fwdA]);
+        const snapshotAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
+        await business.execute('UPDATE users SET avatar_base64 = ? WHERE account_id = UUID_TO_BIN(?)', [snapshotAvatar, fwdA]);
+        const sourceConv = await openConversation(business, fwdA, fwdB);
+        const targetConv = await openConversation(business, fwdA, fwdC);
+        for (const account of [fwdA, fwdB, fwdC]) {
+          const deviceId = randomUUID();
+          assert.ok(await store.ensureDevice(account, deviceId, 'fixture'));
+          const session = await sessions.start(store, account, deviceId);
+          credentials.set(account, { deviceId, token: session.accessToken });
+        }
+        const uploadResponse = await request(EP.media.upload(sourceConv), fwdA, source);
+        assert.equal(uploadResponse.status, 201);
+        const srcImage = (await uploadResponse.json() as { data: ImageAttachment }).data;
+        const srcMessage = await store.append({ conversationId: sourceConv, senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId,
+          clientMsgId: 'fwd-source', chatType: 'cloud', body: '转发源图片', mediaId: srcImage.id, now: Date.now() });
+        const before = await cloudFiles(business, fwdA, { scope: 'sent' });
+        const forwarded = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-group',
+          seqs: [srcMessage.stored.seq], mode: 'group', now: Date.now() });
+        assert.equal(forwarded.messages.length, 1);
+        const groupId = forwarded.messages[0]?.content?.forward_group?.group_id;
+        assert.ok(groupId);
+        const body = await store.forwardGroup(fwdA, targetConv, groupId!);
+        assert.equal(body?.items[0]?.text, '[图片] 转发源图片');
+        assert.ok(body?.items[0]?.images[0]?.id);
+        assert.equal(body?.avatars?.['Fwd A'], snapshotAvatar, 'chat record keeps one sender avatar snapshot per group');
+        assert.equal('avatar' in (body?.items[0] ?? {}), false, 'message items do not repeat avatar bytes');
+        assert.ok(body?.title.includes('Fwd A') && body?.title.includes('Fwd B'), 'chat record title names its participants');
+        assert.equal((await store.forwardGroup(fwdC, targetConv, groupId!))?.items.length, 1);
+        assert.equal(await store.forwardGroup(fwdB, targetConv, groupId!), null);
+        const [[sourceRow]] = await business.query('SELECT backend_id, key_prefix FROM media_objects WHERE media_id = UUID_TO_BIN(?)', [srcImage.id]) as [[{ backend_id: string; key_prefix: string }], unknown];
+        const [[aliasRow]] = await business.query('SELECT backend_id, key_prefix FROM media_objects WHERE media_id = UUID_TO_BIN(?)', [body!.items[0]!.images[0]!.id]) as [[{ backend_id: string; key_prefix: string }], unknown];
+        assert.deepEqual(aliasRow, sourceRow, 'forward reuses the physical media location');
+        const after = await cloudFiles(business, fwdA, { scope: 'sent' });
+        assert.equal(after.used, before.used, 'forwarding the same content does not double-charge quota');
+        const privacySource = await store.append({ conversationId: sourceConv, senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId,
+          clientMsgId: 'privacy-source', chatType: 'cloud', body: '隐私来源测试', now: Date.now() });
+        await business.execute('UPDATE users SET forward_privacy = 1 WHERE account_id = UUID_TO_BIN(?)', [fwdA]);
+        const hiddenForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-single-hidden',
+          seqs: [privacySource.stored.seq], mode: 'single', now: Date.now() });
+        assert.equal(hiddenForward.messages[0]?.content?.forward_source, undefined, 'current single forwarding stays clean with source privacy on');
+        await business.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [fwdA]);
+        const shownForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-single-shown',
+          seqs: [privacySource.stored.seq], mode: 'single', now: Date.now() });
+        assert.equal(shownForward.messages[0]?.content?.forward_source, undefined, 'current single forwarding stays clean with source privacy off');
+        const deletedAt = Date.now();
+        await store.deleteMessages({ conversationId: sourceConv, accountId: fwdA, seqs: [srcMessage.stored.seq], now: deletedAt });
+        assert.equal((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdA })).some(row => row.seq === srcMessage.stored.seq), false);
+        assert.ok((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdB })).some(row => row.seq === srcMessage.stored.seq), 'deleting for myself never hides the peer history');
+        assert.ok(await store.forwardGroup(fwdA, targetConv, groupId!), 'source deletion must not remove the forwarded snapshot or its media');
+        assert.equal((await cloudFiles(business, fwdA, { scope: 'sent' })).used, before.used, 'deleted source does not release quota while the forwarded reference remains');
+        assert.ok((await store.trash(fwdA, 20)).some(entry => entry.message.seq === srcMessage.stored.seq));
+        const filterTarget = await store.append({ conversationId: targetConv, senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId,
+          clientMsgId: 'trash-filter-target', chatType: 'cloud', body: '回收站筛选测试', now: Date.now() });
+        await store.deleteMessages({ conversationId: targetConv, accountId: fwdA, seqs: [filterTarget.stored.seq], now: deletedAt + 1000 });
+        assert.deepEqual((await store.trash(fwdA, 20, undefined, { conversationId: sourceConv })).map(entry => entry.message.seq), [srcMessage.stored.seq]);
+        assert.equal((await store.trash(fwdA, 20, undefined, { since: deletedAt + 500 })).some(entry => entry.message.seq === filterTarget.stored.seq), true);
+        assert.equal((await store.trash(fwdA, 20, undefined, { since: deletedAt + 500 })).some(entry => entry.message.seq === srcMessage.stored.seq), false);
+        assert.equal((await store.trash(fwdA, 20, undefined, { until: deletedAt + 500 })).some(entry => entry.message.seq === filterTarget.stored.seq), false);
+        assert.equal((await store.trash(fwdB, 20)).some(entry => entry.message.seq === srcMessage.stored.seq), false, 'peer trash is not populated by my delete');
+        await store.restoreMessages({ conversationId: sourceConv, accountId: fwdB, seqs: [srcMessage.stored.seq] });
+        assert.equal((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdA })).some(row => row.seq === srcMessage.stored.seq), false, 'peer restore cannot change my visibility');
+        await store.restoreMessages({ conversationId: sourceConv, accountId: fwdA, seqs: [srcMessage.stored.seq] });
+        assert.ok((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdA })).some(row => row.seq === srcMessage.stored.seq));
+      });
       if (process.env.CLOSECHAT_TEST_BROWSER === '1') {
         // The media phase spends the same two accounts' upload budget. Start the browser phase
         // with an empty window so fixture setup traffic cannot throttle the scenario. The

@@ -168,6 +168,15 @@ export class ChatGateway {
       case 'message.recall':
         await this.onRecall(session, frame);
         return;
+      case 'message.forward':
+        await this.onForward(session, frame);
+        return;
+      case 'message.delete':
+        await this.onDelete(session, frame);
+        return;
+      case 'message.restore':
+        await this.onRestore(session, frame);
+        return;
       case 'sync.request':
         await this.onSync(session, frame);
         return;
@@ -374,6 +383,99 @@ export class ChatGateway {
     if (system) await this.publishCommitted(system);
   }
 
+  private async onForward(session: Session, frame: Extract<ClientFrame, { type: 'message.forward' }>): Promise<void> {
+    const body = await this.openAction(session, frame.ciphertext) as {
+      action?: string; conversation_id?: string; source_conversation_id?: string;
+      seqs?: number[]; mode?: string;
+    } | null;
+    const sameSeqs = Array.isArray(body?.seqs) && body.seqs.length === frame.seqs.length
+      && body.seqs.every((seq, index) => seq === frame.seqs[index]);
+    if (body?.action !== 'forward' || body.conversation_id !== frame.conversation_id
+      || body.source_conversation_id !== frame.source_conversation_id || body.mode !== frame.mode || !sameSeqs) {
+      this.fail(session.socket, 'invalid_frame', frame.request_id, 'Forward payload is invalid');
+      return;
+    }
+    let forwarded;
+    try {
+      forwarded = await this.options.store.forward({
+        conversationId: frame.conversation_id, sourceConversationId: frame.source_conversation_id,
+        senderAccountId: session.accountId, senderDeviceId: session.deviceId,
+        clientMsgId: frame.client_msg_id, seqs: frame.seqs, mode: frame.mode, now: this.now(),
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code !== 'not_a_member' && code !== 'not_friends' && code !== 'duplicate_conflict'
+        && code !== 'invalid_forward' && code !== 'invalid_selection' && code !== 'message_upgrade_pending'
+        && code !== 'quota_exceeded') throw error;
+      this.fail(session.socket, code as ErrorCode, frame.request_id, code);
+      return;
+    }
+    this.send(session.socket, {
+      type: 'message.forward.ack', request_id: frame.request_id,
+      seqs: forwarded.messages.map(message => message.seq), duplicate: forwarded.duplicate,
+    });
+    if (!forwarded.duplicate) {
+      for (const message of forwarded.messages) await this.publishCommitted(message);
+    }
+  }
+
+  private async onDelete(session: Session, frame: Extract<ClientFrame, { type: 'message.delete' }>): Promise<void> {
+    const body = await this.openAction(session, frame.ciphertext) as {
+      action?: string; conversation_id?: string; seqs?: number[]; scope?: string;
+    } | null;
+    const sameSeqs = Array.isArray(body?.seqs) && body.seqs.length === frame.seqs.length
+      && body.seqs.every((seq, index) => seq === frame.seqs[index]);
+    if (body?.action !== 'delete' || body.conversation_id !== frame.conversation_id
+      || body.scope !== undefined || !sameSeqs) {
+      this.fail(session.socket, 'invalid_frame', frame.request_id, 'Delete payload is invalid');
+      return;
+    }
+    try {
+      await this.options.store.deleteMessages({
+        conversationId: frame.conversation_id, accountId: session.accountId,
+        seqs: frame.seqs, now: this.now(),
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code !== 'not_a_member' && code !== 'secret_unsupported' && code !== 'delete_forbidden'
+        && code !== 'message_upgrade_pending') throw error;
+      this.fail(session.socket, code as ErrorCode, frame.request_id, code);
+      return;
+    }
+    this.send(session.socket, {
+      type: 'message.delete.ack', request_id: frame.request_id,
+      conversation_id: frame.conversation_id, seqs: frame.seqs,
+    });
+    this.emit(session.accountId, { type: 'message.deleted', conversation_id: frame.conversation_id, seqs: frame.seqs });
+  }
+
+  private async onRestore(session: Session, frame: Extract<ClientFrame, { type: 'message.restore' }>): Promise<void> {
+    const body = await this.openAction(session, frame.ciphertext) as {
+      action?: string; conversation_id?: string; seqs?: number[];
+    } | null;
+    const sameSeqs = Array.isArray(body?.seqs) && body.seqs.length === frame.seqs.length
+      && body.seqs.every((seq, index) => seq === frame.seqs[index]);
+    if (body?.action !== 'restore' || body.conversation_id !== frame.conversation_id || !sameSeqs) {
+      this.fail(session.socket, 'invalid_frame', frame.request_id, 'Restore payload is invalid');
+      return;
+    }
+    try {
+      await this.options.store.restoreMessages({
+        conversationId: frame.conversation_id, accountId: session.accountId, seqs: frame.seqs,
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code !== 'not_a_member' && code !== 'message_upgrade_pending') throw error;
+      this.fail(session.socket, code as ErrorCode, frame.request_id, code);
+      return;
+    }
+    this.send(session.socket, {
+      type: 'message.restore.ack', request_id: frame.request_id,
+      conversation_id: frame.conversation_id, seqs: frame.seqs,
+    });
+    this.emit(session.accountId, { type: 'message.restored', conversation_id: frame.conversation_id, seqs: frame.seqs });
+  }
+
   async publishCommitted(stored: StoredMessage, participants?: string[]): Promise<void> {
     participants ??= await this.options.store.participants(stored.conversation_id);
     for (const accountId of participants) {
@@ -446,8 +548,9 @@ export class ChatGateway {
     })));
     const conversations = await Promise.all((await this.options.store.listConversations(session.accountId))
       .map(conversation => this.projectConversation(session.accountId, conversation, session.deviceId)));
+    const deletedMessages = await this.options.store.deletedVisibility(session.accountId);
     this.send(session.socket, {
-      type: 'sync.response', request_id: frame.request_id, messages,
+      type: 'sync.response', request_id: frame.request_id, messages, deleted_messages: deletedMessages,
       conversations, friends: friendStates, requests: await Promise.all(requests.map(async request => ({
         account_id: request.account_id, username: request.username, nickname: request.nickname,
         avatar: await projectAvatar(this.sealBytes, request.avatar, session.deviceId),

@@ -60,6 +60,12 @@ pnpm run db:check     # 期望三套库 add=0 blockers=0
 
 图片、引用和系统消息新增 `media_objects` 表及 `messages` 扩展列。旧消息保持原格式。只缺这批新增结构时服务保留原有文本链路，审阅并应用结构计划后重新加载聊天进程。媒体卷、私有桶和备份与回读见 [媒体运维](../media/MEDIA-STORAGE-AND-CONFIGURATION.md)。
 
+合并转发新增 `forward_groups` 正文快照表与 `messages.forward_batch_id` 扩展列。卡片正文密文按需读取，结构同步前聊天进程会拒绝启动；部署前必须执行 `pnpm run db:plan` 审阅摘要，再由维护者执行 `pnpm run db:sync -- --digest=<摘要>`。本轮没有执行任何数据库命令。
+
+消息删除与回收站新增 `message_visibility` 表，按账号保存 `deleted_at` 与执行删除的账号；不修改消息正文、不释放媒体引用或配额。删除只给当前账号写一行，服务端不得替对方写入删除状态；恢复只清当前账号自己的删除状态。该表同样需要先审阅 `db:plan` 再同步，本轮没有执行数据库命令。
+
+转发来源隐私设置新增 `users.forward_privacy` 布尔列（默认关闭），当前作为未来可选来源署名的隐私边界保留，当前单条/逐条转发不写入署名且设置页不暴露该开关；该列仍属于新增结构，必须在 `db:plan` 审阅后由维护者执行 `db:sync`，启动不执行 DDL。
+
 表情库新增独立 `stickers` 表（不参与聊天媒体配额与清理，见[表情库](../media/STICKERS.md)）。该表同样需要先 `pnpm db:plan` 审阅，再 `pnpm db:sync` 应用；聊天进程启动不会自动建表，结构未同步时会拒绝启动。
 
 ## 驱动支持范围

@@ -11,14 +11,17 @@ import {
   Button,
   MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
-import { ArrowReplyRegular, MoreHorizontalRegular } from '@fluentui/react-icons';
+import {
+  ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatRegular, CheckmarkRegular, CopyRegular, DeleteRegular,
+  ImageRegular, MoreHorizontalRegular,
+} from '@fluentui/react-icons';
 import { placedImages, type ImageAttachment } from '@closechat/shared/protocol';
 import type { Conversation } from '../api.ts';
 import { currentPath, tabResume } from '../router.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { AppMenu } from '../surface-motion.tsx';
-import { AvatarView, EmptyState, ErrorState, LoadingState } from '../ui.tsx';
-import { separatorLabel } from '@closechat/shared/time-format';
+import { AvatarView, ConfirmDialog, EmptyState, ErrorState, LoadingState } from '../ui.tsx';
+import { separatorLabel, type SeparatorKind } from '@closechat/shared/time-format';
 import { browserTimeZone, formatMessageStamp, normalizeMessageEnding } from '../format.ts';
 import type { ChatTimeline, TimelineMessage } from './chat-timeline.ts';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
@@ -45,10 +48,12 @@ const useStyles = makeStyles({
   },
   hanchor: { display: 'flex', justifyContent: 'center', gap: '8px', flexWrap: 'wrap', padding: '4px 0' },
   bubbleRow: { display: 'flex', alignSelf: 'flex-start', alignItems: 'flex-start', gap: '8px', maxWidth: 'min(92%, 36rem)' },
+  readOnlyRow: { '& .closechat-message-stamp': { visibility: 'visible', opacity: 1 } },
   bubbleRowOwn: { alignSelf: 'flex-end', flexDirection: 'row-reverse' },
   bubbleStack: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0, width: 'fit-content' },
   bubbleStackOwn: { alignItems: 'flex-end' },
   avatarButton: { minWidth: '36px', width: '36px', height: '36px', padding: 0, flexShrink: 0 },
+  avatarStatic: { minWidth: '36px', width: '36px', height: '36px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   bubble: {
     padding: '8px 12px', borderRadius: tokens.borderRadiusLarge, backgroundColor: tokens.colorNeutralBackground2,
     whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: tokens.fontSizeBase300,
@@ -64,6 +69,7 @@ const useStyles = makeStyles({
   bubbleMetaOwn: { flexDirection: 'row-reverse' },
   bubbleSpinner: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '24px', height: '24px' },
   retry: { fontSize: tokens.fontSizeBase100, color: tokens.colorPaletteRedForeground1, cursor: 'pointer', background: 'none', border: 'none', padding: 0, textDecoration: 'underline' },
+  menuDanger: { color: tokens.colorPaletteRedForeground1 },
   messageActions: {
     display: 'inline-flex', alignItems: 'center',
     '@media (hover: hover) and (pointer: fine)': { opacity: 0 },
@@ -79,6 +85,17 @@ const useStyles = makeStyles({
     ':focus-within': { '& .closechat-message-actions': { opacity: 1 }, '& .closechat-message-stamp': { opacity: 1 } },
   },
   highlighted: { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '3px', borderRadius: tokens.borderRadiusMedium },
+  selectedRow: { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '3px', borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorBrandBackground2 },
+  selectableRow: { cursor: 'pointer' },
+  forwardCard: {
+    display: 'flex', flexDirection: 'column', gap: '3px', minWidth: '200px', maxWidth: '100%',
+    border: 0, background: 'transparent', padding: 0, color: 'inherit', font: 'inherit',
+    textAlign: 'left', whiteSpace: 'normal', cursor: 'pointer',
+  },
+  forwardLine: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: tokens.fontSizeBase200 },
+  forwardDivider: { display: 'block', height: '1px', backgroundColor: tokens.colorNeutralStroke2, margin: '6px 0 4px' },
+  forwardLabel: { fontSize: tokens.fontSizeBase100, color: tokens.colorNeutralForeground3 },
   systemActor: { border: 0, background: 'none', color: tokens.colorBrandForegroundLink, cursor: 'pointer', padding: 0, font: 'inherit' },
   quote: {
     display: 'flex', justifyContent: 'flex-start', gap: '6px', alignItems: 'center', lineHeight: '20px',
@@ -101,57 +118,94 @@ interface MessageRowProps {
   /** Reference instant for calendar labels; changes only when the local day changes. */
   now: number;
   highlighted: boolean;
-  canReply: boolean;
-  canRecall: boolean;
-  recallPending: boolean;
+  canReply?: boolean;
+  canRecall?: boolean;
+  recallPending?: boolean;
   accountId: string;
   selfName: string;
   selfAvatar: string | null;
   peerName: string;
   peerAvatar: string | null;
-  onProfile: (username: string) => void;
-  onReply: (message: TimelineMessage) => void;
-  onRecall: (seq: number) => void;
-  onRetry: (message: TimelineMessage) => void;
+  onProfile?: (username: string) => void;
+  onReply?: (message: TimelineMessage) => void;
+  onRecall?: (seq: number) => void;
+  onDelete?: (seq: number) => void;
+  onForward?: (seq: number) => void;
+  canDelete?: boolean;
+  deletePending?: boolean;
+  selecting?: boolean;
+  selected?: boolean;
+  onStartSelect?: (seq: number) => void;
+  onToggleSelect?: (seq: number) => void;
+  onOpenGroup?: (groupId: string) => void;
+  onRetry?: (message: TimelineMessage) => void;
   onDiscard?: (message: TimelineMessage) => void;
-  onCopy: (message: TimelineMessage) => void;
-  onQuoteJump: (sourceSeq: number, targetSeq: number) => void;
-  onOpenImage: (id: string, seq: number) => void;
+  onCopy?: (message: TimelineMessage) => void;
+  onQuoteJump?: (sourceSeq: number, targetSeq: number) => void;
+  onOpenImage?: (id: string, seq: number) => void;
+  /** Read-only bubbles are shared by chat-record and message-trash previews; capabilities come from available handlers. */
+  readOnly?: boolean;
+  displayName?: string;
+  avatarOverride?: string | null;
 }
 
 /* 一行只按自己的数据重渲染：输入框里的每个字都不该碰到这里。 */
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const { message, now, highlighted, recallPending, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
+  // 浏览器夹具可安装的只读探针：验证拖动会话宽度时消息行没有整列重渲染。生产环境默认不存在。
+  const rowRenderProbe = typeof window === 'undefined' ? undefined
+    : (window as Window & { __closechatRowRenderProbe?: (seq: number) => void }).__closechatRowRenderProbe;
+  rowRenderProbe?.(message.seq);
   const styles = useStyles();
   const own = message.own;
-  const name = own ? selfName : peerName;
-  const avatar = <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + name + ' 的资料'}
-    disabled={!name} onClick={() => props.onProfile(name)}>
-    <AvatarView name={name} src={own ? selfAvatar : peerAvatar} size={32} />
-  </Button>;
+  const name = props.displayName ?? (own ? selfName : peerName);
+  const avatarSrc = props.avatarOverride !== undefined ? props.avatarOverride : own ? selfAvatar : peerAvatar;
+  const avatar = props.readOnly || !props.onProfile
+    ? <span className={styles.avatarStatic} aria-hidden="true"><AvatarView name={name} src={avatarSrc} size={32} /></span>
+    : <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + name + ' 的资料'}
+      disabled={!name} onClick={() => props.onProfile?.(name)}>
+      <AvatarView name={name} src={avatarSrc} size={32} />
+    </Button>;
   const quote = message.reply_to;
   const quoteName = quote?.sender_account_id === accountId ? selfName : peerName;
   const quoteText = quote ? (quote.reply_media ? '[图片] ' : '') + quote.quote_text : '';
   const images = placedImages(message);
   const bareImage = isBareImageMessage(message);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const pressTimer = useRef<number>();
+  const longPressed = useRef(false);
+  const clearPress = () => {
+    if (pressTimer.current === undefined) return;
+    window.clearTimeout(pressTimer.current);
+    pressTimer.current = undefined;
+  };
   const [menuTarget, setMenuTarget] = useState<HTMLElement>();
   const sent = message.status === 'sent';
+  const selecting = Boolean(props.selecting);
+  const hasMenuActions = Boolean(sent && !selecting && (
+    props.onReply || (props.onCopy && message.text) || props.onForward
+    || (images.length > 0 && props.onOpenImage) || (own && props.onRecall)
+    || props.onStartSelect || props.onDelete || (message.forward_group?.group_id && props.onOpenGroup)
+  ));
   function openFromBubble(bubble: HTMLElement) {
-    if (!sent) return;
+    if (!hasMenuActions) return;
     bubble.focus({ preventScroll: true });
     setMenuTarget(bubble);
     setMenuOpen(true);
   }
-  return <AppMenu open={menuOpen} onOpenChange={(_, data) => setMenuOpen(data.open)}
+  return <><AppMenu open={menuOpen} onOpenChange={(_, data) => setMenuOpen(data.open)}
     {...(menuTarget ? { positioning: { target: menuTarget } } : {})}>
-    <div className={mergeClasses(styles.bubbleRow, styles.messageInteractive, own && styles.bubbleRowOwn, highlighted && styles.highlighted)}
+    <div className={mergeClasses(styles.bubbleRow, styles.messageInteractive, own && styles.bubbleRowOwn, highlighted && styles.highlighted,
+      selecting && styles.selectableRow, selecting && props.selected && styles.selectedRow)}
       tabIndex={-1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
       {avatar}
       <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn)}>
         <div className={mergeClasses(styles.bubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage, bareImage && styles.bubbleBare)}
-          tabIndex={sent ? 0 : undefined} aria-haspopup={sent ? 'menu' : undefined}
+          tabIndex={hasMenuActions ? 0 : undefined} aria-haspopup={hasMenuActions ? 'menu' : undefined}
           onClickCapture={event => {
+            if (longPressed.current) { longPressed.current = false; event.preventDefault(); event.stopPropagation(); return; }
+            if (selecting || !hasMenuActions) return;
             if (!sent || !window.matchMedia('(pointer: coarse), (max-width: 767px)').matches) return;
             if (event.target instanceof Element && event.target.closest('button:not([aria-label="查看大图"])')) return;
             const selection = window.getSelection();
@@ -160,26 +214,63 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             event.stopPropagation();
             openFromBubble(event.currentTarget);
           }} onKeyDown={event => {
+            if (!hasMenuActions) return;
             if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'ContextMenu')) return;
             event.preventDefault();
             openFromBubble(event.currentTarget);
-          }}>
-          {quote ? <Button appearance="subtle" size="small" className={styles.quote} disabled={Boolean(message.reply_recalled)}
-            onClick={() => props.onQuoteJump(message.seq, quote.reply_to_msg_id)}>
-            <span className={styles.quoteName}>{quoteName}</span>
-            <span className={styles.ellipsis}>{message.reply_recalled ? '原消息已撤回 · ' : ''}{quoteText}</span>
-          </Button> : null}
-          {images.map(({ attachment, offset }, index) => {
-            const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
-            return <Fragment key={attachment.id}>
-              {text ? <span className={styles.mediaCopy}>{text}</span> : null}
-              {sent ? <ImageFrame attachment={attachment} onOpen={() => props.onOpenImage(attachment.id, message.seq)} />
-                : <ImageFrame attachment={attachment} />}
-            </Fragment>;
-          })}
-          {message.text.length > (images.at(-1)?.offset ?? 0) ? <span className={styles.mediaCopy}>
-            {message.text.slice(images.at(-1)?.offset ?? 0)}
-          </span> : null}
+          }}
+          onClick={event => {
+            if (!selecting || !sent || !props.onToggleSelect) return;
+            if (event.target instanceof Element && event.target.closest('button')) return;
+            props.onToggleSelect(message.seq);
+          }}
+          onPointerDown={event => {
+            if (!sent || selecting || !props.onStartSelect) return;
+            if (event.target instanceof Element && event.target.closest('button')) return;
+            if (!window.matchMedia('(pointer: coarse), (max-width: 767px)').matches) return;
+            longPressed.current = false;
+            clearPress();
+            pressTimer.current = window.setTimeout(() => {
+              pressTimer.current = undefined;
+              longPressed.current = true;
+              props.onStartSelect?.(message.seq);
+            }, 480);
+          }}
+          onPointerUp={clearPress} onPointerCancel={clearPress} onPointerLeave={clearPress}>
+          {message.forward_group ? (
+            <button type="button" className={styles.forwardCard}
+              data-forward-card={message.forward_group.group_id || 'closed'}
+              disabled={(!message.forward_group.group_id && !props.selecting) || Boolean(props.readOnly && !props.onOpenGroup)}
+              aria-label={message.forward_group.group_id ? '打开聊天记录' : '聊天记录已达可打开层级上限'}
+              onClick={() => {
+                if (selecting && props.onToggleSelect) { props.onToggleSelect(message.seq); return; }
+                if (message.forward_group?.group_id) props.onOpenGroup?.(message.forward_group.group_id);
+              }}>
+              {message.forward_group.preview.map((line, index) => <span key={index} className={styles.forwardLine}>
+                <strong>{line.name}：</strong>{line.text}
+              </span>)}
+              <span className={styles.forwardDivider} />
+              <span className={styles.forwardLabel}>{message.forward_group.depth >= 3 ? '聊天记录 · 已达打开层级上限' : '聊天记录'}</span>
+            </button>
+          ) : <>
+            {quote ? <Button appearance="subtle" size="small" className={styles.quote}
+              disabled={Boolean(message.reply_recalled) || !props.onQuoteJump}
+              onClick={() => props.onQuoteJump?.(message.seq, quote.reply_to_msg_id)}>
+              <span className={styles.quoteName}>{quoteName}</span>
+              <span className={styles.ellipsis}>{message.reply_recalled ? '原消息已撤回 · ' : ''}{quoteText}</span>
+            </Button> : null}
+            {images.map(({ attachment, offset }, index) => {
+              const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
+              return <Fragment key={attachment.id}>
+                {text ? <span className={styles.mediaCopy}>{text}</span> : null}
+                {sent && props.onOpenImage ? <ImageFrame attachment={attachment} onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
+                  : <ImageFrame attachment={attachment} />}
+              </Fragment>;
+            })}
+            {message.text.length > (images.at(-1)?.offset ?? 0) ? <span className={styles.mediaCopy}>
+              {message.text.slice(images.at(-1)?.offset ?? 0)}
+            </span> : null}
+          </>}
         </div>
         <div className={mergeClasses(styles.bubbleMeta, own && styles.bubbleMetaOwn)}>
           {/* 精确时间只在桌面端悬浮时出现：移动端没有指针，靠分隔条定位即可。 */}
@@ -187,37 +278,129 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             dateTime={Number.isFinite(message.at) ? new Date(message.at).toISOString() : undefined}>
             {formatMessageStamp(message.at, now)}
           </time>
-          {message.status === 'uploading' || message.status === 'sending'
+          {!props.readOnly && (message.status === 'uploading' || message.status === 'sending')
             ? <span role="status" className={styles.bubbleSpinner}
               aria-label={message.status === 'uploading' ? '正在上传图片' : '正在发送消息'}>
               <Spinner size="tiny" />
             </span> : null}
-          {message.status === 'failed' ? <>
+          {!props.readOnly && message.status === 'failed' ? <>
             <button type="button" className={styles.retry} disabled={!props.canReply}
-              onClick={() => props.onRetry(message)}>发送失败，点击重试</button>
+              onClick={() => props.onRetry?.(message)}>发送失败，点击重试</button>
             {props.onDiscard ? <button type="button" className={styles.retry} onClick={() => props.onDiscard!(message)}>删除</button> : null}
           </> : null}
-          {sent ? <span className={mergeClasses(styles.messageActions, 'closechat-message-actions')}>
-            <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
-              disabled={!props.canReply} onClick={() => props.onReply(message)} />
-            <MenuTrigger disableButtonEnhancement>
+          {sent && !selecting && (props.onReply || hasMenuActions) ? <span className={mergeClasses(styles.messageActions, 'closechat-message-actions')}>
+            {props.onReply ? <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
+              disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)} /> : null}
+            {hasMenuActions ? <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" data-subtle-menu-trigger="true" size="small" icon={<MoreHorizontalRegular />} aria-label="更多消息操作"
                 onPointerDown={() => setMenuTarget(undefined)} onFocus={() => { if (!menuOpen) setMenuTarget(undefined); }} />
-            </MenuTrigger>
+            </MenuTrigger> : null}
           </span> : null}
         </div>
       </div>
     </div>
     <MenuPopover><MenuList>
-      <MenuItem disabled={!props.canReply} onClick={() => props.onReply(message)}>回复</MenuItem>
-      {message.text ? <MenuItem onClick={() => props.onCopy(message)}>复制</MenuItem> : null}
-      {images.map(({ attachment }, index) => <MenuItem key={attachment.id} onClick={() => props.onOpenImage(attachment.id, message.seq)}>
+      {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)}>回复</MenuItem> : null}
+      {props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
+      {props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
+      {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
         {images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
-      </MenuItem>)}
-      {own ? <MenuItem disabled={!props.canRecall || recallPending} onClick={() => props.onRecall(message.seq)}>撤回</MenuItem> : null}
+      </MenuItem> : null)}
+      {own && props.onRecall ? <MenuItem icon={<ArrowUndoRegular />} disabled={Boolean(!props.canRecall || recallPending)} onClick={() => props.onRecall?.(message.seq)}>撤回</MenuItem> : null}
+      {message.forward_group?.group_id && props.onOpenGroup ? <MenuItem icon={<ChatRegular />} onClick={() => props.onOpenGroup?.(message.forward_group!.group_id)}>打开聊天记录</MenuItem> : null}
+      {props.onStartSelect ? <MenuItem icon={<CheckmarkRegular />} onClick={() => props.onStartSelect?.(message.seq)}>选择消息</MenuItem> : null}
+      {props.onDelete ? <MenuItem icon={<DeleteRegular />} className={styles.menuDanger} disabled={Boolean(!props.canDelete || props.deletePending)} onClick={() => setDeleteOpen(true)}>删除</MenuItem> : null}
     </MenuList></MenuPopover>
-  </AppMenu>;
+  </AppMenu>
+  {props.onDelete ? <ConfirmDialog open={deleteOpen} options={{
+    title: '删除消息',
+    message: '删除后消息会从你的聊天中移除并进入设置中的消息回收站，不会影响对方的聊天记录。',
+    confirmLabel: '删除',
+    danger: true, busy: Boolean(props.deletePending),
+  }} onCancel={() => setDeleteOpen(false)} onConfirm={() => { setDeleteOpen(false); props.onDelete?.(message.seq); }} /> : null}
+  </>;
 });
+
+export function ReadOnlyMessage({ message, now, senderName, avatar = null, onOpenGroup, onCopy, onOpenImage }: {
+  message: TimelineMessage; now: number; senderName: string; avatar?: string | null;
+  onOpenGroup?: (groupId: string) => void;
+  onCopy?: (message: TimelineMessage) => void;
+  onOpenImage?: (id: string, seq: number) => void;
+}) {
+  // 只传当前语境真正可用的动作；菜单会按传入的能力动态裁剪，而不是另造一套简化消息行。
+  return <MessageRow message={message} now={now} highlighted={false} accountId=""
+    selfName={senderName} selfAvatar={avatar} peerName={senderName} peerAvatar={avatar} readOnly
+    displayName={senderName} avatarOverride={avatar}
+    {...(onOpenGroup ? { onOpenGroup } : {})}
+    {...(onCopy ? { onCopy } : {})}
+    {...(onOpenImage ? { onOpenImage } : {})} />;
+}
+export function TimelineDivider({ separator, at, now }: { separator: SeparatorKind; at: number; now: number }) {
+  const styles = useStyles();
+  return <div className={styles.divider} data-separator-at={at} data-separator={separator}>
+    <span className={styles.dividerText}>{separatorLabel(separator, at, { now })}</span>
+  </div>;
+}
+
+/** 聊天与转发记录共用同一吸顶时钟判定，时间分隔行保持原位参与滚动锚定。 */
+export function useTimelineClock(container: { readonly current: HTMLElement | null }, rows: unknown, now: number) {
+  const floating = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const root = container.current, pill = floating.current;
+    if (!root || !pill) return;
+    const markers = root.querySelectorAll<HTMLElement>('[data-separator]');
+    const messages = root.querySelectorAll<HTMLElement>('[data-message-at]');
+    let previous: HTMLElement | undefined;
+    let stamp: number | undefined;
+    let frame = 0;
+    function firstAfter(nodes: NodeListOf<HTMLElement>, edge: number, side: 'top' | 'bottom') {
+      let low = 0, high = nodes.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (nodes[mid]!.getBoundingClientRect()[side] <= edge) low = mid + 1;
+        else high = mid;
+      }
+      return low;
+    }
+    const update = () => {
+      frame = 0;
+      const box = root.getBoundingClientRect();
+      const pin = box.top + 12;
+      const index = firstAfter(markers, pin, 'top');
+      const marker = markers[index - 1];
+      const next = markers[index]?.getBoundingClientRect().top ?? Infinity;
+      const message = messages[firstAfter(messages, box.top, 'bottom')];
+      const at = message && message.getBoundingClientRect().top < Math.min(next, box.bottom)
+        ? Number(message.dataset.messageAt) : Number(marker?.dataset.separatorAt);
+      if (previous !== marker) {
+        if (previous) previous.style.visibility = '';
+        if (marker) marker.style.visibility = 'hidden';
+        previous = marker;
+      }
+      pill.hidden = !marker;
+      if (!marker) return;
+      if (stamp !== at) {
+        pill.textContent = formatMessageStamp(at, now);
+        stamp = at;
+      }
+      pill.style.transform = `translateY(${Math.min(0, next - pin - pill.offsetHeight - 4)}px)`;
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(root);
+    if (pill.parentElement?.nextElementSibling) observer.observe(pill.parentElement.nextElementSibling);
+    root.addEventListener('scroll', schedule, { passive: true });
+    update();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      root.removeEventListener('scroll', schedule);
+      if (previous) previous.style.visibility = '';
+    };
+  }, [rows, now]);
+  return floating;
+}
+
 
 interface NoticeRowProps {
   row: Extract<DisplayRow, { kind: 'notice' }>;
@@ -261,6 +444,14 @@ export interface MessageListViewProps {
   onRetrySend?: (clientMsgId: string) => void;
   onDiscardSend?: (clientMsgId: string) => void;
   canRecall: boolean;
+  canDelete: boolean;
+  onDelete: (seq: number) => void;
+  onForward: (seq: number) => void;
+  selecting: boolean;
+  selectedSeqs: ReadonlySet<number>;
+  onStartSelect: (seq: number) => void;
+  onToggleSelect: (seq: number) => void;
+  onOpenGroup: (groupId: string) => void;
 }
 
 export const MessageListView = forwardRef<MessageListHandle, MessageListViewProps>(function MessageListView(props, ref) {
@@ -327,62 +518,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       key: 'edge:' + (timeline.hasOlder ? 'older' : 'start'), at: body[0]!.at };
     return [edge, ...body];
   }, [timeline.hasOlder, timeline.messages]);
-  const floating = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const root = container.current, pill = floating.current;
-    if (!root || !pill) return;
-    const markers = root.querySelectorAll<HTMLElement>('[data-separator]');
-    const messages = root.querySelectorAll<HTMLElement>('[data-message-at]');
-    let previous: HTMLElement | undefined;
-    let stamp: number | undefined;
-    let frame = 0;
-    // Both lists are in visual order. The original markers keep their space for scroll anchoring.
-    function firstAfter(nodes: NodeListOf<HTMLElement>, edge: number, side: 'top' | 'bottom') {
-      let low = 0, high = nodes.length;
-      while (low < high) {
-        const mid = (low + high) >>> 1;
-        if (nodes[mid]!.getBoundingClientRect()[side] <= edge) low = mid + 1;
-        else high = mid;
-      }
-      return low;
-    }
-    const update = () => {
-      frame = 0;
-      const box = root.getBoundingClientRect();
-      const pin = box.top + 12;
-      const index = firstAfter(markers, pin, 'top');
-      const marker = markers[index - 1];
-      const next = markers[index]?.getBoundingClientRect().top ?? Infinity;
-      const message = messages[firstAfter(messages, box.top, 'bottom')];
-      const at = message && message.getBoundingClientRect().top < Math.min(next, box.bottom)
-        ? Number(message.dataset.messageAt) : Number(marker?.dataset.separatorAt);
-      if (previous !== marker) {
-        if (previous) previous.style.visibility = '';
-        if (marker) marker.style.visibility = 'hidden';
-        previous = marker;
-      }
-      pill.hidden = !marker;
-      if (!marker) return;
-      if (stamp !== at) {
-        pill.textContent = formatMessageStamp(at, now);
-        stamp = at;
-      }
-      pill.style.transform = `translateY(${Math.min(0, next - pin - pill.offsetHeight - 4)}px)`;
-    };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
-    const observer = new ResizeObserver(schedule);
-    observer.observe(root);
-    if (pill.parentElement?.nextElementSibling) observer.observe(pill.parentElement.nextElementSibling);
-    root.addEventListener('scroll', schedule, { passive: true });
-    update();
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      root.removeEventListener('scroll', schedule);
-      if (previous) previous.style.visibility = '';
-    };
-  }, [rows, now]);
-
+  const floating = useTimelineClock(container, rows, now);
   const mediaTarget = useRef<string | undefined>(undefined);
   const jumpTo = useCallback((seq: number, media?: string) => {
     mediaTarget.current = media;
@@ -452,7 +588,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (!element) return;
     return () => {
       const destination = currentPath().split('?')[0];
-      if (!destination || /^\/(?:messages|login|register)(?:\/|$)/.test(destination)) return;
+      if (!destination || /^\/(?:login|register)(?:\/|$)/.test(destination)) return;
+      if (/^\/messages(?:\/|$)/.test(destination) && !/^\/messages\/[^/]+\/forward(?:\/|$)/.test(destination)) return;
       if (restoring.current) {
         tabResume.save(resumeKey, restoring.current);
         return;
@@ -551,16 +688,15 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
           : <span className={styles.dividerText}>没有更多</span>}
       </div>;
     }
-    if (row.kind === 'divider') return <div key={row.key} className={styles.divider} data-row-key={row.key}
-      data-separator-at={row.at} data-separator={row.separator}>
-      <span className={styles.dividerText}>
-        {separatorLabel(row.separator, row.at, { now })}
-      </span>
-    </div>;
+    if (row.kind === 'divider') return <TimelineDivider key={row.key} separator={row.separator} at={row.at} now={now} />;
     if (row.kind === 'notice') return <NoticeRow key={row.key} row={row}
       selfName={selfName} peerName={peerName} onProfile={props.onProfile} />;
     return <MessageRow key={row.key} message={row.message} now={now} highlighted={highlight === row.message.seq}
       canReply={conversation.is_friend} canRecall={props.canRecall} recallPending={timeline.recallPending === row.message.seq}
+      canDelete={props.canDelete} deletePending={timeline.deletePending === row.message.seq} onDelete={props.onDelete}
+      onForward={props.onForward}
+      selecting={props.selecting} selected={props.selectedSeqs.has(row.message.seq)}
+      onStartSelect={props.onStartSelect} onToggleSelect={props.onToggleSelect} onOpenGroup={props.onOpenGroup}
       accountId={accountId} selfName={selfName} selfAvatar={selfAvatar} peerName={peerName} peerAvatar={peerAvatar}
       onProfile={props.onProfile} onReply={props.onReply} onRecall={callbacks.recall} onRetry={callbacks.retry}
       {...(props.onDiscardSend ? { onDiscard: callbacks.discard } : {})}

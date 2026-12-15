@@ -65,10 +65,11 @@
 | --- | --- | --- |
 | GET | `/conversations` | 会话列表，摘要与头像按设备封包 |
 | POST | `/conversations` | 按用户名打开或创建会话 |
-| GET | `/conversations/:id/messages` | 历史分页：`before_seq`、`after_seq`、`around_seq`、`limit` |
+| GET | `/conversations/:id/messages` | 历史分页：`before_seq`、`after_seq`、`around_seq`、`limit`；`forward_group=<groupId>` 读取当前账号可见的一层聊天记录快照，嵌套 `groupId` 为 `root:index...`，最多三层可打开 |
+| GET | `/message-trash?before=&limit=` | 当前账号消息回收站；条目正文设备封包，`before` 为 `deleted_at:conversation_id:seq` 稳定游标，`limit` 1-100，默认 50 |
 | POST | `/conversations/:id/read` | 上报已读位，服务端用 `LEAST(seq, conversations.seq)` 夹住 |
 
-无游标时返回最新一页（页内升序）；`around_seq` 用两次有界索引查询，两侧各给一个续页指示。
+无游标时返回最新一页（页内升序）；`around_seq` 用两次有界索引查询，两侧各给一个续页指示。`forward_group` 不再另设独立 HTTP 端点：它返回同一 `messages: HistoryMessage[]` 列表与设备密文包，解包后仍是普通 `MessageContent`（发送者名称快照位于密文内容内），前端复用普通消息解码器与聊天气泡组件。
 
 ### 2.5 媒体
 
@@ -120,6 +121,9 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | `sync.request` | `cursors[]` | 每会话 `after_seq`，最多 200 条 |
 | `message.send` | `client_msg_id`、`conversation_id`、`chat_type`、`ciphertext` | 密文上限 1 MiB |
 | `message.recall` | `conversation_id`、`seq`、`ciphertext` | 只能撤回自己发送的 |
+| `message.forward` | `client_msg_id`、`conversation_id`、`source_conversation_id`、`seqs[]`、`mode`、`ciphertext` | 客户端帧字段与密文动作 `{action:'forward', ...}` 一致；目标会话须为好友且来源与目标均为成员；批内重试复用同一 `client_msg_id` |
+| `message.delete` | `conversation_id`、`seqs[]`、`ciphertext` | 密文动作 `{action:'delete', conversation_id, seqs}`；只隐藏当前账号自己的消息可见性并进入本人回收站，绝不修改对方列表或回收站；不得携带 `scope`，旧客户端带 `scope` 或替对方删除的动作必须拒绝 |
+| `message.restore` | `conversation_id`、`seqs[]`、`ciphertext` | 密文动作 `{action:'restore', ...}` 一致；只恢复当前账号自己的可见性 |
 | `message.read` | `conversation_id`、`seq` | 只接受真实序号 |
 | `sync.ack` | `message_ids[]` | 按设备确认投递 |
 | `ping` | `nonce` | 25 秒心跳 |
@@ -129,10 +133,15 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | 帧 | 关键字段 | 说明 |
 | --- | --- | --- |
 | `connection.ready` | `session_id`、`device_id`、`server_salt` | 建立连接级盐与序号 |
-| `sync.response` | `messages`、`conversations`、`friends`、`requests`、`presence`、`cursor` | 首轮快照 |
+| `sync.response` | `messages`、`conversations`、`deleted_messages`、`friends`、`requests`、`presence`、`cursor` | 首轮快照；`deleted_messages` 是当前账号权威删除标记（`conversation_id`、`seq`、`deleted_at`），恢复后该条不再出现 |
 | `message.ack` | `client_msg_id`、`server_msg_id`、`seq`、`duplicate` | 提交成功才发 |
 | `message.new` | `message` | 逐设备封包 |
 | `message.recall.ack` | `request_id` | 撤回事务完成 |
+| `message.forward.ack` | `request_id`、`seqs[]`、`duplicate` | 转发事务提交后返回新建或首次提交的消息序号 |
+| `message.delete.ack` | `request_id`、`conversation_id`、`seqs[]` | 删除事务提交后确认 |
+| `message.restore.ack` | `request_id`、`conversation_id`、`seqs[]` | 恢复事务提交后确认 |
+| `message.deleted` | `conversation_id`、`seqs[]` | 仅推给执行删除的本人账号设备，不向会话另一方广播 |
+| `message.restored` | `conversation_id`、`seqs[]` | 仅推给执行恢复的本人设备 |
 | `conversation.update` | `conversation` | 摘要、未读、关系变化 |
 | `presence.update` | `account_id`、`status`、`devices` | 仅好友且对方开启共享 |
 | `friend.request` / `friend.accepted` / `friend.rejected` / `friend.removed` | 关系对象或账号 | 关系变化 |
@@ -141,7 +150,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 
 ### 3.3 错误码
 
-`auth_required`、`auth_failed`、`protocol_mismatch`、`invalid_frame`、`not_a_member`、`not_friends`、`secret_unsupported`、`duplicate_conflict`、`rate_limited`、`invalid_reply`、`invalid_attachment`、`recall_forbidden`、`message_upgrade_pending`、`server_busy`、`internal`。
+`auth_required`、`auth_failed`、`protocol_mismatch`、`invalid_frame`、`not_a_member`、`not_friends`、`secret_unsupported`、`duplicate_conflict`、`rate_limited`、`invalid_reply`、`invalid_attachment`、`recall_forbidden`、`message_upgrade_pending`、`server_busy`、`internal`、`invalid_forward`、`forward_too_deep`、`invalid_selection`、`delete_forbidden`。删除与恢复帧已接入网关、内存仓储与 MySQL 事务；`forward_too_deep` 保留给后续显式深度错误。
 
 ## 4 管理端
 
@@ -183,6 +192,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 
 - [私聊契约与验收](../chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)：页面级状态与验收判据。
 - [消息时间线](../chat/MESSAGE-TIMELINE.md)：`seq`、`anchor_seq` 与撤回。
+- [消息卡片、多选与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)：目标消息类型、来源隐私、嵌套读取、删除与回收站；当前尚未实现。
 - [发件箱与上传队列](../chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)：客户端两段式发送。
 - [传输保密](../chat/MESSAGE-TRANSPORT-SECRECY.md)：封包投影与解包单点。
 - [管理面板](../operations/06-ADMIN-CONSOLE.md)：进程隔离与审计。

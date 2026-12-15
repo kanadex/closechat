@@ -3,24 +3,31 @@
  * The composer owns the draft text so a keystroke re-renders the input area alone; the
  * list is a separate component that only mounts the rows near the viewport.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Badge, Button, Text, Tooltip, makeStyles, tokens,
+  Badge, Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, MenuItem, MenuList,
+  MenuPopover, MenuTrigger, Spinner, Text, Tooltip, makeStyles, tokens,
 } from '@fluentui/react-components';
-import { ArrowDownRegular, ArrowReplyRegular, ChevronDownRegular } from '@fluentui/react-icons';
+import {
+  ArrowDownRegular, ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatMultipleRegular, ChevronDownRegular, CopyRegular,
+  DeleteRegular, DismissRegular,
+} from '@fluentui/react-icons';
 import { placedImages, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { api, type Conversation } from '../api.ts';
 import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
-import { AvatarView, PageHeader, PresenceBadge } from '../ui.tsx';
+import { AvatarView, ConfirmDialog, PageHeader, PresenceBadge } from '../ui.tsx';
 import { navigate, tabResume, usePath } from '../router.tsx';
-import { sessionStore, useStore } from '../stores.ts';
+import { conversationsStore, sessionStore, useStore } from '../stores.ts';
+import { AppDialog, AppMenu } from '../surface-motion.tsx';
+import { ConversationPicker } from './conversation-list.tsx';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
 import { useChatTimeline, type TimelineMessage } from './chat-timeline.ts';
 import { sharedChat, subscribeOutbox, subscribeOutboxAck } from '../session-channel.ts';
 import { MessageListView, type MessageListHandle } from './message-list.tsx';
+import { normalizeMessageEnding } from '../format.ts';
 
 const useStyles = makeStyles({
   listArea: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
@@ -34,9 +41,17 @@ const useStyles = makeStyles({
   headerTitle: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   avatarButton: { minWidth: '36px', width: '36px', height: '36px', padding: 0, flexShrink: 0 },
+  selectionBar: {
+    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap',
+    padding: '10px 16px', borderTop: '1px solid ' + tokens.colorNeutralStroke2,
+    backgroundColor: tokens.colorNeutralBackground2,
+  },
+  selectionActions: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
+
+  muted: { color: tokens.colorNeutralForeground3 },
 });
 
-export function ChatPane({ conversation, backTo = '/messages' }: { conversation: Conversation; backTo?: string }) {
+export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messages' }: { conversation: Conversation; backTo?: string }) {
   const styles = useStyles();
   const socket = useSocket();
   const accountId = sessionStore.get().identity?.account_id ?? '';
@@ -47,6 +62,10 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const [returnTo, setReturnTo] = useState<number>();
   const [blocking, setBlocking] = useState<string | null>(null);
   const [profileName, setProfileName] = useState<string | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedSeqs, setSelectedSeqs] = useState<Set<number>>(new Set());
+  const [forwardRequest, setForwardRequest] = useState<{ mode: 'single' | 'group'; seqs: number[] } | null>(null);
+  const [multiDeleteOpen, setMultiDeleteOpen] = useState(false);
   const toast = useAppToast();
   const lastProblem = useRef('');
   const lastNotice = useRef('');
@@ -56,7 +75,47 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const selfName = self?.username ?? '';
   const canSend = status.state === 'ready' && status.synced && conversation.is_friend;
   const canRecall = status.state === 'ready' && status.synced;
+  const canDelete = status.state === 'ready' && status.synced;
   const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+  const startSelection = useCallback((seq: number) => {
+    setSelecting(true);
+    setSelectedSeqs(new Set([seq]));
+  }, []);
+  const toggleSelection = useCallback((seq: number) => {
+    setSelectedSeqs(previous => {
+      const next = new Set(previous);
+      if (next.has(seq)) next.delete(seq);
+      else next.add(seq);
+      return next;
+    });
+  }, []);
+  const exitSelection = useCallback(() => {
+    setSelecting(false);
+    setSelectedSeqs(new Set());
+    setForwardRequest(null);
+  }, []);
+  useEffect(() => {
+    if (!selecting) return;
+    setSelectedSeqs(previous => {
+      if (!previous.size) return previous;
+      const available = new Set(timeline.messages
+        .filter(message => message.status === 'sent' && !message.is_recalled && !message.system)
+        .map(message => message.seq));
+      const next = new Set([...previous].filter(seq => available.has(seq)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [selecting, timeline.messages]);
+  useEffect(() => {
+    if (selecting && selectedSeqs.size === 0) exitSelection();
+  }, [exitSelection, selecting, selectedSeqs]);
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') exitSelection(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [exitSelection, selecting]);
   const applyOutbox = useRef(timeline.applyOutbox);
   applyOutbox.current = timeline.applyOutbox;
   // 首个快照里的失败是历史状态：页面刚打开时不该重放提示与对话框，
@@ -114,6 +173,11 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
 
   const openProfile = useCallback((username: string) => { if (username) setProfileName(username); }, []);
   const quoteJump = useCallback((sourceSeq: number) => setReturnTo(sourceSeq), []);
+  const deleteMessage = useCallback((seq: number) => { timelineRef.current.requestDelete(seq); }, []);
+  const forwardMessage = useCallback((seq: number) => { setForwardRequest({ mode: 'single', seqs: [seq] }); }, []);
+  const openGroup = useCallback((groupId: string) => {
+    navigate('/messages/' + conversationId + '/forward/' + encodeURIComponent(groupId));
+  }, [conversationId]);
   const path = usePath();
   const params = new URLSearchParams(path.split('?')[1]);
   const back = params.get('from') === 'files' ? tabResume.destination('/files') : params.get('from') === 'friends' ? '/friends' : backTo;
@@ -133,6 +197,17 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
   const showReturn = returnTo !== undefined;
   const showNewer = timeline.hasNewer;
   const showBottom = !timeline.following || timeline.hasNewer;
+  const selectedMessages = timeline.messages.filter(message => selectedSeqs.has(message.seq));
+  const selectedCopyable = selectedMessages.some(message => Boolean(message.text));
+  const canRecallSelected = selectedSeqs.size > 0 && selectedMessages.length === selectedSeqs.size
+    && selectedMessages.every(message => message.own && message.status === 'sent' && !message.is_recalled && !message.system);
+  const selectedForwardSeqs = [...selectedSeqs].sort((left, right) => left - right);
+  const copySelection = () => {
+    const text = selectedMessages.map(message => normalizeMessageEnding(message.text, true)).filter(Boolean).join('\n');
+    if (!text) { toast.notify('error', '无法复制', '所选消息没有可复制的文字'); return; }
+    void navigator.clipboard.writeText(text).then(() => toast.success('已复制所选消息'))
+      .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
+  };
 
   return <>
     <PageHeader
@@ -161,7 +236,13 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
     <div className={styles.listArea}>
       <MessageListView ref={listRef} timeline={timeline} conversation={conversation} accountId={accountId}
         selfName={selfName} selfAvatar={self?.avatar ?? null} peerName={peerName} peerAvatar={conversation.peer_avatar}
-        canRecall={canRecall} onProfile={openProfile} onReply={startReply} onQuoteJump={quoteJump}
+        canRecall={canRecall} canDelete={canDelete}
+        onDelete={deleteMessage}
+        onForward={forwardMessage}
+        selecting={selecting} selectedSeqs={selectedSeqs}
+        onStartSelect={startSelection} onToggleSelect={toggleSelection}
+        onOpenGroup={openGroup}
+        onProfile={openProfile} onReply={startReply} onQuoteJump={quoteJump}
         onRetrySend={retryOutbox} onDiscardSend={discardOutbox} />
       {showReturn || showNewer || showBottom ? <div className={styles.floatBar} role="toolbar" aria-label="消息列表工具">
         {showReturn ? <Tooltip content="返回引用消息" relationship="label">
@@ -183,8 +264,105 @@ export function ChatPane({ conversation, backTo = '/messages' }: { conversation:
     </div>
     {profileName ? <ProfileDialog key={profileName} username={profileName} onClose={() => setProfileName(null)} /> : null}
     <BlockingErrorDialog open={blocking !== null} title="无法完成操作" message={blocking ?? ''} onClose={() => setBlocking(null)} />
-    <ChatComposer conversationId={conversationId} isFriend={conversation.is_friend} canSend={canSend}
+    {selecting ? <div className={styles.selectionBar} role="toolbar" aria-label="已选消息操作" data-selection-bar>
+      <Text weight="semibold">已选择 {selectedSeqs.size} 条消息</Text>
+      <div className={styles.selectionActions}>
+        <AppMenu>
+          <MenuTrigger disableButtonEnhancement>
+            <Button appearance="subtle" shape="circular" icon={<ArrowForwardRegular />} aria-label="转发"
+              title="转发" disabled={!canDelete || selectedSeqs.size === 0} />
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              <MenuItem icon={<ArrowForwardRegular />} onClick={() => setForwardRequest({ mode: 'single', seqs: selectedForwardSeqs })}>逐条转发</MenuItem>
+              <MenuItem icon={<ChatMultipleRegular />} onClick={() => setForwardRequest({ mode: 'group', seqs: selectedForwardSeqs })}>合并转发</MenuItem>
+            </MenuList>
+          </MenuPopover>
+        </AppMenu>
+        <Button appearance="subtle" shape="circular" icon={<CopyRegular />} aria-label="复制所选消息" title="复制所选消息"
+          disabled={!selectedCopyable} onClick={copySelection} />
+        <Button appearance="subtle" shape="circular" icon={<ArrowUndoRegular />} aria-label="撤回所选消息" title="撤回所选消息"
+          disabled={!canRecallSelected || timeline.recallBatchPending}
+          onClick={() => timeline.requestRecallMany(selectedForwardSeqs)} />
+        <Button appearance="subtle" shape="circular" icon={<DeleteRegular />} aria-label="删除所选消息" title="删除所选消息"
+          disabled={!canDelete || timeline.deleteBatchPending} onClick={() => setMultiDeleteOpen(true)} />
+        <Button appearance="subtle" shape="circular" icon={<DismissRegular />} aria-label="取消选择" title="取消选择"
+          onClick={exitSelection} />
+      </div>
+    </div> : <ChatComposer conversationId={conversationId} isFriend={conversation.is_friend} canSend={canSend}
       blockedReason={blockedReason} accountId={accountId} selfName={selfName} peerName={peerName}
-      {...(reply ? { reply } : {})} onClearReply={() => setReply(undefined)} />
+      {...(reply ? { reply } : {})} onClearReply={() => setReply(undefined)} />}
+    <ConfirmDialog open={multiDeleteOpen} options={{
+      title: '删除所选消息',
+      message: '删除后消息会从你的聊天中移除并进入设置中的消息回收站，不会影响对方的聊天记录。',
+      confirmLabel: '删除', danger: true, busy: timeline.deleteBatchPending,
+    }} onCancel={() => setMultiDeleteOpen(false)}
+      onConfirm={() => { setMultiDeleteOpen(false); timeline.requestDelete(selectedForwardSeqs); }} />
+    {forwardRequest ? <ForwardTargetDialog mode={forwardRequest.mode} sourceConversationId={conversationId}
+      seqs={forwardRequest.seqs} onClose={() => setForwardRequest(null)}
+      onDone={() => { setForwardRequest(null); if (selecting) exitSelection(); }} /> : null}
   </>;
+});
+function ForwardTargetDialog({ mode, sourceConversationId, seqs, onClose, onDone }: {
+  mode: 'single' | 'group'; sourceConversationId: string; seqs: number[]; onClose: () => void; onDone: () => void;
+}) {
+  const styles = useStyles();
+  const toast = useAppToast();
+  const conversations = useStore(conversationsStore).conversations.filter(conversation => conversation.is_friend);
+  const [target, setTarget] = useState('');
+  const accountId = sessionStore.get().identity?.account_id ?? '';
+  const [busy, setBusy] = useState(false);
+  const send = () => {
+    if (!target || busy) return;
+    setBusy(true);
+    let id = '';
+    try { id = sharedChat.forwardMessages(sourceConversationId, target, seqs, mode); }
+    catch (error) { setBusy(false); toast.error('转发失败', error); return; }
+    let settled = false;
+    let stop = () => undefined as void;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true; stop(); setBusy(false);
+      toast.notify('error', '转发确认超时', '请检查连接后重试');
+    }, 8000);
+    stop = sharedChat.subscribe(frame => {
+      if ((frame.type !== 'message.forward.ack' && frame.type !== 'error') || frame.request_id !== id) return;
+      if (settled) return;
+      settled = true; window.clearTimeout(timer); stop(); setBusy(false);
+      if (frame.type === 'error') {
+        const messages: Record<string, string> = {
+          not_friends: '目标会话已不可转发',
+          not_a_member: '会话已不可用',
+          invalid_selection: '所选消息不可转发，请重新选择',
+          invalid_forward: '所选消息已不可转发，请重新选择',
+          invalid_attachment: '所选图片已失效，请重新选择',
+          invalid_frame: '消息内容无法验证，请刷新页面后重试',
+          message_upgrade_pending: '服务端转发功能尚未启用，请联系部署者完成升级',
+          quota_exceeded: '个人云空间不足，请清理后重试',
+          duplicate_conflict: '转发请求冲突，请重新选择后重试',
+        };
+        toast.notify('error', '转发失败', messages[frame.code] ?? '转发失败，请稍后重试');
+        return;
+      }
+      toast.success(mode === 'single' ? '已逐条转发' : '已合并转发');
+      onDone();
+    });
+  };
+  return <AppDialog open onOpenChange={(_, data) => { if (!data.open && !busy) onClose(); }}>
+    <DialogSurface>
+      <DialogBody>
+        <DialogTitle>{mode === 'group' ? '合并转发' : '逐条转发'} {seqs.length} 条消息</DialogTitle>
+        <DialogContent>
+          <ConversationPicker conversations={conversations} value={target} accountId={accountId} onChange={setTarget} />
+          <Text size={200} className={styles.muted}>{mode === 'group'
+            ? '合并为一条聊天记录卡片，不复制图片字节。'
+            : '每条消息独立转发，不附带来源署名。'}</Text>
+        </DialogContent>
+        <DialogActions>
+          <Button appearance="secondary" disabled={busy} onClick={onClose}>取消</Button>
+          <Button appearance="primary" disabled={!target || busy} icon={busy ? <Spinner size="tiny" /> : null} onClick={send}>转发</Button>
+        </DialogActions>
+      </DialogBody>
+    </DialogSurface>
+  </AppDialog>;
 }

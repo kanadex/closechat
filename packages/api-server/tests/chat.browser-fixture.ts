@@ -148,6 +148,13 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   };
   const login = async (user: typeof sender, width: number): Promise<Page> => {
     const context = await browser.newContext({ viewport: { width, height: 780 }, reducedMotion: 'reduce' });
+    await context.addInitScript(() => {
+      const state = { renders: 0 };
+      Object.assign(window, {
+        __closechatRowRenderProbe: () => { state.renders += 1; },
+        __closechatRowRenderState: state,
+      });
+    });
     const page = await context.newPage();
     await submitLogin(page, user.name, password);
     await page.getByRole('button', { name: '稍后再说，先进入聊天' }).click();
@@ -261,11 +268,21 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const x = widthHandle.x + widthHandle.width / 2;
   const y = widthHandle.y + widthHandle.height / 2;
   await desktop.mouse.move(x, y);
+  const initialRowRenders = await desktop.evaluate(() =>
+    (window as unknown as { __closechatRowRenderState?: { renders: number } }).__closechatRowRenderState?.renders ?? -1);
+  assert.ok(initialRowRenders > 0, 'row render probe must observe initially rendered rows');
+  await desktop.evaluate(() => {
+    const state = window as unknown as { __closechatRowRenderState?: { renders: number } };
+    if (state.__closechatRowRenderState) state.__closechatRowRenderState.renders = 0;
+  });
   await desktop.mouse.down();
   await desktop.mouse.move(x + 12, y + 80, { steps: 4 });
   assert.equal(await desktop.evaluate(() => document.body.style.cursor), 'ew-resize');
   await desktop.mouse.up();
   assert.equal(await desktop.evaluate(() => document.body.style.cursor), '');
+  const rowRendersDuringDrag = await desktop.evaluate(() =>
+    (window as unknown as { __closechatRowRenderState?: { renders: number } }).__closechatRowRenderState?.renders ?? -1);
+  assert.equal(rowRendersDuringDrag, 0, 'dragging the conversation list must not re-render conversation or message rows');
   await splitHeight.press('ArrowUp');
   await fold.click();
   await theme.waitFor();
@@ -1221,6 +1238,181 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await retryTab.close();
   await fileTab.close();
   await desktop.bringToFront();
+
+  mark('multi-select forward and read-only chat record');
+  const snapshotAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
+  await fixture.pool.execute('UPDATE users SET avatar_base64 = ? WHERE account_id = UUID_TO_BIN(?)', [snapshotAvatar, sender.id]);
+  const forwardComposer = desktop.getByRole('textbox', { name: '输入消息' });
+  for (const text of ['多选转发测试一', '多选转发测试二']) {
+    await forwardComposer.fill(text);
+    await desktop.getByRole('button', { name: '发送', exact: true }).click();
+    await desktop.getByText(text, { exact: true }).waitFor({ timeout: 10_000 });
+  }
+  const forwardRow = desktop.locator('[data-seq]').filter({ hasText: '多选转发测试二' }).last();
+  await forwardRow.getByRole('button', { name: '更多消息操作' }).click();
+  await desktop.getByRole('menuitem', { name: '选择消息', exact: true }).click();
+  await desktop.locator('[data-selection-bar]').getByText('已选择 1 条消息', { exact: true }).waitFor();
+  await desktop.getByText('多选转发测试一', { exact: true }).click();
+  await desktop.locator('[data-selection-bar]').getByText('已选择 2 条消息', { exact: true }).waitFor();
+  await desktop.locator('[data-selection-bar]').getByRole('button', { name: '转发', exact: true }).click();
+  await desktop.getByRole('menuitem', { name: '合并转发', exact: true }).click();
+  const forwardDialog = desktop.getByRole('dialog').filter({ hasText: '合并转发 2 条消息' });
+  await forwardDialog.waitFor();
+  const conversationChoice = forwardDialog.locator('[data-conversation-choice]').filter({ hasText: 'Peer' }).first();
+  await conversationChoice.click();
+  assert.equal(await conversationChoice.locator('input[type="checkbox"]').isChecked(), true, 'selected conversation uses the Fluent checkmark');
+  await forwardDialog.getByRole('button', { name: '转发', exact: true }).click();
+  await desktop.locator('[data-selection-bar]').waitFor({ state: 'detached' });
+  const forwardCard = desktop.locator('[data-forward-card]').last();
+  await forwardCard.waitFor();
+  assert.ok((await forwardCard.getAttribute('data-forward-card') ?? '').length > 10, 'forwarded card has no group id');
+  const chatAnchor = () => desktop.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>('[aria-label="消息历史"]');
+    if (!scroller) return null;
+    const top = scroller.getBoundingClientRect().top;
+    const rows = Array.from(scroller.querySelectorAll<HTMLElement>('[data-seq]'));
+    const row = rows.find(candidate => {
+      const seq = Number(candidate.dataset.seq);
+      return Number.isSafeInteger(seq) && seq > 0 && seq !== Number.MAX_SAFE_INTEGER && candidate.getBoundingClientRect().bottom > top;
+    });
+    return row ? { seq: Number(row.dataset.seq), offset: Math.round(row.getBoundingClientRect().top - top) } : null;
+  });
+  await desktop.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>('[aria-label="消息历史"]');
+    const card = scroller ? Array.from(scroller.querySelectorAll<HTMLElement>('[data-forward-card]')).at(-1) : undefined;
+    if (!scroller || !card) return;
+    card.scrollIntoView({ block: 'center' });
+    scroller.scrollTop = Math.max(0, scroller.scrollTop - 240);
+    const viewport = scroller.getBoundingClientRect();
+    const rect = card.getBoundingClientRect();
+    if (rect.top < viewport.top + 8) scroller.scrollTop += viewport.top + 8 - rect.top;
+    else if (rect.bottom > viewport.bottom - 8) scroller.scrollTop -= rect.bottom - (viewport.bottom - 8);
+  });
+  const anchorBeforeForward = await chatAnchor();
+  assert.ok(anchorBeforeForward, 'chat reading anchor missing before opening the chat record');
+  await forwardCard.evaluate(element => (element as HTMLElement).click());
+  await desktop.waitForURL(url => url.pathname.includes('/forward/'));
+  const recordPane = desktop.locator('[data-forward-route]');
+  await recordPane.waitFor();
+  await recordPane.getByText('多选转发测试一', { exact: true }).waitFor();
+  await recordPane.getByText('多选转发测试二', { exact: true }).waitFor();
+  assert.equal(await recordPane.locator('[data-message-at][data-row-key]').count(), 2, 'chat-record route reuses the normal message bubbles');
+  assert.equal((await desktop.locator('[data-forward-title]').textContent())?.trim(), 'Peer 与 ' + sender.name,
+    'chat record title names the record participants, not the target conversation peer');
+  assert.ok(await recordPane.locator('img[src^="data:image/png"]').count() >= 1, 'chat-record bubbles show the sender avatar snapshot');
+  assert.ok(await recordPane.locator('[data-separator]').count() >= 1, 'chat record uses the shared timeline separators');
+  await recordPane.locator('[data-floating-time]').waitFor({ state: 'visible' });
+  assert.ok(((await recordPane.locator('[data-floating-time]').textContent()) ?? '').trim().length > 0, 'chat record keeps the sticky time clock');
+  assert.equal(await desktop.getByRole('textbox', { name: '输入消息' }).count(), 0, 'chat-record route is read-only');
+  await desktop.getByRole('button', { name: '返回', exact: true }).click();
+  await desktop.waitForURL(url => !url.pathname.includes('/forward/'));
+  await recordPane.waitFor({ state: 'detached' });
+  await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
+  await waitForNumber(async () => {
+    const current = await chatAnchor();
+    if (!current || current.seq !== anchorBeforeForward.seq) return 999;
+    return Math.abs(current.offset - anchorBeforeForward.offset);
+  }, difference => difference <= 8, 'restore chat reading anchor after returning from the chat record');
+
+  const messageRowsBeforeSingle = await desktop.locator('[data-seq]').count();
+  const singleForwardRow = desktop.locator('[data-seq]').filter({ hasText: '多选转发测试二' }).last();
+  await singleForwardRow.getByRole('button', { name: '更多消息操作' }).click();
+  await desktop.getByRole('menuitem', { name: '转发', exact: true }).click();
+  const singleForwardDialog = desktop.getByRole('dialog').filter({ hasText: '逐条转发 1 条消息' });
+  await singleForwardDialog.waitFor();
+  await singleForwardDialog.locator('[data-conversation-choice]').filter({ hasText: 'Peer' }).first().click();
+  await singleForwardDialog.getByRole('button', { name: '转发', exact: true }).click();
+  await desktop.getByText('已逐条转发', { exact: true }).last().waitFor();
+  assert.ok(await desktop.locator('[data-seq]').count() > messageRowsBeforeSingle, 'single-message forward sends through the default single path');
+  assert.equal(await desktop.getByLabel('消息历史').getByText(/^转发自 /).count(), 0,
+    'single-message forwarding stays clean without a source signature');
+
+  mark('delete message and restore from message trash settings');
+  const deletedText = '删除与恢复测试消息';
+  await forwardComposer.fill(deletedText);
+  await desktop.getByRole('button', { name: '发送', exact: true }).click();
+  await desktop.getByText(deletedText, { exact: true }).waitFor({ timeout: 10_000 });
+  const deleteRow = desktop.locator('[data-seq]').filter({ hasText: deletedText }).last();
+  await deleteRow.getByRole('button', { name: '更多消息操作' }).click();
+  await desktop.getByRole('menuitem', { name: '删除', exact: true }).click();
+  const deleteDialog = desktop.getByRole('dialog', { name: '删除消息' });
+  await deleteDialog.waitFor();
+  await deleteDialog.getByRole('button', { name: '删除', exact: true }).click();
+  await desktop.getByText(deletedText, { exact: true }).waitFor({ state: 'detached' });
+  const trashPage = await desktop.context().newPage();
+  trashPage.setDefaultTimeout(20_000);
+  trashPage.on('pageerror', error => pageErrors.push(error.message));
+  await trashPage.goto(base + '/settings/messages');
+  const trashEntry = trashPage.getByRole('link', { name: /消息回收站/ });
+  await trashEntry.waitFor();
+  await trashEntry.click();
+  await trashPage.waitForURL('**/settings/messages/trash');
+  await trashPage.locator('[aria-current="page"]').filter({ hasText: '消息回收站' }).waitFor();
+  const trashItem = trashPage.locator('[data-trash-item]').filter({ hasText: deletedText });
+  await trashItem.waitFor();
+  await trashPage.locator('[data-trash-day]').first().waitFor();
+  const trashConversation = trashPage.locator('[data-message-trash] form select');
+  await trashConversation.selectOption(conversationId);
+  await trashPage.getByRole('button', { name: '筛选', exact: true }).click();
+  await trashItem.waitFor();
+  assert.equal(await trashItem.locator('[data-message-at][data-row-key]').count(), 1, 'trash entry reuses the normal message bubble');
+  await trashItem.getByRole('button', { name: /恢复消息/ }).click();
+  await trashItem.waitFor({ state: 'detached' });
+  await trashPage.goto(base + '/settings/messages');
+  await trashPage.getByText('聊天记录卡片', { exact: true }).waitFor();
+  const trashLink = trashPage.locator('[data-message-settings] a[href="/settings/messages/trash"]');
+  const recordRow = trashPage.locator('[data-setting-row="forward-cards"]');
+  const [trashBorder, recordBorder] = await Promise.all([
+    trashLink.evaluate(element => getComputedStyle(element).borderBottomWidth),
+    recordRow.evaluate(element => getComputedStyle(element).borderBottomWidth),
+  ]);
+  assert.ok(parseFloat(trashBorder) > 0, 'message trash entry has the shared fine divider');
+  assert.equal(trashBorder, recordBorder, 'message settings rows share the same fine divider width');
+  await trashPage.goto(desktop.url());
+  await trashPage.getByText(deletedText, { exact: true }).waitFor({ timeout: 20_000 });
+  await trashPage.close();
+  await desktop.bringToFront();
+
+  mark('top tabs preserve chat and files scroll positions');
+  await desktop.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>('[aria-label="消息历史"]');
+    if (scroller) scroller.scrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight - Math.max(180, scroller.clientHeight * 0.6));
+  });
+  const anchorBeforeTabs = await chatAnchor();
+  assert.ok(anchorBeforeTabs, 'chat reading anchor missing before switching tabs');
+  await desktop.getByRole('link', { name: '文件', exact: true }).click();
+  await desktop.getByRole('region', { name: '文件管理' }).waitFor();
+  const tabFileScroller = desktop.locator('[data-files-scroll]');
+  await tabFileScroller.locator('[data-file-id]').first().waitFor();
+  await tabFileScroller.evaluate(node => {
+    node.scrollTop = Math.max(0, (node.scrollHeight - node.clientHeight) * 0.45);
+  });
+  const fileAnchor = () => tabFileScroller.evaluate(node => {
+    const top = node.getBoundingClientRect().top;
+    const items = Array.from(node.querySelectorAll<HTMLElement>('[data-file-id]'));
+    const item = items.find(candidate => candidate.getBoundingClientRect().bottom > top + 8);
+    return item ? { id: item.dataset.fileId, offset: Math.round(item.getBoundingClientRect().top - top) } : null;
+  });
+  const anchorBeforeTabsFile = await fileAnchor();
+  assert.ok(anchorBeforeTabsFile, 'file reading anchor missing before switching tabs');
+  await desktop.getByRole('link', { name: '消息', exact: true }).click();
+  await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
+  await waitForNumber(async () => {
+    const current = await chatAnchor();
+    if (!current || current.seq !== anchorBeforeTabs.seq) return 999;
+    return Math.abs(current.offset - anchorBeforeTabs.offset);
+  }, difference => difference <= 8, 'restore chat scroll after switching to files and back');
+  await desktop.getByRole('link', { name: '文件', exact: true }).click();
+  await desktop.getByRole('region', { name: '文件管理' }).waitFor();
+  await tabFileScroller.locator('[data-file-id]').first().waitFor();
+  await waitForNumber(async () => {
+    const current = await fileAnchor();
+    if (!current || current.id !== anchorBeforeTabsFile.id) return 999;
+    return Math.abs(current.offset - anchorBeforeTabsFile.offset);
+  }, difference => difference <= 4, 'restore files scroll after switching to messages and back');
+  await desktop.getByRole('link', { name: '消息', exact: true }).click();
+  await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
+
   await fixture.pool.execute(
     "UPDATE friends SET status = 'removed' WHERE (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)) OR (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?))",
     [sender.id, receiver.id, receiver.id, sender.id],
@@ -1256,5 +1448,36 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await secondTab.getByRole('dialog', { name: '退出登录' }).getByRole('button', { name: '退出', exact: true }).click();
   mark('waiting for both login routes');
   await Promise.all([secondTab.waitForURL('**/login', { timeout: 20_000 }), thirdTab.waitForURL('**/login', { timeout: 20_000 })]);
+  const motionContext = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'no-preference' });
+  try {
+    const motionPage = await motionContext.newPage();
+    motionPage.on('pageerror', error => pageErrors.push(error.message));
+    await submitLogin(motionPage, sender.name, password);
+    await motionPage.getByRole('button', { name: '稍后再说，先进入聊天' }).click();
+    const peerName = users.find(entry => entry.id !== sender.id)!.name;
+    await motionPage.getByRole('region', { name: '会话列表' }).getByRole('button', { name: peerName, exact: true })
+      .getByText(peerName, { exact: true }).click();
+    const motionCard = motionPage.locator('[data-forward-card]').last();
+    await motionCard.waitFor({ timeout: 20_000 });
+    await motionPage.evaluate(() => {
+      const store = window as unknown as { __routeStates: string[] };
+      store.__routeStates = [];
+      const record = () => {
+        const states = Array.from(document.querySelectorAll('[data-route-state]'))
+          .map(element => element.getAttribute('data-route-state'));
+        if (states.includes('leaving') && !store.__routeStates.includes('leaving')) store.__routeStates.push('leaving');
+      };
+      new MutationObserver(record).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-route-state'] });
+      record();
+    });
+    await motionCard.click();
+    await motionPage.waitForURL(url => url.pathname.includes('/forward/'));
+    await motionPage.locator('[data-forward-route]').waitFor();
+    const states = await motionPage.evaluate(() => (window as unknown as { __routeStates: string[] }).__routeStates);
+    assert.ok(states.includes('leaving'), 'opening a chat record must use the route transition animation');
+  } finally {
+    await motionContext.close();
+  }
+
   assert.deepEqual(pageErrors, [], 'browser runtime errors');
 }

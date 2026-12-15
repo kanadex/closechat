@@ -2,6 +2,124 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-16 消息菜单图标规范对齐
+
+**改动。** 对照 `/files` 附件菜单（`MenuItem icon` 左置、危险操作红色）后，将同一规范用于消息菜单：[message-list.tsx](packages/frontend/src/pages/message-list.tsx) 的共享 `MessageRow` 菜单为回复、复制、转发、查看图片、撤回、打开聊天记录、选择消息和删除补齐 Fluent 图标，并给删除项加上 `colorPaletteRedForeground1` 红色样式；[chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 多选转发的逐条/合并菜单也补上图标。因聊天页、合并转发预览页和回收站均复用 `MessageRow`/`ReadOnlyMessage`，只改这一份共享菜单即可同时覆盖。
+
+**验证。** 按用户要求本轮没有重跑耗时的完整发布门禁和浏览器夹具；只运行了前端包 `tsc` 类型检查与 `vite build`，均通过，聊天前端产物已重建。图标导出、TypeScript 类型和构建已验证；真实浏览器中的视觉位置与红色效果尚未在本轮重新截图/夹具验证。
+
+**下一步。** 维护者刷新现有页面，查看聊天消息菜单与聊天记录预览菜单是否每项左侧都有图标、删除是否为红色；如果继续修改菜单，保持共享 `MessageRow` 单点实现。
+
+## 2026-12-16 拖动会话列表宽度卡顿修复（渲染隔离）
+
+**现象与根因。** 拖动桌面端会话列表分隔条时，[usePaneResize](packages/frontend/src/ui.tsx) 在每个 `pointermove` 更新宽度 preview，[messages.tsx](packages/frontend/src/pages/messages.tsx) 因而重渲染；本来应当只改变 CSS 宽度，但新加入多选/转发的回调后，[chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 每次都把新的 `onDelete`、`onForward`、`onOpenGroup`、`onStartSelect`、`onToggleSelect` 传给 [message-list.tsx](packages/frontend/src/pages/message-list.tsx)，导致 `MessageRow` 的 `memo` 全部失效、整列已加载消息每个拖动帧重渲染。同时 `ConversationRow` 也随父层宽度预览重渲染。提交前消息行回调由稳定 `useCallback` 提供，所以当时拖动不卡；这是多选/转发接线引入的回归，不是动画问题。
+
+**修复。** 保留 `usePaneResize` 与全部路由/悬浮动画不变，只修复渲染隔离：ChatPane 的交互回调改为稳定 `useCallback`，读取最新 timeline 通过 ref；ChatPane、ForwardRecordPane 与 ConversationRow 用 `memo` 固定；会话行回调改为传入稳定函数并传递会话 ID，避免宽度预览触发整列会话行或聊天面板重渲染。
+
+**为什么 CI 之前没测出来。** 旧浏览器夹具的拖动检查只验证分隔条出现、拖动后光标恢复以及重新加载后的宽度偏好值，只有 1 条会话、少量已加载消息和很短拖动，没有渲染次数或帧预算断言；几何正确不代表每帧没有整树重算。本轮在浏览器夹具加载前注入只读行渲染探针，先验证初始渲染计数大于 0 作为正对照，再拖动分隔条并断言拖动期间会话行与消息行渲染计数均为 0。
+
+**验证（WSL Ubuntu-a10）。** `node scripts/test-local.mjs` 全套通过：离线与三包类型检查 **260 项通过**，隔离 MySQL/Redis/Edge 集成 **4 项通过**（正式浏览器夹具 **56 个阶段**，包含拖拽零重渲染及正对照）；`node scripts/check-browser-fixture.mjs` **30 项通过**（Chromium/WebKit 各 15）。前端产物已重新构建；`motion.tsx` 与路由/动画代码未改动，没有关闭动画或降低效果；本轮未修改数据库结构、未执行 `db:sync`、未启动额外开发服务器或做 Git 写操作。
+
+**未验证/下一步。** 远程 GitHub CI 与维护者真机拖拽手感验收尚未完成。下一步请维护者刷新页面（必要时重启现有开发进程一次加载新前端产物），在真实多会话、多页已加载消息下拖宽度确认手感；如仍有卡顿，再针对真实行数做帧级采样而非删减动画。
+
+## 2026-12-16 逐条转发去署名与消息设置细线
+
+**现象与根因。** 两个问题都来自实现把可选机制当成了默认行为。第一，[message-settings.tsx](packages/frontend/src/pages/message-settings.tsx) 的消息回收站入口使用 `linkRow`，该样式没有列表项统一的 `borderBottom`，而后面的“聊天记录卡片”行有，所以两者之间缺少设置页其他位置一致的 1px 细线。第二，[forward.ts](packages/shared/src/forward.ts) 的 `buildForwardContent` 无条件写入 `forward_source`，前端 [message-list.tsx](packages/frontend/src/pages/message-list.tsx) 固定渲染“转发自 {display_name}”，MySQL 单条转发的聊天记录卡片分支也手工写入来源头；这使当前逐条/单条转发都变成带署名消息，而不是干净转发。
+
+**修复。** - [forward.ts](packages/shared/src/forward.ts) 的共享构建器新增显式 `includeSource` 选项并默认关闭，当前 Memory 与 MySQL 单条/逐条转发都不再写入 `forward_source`，MySQL 单条转发聊天记录卡片分支同步移除来源头；`ForwardSource`、`users.forward_privacy`、`/api/v1/settings/messages` 与来源隐私策略保留，作为文档说明的未来可选署名机制，离线测试通过显式 `includeSource` 继续锁定该能力。前端移除“转发自”来源头和对应样式，旧消息上的来源头也不再展示，统一呈现干净转发；转发目标弹窗的逐条说明改为“不附带来源署名”。消息设置页移除当前无行为的“转发来源”开关，保留“聊天记录卡片”和“消息回收站”，并为回收站入口补上与其他列表项一致的 1px 细线；离线原型同步移除该开关。
+
+**验证（WSL Ubuntu-a10）。** `node scripts/test-local.mjs` 全套通过：离线与三包类型检查 **260 项通过**（含默认干净转发与可选署名机制分别断言），隔离 MySQL/Redis/Edge 集成 **4 项通过**（正式浏览器夹具 **56 个阶段**，包含单条转发不出现“转发自”、消息设置回收站入口与聊天记录卡片底部分隔线宽度一致）；`node scripts/check-browser-fixture.mjs` **30 项通过**（Chromium/WebKit 各 15）。前端产物已重新构建。本轮没有修改数据库结构、执行 `db:sync`、启动额外开发服务器或做 Git 写操作。
+
+**未验证/下一步。** 远程 GitHub CI 与维护者真实浏览器验收尚未完成。下一步请维护者刷新现有页面人工确认：消息设置页回收站与聊天记录卡片之间有细线；单条/逐条转发气泡不带“转发自”署名；合并聊天记录卡片内部仍保留创建时的参与者名称与头像快照。若后续要开放用户可选署名，再基于保留的 `ForwardSource`/隐私机制显式启用并补充对应设置与测试。
+
+## 2026-12-16 聊天记录路由动画与页签位置恢复
+
+**现象与根因。** 最新路由化后，从聊天页打开聊天记录没有路由过渡动画，返回聊天页又回到最新位置。核对后定位到两处：第一，[app.tsx](packages/frontend/src/app.tsx) 为了保留 `MessagesPage` 挂载，把 `/messages/:id/forward/:groupId` 在 `PageTransition` 与 `RouteProgress` 中都折叠成 `/messages/:id`，路径键不再变化，路由动画被吞；第二，[message-list.tsx](packages/frontend/src/pages/message-list.tsx) 卸载保存分支对 `/messages` 类目标一律提前返回，进入同会话聊天记录子路由时没有写入 `messages:history:<account>` 阅读锚点，返回时只能重新从最新页加载。`tabResume` 本身没有坏，消息列表与文件列表各自的保存键必须保留，不能用页面缓存替代。
+
+**修复。** [app.tsx](packages/frontend/src/app.tsx) 只继续折叠设置子页，把真实聊天记录路径交给内层 `PageTransition` 与 `RouteProgress`，恢复打开/返回聊天记录的路由过渡。 [message-list.tsx](packages/frontend/src/pages/message-list.tsx) 保持“主动切换会话从最新页开始”的旧规则，仅放行进入 `/messages/:id/forward/...` 子路由时保存当前会话首条可见消息锚点；返回会话后仍通过既有 `tabResume` 围绕该序号取页并恢复像素偏移。未改动消息/文件页签的 `tabResume` 目的地或快照结构。同步更新了用户最新 `forward_meta` 独立元数据包契约的离线测试与参与者标题断言。
+
+**验证（WSL Ubuntu-a10）。** `node scripts/test-local.mjs` 全套通过：离线与三包类型检查 **260 项通过**，隔离 MySQL/Redis/Edge 集成 **4 项通过**，正式浏览器夹具 **56 个阶段通过**。新增回归覆盖：聊天记录打开前记录锚点、返回聊天后同一消息序号与像素偏移恢复；消息/文件页签来回切换后聊天与文件滚动锚点分别恢复；普通动效（`prefers-reduced-motion: no-preference`）下打开聊天记录确实触发 `PageTransition` 的 `leaving` 状态。`node scripts/check-browser-fixture.mjs` **30 项通过**（Chromium/WebKit 各 15）。前端产物已重建；本轮没有修改数据库结构、执行 `db:sync`、启动额外开发服务器或做 Git 写操作。
+
+**未验证/下一步。** 远程 GitHub CI 与维护者真实浏览器人工验收尚未完成。下一步请维护者刷新现有页面（后端若未热重载则重启现有开发进程一次），人工复核：聊天页打开聊天记录有淡入淡出动画；返回后停在原消息位置；消息与文件页签切换后各自列表位置保持，同时核对远程 CI。
+
+## 2026-12-16 聊天记录时间轴、吸顶与多选图标补齐
+
+**现象与根因。** 工作区最新实现已把聊天记录与回收站接入只读 `MessageRow` 气泡、聊天区域路由、共享 `ConversationPicker` 与设置列表项；剩余缺陷是只读记录页只逐条铺消息，没有日期/静默分隔和吸顶时钟，只读气泡时间仍被窄屏与悬浮规则隐藏；多选工具栏仍是纯文本按钮，单条消息菜单没有“转发”，多选也没有逐条/合并选择与复制、撤回、删除图标操作。
+
+**实现。** [message-list.tsx](packages/frontend/src/pages/message-list.tsx) 抽出并导出 `TimelineDivider` 与 `useTimelineClock`，聊天列表与 [forward-record.tsx](packages/frontend/src/pages/forward-record.tsx) 共用日期/静默分隔、吸顶时钟和只读气泡时间显示；记录页改用 `buildDisplayRows`，沿用聊天区域路由、`MessageRow` 气泡与创建时参与者标题。 [chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 把多选栏改为 Fluent 图标按钮，转发入口用统一 `AppMenu` 选择逐条或合并；单条消息菜单“转发”直接进入逐条转发，多选补充复制、撤回、删除与取消图标操作，删除前走统一 `ConfirmDialog`；[chat-timeline.ts](packages/frontend/src/pages/chat-timeline.ts) 支持批量删除与逐条撤回队列。聊天记录继续走 `GET /conversations/:id/messages?forward_group=` 的设备封包 `HistoryMessage` 与同一解码器，没有新增传输路径。
+
+**文档与禁忌。** 更新[消息卡片与转发](docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)、[设置](docs/settings/SETTINGS-AND-PERSONALIZATION.md)，并在本机前置纪律 `_audit/07-前端质量与原型纪律.md` 增加“预览、转发与多选的复用底线”：禁止另造只读预览界面和纯文本按钮底栏，要求复用气泡、时间轴、吸顶时钟、会话列表 Fluent 选择对勾与同一设备封包历史接口。
+
+**验证（WSL Ubuntu-a10）。** `node scripts/test-local.mjs` 全套通过：离线与三包类型检查 **260 项通过**，隔离 MySQL/Redis/Edge 集成 **4 项通过**（含新增强制反向选择多选、单条消息默认逐条转发、聊天记录时间分隔与吸顶时钟可见、发送者头像与参与者标题断言，以及 **55 个阶段**正式浏览器夹具）；`node scripts/check-browser-fixture.mjs` **30 项通过**（Chromium/WebKit 各 15）。前端产物已重新构建；本轮没有修改数据库结构、执行 `db:sync`、启动开发服务器或做 Git 写操作。
+
+**未验证/下一步。** 远程 GitHub CI 与维护者真实浏览器验收尚未完成；`dev/ui` 离线原型仍是旧的多选文本按钮、模态记录查看器和卡片式设置消息页，未同步本轮正式组件，原型契约通过不代表原型布局已更新。下一步先由维护者刷新现有页面人工核对时间轴/吸顶与单条、多选转发，随后同步原型并做远程 CI 核对。
+
+## 2026-12-16 聊天记录预览路由化与共享 UI/传输复用
+
+**现象与根因。** 前一轮聊天记录查看器、回收站条目和转发目标选择各自实现了私有全屏容器、私有消息卡片与裸按钮，既偏离现有聊天气泡，也形成了并行传输端点 `GET /conversations/:id/forward-groups/:groupId` 与单独 `ForwardGroupBody` 封包格式；后续自定义气泡会面临多处维护。
+
+**实现。** 新增干净的消息区域路由 `/messages/:conversationId/forward/:groupId`，由 [app.tsx](packages/frontend/src/app.tsx) 与 [messages.tsx](packages/frontend/src/pages/messages.tsx) 接入，[forward-record.tsx](packages/frontend/src/pages/forward-record.tsx) 在聊天区域内渲染只读记录；嵌套卡片通过路由进入下一层，返回走上级路径。 [message-list.tsx](packages/frontend/src/pages/message-list.tsx) 导出 `ReadOnlyMessage` 复用现有 `MessageRow` 气泡与图片布局，聊天记录预览和回收站条目共用；[chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 删除旧全屏查看器。新增 [conversation-list.tsx](packages/frontend/src/pages/conversation-list.tsx) 提取会话行/选择器，消息侧栏与转发弹窗共用；选择器使用 Fluent UI `List`/`ListItem` 单选 Checkbox 对勾，不再使用裸按钮。 [message-settings.tsx](packages/frontend/src/pages/message-settings.tsx) 回收站条目改为 `ReadOnlyMessage` 气泡。
+
+**传输统一。** 移除独立 `forward-groups` HTTP 路由、端点与前端解包入口。聊天记录详情复用现有 `GET /conversations/:id/messages?forward_group=<groupId>`，返回与普通历史相同的 `messages: HistoryMessage[]` 设备密文包；发送者名称快照 `forward_sender_name` 位于加密 `MessageContent` 中，前端复用普通消息解码器与气泡。服务端仍从加密 `forward_groups` 快照按层组装响应，未新增第二套传输或存储协议。
+
+**验证。** `node scripts/test-local.mjs` 全套通过：离线与三包类型检查 **260 项通过**，隔离 MySQL/Redis/Edge 集成 **4 项通过**（含新增转发配额/回收站子用例与 **55 个阶段**正式浏览器夹具，验证 Fluent 勾选会话、卡片跳转 `/messages/:id/forward/:groupId`、只读视图无输入框、返回恢复聊天及回收站恢复）。`node scripts/check-browser-fixture.mjs` **30 项契约通过**（Chromium/WebKit 各 15）。前端产物已重新构建。
+
+**未验证/注意。** 远程 GitHub CI 与维护者人工浏览器验收尚未完成；本轮未改数据库结构，未执行 `db:sync`、未启动额外开发服务器、未提交 Git。
+
+## 2026-12-15 真机转发失败修复（选择顺序与错误反馈）
+
+**现象与根因。** 真机复现多选转发时出现“操作未完成/操作未能完成，请重试”。核对后发现两个实际缺陷：第一，选择集合按用户点击顺序保存，而转发协议要求 `seqs` 严格升序；用户先选较新消息再选较旧消息时整帧被 `parseClientFrame` 拒绝为 `invalid_frame`。第二，转发错误 Toast 把中文说明字符串传给 `toast.error`，该接口会再次调用 `describeError`；字符串落入通用兜底文案“操作未能完成，请重试”，真实原因被掩盖。
+
+**修复。** [chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 在打开转发目标对话框前按源序号升序排列选择集合，[socket.ts](packages/frontend/src/socket.ts) 在构造封包帧与密文动作前再次排序作为传输层防线；转发错误处理改用 `toast.notify('error', ...)` 显示具体 code 对应中文，并补充 `invalid_frame`、`message_upgrade_pending`、`quota_exceeded`、`invalid_attachment` 等映射。回收站恢复失败和确认超时的同类 Toast 兜底也改为 `toast.notify`。正式浏览器夹具改为先选较新消息、再选较旧消息，回归验证任意选择顺序都能成功合并转发。
+
+**验证与实际环境。** `node scripts/test-local.mjs` 全套通过：离线与三包类型检查 **260 项通过**，隔离 MySQL/Redis/Edge 集成 **4 项通过**（含新增转发配额/删除回收站子用例与 **55 个阶段**正式浏览器夹具，反向顺序多选合并转发成功）；`node scripts/check-browser-fixture.mjs` **30 项通过**（Chromium/WebKit 各 15）。只读 `db:plan` 显示部署库当前无待执行结构（sha256 `102784df736d1e8b72bbf74b16df9348d11d2ed0bb09dfbab74c0a390d6f8c03`），本次修复未改结构，无需再次同步数据库。前端产物已重新构建。
+
+**注意。** 若真机开发服务进程没有热重载后端或仍缓存旧前端资源，需要刷新页面；后端若未热重载则需重新启动现有开发服务一次以加载新代码。本轮没有启动额外开发服务器，也没有执行数据库同步、Git 提交或推送。
+
+## 2026-12-15 删除权限安全修复（仅本人可见性）
+
+**现象与根因。** 上一轮把讨论稿中的“为对方删除/双删”直接实现成了可操作的 `scope=both` 路径，允许一个账号替会话另一方隐藏消息。这是对产品安全边界的误解，不是普通 UI 缺陷：删除必须是纯本账号可见性操作，任何跨账号隐藏都构成越权状态变更，禁止存在。
+
+**修复。** 删除共享协议移除 `scope` 字段与 `both` 选项；解析器与网关显式拒绝旧帧或密文动作中夹带的 `scope`。MySQL 与内存仓储 `deleteMessages` 只写当前账号的 `message_visibility`，不再查询或遍历会话其他成员；网关删除/恢复事件只发给本人账号设备。前端确认框删除“仅为我删除/同时为对方删除”二选一，改为单一“删除”，文案明确不会影响对方聊天记录。旧路径 `both` 不保留兼容分支。
+
+**验证（WSL Ubuntu-a10）。** `node scripts/test-local.mjs` 全套通过：离线套件与类型检查 **260 项通过**、隔离 MySQL/Redis/Edge 集成 **4 项通过**（含转发媒体/配额/分账号回收站子用例与正式浏览器夹具 **55 个阶段**）、`node scripts/check-browser-fixture.mjs` **30 项通过**（Chromium/WebKit 各 15）。新增安全回归断言：本人删除后对方历史与回收站不变、不收到删除/恢复事件；旧 `scope=both` 顶层帧与密文动作均返回 `invalid_frame`。
+
+**未验证/部署。** 部署库尚未应用新增结构，故不存在本机制在部署库生成的历史双删行；隔离夹具每轮重建。远程 GitHub CI 与维护者人工浏览器验收尚未完成；`forward_groups`、`message_visibility`、`users.forward_privacy`、`messages.forward_batch_id` 仍需审阅 `db:plan` 后由维护者 `db:sync`。没有启动或重启开发服务器、未改 `.env`、未执行数据库同步或 Git 写操作。
+
+**下一步（单一动作）。** 维护者确认新删除语义并在浏览器复查“删除只影响自己”，随后审阅并应用数据库计划。
+
+## 2026-12-15 消息转发网关、MySQL 事务与媒体逻辑引用
+
+**现象与根因。** 上轮只有共享卡片协议、原型与设计与文档，尚无消息转发真实落库或投递。现有图片媒体行以单个消息绑定、按发送者计量配额；转发必须为转发者建立逻辑引用行并重封文件密钥，才能既不复制对象字节又不误扣原作者配额。
+
+**本轮实现。** [共享协议](packages/shared/src/protocol.ts)和[消息卡片设计](docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)沿用上轮基线；[网关](packages/ws-server/src/gateway.ts)接入 `message.forward`：验密封动作与客户端帧一致、调用仓储、`message.forward.ack` 返回新序号与 `duplicate`、按原 `publishCommitted` 逐设备封包投递。[内存仓储](packages/ws-server/src/memory-store.ts)支持逐条与合并转发、重试幂等及根层合集读取。[MySQL 仓储](packages/api-server/src/mysql-store.ts)新增 `forward` 事务：锁发送者与两个会话、校验成员/好友/来源可见/撤回与系统行、按转发者创建共享物理位置的媒体逻辑引用并重封文件密钥、调用既有 `enforceCapacity` 结算转发者配额、写入带 `forward_source`/`forward_group` 的密文消息，并在新表 `forward_groups` 保存加密快照树；超过 `MAX_FORWARD_DEPTH` 的嵌套只保留可见摘要。结构真源新增 `forward_groups` 表与 `messages.forward_batch_id` 列。
+
+**合集详情读取。** 新增共享端点 `EP.conversations.forwardGroup` 与 HTTP 路由 `GET /conversations/:id/forward-groups/:groupId`：服务端按当前账号验证会话成员、账号状态、消息未撤回与受众后，从 `forward_groups` 读取并只返回当前一层正文；响应正文以 `sealForDevice` 设备封包发出，不在明文包含正文或图片元数据。嵌套 `groupId` 使用 `root:index...` 路径，最多三层；超过深度返回不可读。该接口已在 [协议文档](docs/architecture/PROTOCOL.md)登记。
+
+**消息删除与恢复。** [网关](packages/ws-server/src/gateway.ts)接入 `message.delete` 与 `message.restore`：解密封动作并匹配帧字段，调用仓储后在提交后返回 ack；双删向双方设备广播 `message.deleted`，单删只向本人设备广播，恢复只向执行恢复的本人设备广播 `message.restored`。[内存仓储与 MySQL 仓储](packages/api-server/src/mysql-store.ts)实现 `deleteMessages`、`restoreMessages`、`trash`；结构真源新增 `message_visibility` 表按账号记录 `deleted_at`、`deleted_by`，不修改消息内容、不释放媒体引用与配额。MySQL 历史查询、会话摘要、未读和合集详情读取都加入当前账号删除过滤；单方与双方删除、独立恢复以及回收站留存已通过内存仓储网关测试，MySQL 事务尚未连接真实数据库实跑。
+
+**验证。** `node packages/ws-server/node_modules/typescript/bin/tsc -p packages/ws-server/tsconfig.json` 与 API 同法类型检查均退出 0；`node --test --test-isolation=none tests/s0/forward.test.ts packages/ws-server/tests/gateway.test.ts` **24 项全部通过**，覆盖逐条/合并转发、重试幂等、合集详情设备封包与越权拒绝、双方删除、回收站留存、单方恢复不覆盖另一方、回收站设备封包游标分页、离线同步删除快照；`node --test --test-isolation=none packages/api-server/tests/schema.test.ts` **8 项通过**。未运行构建、真实 MySQL/Redis/S3/浏览器集成或远程 CI；`pnpm` 包装器在沙箱内 spawn EPERM，未将其算作验证。
+
+**回收站列表接口。** 新增共享端点 `EP.messageTrash` 与 HTTP 路由 `GET /message-trash?before=&limit=`：只返回当前账号的删除消息，正文经 `sealForDevice` 设备封包，响应外层只含会话、序号、时间与删除时间；`before` 使用 `deleted_at:conversation_id:seq` 稳定游标，多取一行准确判断下一页，非法游标返回 400。
+
+**离线删除同步。** `sync.response` 新增可选 `deleted_messages` 快照，由两套仓储的 `deletedVisibility(accountId)` 提供当前账号所有非空删除标记；设备重连后据此隐藏旧消息或解除已被本人恢复的标记，恢复后不再出现在下一次快照。网关测试验证离线设备重连拿到标记，且本人恢复后同步快照为空。
+
+**正式前端删除与回收站。** [socket.ts](packages/frontend/src/socket.ts)、[session-owner.ts](packages/frontend/src/session-owner.ts) 与 [session-channel.ts](packages/frontend/src/session-channel.ts) 接入删除/恢复封包请求，并让新标签页 bootstrap 同步更新 `deleted_messages`；[chat-timeline.ts](packages/frontend/src/pages/chat-timeline.ts) 消费实时 `message.deleted` / `message.restored` 与同步删除快照，移除或重读时间线；[message-list.tsx](packages/frontend/src/pages/message-list.tsx) 在消息菜单加入删除并通过统一确认对话框选择仅为我删除或同时为对方删除；[ui.tsx](packages/frontend/src/ui.tsx) 的确认对话框增加可选第二动作；[settings.tsx](packages/frontend/src/pages/settings.tsx) 与新增 [message-settings.tsx](packages/frontend/src/pages/message-settings.tsx) 接入设置“消息”页与 `/settings/messages/trash` 回收站页，正文经设备解包显示，条目可恢复并复用共享 `ImageFrame`。[route-path.ts](packages/frontend/src/route-path.ts) 增加两个设置路由。
+
+**验证（新增）。** 前端 `tsc -p packages/frontend/tsconfig.json` 退出 0；`node --test --test-isolation=none tests/s0/route-path.test.ts` **5 项通过**。未进行真实浏览器操作，未构建前端产物，也未运行浏览器夹具。
+
+**正式前端多选与转发。** [chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 增加多选模式、选择集合收缩、Escape 取消、逐条/合并转发目标会话对话框与全屏只读合集查看器；查看器复用设备封包按层读取 `GET /conversations/:id/forward-groups/:groupId`，支持返回与三层深度的不可打开卡片。 [message-list.tsx](packages/frontend/src/pages/message-list.tsx) 在消息菜单加入“选择消息”、桌面选择态点按切换与移动端长按进入多选，并渲染聊天记录卡片的单行摘要和“聊天记录”标识。 [socket.ts](packages/frontend/src/socket.ts)、[session-owner.ts](packages/frontend/src/session-owner.ts)、[session-channel.ts](packages/frontend/src/session-channel.ts) 接入 `message.forward` 封包请求；[api.ts](packages/frontend/src/api.ts) 与 [secure-projection.ts](packages/frontend/src/secure-projection.ts) 增加合集详情 HTTP 读取和唯一设备解包入口。
+
+**验证（多选转发）。** 前端 `tsc -p packages/frontend/tsconfig.json` 通过；上述统一前端类型检查与 `tests/s0/route-path.test.ts` 5 项通过。本轮未运行真实浏览器、前端构建或真实集成。
+
+**转发隐私设置。** [schema.ts](packages/api-server/src/schema.ts) 为用户增加 `forward_privacy` 布尔列；[social.ts](packages/api-server/src/social.ts) 新增 `GET/PUT /api/v1/settings/messages`，只接受布尔值并返回保存结果；[mysql-store.ts](packages/api-server/src/mysql-store.ts) 的转发事务在锁内读取该设置，开启后逐条转发只写不可链接的名称快照。[message-settings.tsx](packages/frontend/src/pages/message-settings.tsx) 增加真实开关，保存失败回滚并显示 Toast。离线测试 `message settings store and validate the forward source privacy flag` 验证读取、保存与非法值拒绝。`forward.test.ts` 9 项通过；WS/API/前端三包 `tsc -p` 通过。
+
+**CI 与夹具推进。** [check-browser-fixture.mjs](scripts/check-browser-fixture.mjs) 的 `check:browser` 契约已新增聊天原型多选/合并转发/嵌套查看器与设置原型消息页/回收站恢复/空态检查；[identity.mysql.integration.test.ts](packages/api-server/tests/identity.mysql.integration.test.ts) 已新增隔离 MySQL 子用例，覆盖转发者配额不翻倍、媒体位置复用、跨账号合集读取拒绝、删除源消息后快照仍可读且配额不释放、账号独立回收站恢复。[chat.browser-fixture.ts](packages/api-server/tests/chat.browser-fixture.ts) 在好友关系可用阶段新增正式页面步骤：发送两条消息、通过消息菜单进入多选、点选第二条、打开合并转发目标对话框并选择 Peer、确认后等待聊天记录卡片、打开只读合集查看器并关闭；随后再发送删除测试消息、通过消息菜单选择“仅为我删除”、等待时间线移除、打开 `/settings/messages/trash` 恢复该消息、在设置消息页确认转发隐私开关存在，并验证恢复后的消息重新出现在聊天时间线。为避免类名依赖，消息列表与面板增加 `data-forward-card`、`data-selection-bar`、`data-group-viewer` 稳定标记。**实际验证（WSL Ubuntu-a10）。** `node scripts/test-local.mjs` 全套退出 0：离线套件与三包类型检查 **260 项通过**；隔离 MySQL/Redis/Edge 集成 **4 项通过**，含新增转发媒体/转发者配额/删除回收站子用例与正式浏览器夹具 **55 个阶段全部通过**。`node scripts/check-browser-fixture.mjs` **30 项契约通过**（Chromium 与 WebKit 各 15 项）。实际运行暴露并修复：HTTP 路由未把 `/api/v1/message-trash` 与 `/api/v1/settings/messages` 交给社交路由导致 404；回收站页在新标签页设备密钥就绪前提前请求并永久进入错误态；聊天时间线重连时可能把离线队列中的已删除消息重新合并回窗口（`apply`/`flushLive` 现按账号删除快照过滤）；正式夹具标题与原型契约文案/真实点击匹配。前端产物已由 `test:local` 重新构建。
+
+**未实现/未验证。** 远程 GitHub CI 实跑与维护者人工浏览器验收尚未完成。`forward_groups`、`message_visibility`、`users.forward_privacy` 与 `messages.forward_batch_id` 尚未在部署库执行 `db:plan`/`db:sync`。内存仓储只保存根层合集正文，嵌套详情路径未用内存仓储验证，但 MySQL 路径与隔离集成已覆盖。没有启动或重启开发服务器、未改 `.env`、未执行数据库命令或 Git 写操作。
+
+**下一步（单一动作）。** 维护者审阅 `pnpm run db:plan` 的摘要后执行 `pnpm run db:sync "--digest=<sha256>"`，再在现有开发页面完成人工浏览器验收并核对远程 CI。
+
 ## 2026-12-15 PR #8 集成夹具选择器修复
 
 **同步与数据库。** 本地 main 快进到 PR #8 的 0fc13d2（领先 origin/main 3 个提交），包含服务器表情支持与单图无气泡展示。只读执行 pnpm run db:plan 得到 stickers 新表的计划摘要 096ca4763d1e3d97f9a35fa5db19cd32ae4bbb5da348eab19487404f54ec4a70；未执行 db:sync。表情对象走现有 MediaStorage 的 stickers/ 前缀，但前端表情面板尚未接入媒体缓存。

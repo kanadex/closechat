@@ -2,8 +2,10 @@
  * Process-local implementation of the delivery contract, used for development and
  * for exercising the gateway without a database. Restarting it loses state by design.
  */
-import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeviceKeyStore, type HistoryQuery, type MessageStore, type RecallInput, type StoredMessage, type SystemMessageInput } from '@closechat/shared/chat-store';
-import { messageSummary, placedImages, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { createHash, randomUUID } from 'node:crypto';
+import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
+import { messageSummary, placedImages, type ForwardGroupBody, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { buildForwardContent, buildForwardGroup, isForwardable } from '@closechat/shared/forward';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 
 interface Conversation {
@@ -16,6 +18,16 @@ interface Conversation {
 
 const preview = (body: string): string => (body.length > 120 ? body.slice(0, 120) + '…' : body);
 
+function entryCursor(conversationId: string, seq: number, deletedAt: number): TrashCursor {
+  return { deletedAt, conversationId, seq };
+}
+
+function compareTrash(left: TrashCursor, right: TrashCursor): number {
+  if (left.deletedAt !== right.deletedAt) return left.deletedAt - right.deletedAt;
+  const conversation = left.conversationId.localeCompare(right.conversationId);
+  return conversation !== 0 ? conversation : left.seq - right.seq;
+}
+
 export class MemoryStore implements MessageStore {
   private readonly conversations = new Map<string, Conversation>();
   private readonly messages = new Map<string, StoredMessage[]>();
@@ -26,6 +38,9 @@ export class MemoryStore implements MessageStore {
   private readonly devices = new Map<string, string[]>();
   private readonly conversationFriends = new Set<string>();
   private readonly uploaded = new Map<string, { conversationId: string; ownerId: string; attachment: ImageAttachment }>();
+  private readonly forwardBatches = new Map<string, { signature: string; messages: StoredMessage[] }>();
+  private readonly forwardGroups = new Map<string, ForwardGroupBody>();
+  private readonly visibility = new Map<string, Map<number, number>>();
 
   stageImage(conversationId: string, ownerId: string, attachment: ImageAttachment): void {
     this.uploaded.set(attachment.id, { conversationId, ownerId, attachment });
@@ -103,7 +118,7 @@ export class MemoryStore implements MessageStore {
 
   private readonly recalled = new Set<string>();
 
-  async recall(input: RecallInput): Promise<StoredMessage | null> {
+ async recall(input: RecallInput): Promise<StoredMessage | null> {
     if (!(await this.participants(input.conversationId)).includes(input.senderAccountId)) throw new Error('not_a_member');
     const target = this.messages.get(input.conversationId)?.find(row => row.seq === input.seq);
     if (!target || target.sender_account_id !== input.senderAccountId || target.content?.system) throw new Error('recall_forbidden');
@@ -111,6 +126,110 @@ export class MemoryStore implements MessageStore {
     this.recalled.add(target.server_msg_id);
     return this.insert({ ...input, body: '', chatType: 'cloud', clientMsgId: 'recall:' + input.seq },
       { text: '', system: { kind: 'recall', target_seq: input.seq } }, undefined, input.seq);
+ }
+
+  async forward(input: ForwardInput): Promise<ForwardResult> {
+    const source = this.conversations.get(input.sourceConversationId);
+    const target = this.conversations.get(input.conversationId);
+    if (!source?.participants.includes(input.senderAccountId) || !target?.participants.includes(input.senderAccountId)) throw new Error('not_a_member');
+    if (input.mode !== 'single' && input.mode !== 'group') throw new Error('invalid_selection');
+    if (!Array.isArray(input.seqs) || !input.seqs.length || input.seqs.length > 100
+      || input.seqs.some((seq, index) => !Number.isSafeInteger(seq) || seq < 1 || (index > 0 && seq <= input.seqs[index - 1]!))) throw new Error('invalid_selection');
+    const batchKey = input.senderAccountId + ':' + input.senderDeviceId + ':' + input.clientMsgId;
+    const signature = JSON.stringify([input.conversationId, input.sourceConversationId, input.seqs, input.mode]);
+    const prior = this.forwardBatches.get(batchKey);
+    if (prior) {
+      if (prior.signature !== signature) throw new Error('duplicate_conflict');
+      return { messages: prior.messages.map(row => this.project(row)), duplicate: true };
+    }
+    const rows = input.seqs.map(seq => this.messages.get(input.sourceConversationId)?.find(row => row.seq === seq));
+    if (rows.some(row => !row || (row.audienceAccountId && row.audienceAccountId !== input.senderAccountId)
+      || !isForwardable(messageContent(row!)) || this.recalled.has(row!.server_msg_id))) throw new Error('invalid_forward');
+    const sources = rows.map(row => ({
+      seq: row!.seq, senderAccountId: row!.sender_account_id, senderUsername: row!.sender_account_id,
+      senderName: row!.sender_account_id, senderAvatar: null,
+      at: row!.created_at, content: structuredClone(messageContent(row!)),
+    }));
+    const title = source.participants.join(' 与 ');
+    const created: StoredMessage[] = [];
+    if (input.mode === 'group') {
+      const built = buildForwardGroup({ title, depth: 1, sources });
+      const groupId = randomUUID();
+      this.forwardGroups.set(groupId, built.body);
+      const stored = this.insert({ ...input, clientMsgId: input.clientMsgId, chatType: 'cloud', body: '' },
+        { text: '', forward_group: { ...built.group, group_id: groupId } });
+      created.push(stored);
+    } else {
+      for (const [index, entry] of sources.entries()) {
+        const reveal = entry.senderAccountId === input.senderAccountId || input.sourceConversationId === input.conversationId;
+        const content = buildForwardContent({ ...entry, conversationId: input.sourceConversationId }, reveal);
+        const body = content.text;
+        const derivedId = index === 0 ? input.clientMsgId : createHash('sha256').update(input.clientMsgId + ':' + index).digest('hex');
+        const stored = this.insert({ ...input, clientMsgId: derivedId, chatType: 'cloud', body },
+          { ...content, text: body });
+        created.push(stored);
+      }
+    }
+    this.forwardBatches.set(batchKey, { signature, messages: created });
+    return { messages: created, duplicate: false };
+  }
+
+  async forwardGroup(accountId: string, conversationId: string, groupId: string): Promise<ForwardGroupBody | null> {
+    if (!this.conversations.get(conversationId)?.participants.includes(accountId)) return null;
+    return this.forwardGroups.get(groupId) ?? null;
+  }
+
+  private deletedFor(accountId: string, conversationId: string): Map<number, number> | undefined {
+    return this.visibility.get(accountId + '|' + conversationId);
+  }
+
+  async deleteMessages(input: DeleteInput): Promise<number[]> {
+    const conversation = this.conversations.get(input.conversationId);
+    if (!conversation?.participants.includes(input.accountId)) throw new Error('not_a_member');
+    const rows = input.seqs.map(seq => this.messages.get(input.conversationId)?.find(row => row.seq === seq));
+    if (rows.some(row => !row || row.content?.system)) throw new Error('delete_forbidden');
+    // 删除只能隐藏当前账号自己的聊天记录；对方的消息与回收站状态保持不变。
+    const key = input.accountId + '|' + input.conversationId;
+    const deleted = this.visibility.get(key) ?? new Map<number, number>();
+    for (const seq of input.seqs) if (!deleted.has(seq)) deleted.set(seq, input.now);
+    this.visibility.set(key, deleted);
+    return input.seqs.slice();
+  }
+
+  async restoreMessages(input: RestoreInput): Promise<number[]> {
+    if (!this.conversations.get(input.conversationId)?.participants.includes(input.accountId)) throw new Error('not_a_member');
+    const deleted = this.deletedFor(input.accountId, input.conversationId);
+    for (const seq of input.seqs) deleted?.delete(seq);
+    return input.seqs.slice();
+  }
+
+  async trash(accountId: string, limit: number, before?: TrashCursor, filter?: TrashFilter): Promise<TrashEntry[]> {
+    const entries: TrashEntry[] = [];
+    for (const [conversationId, conversation] of this.conversations) {
+      if (!conversation.participants.includes(accountId)) continue;
+      if (filter?.conversationId && conversationId !== filter.conversationId) continue;
+      const deleted = this.deletedFor(accountId, conversationId);
+      if (!deleted) continue;
+      for (const [seq, deletedAt] of deleted) {
+        if (filter?.since !== undefined && deletedAt < filter.since) continue;
+        if (filter?.until !== undefined && deletedAt >= filter.until) continue;
+        if (before !== undefined && compareTrash(entryCursor(conversationId, seq, deletedAt), before) >= 0) continue;
+        const message = this.messages.get(conversationId)?.find(row => row.seq === seq);
+        if (message) entries.push({ message: this.project(message), deletedAt });
+      }
+    }
+    return entries.sort((a, b) => compareTrash(entryCursor(b.message.conversation_id, b.message.seq, b.deletedAt), entryCursor(a.message.conversation_id, a.message.seq, a.deletedAt))).slice(0, limit);
+  }
+
+  async deletedVisibility(accountId: string): Promise<Array<{ conversation_id: string; seq: number; deleted_at: number }>> {
+    const marks: Array<{ conversation_id: string; seq: number; deleted_at: number }> = [];
+    for (const conversation of this.conversations.values()) {
+      if (!conversation.participants.includes(accountId)) continue;
+      const deleted = this.deletedFor(accountId, conversation.id);
+      if (!deleted) continue;
+      for (const [seq, deletedAt] of deleted) marks.push({ conversation_id: conversation.id, seq, deleted_at: deletedAt });
+    }
+    return marks.sort((a, b) => b.deleted_at - a.deleted_at || b.seq - a.seq);
   }
 
   private project(message: StoredMessage): StoredMessage {
@@ -156,8 +275,10 @@ export class MemoryStore implements MessageStore {
 
   async history(conversationId: string, query: HistoryQuery): Promise<StoredMessage[]> {
     const all = this.messages.get(conversationId) ?? [];
+    const deleted = query.viewerId ? this.deletedFor(query.viewerId, conversationId) : undefined;
     const filtered = all.filter(message =>
       (!query.viewerId || !message.audienceAccountId || message.audienceAccountId === query.viewerId)
+      && (!deleted || !deleted.has(message.seq))
       && (query.afterSeq === undefined || message.seq > query.afterSeq)
       && (query.beforeSeq === undefined || message.seq < query.beforeSeq));
     // Same shape as the SQL adapter: a backward page is the last N rows, returned oldest-first.
@@ -169,7 +290,10 @@ export class MemoryStore implements MessageStore {
     const conversation = this.conversations.get(conversationId);
     if (!conversation || !conversation.participants.includes(accountId)) return null;
     const peer = conversation.participants.find((id) => id !== accountId) ?? accountId;
-    const last = this.messages.get(conversationId)?.findLast(row => !row.audienceAccountId || row.audienceAccountId === accountId);
+    const deleted = this.deletedFor(accountId, conversationId);
+    const visibleRows = (this.messages.get(conversationId) ?? []).filter(row =>
+      (!row.audienceAccountId || row.audienceAccountId === accountId) && !deleted?.has(row.seq));
+    const last = visibleRows.at(-1);
     const read = this.reads.get(accountId + '|' + conversationId) ?? 0;
     return {
       conversation_id: conversationId,
@@ -177,7 +301,7 @@ export class MemoryStore implements MessageStore {
       last_seq: last?.seq ?? 0,
       last_message_at: last?.created_at ?? conversation.createdAt,
       last_message: last ? { seq: last.seq, text: preview(messageSummary(messageContent(this.project(last)))), at: last.created_at, sender_account_id: last.sender_account_id } : null,
-      unread: (this.messages.get(conversationId) ?? []).filter((m) => m.seq > read && m.sender_account_id !== accountId && !m.content?.system && !this.recalled.has(m.server_msg_id)).length,
+      unread: visibleRows.filter((m) => m.seq > read && m.sender_account_id !== accountId && !m.content?.system && !this.recalled.has(m.server_msg_id)).length,
       is_friend: await this.isFriend(accountId, conversationId),
       presence: 'unknown',
     };

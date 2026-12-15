@@ -7,15 +7,32 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
-import { messageSummary, placedImages, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { forwardCardPreview, messageSummary, placedImages, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
-import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeviceKeyStore, type HistoryQuery, type MessageStore, type RecallInput, type StoredMessage, type SystemMessageInput } from '@closechat/shared/chat-store';
+import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
+import { buildForwardContent, forwardItemText, isForwardable } from '@closechat/shared/forward';
+import { deriveMediaKey, imageId, openVariant, sealVariant, type Descriptor } from './media/images.ts';
 import type { SessionPorts } from './session.ts';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '@closechat/shared/crypto';
 
 const GCM_TAG = 16;
 const PREVIEW_LIMIT = 120;
 const MAX_LISTED_CONVERSATIONS = 200;
+
+interface StoredGroupItem {
+  name: string;
+  text: string;
+  at: number;
+  images: ImageAttachment[];
+  nested?: StoredGroupNode;
+}
+
+interface StoredGroupNode {
+  title: string;
+  items: StoredGroupItem[];
+  /** 发送者头像快照按节点去重保存，避免每条消息重复内嵌同一头像。 */
+  avatars?: Record<string, string | null>;
+}
 
 function seal(key: Buffer, plaintext: Buffer): Buffer {
   const iv = randomBytes(12);
@@ -49,6 +66,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   private readonly kek: Buffer;
 
+  private readonly mediaKey: Buffer;
+
   private readonly business: Pool;
 
   private readonly keys: Pool;
@@ -74,6 +93,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     this.business = business;
     this.keys = keys;
     this.bodyKey = Buffer.from(messageKey, 'base64url');
+    this.mediaKey = deriveMediaKey(messageKey);
     this.kek = Buffer.from(kekKey, 'base64url');
     if (this.bodyKey.length !== 32 || this.kek.length !== 32) {
       throw new Error('Message key and KEK must each decode to 32 bytes');
@@ -235,6 +255,415 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     }
   }
 
+  private toForwardGroupBody(root: string, path: number[], node: StoredGroupNode, depth: number): ForwardGroupBody {
+    return {
+      title: node.title,
+      items: node.items.map((item, index) => {
+        const nested = item.nested;
+        const childDepth = depth + 1;
+        return {
+          name: item.name, text: item.text, at: item.at, images: item.images,
+          ...(nested ? {
+            nested: {
+              group_id: childDepth <= MAX_FORWARD_DEPTH ? root + ':' + [...path, index].join(':') : '',
+              title: nested.title, depth: childDepth, total: nested.items.length,
+              preview: forwardCardPreview(nested.items.map(entry => ({ name: entry.name, text: entry.text }))),
+            },
+          } : {}),
+        };
+      }),
+      ...(node.avatars ? { avatars: { ...node.avatars } } : {}),
+    };
+  }
+
+  async forwardGroup(accountId: string, conversationId: string, groupId: string): Promise<ForwardGroupBody | null> {
+    const parsed = this.parseForwardGroupId(groupId);
+    if (!parsed) return null;
+    const depth = parsed.path.length + 1;
+    if (depth > MAX_FORWARD_DEPTH) return null;
+    const [rows] = await this.business.execute(
+      "SELECT fg.body_ciphertext FROM forward_groups fg JOIN messages m ON m.conversation_id = fg.conversation_id AND m.seq = fg.seq JOIN conversation_members member ON member.conversation_id = fg.conversation_id JOIN users viewer ON viewer.account_id = member.account_id WHERE fg.group_id = UUID_TO_BIN(?) AND fg.conversation_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id) AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = member.account_id AND mv.conversation_id = fg.conversation_id AND mv.seq = fg.seq AND mv.deleted_at IS NOT NULL) LIMIT 1",
+      [parsed.root, conversationId, accountId],
+    );
+    const row = (rows as Array<{ body_ciphertext: Buffer }>)[0];
+    if (!row) return null;
+    const tree = JSON.parse(open(this.bodyKey, row.body_ciphertext).toString('utf8')) as StoredGroupNode;
+    let node = tree;
+    for (const index of parsed.path) {
+      const item = node.items[index];
+      if (!item?.nested) return null;
+      node = item.nested;
+    }
+    return this.toForwardGroupBody(parsed.root, parsed.path, node, depth);
+  }
+
+  private newForwardMedia() {
+    return { bySource: new Map<string, ImageAttachment>(), byDigest: new Map<string, ImageAttachment>(), created: [] as string[] };
+  }
+
+  async deleteMessages(input: DeleteInput): Promise<number[]> {
+    const connection = await this.business.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [conversationRows] = await connection.execute(
+        "SELECT c.chat_type FROM conversations c JOIN conversation_members me ON me.conversation_id = c.conversation_id WHERE c.conversation_id = UUID_TO_BIN(?) AND me.account_id = UUID_TO_BIN(?) FOR UPDATE",
+        [input.conversationId, input.accountId],
+      );
+      const conversation = (conversationRows as Array<{ chat_type: string }>)[0];
+      if (!conversation) throw new Error('not_a_member');
+      if (conversation.chat_type !== 'cloud') throw new Error('secret_unsupported');
+      const [messageRows] = await connection.execute(
+        'SELECT seq, system_kind FROM messages WHERE conversation_id = UUID_TO_BIN(?) AND seq IN (' + input.seqs.map(() => '?').join(',') + ')',
+        [input.conversationId, ...input.seqs],
+      );
+      const found = new Map((messageRows as Array<{ seq: number; system_kind: string | null }>).map(row => [Number(row.seq), row.system_kind]));
+      if (input.seqs.some(seq => !found.has(seq) || found.get(seq))) throw new Error('delete_forbidden');
+      // 删除只能影响发起账号自己的可见性，永远不能替会话另一方隐藏消息。
+      for (const seq of input.seqs) {
+        await connection.execute(
+          'INSERT INTO message_visibility (account_id, conversation_id, seq, deleted_at, deleted_by, updated_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, FROM_UNIXTIME(? / 1000), UUID_TO_BIN(?), UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE deleted_at = COALESCE(deleted_at, VALUES(deleted_at)), deleted_by = COALESCE(deleted_by, VALUES(deleted_by)), updated_at = UTC_TIMESTAMP(3)',
+          [input.accountId, input.conversationId, seq, input.now, input.accountId],
+        );
+      }
+      await connection.commit();
+      return input.seqs.slice();
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async restoreMessages(input: RestoreInput): Promise<number[]> {
+    const connection = await this.business.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [memberRows] = await connection.execute(
+        'SELECT 1 FROM conversation_members WHERE conversation_id = UUID_TO_BIN(?) AND account_id = UUID_TO_BIN(?) FOR UPDATE',
+        [input.conversationId, input.accountId],
+      );
+      if (!(memberRows as unknown[]).length) throw new Error('not_a_member');
+      await connection.execute(
+        'UPDATE message_visibility SET deleted_at = NULL, deleted_by = NULL, updated_at = UTC_TIMESTAMP(3) WHERE account_id = UUID_TO_BIN(?) AND conversation_id = UUID_TO_BIN(?) AND seq IN ('
+        + input.seqs.map(() => '?').join(',') + ') AND deleted_at IS NOT NULL',
+        [input.accountId, input.conversationId, ...input.seqs],
+      );
+      await connection.commit();
+      return input.seqs.slice();
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async trash(accountId: string, limit: number, before?: TrashCursor, filter?: TrashFilter): Promise<TrashEntry[]> {
+    const size = Math.min(Math.max(limit, 1), 101);
+    const args: Array<string | number> = [accountId];
+    let cursorSql = '';
+    if (filter?.conversationId) {
+      cursorSql += ' AND mv.conversation_id = UUID_TO_BIN(?)';
+      args.push(filter.conversationId);
+    }
+    if (filter?.since !== undefined) {
+      cursorSql += ' AND mv.deleted_at >= FROM_UNIXTIME(? / 1000)';
+      args.push(filter.since);
+    }
+    if (filter?.until !== undefined) {
+      cursorSql += ' AND mv.deleted_at < FROM_UNIXTIME(? / 1000)';
+      args.push(filter.until);
+    }
+    if (before) {
+      cursorSql = ' AND (mv.deleted_at < FROM_UNIXTIME(? / 1000) OR (mv.deleted_at = FROM_UNIXTIME(? / 1000) AND (mv.conversation_id < UUID_TO_BIN(?) OR (mv.conversation_id = UUID_TO_BIN(?) AND mv.seq < ?))))';
+      args.push(before.deletedAt, before.deletedAt, before.conversationId, before.conversationId, before.seq);
+    }
+    args.push(size);
+    const [rows] = await this.business.execute(
+      'SELECT ' + this.selectedMessageColumns + ', UNIX_TIMESTAMP(mv.deleted_at) * 1000 AS deleted_at_ms FROM message_visibility mv JOIN messages m ON m.conversation_id = mv.conversation_id AND m.seq = mv.seq WHERE mv.account_id = UUID_TO_BIN(?) AND mv.deleted_at IS NOT NULL' + cursorSql + ' ORDER BY mv.deleted_at DESC, mv.conversation_id DESC, mv.seq DESC LIMIT ?',
+      args,
+    );
+    return (rows as Record<string, any>[]).map(row => ({ message: this.mapStored(row), deletedAt: Number(row.deleted_at_ms) }));
+  }
+
+  async deletedVisibility(accountId: string): Promise<Array<{ conversation_id: string; seq: number; deleted_at: number }>> {
+    const [rows] = await this.business.execute(
+      'SELECT BIN_TO_UUID(mv.conversation_id) AS conversation_id, mv.seq, UNIX_TIMESTAMP(mv.deleted_at) * 1000 AS deleted_at FROM message_visibility mv JOIN conversation_members member ON member.conversation_id = mv.conversation_id AND member.account_id = mv.account_id WHERE mv.account_id = UUID_TO_BIN(?) AND mv.deleted_at IS NOT NULL ORDER BY mv.deleted_at DESC, mv.conversation_id DESC, mv.seq DESC',
+      [accountId],
+    );
+    return (rows as Array<{ conversation_id: string; seq: number; deleted_at: number }>).map(row => ({
+      conversation_id: row.conversation_id, seq: Number(row.seq), deleted_at: Number(row.deleted_at),
+    }));
+  }
+
+  private parseForwardGroupId(groupId: string): { root: string; path: number[] } | null {
+    const parts = groupId.split(':');
+    const root = parts[0] ?? '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(root)) return null;
+    const path: number[] = [];
+    for (const part of parts.slice(1)) {
+      if (!/^[0-9]+$/.test(part)) return null;
+      const index = Number(part);
+      if (!Number.isSafeInteger(index) || index < 0) return null;
+      path.push(index);
+    }
+    return { root, path };
+  }
+
+  private async loadForwardNode(connection: PoolConnection, conversationId: string, groupId: string): Promise<StoredGroupNode | null> {
+    const parsed = this.parseForwardGroupId(groupId);
+    if (!parsed) return null;
+    const [rows] = await connection.execute(
+      "SELECT body_ciphertext FROM forward_groups WHERE group_id = UUID_TO_BIN(?) AND conversation_id = UUID_TO_BIN(?) LIMIT 1",
+      [parsed.root, conversationId],
+    );
+    const row = (rows as Array<{ body_ciphertext: Buffer }>)[0];
+    if (!row) return null;
+    let node = JSON.parse(open(this.bodyKey, row.body_ciphertext).toString('utf8')) as StoredGroupNode;
+    for (const index of parsed.path) {
+      const item = node.items[index];
+      if (!item?.nested) return null;
+      node = item.nested;
+    }
+    return node;
+  }
+
+  private async aliasForwardImage(
+    connection: PoolConnection,
+    input: ForwardInput,
+    sourceConversationId: string,
+    sourceMediaId: string,
+    cache: ReturnType<MySqlChatStore['newForwardMedia']>,
+  ): Promise<ImageAttachment> {
+    const known = cache.bySource.get(sourceMediaId);
+    if (known) return known;
+    const [rows] = await connection.execute(
+      "SELECT backend_id, key_prefix, descriptor FROM media_objects WHERE media_id = UUID_TO_BIN(?) AND conversation_id = UUID_TO_BIN(?) AND message_seq IS NOT NULL AND (descriptor->>'$.ready' IS NULL OR descriptor->>'$.ready' = 'true')",
+      [sourceMediaId, sourceConversationId],
+    );
+    const row = (rows as Array<{ backend_id: string; key_prefix: string; descriptor: Descriptor | string }>)[0];
+    if (!row) throw new Error('invalid_attachment');
+    const descriptor = typeof row.descriptor === 'string' ? JSON.parse(row.descriptor) as Descriptor : row.descriptor;
+    if (!descriptor.key) throw new Error('invalid_attachment');
+    const digestKey = descriptor.digest ?? '';
+    if (digestKey && cache.byDigest.has(digestKey)) {
+      const reused = cache.byDigest.get(digestKey)!;
+      cache.bySource.set(sourceMediaId, reused);
+      return reused;
+    }
+    const aliasId = imageId(input.now);
+    const fileKey = openVariant(this.mediaKey, 'media-key/' + sourceMediaId, Buffer.from(descriptor.key, 'base64'));
+    let sealedKey: string;
+    try { sealedKey = sealVariant(this.mediaKey, 'media-key/' + aliasId, fileKey).toString('base64'); }
+    finally { fileKey.fill(0); }
+    const attachment: ImageAttachment = { ...descriptor.attachment, id: aliasId };
+    const next: Descriptor = { ...descriptor, attachment, key: sealedKey };
+    await connection.execute(
+      'INSERT INTO media_objects (media_id, conversation_id, owner_id, backend_id, key_prefix, descriptor, expires_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, UTC_TIMESTAMP(3) + INTERVAL 1 HOUR)',
+      [aliasId, input.conversationId, input.senderAccountId, row.backend_id, row.key_prefix, JSON.stringify(next)],
+    );
+    cache.bySource.set(sourceMediaId, attachment);
+    if (digestKey) cache.byDigest.set(digestKey, attachment);
+    cache.created.push(aliasId);
+    return attachment;
+  }
+
+  private async cloneForwardNode(
+    node: StoredGroupNode,
+    depth: number,
+    sourceConversationId: string,
+    input: ForwardInput,
+    connection: PoolConnection,
+    media: ReturnType<MySqlChatStore['newForwardMedia']>,
+    budget: { bytes: number },
+  ): Promise<StoredGroupNode> {
+    if (node.items.length > MAX_FORWARD_GROUP_ITEMS) throw new Error('invalid_forward');
+    const items: StoredGroupItem[] = [];
+    for (const item of node.items) {
+      budget.bytes += Buffer.byteLength(item.text, 'utf8');
+      if (budget.bytes > MAX_FORWARD_GROUP_TEXT) throw new Error('invalid_forward');
+      const next: StoredGroupItem = { name: item.name, text: item.text, at: item.at, images: [] };
+      if (depth <= MAX_FORWARD_DEPTH) {
+        for (const image of item.images) {
+          next.images.push(await this.aliasForwardImage(connection, input, sourceConversationId, image.id, media));
+        }
+      }
+      if (item.nested) next.nested = await this.cloneForwardNode(item.nested, depth + 1, sourceConversationId, input, connection, media, budget);
+      items.push(next);
+    }
+    return { title: node.title, items, ...(node.avatars ? { avatars: { ...node.avatars } } : {}) };
+  }
+
+  private forwardCard(groupId: string, title: string, depth: number, items: ReadonlyArray<{ name: string; text: string }>): ForwardGroup {
+    return { group_id: groupId, title, depth, total: items.length, preview: forwardCardPreview(items) };
+  }
+
+  async forward(input: ForwardInput): Promise<ForwardResult> {
+    if (!this.extensionReady) throw new Error('message_upgrade_pending');
+    if (input.mode !== 'single' && input.mode !== 'group') throw new Error('invalid_selection');
+    if (!Array.isArray(input.seqs) || !input.seqs.length || input.seqs.length > MAX_FORWARD_MESSAGES
+      || input.seqs.some((seq, index) => !Number.isSafeInteger(seq) || seq < 1 || (index > 0 && seq <= input.seqs[index - 1]!))) {
+      throw new Error('invalid_selection');
+    }
+    const connection = await this.business.getConnection();
+    try {
+      await connection.beginTransaction();
+      await lockCloud(connection, input.senderAccountId);
+      const [privacyRows] = await connection.execute(
+        'SELECT forward_privacy FROM users WHERE account_id = UUID_TO_BIN(?) LIMIT 1', [input.senderAccountId]);
+      const hideForwardSource = Boolean((privacyRows as Array<{ forward_privacy: number }>)[0]?.forward_privacy);
+      const conversationIds = [...new Set([input.conversationId, input.sourceConversationId])].sort();
+      for (const conversationId of conversationIds) {
+        await this.lockConversation(connection, { conversationId, senderAccountId: input.senderAccountId });
+      }
+      if (!await this.hasAcceptedPeer(connection, input.senderAccountId, input.conversationId, true)) throw new Error('not_friends');
+      const batchKey = createHash('sha256').update(JSON.stringify([
+        input.senderDeviceId, input.clientMsgId, input.conversationId, input.sourceConversationId, input.seqs, input.mode,
+      ])).digest('hex');
+      const [existingRows] = await connection.execute(
+        'SELECT ' + this.selectedMessageColumns + ' FROM messages m WHERE m.sender_device_id = UUID_TO_BIN(?) AND m.forward_batch_id = ? ORDER BY m.seq',
+        [input.senderDeviceId, batchKey],
+      );
+      const previous = (existingRows as Record<string, any>[]).map(row => this.mapStored(row));
+      if (previous.length) {
+        await connection.commit();
+        return { messages: previous, duplicate: true };
+      }
+      const [sourceRows] = await connection.execute(
+        'SELECT ' + this.selectedMessageColumns + ' FROM messages m WHERE m.conversation_id = UUID_TO_BIN(?) AND m.seq IN ('
+        + input.seqs.map(() => '?').join(',') + ')',
+        [input.sourceConversationId, ...input.seqs],
+      );
+      const bySeq = new Map((sourceRows as Record<string, any>[]).map(row => [Number(row.seq), row]));
+      const ordered = input.seqs.map(seq => bySeq.get(seq));
+      for (const row of ordered) {
+        if (!row || row.system_kind || row.recalled_at
+          || (row.audience_account_id && row.audience_account_id !== input.senderAccountId)
+          || !isForwardable(this.readContent(row))) throw new Error('invalid_forward');
+      }
+      const senderIds = [...new Set(ordered.map(row => row!.sender_account_id as string))];
+      const [userRows] = await connection.execute(
+        'SELECT BIN_TO_UUID(account_id) AS id, username, nickname, avatar_base64 FROM users WHERE account_id IN ('
+        + senderIds.map(() => 'UUID_TO_BIN(?)').join(',') + ')',
+        senderIds,
+      );
+      const userRecords = userRows as Array<{ id: string; username: string; nickname: string; avatar_base64: string | null }>;
+      const names = new Map(userRecords
+        .map(user => [user.id, user.nickname || user.username]));
+      const usernames = new Map(userRecords.map(user => [user.id, user.username]));
+      const avatars = new Map(userRecords.map(user => [user.id,
+        user.avatar_base64 && user.avatar_base64.length <= 48 * 1024 ? user.avatar_base64 : null]));
+      // 标题展示记录里出现的会话参与者，而不是接收这条记录的会话对象。
+      const [memberRows] = await connection.execute(
+        'SELECT u.username, u.nickname FROM conversation_members cm JOIN users u ON u.account_id = cm.account_id WHERE cm.conversation_id = UUID_TO_BIN(?) ORDER BY (cm.account_id = UUID_TO_BIN(?)) ASC, u.username ASC',
+        [input.sourceConversationId, input.senderAccountId],
+      );
+      const participantNames = [...new Set((memberRows as Array<{ username: string; nickname: string }>)
+        .map(row => row.nickname || row.username).filter(Boolean))];
+      const title = participantNames.length ? participantNames.join(' 与 ') : '聊天记录';
+      const makeSource = (row: Record<string, any>) => ({
+        seq: Number(row.seq), senderAccountId: row.sender_account_id as string,
+        senderUsername: usernames.get(row.sender_account_id),
+        senderName: names.get(row.sender_account_id) ?? row.sender_account_id,
+        senderAvatar: avatars.get(row.sender_account_id) ?? null,
+        at: Number(row.created_at_ms), content: this.readContent(row),
+      });
+      const pending: Array<{ content: MessageContent; group?: { id: string; node: StoredGroupNode }; media: ReturnType<MySqlChatStore['newForwardMedia']> }> = [];
+      if (input.mode === 'group') {
+        const media = this.newForwardMedia();
+        const budget = { bytes: 0 };
+        const items: StoredGroupItem[] = [];
+        const avatarBySender: Record<string, string | null> = {};
+        for (const row of ordered) {
+          const source = makeSource(row!);
+          if (!(source.senderName in avatarBySender)) avatarBySender[source.senderName] = source.senderAvatar ?? null;
+          const item: StoredGroupItem = { name: source.senderName, text: '', at: source.at, images: [] };
+          if (source.content.forward_group) {
+            const node = await this.loadForwardNode(connection, input.sourceConversationId, source.content.forward_group.group_id);
+            if (!node) throw new Error('invalid_forward');
+            item.text = '聊天记录';
+            item.nested = await this.cloneForwardNode(node, 2, input.sourceConversationId, input, connection, media, budget);
+          } else {
+            item.text = forwardItemText(source.content);
+            for (const entry of placedImages(source.content)) {
+              item.images.push(await this.aliasForwardImage(connection, input, input.sourceConversationId, entry.attachment.id, media));
+            }
+          }
+          budget.bytes += Buffer.byteLength(item.text, 'utf8');
+          if (budget.bytes > MAX_FORWARD_GROUP_TEXT) throw new Error('invalid_forward');
+          items.push(item);
+        }
+        if (items.length > MAX_FORWARD_GROUP_ITEMS) throw new Error('invalid_forward');
+        const rootId = randomUUID();
+        const card = this.forwardCard(rootId, title, 1, items.map(item => ({ name: item.name, text: item.text })));
+        pending.push({ content: { text: '', forward_group: card }, group: { id: rootId, node: { title, items, avatars: avatarBySender } }, media });
+      } else {
+        for (const row of ordered) {
+          const source = makeSource(row!);
+          const media = this.newForwardMedia();
+          const reveal = !hideForwardSource
+            && (source.senderAccountId === input.senderAccountId || input.sourceConversationId === input.conversationId);
+          if (source.content.forward_group) {
+            const node = await this.loadForwardNode(connection, input.sourceConversationId, source.content.forward_group.group_id);
+            if (!node) throw new Error('invalid_forward');
+            const budget = { bytes: 0 };
+            const cloned = await this.cloneForwardNode(node, 1, input.sourceConversationId, input, connection, media, budget);
+            const rootId = randomUUID();
+            const card = this.forwardCard(rootId, cloned.title, 1, cloned.items.map(item => ({ name: item.name, text: item.text })));
+            const content: MessageContent = {
+              text: '', forward_group: card,
+            };
+            pending.push({ content, group: { id: rootId, node: cloned }, media });
+          } else {
+            const content = buildForwardContent({ ...source, conversationId: input.sourceConversationId }, reveal);
+            if (content.inline_media) {
+              const mapped: NonNullable<MessageContent['inline_media']> = [];
+              for (const entry of content.inline_media) {
+                mapped.push({ offset: entry.offset, attachment: await this.aliasForwardImage(connection, input, input.sourceConversationId, entry.attachment.id, media) });
+              }
+              content.inline_media = mapped;
+            }
+            pending.push({ content, media });
+          }
+        }
+      }
+      const mediaIds = [...new Set(pending.flatMap(item => item.media.created))];
+      if (mediaIds.length) await enforceCapacity(connection, input.senderAccountId, mediaIds);
+      const created: StoredMessage[] = [];
+      for (const [index, item] of pending.entries()) {
+        const clientMsgId = index === 0 ? input.clientMsgId : createHash('sha256').update(input.clientMsgId + ':' + index).digest('hex');
+        const stored = await this.insertMessage(connection, {
+          conversationId: input.conversationId, senderAccountId: input.senderAccountId,
+          senderDeviceId: input.senderDeviceId, clientMsgId, chatType: 'cloud',
+          body: item.content.text, forwardBatchId: batchKey, now: input.now,
+        }, item.content);
+        for (const mediaId of item.media.created) {
+          await connection.execute(
+            'UPDATE media_objects SET message_seq = ? WHERE media_id = UUID_TO_BIN(?) AND owner_id = UUID_TO_BIN(?) AND message_seq IS NULL',
+            [stored.seq, mediaId, input.senderAccountId],
+          );
+        }
+        if (item.group) {
+          const body = seal(this.bodyKey, Buffer.from(JSON.stringify(item.group.node), 'utf8'));
+          await connection.execute(
+            'INSERT INTO forward_groups (group_id, conversation_id, seq, owner_id, body_ciphertext, key_version, created_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, UUID_TO_BIN(?), ?, 1, FROM_UNIXTIME(? / 1000))',
+            [item.group.id, input.conversationId, stored.seq, input.senderAccountId, body, input.now],
+          );
+        }
+        created.push(stored);
+      }
+      await connection.commit();
+      return { messages: created, duplicate: false };
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      if ((error as { code?: string } | null)?.code === 'ER_DUP_ENTRY') throw new Error('duplicate_conflict');
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
   private async lockConversation(connection: PoolConnection, input: Pick<AppendInput, 'conversationId' | 'senderAccountId'>): Promise<void> {
     const [rows] = await connection.execute(
       'SELECT c.chat_type FROM conversations c JOIN conversation_members m ON m.conversation_id = c.conversation_id WHERE c.conversation_id = UUID_TO_BIN(?) AND m.account_id = UUID_TO_BIN(?) FOR UPDATE',
@@ -261,7 +690,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const [nextRows] = await connection.query('SELECT LAST_INSERT_ID() AS next_seq');
     const seq = Number((nextRows as Array<{ next_seq: number }>)[0]!.next_seq);
     const messageId = randomUUID();
-    const rich = Boolean(placedImages(content).length || content.reply_to || content.system);
+    const rich = Boolean(placedImages(content).length || content.reply_to || content.system || content.forward_group || content.forward_source);
     const body = seal(this.bodyKey, Buffer.from(rich ? JSON.stringify(content) : content.text, 'utf8'));
     // 锚点列可以晚于其他扩展列补齐：缺列时只让系统消息退回自己的序号，不让整条发送失败。
     const anchored = rich && anchorSeq !== undefined && this.anchorReady;
@@ -277,6 +706,11 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       extraColumns.push('anchor_seq');
       extraValues.push('?');
       extraParams.push(anchorSeq);
+    }
+    if (input.forwardBatchId) {
+      extraColumns.push('forward_batch_id');
+      extraValues.push('?');
+      extraParams.push(input.forwardBatchId);
     }
     await connection.execute(
       'INSERT INTO messages (conversation_id, seq, message_id, sender_account_id, sender_device_id, client_msg_id, chat_type, body_ciphertext, key_version, created_at'
@@ -327,7 +761,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
   async history(conversationId: string, query: HistoryQuery): Promise<StoredMessage[]> {
     const limit = Math.min(Math.max(query.limit, 1), 500);
     const viewer = this.extensionReady && query.viewerId;
-    const visibility = viewer ? ' AND (m.audience_account_id IS NULL OR m.audience_account_id = UUID_TO_BIN(?))' : '';
+    const visibility = viewer
+      ? " AND (m.audience_account_id IS NULL OR m.audience_account_id = UUID_TO_BIN(?)) AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = UUID_TO_BIN(?) AND mv.conversation_id = m.conversation_id AND mv.seq = m.seq AND mv.deleted_at IS NOT NULL)"
+      : '';
     if (query.order === 'descending') {
       const before = query.beforeSeq;
       const after = query.afterSeq;
@@ -336,7 +772,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           + (before === undefined ? '' : ' AND m.seq < ?') + (after === undefined ? '' : ' AND m.seq > ?')
           + visibility + ' ORDER BY m.seq DESC LIMIT ?',
         [conversationId, ...(before === undefined ? [] : [before]), ...(after === undefined ? [] : [after]),
-          ...(viewer ? [viewer] : []), limit],
+          ...(viewer ? [viewer, viewer] : []), limit],
       );
       return (rows as Record<string, any>[]).map((row) => this.mapStored(row)).reverse();
     }
@@ -344,13 +780,14 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       `SELECT ${this.selectedMessageColumns} FROM messages m
         WHERE m.conversation_id = UUID_TO_BIN(?) AND m.seq > ?${visibility}
         ORDER BY m.seq ASC LIMIT ?`,
-      [conversationId, query.afterSeq ?? 0, ...(viewer ? [viewer] : []), limit],
+      [conversationId, query.afterSeq ?? 0, ...(viewer ? [viewer, viewer] : []), limit],
     );
     return (rows as Record<string, any>[]).map((row) => this.mapStored(row));
   }
 
   async conversationFor(accountId: string, conversationId: string): Promise<StoredConversationState | null> {
-    const visible = this.extensionReady ? ' AND (msg.audience_account_id IS NULL OR msg.audience_account_id = me.account_id)' : '';
+    const deletedFilter = ' AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = me.account_id AND mv.conversation_id = msg.conversation_id AND mv.seq = msg.seq AND mv.deleted_at IS NOT NULL)';
+    const visible = (this.extensionReady ? ' AND (msg.audience_account_id IS NULL OR msg.audience_account_id = me.account_id)' : '') + deletedFilter;
     const last = (expression: string) => '(SELECT ' + expression + ' FROM messages msg WHERE msg.conversation_id = c.conversation_id' + visible + ' ORDER BY msg.seq DESC LIMIT 1)';
     const currentSeq = this.extensionReady ? 'COALESCE(' + last('msg.seq') + ', 0)' : 'c.seq';
     const [rows] = await this.business.execute(
@@ -359,7 +796,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
               (SELECT COUNT(*) FROM messages msg LEFT JOIN conversation_reads r
                  ON r.conversation_id = msg.conversation_id AND r.account_id = UUID_TO_BIN(?)
                WHERE msg.conversation_id = c.conversation_id AND msg.sender_account_id <> UUID_TO_BIN(?)
-                 ${this.extensionReady ? 'AND msg.system_kind IS NULL AND msg.recalled_at IS NULL' : ''} AND msg.seq > COALESCE(r.last_seq, 0)) AS unread,
+                 ${this.extensionReady ? 'AND msg.system_kind IS NULL AND msg.recalled_at IS NULL' : ''}${deletedFilter} AND msg.seq > COALESCE(r.last_seq, 0)) AS unread,
               ${last('UNIX_TIMESTAMP(msg.created_at) * 1000')} AS last_at,
               ${last('msg.body_ciphertext')} AS last_body,
               ${this.extensionReady ? `${last('msg.content_format')} AS last_format, ${last('msg.recalled_at')} AS last_recalled,` : ''}

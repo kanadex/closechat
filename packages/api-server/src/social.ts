@@ -9,7 +9,7 @@ import type { MySqlChatStore } from './mysql-store.ts';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { normalizeUsername, parseAvatarDataUrl, projectExactDiscovery, projectProfile, updateProfile, type ProfileRecord } from '@closechat/shared/profile';
-import type { ConversationState, DeviceCiphertext, FriendState, Presence, ServerFrame } from '@closechat/shared/protocol';
+import type { ConversationState, DeviceCiphertext, FriendState, MessageContent, Presence, ServerFrame } from '@closechat/shared/protocol';
 import { readHistoryWindow, resolveHistoryQuery, type MessageStore, type StoredConversationState, type StoredMessage } from '@closechat/shared/chat-store';
 import { EP } from '@closechat/shared/endpoints';
 
@@ -325,6 +325,77 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     return true;
   }
 
+  if (path === EP.messageSettings && method === 'GET') {
+    const [rows] = await deps.pool.execute(
+      "SELECT forward_privacy FROM users WHERE account_id = UUID_TO_BIN(?) AND status = 'active' LIMIT 1", [claims.sub]);
+    const row = (rows as Array<{ forward_privacy: number }>)[0];
+    if (!row) { write(404, 'not_found', 'Settings are unavailable'); return true; }
+    ctx.body = { code: 0, message: 'ok', data: { forward_privacy: Boolean(row.forward_privacy) } };
+    return true;
+  }
+
+  if (path === EP.messageSettings && method === 'PUT') {
+    const value = body.forward_privacy;
+    if (typeof value !== 'boolean') { write(400, 'invalid_request', 'Expected a boolean forward_privacy'); return true; }
+    await deps.pool.execute(
+      'UPDATE users SET forward_privacy = ?, updated_at = UTC_TIMESTAMP(3) WHERE account_id = UUID_TO_BIN(?)', [value, claims.sub]);
+    ctx.body = { code: 0, message: 'ok', data: { forward_privacy: value } };
+    return true;
+  }
+
+  if (path === EP.messageTrash && method === 'GET') {
+    const rawLimit = Number(ctx.query.limit);
+    const limit = Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 50;
+    let before: { deletedAt: number; conversationId: string; seq: number } | undefined;
+    const filter: { conversationId?: string; since?: number; until?: number } = {};
+    if (ctx.query.conversation_id !== undefined) {
+      const raw = ctx.query.conversation_id;
+      if (typeof raw !== 'string' || !/^[0-9a-f-]{36}$/i.test(raw)) { write(400, 'invalid_request', 'Invalid trash conversation'); return true; }
+      filter.conversationId = raw;
+    }
+    for (const key of ['since', 'until'] as const) {
+      if (ctx.query[key] === undefined) continue;
+      const raw = ctx.query[key];
+      const value = typeof raw === 'string' && raw.length > 0 ? Number(raw) : Number.NaN;
+      if (!Number.isSafeInteger(value) || value < 0) { write(400, 'invalid_request', 'Invalid trash time range'); return true; }
+      filter[key] = value;
+    }
+    if (filter.since !== undefined && filter.until !== undefined && filter.since >= filter.until) {
+      write(400, 'invalid_request', 'Invalid trash time range'); return true;
+    }
+    if (ctx.query.before !== undefined) {
+      const raw = ctx.query.before;
+      if (typeof raw !== 'string') { write(400, 'invalid_request', 'Invalid trash cursor'); return true; }
+      const parts = raw.split(':');
+      const deletedAt = Number(parts[0]);
+      const conversationId = parts[1] ?? '';
+      const seq = Number(parts[2]);
+      if (parts.length !== 3 || !Number.isSafeInteger(deletedAt) || deletedAt < 0
+        || !/^[0-9a-f-]{36}$/i.test(conversationId) || !Number.isSafeInteger(seq) || seq < 1) {
+        write(400, 'invalid_request', 'Invalid trash cursor');
+        return true;
+      }
+      before = { deletedAt, conversationId, seq };
+    }
+    const page = await deps.store.trash(claims.sub, limit + 1, before, filter);
+    const hasMore = page.length > limit;
+    const entries = hasMore ? page.slice(0, limit) : page;
+    const sealed = await deps.history(entries.map(entry => entry.message), claims.deviceId);
+    const items = entries.map((entry, index) => ({
+      conversation_id: entry.message.conversation_id, seq: entry.message.seq,
+      sender: entry.message.sender_account_id, at: entry.message.created_at, deleted_at: entry.deletedAt,
+      ...(entry.message.anchorSeq === undefined ? {} : { anchor_seq: entry.message.anchorSeq }),
+      ciphertext: sealed[index]!.ciphertext,
+    }));
+    const last = entries.at(-1);
+    ctx.body = { code: 0, message: 'ok', data: {
+      items,
+      next_before: hasMore && last
+        ? last.deletedAt + ':' + last.message.conversation_id + ':' + last.message.seq : null,
+    } };
+    return true;
+  }
+
   if (path === EP.conversations.open && method === 'POST') {
     if (!username) { write(400, 'invalid_request', 'Username is required', { fields: { username: 'username_required' } }); return true; }
     const peer = await findByUsername(deps.pool, username);
@@ -343,6 +414,62 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const conversationId = path.slice((EP.conversations.list + '/').length, path.length - '/messages'.length);
     const state = await deps.store.conversationFor(claims.sub, conversationId);
     if (!state) { write(403, 'not_a_member', 'Conversation is unavailable'); return true; }
+    const forwardGroup = ctx.query.forward_group;
+    if (forwardGroup !== undefined) {
+      if (typeof forwardGroup !== 'string' || !/^[0-9a-f-]{36}(?::[0-9]+)*$/i.test(forwardGroup)) {
+        write(400, 'invalid_request', 'Invalid chat record');
+        return true;
+      }
+      const group = await deps.store.forwardGroup(claims.sub, conversationId, forwardGroup);
+      if (!group) { write(404, 'not_found', 'Chat record is unavailable'); return true; }
+      const before = ctx.query.before_seq === undefined ? undefined : sequenceArg(ctx.query.before_seq);
+      const after = ctx.query.after_seq === undefined ? undefined : sequenceArg(ctx.query.after_seq);
+      const limit = ctx.query.limit === undefined ? pageLimit(50) : pageLimit(ctx.query.limit);
+      if ((ctx.query.before_seq !== undefined && (!before || before < 1))
+        || (ctx.query.after_seq !== undefined && after === undefined)
+        || (before !== undefined && after !== undefined)) {
+        write(400, 'invalid_request', 'Invalid chat record cursor');
+        return true;
+      }
+      const total = group.items.length;
+      let start = 0;
+      let end = total;
+      if (before !== undefined) {
+        end = Math.min(total, before - 1);
+        start = Math.max(0, end - limit);
+      } else if (after !== undefined) {
+        start = Math.min(total, after);
+        end = Math.min(total, start + limit);
+      } else {
+        end = total;
+        start = Math.max(0, total - limit);
+      }
+      const messages = await Promise.all(group.items.slice(start, end).map(async (item, offset) => {
+        const seq = start + offset + 1;
+        const content: MessageContent = {
+          text: item.images.length > 0 && item.text.startsWith('[图片] ') ? item.text.slice(4) : item.text,
+          forward_sender_name: item.name,
+        };
+        if (item.images.length) content.inline_media = item.images.map(attachment => ({ offset: 0, attachment }));
+        if (item.nested) content.forward_group = { ...item.nested };
+        return {
+          seq, sender: '', at: item.at,
+          ciphertext: await deps.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(content), 'utf8')),
+        };
+      }));
+      const forwardMeta = before === undefined && after === undefined
+        ? await deps.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify({
+          title: group.title, avatars: group.avatars ?? {},
+        }), 'utf8'))
+        : undefined;
+      ctx.body = { code: 0, message: 'ok', data: {
+        messages, conversation: await deps.projectConversation(state, claims.deviceId),
+        ...(forwardMeta ? { forward_meta: forwardMeta } : {}),
+        has_more: start > 0, next_before: messages[0]?.seq ?? null,
+        has_newer: end < total, next_after: messages.at(-1)?.seq ?? null,
+      } };
+      return true;
+    }
     const around = ctx.query.around_seq;
     const anchor = around === undefined ? undefined : sequenceArg(around);
     if (around !== undefined && (!anchor || anchor >= Number.MAX_SAFE_INTEGER || ctx.query.before_seq !== undefined || ctx.query.after_seq !== undefined)) {

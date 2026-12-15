@@ -55,6 +55,10 @@ export function keyFor(prefix: string, variant: Variant): string {
   return prefix + '/' + variant + '.enc';
 }
 
+export function deriveMediaKey(messageKey: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', Buffer.from(messageKey, 'base64url'), '', 'closechat/media/v1', 32));
+}
+
 export function sealVariant(key: Buffer, objectKey: string, body: Buffer): Buffer {
   const version = Buffer.from([1]);
   const nonce = randomBytes(12);
@@ -155,7 +159,7 @@ export class ChatImages {
     this.storage = storage;
     this.admission = admission;
     this.downloadMode = downloadMode;
-    this.key = Buffer.from(hkdfSync('sha256', Buffer.from(messageKey, 'base64url'), '', 'closechat/media/v1', 32));
+    this.key = deriveMediaKey(messageKey);
   }
 
   async start(): Promise<void> {
