@@ -2,6 +2,18 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-15 CI 触摸菜单按下态：无悬浮环境补显式背景
+
+**现象。** GitHub Actions 的浏览器夹具在 `theme menu trigger shows its pressed background while open` 失败：`getComputedStyle` 背景在打开前后都是 `rgba(0, 0, 0, 0)`；本机 Windows Edge 触摸模拟能通过。
+
+**根因。** 原样式只在 `aria-expanded="true"` 时“不覆盖” Fluent 的 subtle 变量，打开态背景仍依赖浏览器在 tap 后保留 `:hover`。headless Chromium/触摸模拟不保留时没有规则绘制打开态，夹具断言失败；本机 Edge 会保留，所以只在 CI 暴露。
+
+**修复。** `styles.css` 在 `@media (hover: none)` 下给带 `data-subtle-menu-trigger` 且 `aria-expanded="true"` 的 subtle 菜单触发器显式设置 `var(--colorSubtleBackgroundPressed)` 背景；主题切换、账户菜单、文件操作、更多消息操作、管理端账号菜单等 subtle 菜单触发器加上 `data-subtle-menu-trigger`。
+
+**验证。** 用本机 Edge（触摸上下文，`hasTouch`/`isMobile`）与 Chrome DevTools 触摸模拟验证：无 `:hover` 时程序化打开菜单，背景由透明变为按下色，关闭后恢复透明；`pnpm --filter @closechat/frontend run typecheck`、api-server 类型检查、`pnpm run test:frontend`、`git diff --check` 通过。
+
+**未验证。** GitHub Actions Linux Chromium 的集成夹具（需推送后看 CI）。
+
 ## 2026-12-15 移动端触摸菜单按压状态残留
 
 **现象与根因。** Edge 移动设备模拟下点击主题切换或账户菜单，弹层打开时图标出现按下效果；弹层打开期间直接点其他 Tab，弹层关闭但按压背景仍粘在触发器上，连续操作后看起来会累计。根因是触摸浏览器会保留菜单触发按钮的 `:hover` / 按下样式，Fluent subtle 按钮的 hover/pressed token 在弹层关闭后仍生效；之前的夹具只使用窄视口和鼠标/点击，没有真正触摸上下文，没有覆盖这一路径。

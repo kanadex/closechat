@@ -229,7 +229,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
             <AppMenu>
               <MenuTrigger disableButtonEnhancement>
                 <Tooltip content={actor.username + ' · ' + roleLabel} relationship="label">
-                  <Button appearance="subtle" className={styles.accountButton} aria-label={'账号：' + actor.username + '（' + roleLabel + '）'}>
+                  <Button appearance="subtle" data-subtle-menu-trigger="true" className={styles.accountButton} aria-label={'账号：' + actor.username + '（' + roleLabel + '）'}>
                     <AvatarView name={actor.username} size={24} />
                     <Text size={200} className={styles.accountName}>{actor.username}</Text>
                   </Button>

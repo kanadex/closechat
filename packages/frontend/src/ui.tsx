@@ -85,7 +85,7 @@ export function ThemeToggle() {
       }}
     >
       <MenuTrigger disableButtonEnhancement>
-        <Button type="button" appearance="subtle" icon={isDark ? <WeatherMoonRegular /> : <WeatherSunnyRegular />} aria-label="切换主题" title={'主题：' + current} />
+        <Button type="button" appearance="subtle" data-subtle-menu-trigger="true" icon={isDark ? <WeatherMoonRegular /> : <WeatherSunnyRegular />} aria-label="切换主题" title={'主题：' + current} />
       </MenuTrigger>
       <MenuPopover>
         <MenuList>
@@ -332,7 +332,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
             <span className={styles.mobileAccount}>
               <AppMenu positioning={{ position: 'below', align: 'end' }}>
                 <MenuTrigger disableButtonEnhancement>
-                  <Button appearance="subtle" className={styles.mobileAccountTrigger} aria-label="账户菜单">
+                  <Button appearance="subtle" data-subtle-menu-trigger="true" className={styles.mobileAccountTrigger} aria-label="账户菜单">
                     <AvatarView name={account.nickname || account.username} src={account.avatar} size={28} />
                     <Text size={200} className={mergeClasses(styles.accountName, styles.mobileAccountText)}>{account.nickname || account.username}</Text>
                   </Button>
@@ -382,7 +382,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         <div className={styles.account} data-account-bar="">
           <AppMenu positioning={{ position: 'above', align: 'start' }}>
             <MenuTrigger disableButtonEnhancement>
-              <Button appearance="subtle" className={mergeClasses(styles.accountTrigger, collapsed && styles.railAccount)} aria-label="账户菜单">
+              <Button appearance="subtle" data-subtle-menu-trigger="true" className={mergeClasses(styles.accountTrigger, collapsed && styles.railAccount)} aria-label="账户菜单">
                 <AvatarView name={account.nickname || account.username} src={account.avatar} size={32} />
                 <span className={mergeClasses(styles.accountText, collapsed && styles.railText)}>
                   <Text className={styles.accountName} weight="semibold">{account.username}</Text>
