@@ -4,17 +4,18 @@
  * this list header; the chat header answers "is the peer reachable", not "is my socket up".
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { Badge, Button, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Button, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { api, describeError, type Conversation } from '../api.ts';
 import { conversationsStore, sessionStore, useStore } from '../stores.ts';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
 import { navigate, tabResume } from '../router.tsx';
-import { formatListTime } from '../format.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
-import { AvatarView, EmptyState, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
+import { EmptyState, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
 import { ChatPane } from './chat-pane.tsx';
+import { ForwardRecordPane } from './forward-record.tsx';
+import { ConversationRow } from './conversation-list.tsx';
 import { currentDeviceKey, openConversations } from '../secure-projection.ts';
 import { listWidthBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
 
@@ -38,25 +39,6 @@ const useStyles = makeStyles({
   hiddenNarrow: { '@media (max-width: 767px)': { display: 'none' } },
   listHeader: { '@container conversation-list (max-width: 160px)': { '& > header': { paddingInline: '6px', gap: '2px', flexWrap: 'wrap' } } },
   listBody: { flexGrow: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0 },
-  row: {
-    position: 'relative',
-    display: 'flex', alignItems: 'center', gap: '10px', width: '100%', textAlign: 'left',
-    padding: '10px 14px', border: 'none', borderBottom: '1px solid ' + tokens.colorNeutralStroke3,
-    background: 'transparent', color: 'inherit', cursor: 'pointer', minWidth: 0,
-    ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover },
-    // 窄轨道里改成头像在上、昵称在下；角标固定在右上角，不再被挤出可视区。
-    '@container conversation-list (max-width: 160px)': { flexDirection: 'column', alignItems: 'center', padding: '10px 3px 6px', gap: '4px', boxSizing: 'border-box' },
-  },
-  rowActive: { backgroundColor: tokens.colorNeutralBackground1Selected },
-  rowAvatar: { border: 'none', background: 'none', padding: 0, display: 'flex', flexShrink: 0, cursor: 'pointer', borderRadius: tokens.borderRadiusCircular },
-  rowMain: { display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, gap: '2px' },
-  rowTitle: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 },
-  compactHidden: { '@container conversation-list (max-width: 160px)': { display: 'none' } },
-  ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
-  rowMeta: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px', flexShrink: 0 },
-  rowMetaNarrow: { '@container conversation-list (max-width: 160px)': { position: 'absolute', top: '3px', insetInlineEnd: '3px', gap: 0 } },
-  rowMainNarrow: { '@container conversation-list (max-width: 160px)': { alignItems: 'center', width: '100%' } },
-  rowTitleNarrow: { '@container conversation-list (max-width: 160px)': { justifyContent: 'center', width: '100%' } },
 });
 
 function ConnectionStatus() {
@@ -69,14 +51,7 @@ function ConnectionStatus() {
   return <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>连接中</Text>;
 }
 
-function summaryOf(conversation: Conversation, accountId: string): string {
-  const last = conversation.last_message;
-  if (!last) return conversation.is_friend ? '还没有消息' : '非好友，历史保留';
-  const prefix = last.sender_account_id === accountId ? '我：' : '';
-  return prefix + last.text.replace(/\s+/g, ' ');
-}
-
-export function MessagesPage({ conversationId }: { conversationId?: string }) {
+export function MessagesPage({ conversationId, forwardGroupId }: { conversationId?: string; forwardGroupId?: string }) {
   const styles = useStyles();
   const now = useCalendarClock();
   const root = useRef<HTMLDivElement>(null);
@@ -134,6 +109,7 @@ export function MessagesPage({ conversationId }: { conversationId?: string }) {
 
   const active = conversationId ? state.conversations.find(entry => entry.conversation_id === conversationId) ?? null : null;
   const [listProfile, setListProfile] = useState<string | null>(null);
+  const openConversation = useCallback((id: string) => navigate('/messages/' + id), []);
 
   return (
     <div ref={root} className={styles.root} style={{ '--list-width': split.value + 'px' } as CSSProperties}>
@@ -145,42 +121,20 @@ export function MessagesPage({ conversationId }: { conversationId?: string }) {
           {state.phase === 'error' ? <ErrorState message={state.error || '会话列表加载失败'} onRetry={() => void load()} /> : null}
           {state.phase === 'ready' && state.conversations.length === 0
             ? <EmptyState title="暂无消息" description="在好友列表中选择联系人即可开始聊天" /> : null}
-          {state.conversations.map(conversation => (
-            <div data-conversation={conversation.conversation_id} key={conversation.conversation_id} role="button" tabIndex={0}
-              className={mergeClasses(styles.row, conversation.conversation_id === conversationId ? styles.rowActive : '')}
-              aria-label={conversation.peer_username} aria-current={conversation.conversation_id === conversationId ? 'true' : undefined}
-              onClick={() => navigate('/messages/' + conversation.conversation_id)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); navigate('/messages/' + conversation.conversation_id); }
-              }}>
-              <button type="button" className={styles.rowAvatar} aria-label={'查看 ' + conversation.peer_username + ' 的资料'}
-                onClick={(event) => { event.stopPropagation(); setListProfile(conversation.peer_username); }}>
-                <AvatarView name={conversation.peer_nickname || conversation.peer_username} src={conversation.peer_avatar} size={40} />
-              </button>
-              <span className={mergeClasses(styles.rowMain, styles.rowMainNarrow)}>
-                <span className={mergeClasses(styles.rowTitle, styles.rowTitleNarrow)}>
-                  <Text weight="semibold" className={styles.ellipsis}>{conversation.peer_username}</Text>
-                  {conversation.is_friend ? null : <Badge size="small" className={styles.compactHidden} appearance="outline" color="warning">非好友</Badge>}
-                </span>
-                <Text size={200} className={mergeClasses(styles.ellipsis, styles.compactHidden)} style={{ color: tokens.colorNeutralForeground3 }}>
-                  {summaryOf(conversation, accountId)}
-                </Text>
-              </span>
-              <span className={mergeClasses(styles.rowMeta, styles.rowMetaNarrow)}>
-                <Text size={100} className={styles.compactHidden} style={{ color: tokens.colorNeutralForeground3 }}>{formatListTime(conversation.last_message_at, now)}</Text>
-                {conversation.unread > 0 ? <Badge size="small" appearance="filled" data-unread={conversation.unread} aria-label={'未读 ' + conversation.unread}>
-                  {conversation.unread > 99 ? '99+' : conversation.unread}
-                </Badge> : null}
-              </span>
-            </div>
-          ))}
+          {state.conversations.map(conversation => <ConversationRow key={conversation.conversation_id}
+            conversation={conversation} accountId={accountId} now={now}
+            active={conversation.conversation_id === conversationId}
+            onOpen={openConversation}
+            onProfile={setListProfile} />)}
         </div>
         <div className={styles.listSplit} role="separator" aria-label="调整会话列表宽度" aria-orientation="vertical" tabIndex={0}
           aria-valuemin={listWidthBounds.min} aria-valuemax={listWidthBounds.max} aria-valuenow={Math.round(split.value)} {...split.handle} />
       </section>
       <section className={mergeClasses(styles.chatPane, conversationId ? '' : styles.hiddenNarrow, conversationId ? styles.chatPaneFullscreen : '')}>
         {active
-          ? <ChatPane key={active.conversation_id} conversation={active} />
+          ? forwardGroupId
+            ? <ForwardRecordPane key={forwardGroupId} conversation={active} groupId={forwardGroupId} />
+            : <ChatPane key={active.conversation_id} conversation={active} />
           : (
             <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
               <EmptyState title="选择一个会话" description="消息与好友是两个独立列表，未读与在线状态各自更新" />

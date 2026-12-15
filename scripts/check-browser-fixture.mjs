@@ -275,6 +275,43 @@ check('viewer zoom scales inside a dialog', async page => {
   assert(after > before, 'zoom did not grow: before=' + before + ' after=' + after + ' ' + JSON.stringify({ ...inspect, style, after }));
 });
 
+check('chat prototype multi-select, forward dialog and nested chat-record viewer work', async page => {
+  await page.goto(new URL('../dev/ui/chat/index.html', import.meta.url).href);
+  await page.locator('#message-container').waitFor();
+  await page.locator('#msg-m1').hover();
+  await page.locator('#msg-m1 .msg-actions button[title="更多"]').click();
+  await page.locator('#menu-m1').getByText('选择消息', { exact: true }).click();
+  await page.locator('.bubble-wrap.selected').first().waitFor();
+  await page.locator('#msg-m2 .bubble').click();
+  await page.locator('.selection-bar.show').getByText('已选择 2 条', { exact: true }).waitFor({ timeout: 5000 });
+  await page.locator('.selection-bar').getByRole('button', { name: '合并转发' }).click();
+  const dialog = page.getByRole('dialog', { name: '合并转发' });
+  assert(await dialog.count() === 1, 'forward target dialog did not open');
+  await dialog.locator('[data-confirm-forward]').click();
+  assert(await page.locator('.selection-bar.show').count() === 0, 'selection bar did not close after confirming forward');
+  await page.locator('button.forward-card').first().click();
+  assert(await page.locator('#group-viewer.open').count() === 1, 'chat-record viewer did not open');
+  const nested = page.locator('#group-viewer [data-nested-group]');
+  assert(await nested.count() === 1, 'nested chat-record card missing');
+  await nested.click();
+  assert(await page.locator('#group-viewer.open .snapshot-row').count() === 2, 'nested chat-record body did not open');
+});
+
+check('settings prototype message page opens the trash and restores synthetic messages', async page => {
+  await page.goto(new URL('../dev/ui/settings/index.html', import.meta.url).href);
+  await page.getByRole('button', { name: '消息', exact: true }).click();
+  const messages = page.locator('section[data-view="messages"]');
+  await messages.waitFor({ state: 'visible' });
+  await messages.getByRole('button', { name: '打开回收站' }).click();
+  const trash = page.locator('section[data-view="trash"]');
+  await trash.waitFor({ state: 'visible' });
+  assert(await trash.locator('[data-restore]').count() === 3, 'trash prototype did not seed three messages');
+  await trash.locator('[data-restore]').first().click();
+  assert(await trash.locator('[data-restore]').count() === 2, 'restoring did not remove one trash row');
+  while (await trash.locator('[data-restore]').count()) await trash.locator('[data-restore]').first().click();
+  assert(await page.locator('#trashEmpty').isVisible(), 'empty trash state did not appear');
+});
+
 const fixtureSource = readFileSync(fileURLToPath(new URL('../packages/api-server/tests/chat.browser-fixture.ts', import.meta.url)), 'utf8');
 const secrecy = fixtureSource.split("mark('transport secrecy');")[1]?.split("mark('history');")[0] ?? '';
 const responsePromise = secrecy.indexOf('const listResponse = desktop.waitForResponse(');

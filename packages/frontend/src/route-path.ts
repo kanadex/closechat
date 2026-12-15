@@ -55,7 +55,7 @@ export const tabResume = {
   drop(key: string) { snapshots.delete(key); },
 };
 export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'privacy' | 'security' | 'security/fingerprint'
-  | 'data' | 'data/cache-content' | 'appearance' | 'about';
+  | 'data' | 'data/cache-content' | 'messages' | 'messages/trash' | 'appearance' | 'about';
 
 export function settingsSection(path: string): SettingsSection {
   const raw = path.split('?')[0]!.replace(/\/+$/, '');
@@ -68,6 +68,8 @@ export function settingsSection(path: string): SettingsSection {
     case 'security/fingerprint': return 'security/fingerprint';
     case 'data': return 'data';
     case 'data/cache-content': return 'data/cache-content';
+    case 'messages': return 'messages';
+    case 'messages/trash': return 'messages/trash';
     case 'appearance': return 'appearance';
     case 'about': return 'about';
     default: return 'root';

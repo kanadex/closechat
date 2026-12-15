@@ -145,6 +145,8 @@ export interface ConfirmOptions {
   title: string;
   message: ReactNode;
   confirmLabel?: string;
+  /** Optional second affirmative action, e.g. delete for me only versus also for the peer. */
+  secondary?: { label: string; onClick: () => void };
   danger?: boolean;
   busy?: boolean;
 }
@@ -160,6 +162,11 @@ export function ConfirmDialog({ open, options, onConfirm, onCancel }: {
           <DialogContent>{options.message}</DialogContent>
           <DialogActions>
             <Button appearance="secondary" onClick={onCancel} disabled={options.busy ?? false}>取消</Button>
+            {options.secondary ? (
+              <Button appearance="secondary" onClick={options.secondary.onClick} disabled={options.busy ?? false}>
+                {options.secondary.label}
+              </Button>
+            ) : null}
             <Button
               appearance="primary"
               onClick={onConfirm}

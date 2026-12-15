@@ -96,6 +96,25 @@
   .msg-actions button { border:none; background:transparent; cursor:pointer; padding:2px; border-radius:4px; color:var(--muted); display:grid; place-items:center; }
   .msg-actions button:hover { background:var(--hover); color:var(--ink); }
   .msg-actions svg { width:12px; height:12px; fill:currentColor; }
+  .bubble-wrap.selected { outline:2px solid var(--accent); outline-offset:2px; border-radius:12px; background:var(--accent-soft); }
+  .forward-card { min-width:190px; max-width:100%; cursor:pointer; text-align:left; }
+  .forward-lines { display:flex; flex-direction:column; gap:3px; }
+  .forward-line { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+  .forward-divider { height:1px; background:var(--line); margin:8px 0 5px; }
+  .forward-label { color:var(--muted); font-size:11px; }
+  .selection-bar { display:none; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+  .selection-bar.show { display:flex; }
+  .selection-actions { display:flex; flex-wrap:wrap; gap:6px; }
+  .selection-actions button { border:1px solid var(--line); border-radius:7px; padding:6px 9px; color:inherit; background:var(--surface); cursor:pointer; }
+  .selection-actions button.danger { color:var(--danger); }
+  .group-viewer { position:absolute; inset:0; z-index:70; display:none; flex-direction:column; background:var(--surface); }
+  .group-viewer.open { display:flex; }
+  .group-viewer-head { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid var(--line); }
+  .group-viewer-body { flex:1; min-height:0; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .snapshot-row { padding:10px 12px; border-radius:10px; background:var(--panel); overflow-wrap:anywhere; text-align:left; color:inherit; }
+  button.snapshot-row { border:1px solid var(--line); cursor:pointer; }
+  button.snapshot-row:disabled { cursor:not-allowed; opacity:.75; }
+  .selection-active .composer-toolbar, .selection-active .reply-preview, .selection-active .bottom-panel, .selection-active .draft-shelf, .selection-active .composer-row { display:none !important; }
   
   /* 下拉菜单 */
   .dropdown-menu { position:absolute; top:100%; background:var(--surface); border:1px solid var(--line); border-radius:6px; box-shadow:0 4px 12px rgba(0,0,0,0.1); padding:4px; display:none; z-index:20; min-width:80px; flex-direction:column; margin-top:4px; }
@@ -271,6 +290,18 @@
   let replyTarget = null;
   const msgStore = new Map();
   let activeMsgId = null;
+  let selectionActive = false;
+  const selectedMessageIds = new Set();
+  let forwardMode = null;
+  const groupStore = new Map([
+    ['g1', { title: '与 Lin 的聊天', items: [
+      { name: 'Lin', text: '附件上传继续复用图片的封包。', time: '09:42' },
+      { name: 'ME', text: '文件附件会保留原始字节。', time: '09:44' },
+      { name: 'Lin', text: '[图片]', time: '09:46' },
+      { name: 'ME', groupId: 'g2', preview: 'Lin：空间配额也需要覆盖合集引用。', time: '09:47' }
+    ] }],
+    ['g2', { title: '与 Lin 的聊天', items: [{ name: 'Lin', text: '空间配额也需要覆盖合集引用。', time: '09:47' }, { name: 'ME', text: '引用计量在事务里裁决。', time: '09:49' }] }]
+  ]);
   let toastTimer = null;
 
   function fixtureImage(width, height, hue) {
@@ -321,7 +352,8 @@
     { id: 'm7', sender: 'peer', name: 'Lin', text: '收到，一切正常。', time: '09:46', quote: { id: 'm6', name: 'ME', text: '[图片] 看这张图' } },
     { id: 'm8', sender: 'own', name: 'ME', text: '好的，那我准备提交代码了。', time: '09:48', status: 'sent', quote: { id: 'm3', name: 'Lin', text: '那就把重连补偿也一起测掉。' } },
     // 模拟回复图文混排
-    { id: 'm9', sender: 'peer', name: 'Lin', type: 'mixed', ...fixtureImage(350, 250, 150), text: '我回复这张图片', time: '09:50', quote: { id: 'm5', name: 'Lin', text: '密钥握手' } }
+    { id: 'm9', sender: 'peer', name: 'Lin', type: 'mixed', ...fixtureImage(350, 250, 150), text: '我回复这张图片', time: '09:50', quote: { id: 'm5', name: 'Lin', text: '密钥握手' } },
+    { id: 'm10', sender: 'peer', name: 'Lin', type: 'forward_group', groupId: 'g1', preview: [{name:'Lin',text:'附件上传继续复用图片的封包。'},{name:'ME',text:'文件附件会保留原始字节。'},{name:'Lin',text:'[图片]'}], time: '09:52' }
   ];
 
   function escapeText(value) {
@@ -355,6 +387,9 @@
         ${imageFrame(msg)}
         ${msg.text ? `<div class="text-content">${msg.text}</div>` : ''}
       </div>`;
+    } else if (msg.type === 'forward_group') {
+      const preview = msg.preview.map(item => `<div class="forward-line"><strong>${escapeText(item.name)}：</strong>${escapeText(item.text)}</div>`).join('');
+      contentHtml = `<button class="bubble forward-card ${own ? 'own' : ''}" type="button" onclick="openGroup('${msg.groupId}',1)" aria-label="打开聊天记录"><span class="forward-lines">${preview}</span><span class="forward-divider"></span><span class="forward-label">聊天记录</span></button>`;
     } else {
       contentHtml = `<div class="bubble ${own ? 'own' : ''}">
         ${quoteHtml}
@@ -373,13 +408,15 @@
             <svg><use href="#icon-more"/></svg>
           </button>
           <div class="dropdown-menu" id="menu-${msg.id}">
+            <button onclick="startSelection('${msg.id}')">选择消息</button>
             <button onclick="recallMessage('${msg.id}')">撤回</button>
+            <button onclick="deleteMessage('${msg.id}')">删除</button>
           </div>
         </div>
       </div>
     `;
 
-    return `<div class="bubble-wrap ${own ? 'own' : ''}" data-at="${msg.time}" id="msg-${msg.id}">
+    return `<div class="bubble-wrap ${own ? 'own' : ''} ${selectedMessageIds.has(msg.id) ? 'selected' : ''}" data-at="${msg.time}" id="msg-${msg.id}">
       <span class="bubble-avatar">${own ? 'ME' : 'OP'}</span>
       <div class="bubble-stack">
         ${contentHtml}
@@ -425,7 +462,8 @@
       
       <div class="messages" id="message-container">${messagesHtml}</div>
       
-      <div class="composer">
+      <div class="composer ${selectionActive ? 'selection-active' : ''}">
+        <div class="selection-bar ${selectionActive ? 'show' : ''}" role="toolbar" aria-label="已选消息操作"><strong>已选择 ${selectedMessageIds.size} 条</strong><div class="selection-actions"><button type="button" onclick="selectionAction('single')">逐条转发</button><button type="button" onclick="selectionAction('group')">合并转发</button><button type="button" onclick="selectionAction('copy')">复制</button><button type="button" class="danger" onclick="selectionAction('delete')">删除</button><button type="button" class="danger" onclick="selectionAction('recall')">撤回</button><button type="button" onclick="exitSelection()">取消</button></div></div>
         <div class="float-tools" id="float-tools" role="toolbar" aria-label="消息列表工具">
           <button class="round-btn" id="float-return" type="button" title="返回引用消息" aria-label="返回引用消息" onclick="returnToQuote()"><svg><use href="#icon-reply"/></svg></button>
           <button class="round-btn" id="float-bottom" type="button" title="回到最新消息" aria-label="回到最新消息" onclick="scrollToBottom()"><svg><use href="#icon-down"/></svg></button>
@@ -543,14 +581,94 @@
     document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('show'));
   }
 
+  function startSelection(id) {
+    const message = msgStore.get(id);
+    if (!message || message.recalled || message.deleted || message.status === 'sending' || message.status === 'failed') return;
+    selectionActive = true;
+    selectedMessageIds.clear();
+    selectedMessageIds.add(id);
+    closeMenus();
+    closePanel();
+    render();
+  }
+
+  function toggleSelected(id) {
+    if (!selectionActive) return;
+    const message = msgStore.get(id);
+    if (!message || message.recalled || message.deleted || message.status === 'sending' || message.status === 'failed') return;
+    if (selectedMessageIds.has(id)) selectedMessageIds.delete(id); else selectedMessageIds.add(id);
+    if (!selectedMessageIds.size) { exitSelection(); return; }
+    render();
+  }
+
+  function exitSelection() {
+    selectionActive = false;
+    selectedMessageIds.clear();
+    forwardMode = null;
+    render();
+  }
+
+  function selectionAction(action) {
+    const ids = [...selectedMessageIds];
+    if (!ids.length) return;
+    if (action === 'single' || action === 'group') {
+      forwardMode = action;
+      const dialog = document.createElement('section');
+      dialog.className = 'group-viewer open';
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.setAttribute('aria-label', action === 'single' ? '逐条转发' : '合并转发');
+      dialog.innerHTML = `<div class="group-viewer-head"><strong>${action === 'single' ? '逐条转发' : '合并转发'} ${ids.length} 条消息</strong><button type="button" aria-label="取消转发">取消</button></div><div class="group-viewer-body"><label class="snapshot-row"><input type="radio" name="forward-target" value="Lin" checked> Lin</label><label class="snapshot-row"><input type="radio" name="forward-target" value="收藏夹"> 收藏夹</label><button class="selection-actions" type="button" data-confirm-forward>确认</button></div>`;
+      document.body.append(dialog);
+      dialog.querySelector('[aria-label="取消转发"]').addEventListener('click', () => dialog.remove());
+      dialog.querySelector('[data-confirm-forward]').addEventListener('click', () => {
+        const target = dialog.querySelector('input[name="forward-target"]:checked')?.value || 'Lin';
+        toast(`原型：${action === 'single' ? '逐条转发' : '合并转发'} ${ids.length} 条至${target}`);
+        dialog.remove();
+        exitSelection();
+      });
+      return;
+    }
+    if (action === 'copy') {
+      const text = ids.map(id => previewText(msgStore.get(id))).filter(Boolean).join('\n');
+      if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).then(() => toast('已复制所选消息')).catch(() => toast('复制失败'));
+      else toast(text ? `已准备复制 ${ids.length} 条消息` : '没有可复制的文字');
+      exitSelection();
+      return;
+    }
+    if (action === 'delete') {
+      ids.forEach(id => { const message = msgStore.get(id); if (message) message.deleted = true; document.getElementById('msg-' + id)?.remove(); });
+      toast(`已将 ${ids.length} 条消息移入回收站`);
+      exitSelection();
+      return;
+    }
+    if (action === 'recall') {
+      const own = ids.filter(id => msgStore.get(id)?.sender === 'own');
+      if (!own.length) { toast('所选消息中没有可撤回的内容'); return; }
+      own.forEach(id => recallMessage(id));
+      toast(`已撤回 ${own.length} 条消息`);
+      exitSelection();
+    }
+  }
+
+  function deleteMessage(id) {
+    const message = msgStore.get(id);
+    if (!message) return;
+    message.deleted = true;
+    document.getElementById('msg-' + id)?.remove();
+    toast('消息已移入回收站');
+  }
+
   function recallMessage(id) {
     closeMenus();
     const msg = msgStore.get(id);
     const row = document.getElementById('msg-' + id);
     if (!msg || msg.sender !== 'own' || !row) { closePanel(); toast('只能撤回自己的消息'); return; }
-    const container = row.parentElement;
+    const notice = document.createElement('div');
+    notice.className = 'divider';
+    notice.textContent = '你撤回了一条消息';
+    row.parentElement.insertBefore(notice, row);
     row.remove();
-    container.insertAdjacentHTML('beforeend', '<div class="divider">你撤回了一条消息</div>');
     container.querySelectorAll('.quoted-content[data-target="' + id + '"]').forEach(quote => {
       quote.setAttribute('aria-disabled', 'true');
       quote.removeAttribute('onclick');
@@ -566,8 +684,33 @@
     if (!msg) return '';
     if (msg.type === 'image') return '[图片]';
     if (msg.type === 'mixed') return '[图片] ' + (msg.text || '');
+    if (msg.type === 'forward_group') return '聊天记录';
     return msg.text || '';
   }
+
+  function openGroup(groupId, depth) {
+    const group = groupStore.get(groupId);
+    if (!group) { toast('聊天记录暂不可用'); return; }
+    let viewer = document.getElementById('group-viewer');
+    if (!viewer) {
+      viewer = document.createElement('section');
+      viewer.id = 'group-viewer';
+      viewer.className = 'group-viewer';
+      viewer.setAttribute('role', 'dialog');
+      viewer.setAttribute('aria-modal', 'true');
+      viewer.setAttribute('aria-label', '聊天记录');
+      document.body.append(viewer);
+    }
+    const rows = group.items.map(item => item.groupId
+      ? `<button class="snapshot-row" type="button" data-nested-group="${item.groupId}" data-depth="${depth + 1}" ${depth >= 2 ? 'disabled aria-disabled="true"' : ''}><strong>${escapeText(item.name)}：</strong>${escapeText(item.preview)}<small class="forward-label">聊天记录${depth >= 2 ? ' · 已达打开层级上限' : ''}</small></button>`
+      : `<div class="snapshot-row"><strong>${escapeText(item.name)}：</strong>${escapeText(item.text)}<small class="forward-label">${escapeText(item.time)}</small></div>`).join('');
+    viewer.innerHTML = `<div class="group-viewer-head"><strong>${escapeText(group.title)}</strong><button type="button" aria-label="关闭聊天记录" onclick="closeGroup()">关闭</button></div><div class="group-viewer-body">${rows}</div>`;
+    viewer.classList.add('open');
+    viewer.querySelectorAll('[data-nested-group]:not(:disabled)').forEach(button => button.addEventListener('click', () => openGroup(button.dataset.nestedGroup, Number(button.dataset.depth))));
+    viewer.querySelector('button[aria-label="关闭聊天记录"]')?.focus();
+  }
+
+  function closeGroup() { document.getElementById('group-viewer')?.classList.remove('open'); }
 
   /* —— 移动端消息操作面板 —— */
   function openMsgPanel(e, id) {
@@ -763,6 +906,17 @@
   function setupInteractions() {
     const container = document.getElementById('message-container');
     if (!container) return;
+    let pressTimer = 0, longPressOpened = false;
+    container.addEventListener('pointerdown', event => {
+      if (!frame.classList.contains('compact') || event.button !== 0) return;
+      const row = event.target.closest('.bubble-wrap[id^="msg-"]');
+      if (!row || event.target.closest('button')) return;
+      longPressOpened = false;
+      pressTimer = window.setTimeout(() => { longPressOpened = true; startSelection(row.id.slice(4)); }, 480);
+    });
+    const clearPress = () => { window.clearTimeout(pressTimer); pressTimer = 0; };
+    container.addEventListener('pointerup', clearPress);
+    container.addEventListener('pointercancel', clearPress);
     container.addEventListener('scroll', syncFloatTools);
     const clock=container.querySelector(".clock span");
     if(clock){
@@ -780,12 +934,14 @@
       container.addEventListener("scroll",syncClock,{passive:true});syncClock();
     }
     container.addEventListener('click', (e) => {
-      if (!frame.classList.contains('compact')) return;
+      if (longPressOpened) { longPressOpened = false; e.preventDefault(); return; }
       if (e.target.closest('.quoted-content')) return;
       const bubble = e.target.closest('.bubble');
       if (!bubble) return;
       const row = bubble.closest('.bubble-wrap');
       if (!row || row.id.indexOf('msg-') !== 0) return;
+      if (selectionActive) { e.preventDefault(); e.stopPropagation(); toggleSelected(row.id.slice(4)); return; }
+      if (!frame.classList.contains('compact')) return;
       openMsgPanel(e, row.id.slice(4));
     });
   }
@@ -798,6 +954,8 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (selectionActive) { exitSelection(); return; }
+    closeGroup();
     closePanel();
     if (editorOpen()) exitEdit();
   });

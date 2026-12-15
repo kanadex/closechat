@@ -12,6 +12,8 @@ Start-Process ./dev/ui/settings/index.html
 
 选择「长文本」往返滚动，核对 12 px 顶距、同段换时和下一枚时间胶囊连续推顶；系统行随内容离开。正式行为见[时间轴规则](../../docs/chat/TIME-LADDER-AND-TIMELINE-SEPARATORS.md)。
 
+消息多选与转发的设计基线、合集卡片和嵌套深度见[消息卡片、多选与转发](../../docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)。聊天原型随后在同一页面演示消息行菜单进入选择模式、逐条/合并转发预览、嵌套卡片的只读展开和深度上限；它只使用虚构消息，不代表服务端功能已经接入。
+
 在 [聊天原型](chat/index.html) 查看消息、回复、图片和撤回。新增独立交互域使用自己的子目录与入口，索引保留到该区域的链接。
 
 ## 文件与云空间
@@ -57,6 +59,8 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 
 [设置原型](settings/index.html) 是离线静态页，覆盖桌面左栏与移动列表两种布局、资料概要、隐私、安全、本地缓存、缓存内容、个性化与关于。点击设置导航或卡片切换页面；窄屏进入子页后左栏隐藏，标题栏出现返回设置的入口。缓存页可以模拟清理本地缓存，个性化页可切换主题卡片和强调色，关于页的标志可拖动或用方向键旋转。正式设置缓存页还会用 `tabResume` 保存页号和滚动锚点，原型只演示视觉。
 
+设置原型的“消息”项目包含转发来源隐私、合并卡片预览和消息回收站入口；回收站合成数据允许逐条恢复。恢复仅演示当前账号的消息可见性变化，不操作媒体或云空间。正式目标路由为 `/settings/messages` 与 `/settings/messages/trash`，实现状态以[设置设计](../../docs/settings/SETTINGS-AND-PERSONALIZATION.md)和[消息卡片设计](../../docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)为准。
+
 | 原型里的东西 | 正式实现 |
 | --- | --- |
 | 桌面设置左栏与移动列表 | [settings.tsx](../../packages/frontend/src/pages/settings.tsx)，同一路由按桌面与移动断点切换展示 |
@@ -64,6 +68,7 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 | 隐私可见范围 | `/settings/privacy` 调用 `api.updateProfile({ privacy })`，字段来自服务端真实隐私契约 |
 | 安全与服务器指纹 | `/settings/security` 与 `/settings/security/fingerprint`，读取 `rememberedFingerprint()` |
 | 本地缓存占用与清理 | `/settings/data` 与 `/settings/data/cache-content`，数据来自 `mediaCache.stats()` 与 `mediaCache.list()`；缩略图复用共享 `ImageFrame`/内存 Blob 缓存并分页 |
+| 消息设置与回收站 | 目标为 `/settings/messages` 与 `/settings/messages/trash`；当前尚无正式设置路由、消息删除 API 或消息回收站 |
 | 外观模式与强调色 | [theme.tsx](../../packages/frontend/src/theme.tsx)，写入 `closechat.theme` 与 `closechat.accent` |
 | 关于页仓库入口、版本、技术栈、开发者 | [about.tsx](../../packages/frontend/src/pages/about.tsx)，版本号下方、技术栈上方展示带 GitHub 图标的仓库地址 https://github.com/kanadex/closechat 和复制地址按钮；版本由构建注入，开发者顺序为 xfy2412、ddddqe2、kanadex；前两位链接 GitHub 并使用简洁 Octocat 矢量标记，kanadex 链接个人主页并使用音乐音符标记 |
 | 立体标志 | 关于页 `Logo3D`，原型同步 24 层贴合原标志轮廓的玻璃厚度切片、表面高光与整块舞台拖动；不加外层外壳、边框和焦点外框；重置视角按钮默认占位隐藏，拖动时隐藏、惯性停止后淡入，再次拖动重新隐藏并在停止后出现，点击复位并淡出 |
@@ -103,6 +108,7 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 - 个人主页与资料弹窗共用同一份可见性投影，删除好友收进「更多」菜单，在线状态紧跟用户名。
 - 消息操作在粗指针和 767px 以下常显，不再依赖 hover；会话行改用可键盘操作的容器，避免嵌套按钮。
 - 图片上传改为浏览器编码和加密后直传；原型只表达加载前后同一几何，不复制真实加密逻辑。
+- 消息多选、转发合集与消息回收站为新增设计域；正式数据结构、权限、媒体引用和 CI 状态以对应文档为准，原型不假装完成业务操作。
 - 定位后的返回入口从列表末尾移到输入区上沿之上的悬浮工具条；撤回提示改画在原消息的位置，原型同步了这一处。
 
 桌面原型演示分界线拖拽、无边框正文、独立发送列和有序图文。选图或粘贴图片时使用合成样图。窄屏附件在输入行上方单独预览，点气泡打开独立消息浮层。正式页面另外提供全屏图片缩放。见 [布局与验收](../../docs/ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md)。

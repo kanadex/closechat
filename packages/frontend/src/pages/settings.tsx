@@ -8,7 +8,7 @@ import type { ImageAttachment } from '@closechat/shared/protocol';
 import {
   Badge, Button, Dropdown, Field, Input, Option, Spinner, Text, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
-import { ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
+import { ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
   ShieldCheckmarkRegular, SignOutRegular, WeatherSunnyRegular } from '@fluentui/react-icons';
 import { ApiError, api, type PrivacySettings, type UserProfile } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
@@ -27,6 +27,7 @@ import { AboutPage } from './about.tsx';
 import { PageTransition } from '../motion.tsx';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
 import { captureScroll, restoreScroll, type ScrollSnapshot } from '../scroll-resume.ts';
+import { MessageSettingsPage, MessageTrashPage } from './message-settings.tsx';
 
 const desktop = '@media ' + desktopLayout;
 const useStyles = makeStyles({
@@ -130,12 +131,13 @@ function PageBody({ children, bodyRef }: { children: ReactNode; bodyRef?: RefObj
   return <div ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
 }
 
-const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content'>;
+const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'messages/trash'>;
   label: string; icon: ReactNode }> = [
   { key: 'profile', label: '资料与账户', icon: <PeopleRegular /> },
   { key: 'privacy', label: '隐私与可见范围', icon: <ShieldCheckmarkRegular /> },
   { key: 'security', label: '安全与密码学指纹', icon: <ShieldCheckmarkRegular /> },
   { key: 'data', label: '本地缓存', icon: <FolderRegular /> },
+  { key: 'messages', label: '消息', icon: <ChatRegular /> },
   { key: 'appearance', label: '个性化', icon: <WeatherSunnyRegular /> },
   { key: 'about', label: '关于 CloseChat', icon: <DocumentSearchRegular /> },
 ];
@@ -615,7 +617,9 @@ export function SettingsPage() {
                     : section === 'security/fingerprint' ? <FingerprintDetail fingerprint={fingerprint} onClear={() => setClearFingerprintOpen(true)} />
                       : section === 'data' ? <DataPage />
                         : section === 'data/cache-content' ? <CacheContentPage />
-                          : section === 'appearance' ? <AppearancePage />
+                          : section === 'messages' ? <MessageSettingsPage />
+                            : section === 'messages/trash' ? <MessageTrashPage />
+                              : section === 'appearance' ? <AppearancePage />
                             : <AboutPage />}
         </PageTransition>
       </div>

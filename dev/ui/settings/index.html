@@ -43,6 +43,9 @@
     .cache-toolbar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
     .cache-scope { display: flex; flex-direction: column; gap: 4px; }
     .cache-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--panel); }
+    .message-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--panel); }
+    .message-preview { min-width: 0; display: flex; flex-direction: column; gap: 5px; flex: 1; }
+    .message-preview p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pill { display: inline-flex; border: 1px solid var(--line); border-radius: 99px; padding: 2px 8px; font-size: 12px; color: var(--muted); }
     .themes { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
     .theme-card { border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 12px; background: var(--panel); color: inherit; text-align: left; }
@@ -108,6 +111,7 @@
         <button type="button" data-page="privacy">隐私与可见范围</button>
         <button type="button" data-page="security">安全与密码学指纹</button>
         <button type="button" data-page="data">本地缓存</button>
+        <button type="button" data-page="messages">消息</button>
         <button type="button" data-page="appearance">个性化</button>
         <button type="button" data-page="about">关于 CloseChat</button>
         <button type="button" class="danger" data-page="logout">退出登录</button>
@@ -123,6 +127,7 @@
           <button class="nav-link" data-page="privacy" type="button">隐私与可见范围 <span>›</span></button>
           <button class="nav-link" data-page="security" type="button">安全与密码学指纹 <span>›</span></button>
           <button class="nav-link" data-page="data" type="button">本地缓存 <span>›</span></button>
+          <button class="nav-link" data-page="messages" type="button">消息 <span>›</span></button>
           <button class="nav-link" data-page="appearance" type="button">个性化 <span>›</span></button>
           <button class="nav-link" data-page="about" type="button">关于 CloseChat <span>›</span></button>
         </div>
@@ -158,6 +163,19 @@
           <div class="cache-row"><span><span class="pill">预览图</span> 4e10b7a9…</span><span class="muted">9.1 KiB · 刚刚使用</span></div>
         </div>
       </section>
+      <section data-view="messages" class="hidden">
+        <div class="card"><strong>聊天记录卡片</strong><span class="muted">在会话中显示合并转发的消息预览。</span><label><input type="checkbox" checked> 显示卡片预览</label><span class="notice">卡片中的内容按行截断；打开后只读查看。嵌套内容按需加载，最多打开三层。</span></div>
+        <div class="card"><strong>消息回收站</strong><span class="muted">删除的消息会从你的聊天时间线隐藏，可在这里恢复。</span><div class="row between"><span>3 条消息</span><button class="button primary" data-page="trash" type="button">打开回收站</button></div><span class="notice">回收站管理消息可见性，不会删除图片或释放个人云空间。</span></div>
+      </section>
+      <section data-view="trash" class="hidden">
+        <div class="card"><strong>消息回收站</strong><span class="notice">删除与恢复都只影响你自己的聊天列表，不会隐藏对方的任何消息。</span></div>
+        <div id="trashRows">
+          <div class="message-row"><div class="message-preview"><strong>Lin · 与 Lin 的聊天</strong><p>Lin：部署计划里需要补上离线恢复验证。</p><small class="muted">今天 09:42 · 已删除 2 分钟前</small></div><button class="button" type="button" data-restore>恢复</button></div>
+          <div class="message-row"><div class="message-preview"><strong>你 · 与 Lin 的聊天</strong><p>你：我会补上消息回收站的恢复流程。</p><small class="muted">今天 09:39 · 已删除 8 分钟前</small></div><button class="button" type="button" data-restore>恢复</button></div>
+          <div class="message-row"><div class="message-preview"><strong>Lin · 与 Lin 的聊天</strong><p>Lin：[图片]</p><small class="muted">昨天 18:21 · 已删除 1 天前</small></div><button class="button" type="button" data-restore>恢复</button></div>
+        </div>
+        <div class="card hidden" id="trashEmpty"><strong>回收站为空</strong><span class="muted">已删除的消息会显示在这里。</span></div>
+      </section>
 
       <section data-view="appearance" class="hidden">
         <div class="card"><strong>外观模式</strong><div class="themes" role="radiogroup" aria-label="外观模式">
@@ -181,11 +199,11 @@
     </main>
   </div>
   <script>
-    const titles = { home: '设置', profile: '资料与账户', privacy: '隐私与可见范围', security: '安全与密码学指纹', data: '本地缓存', cache: '缓存内容', appearance: '个性化', about: '关于 CloseChat' };
+    const titles = { home: '设置', profile: '资料与账户', privacy: '隐私与可见范围', security: '安全与密码学指纹', data: '本地缓存', cache: '缓存内容', messages: '消息', trash: '消息回收站', appearance: '个性化', about: '关于 CloseChat' };
     const side = document.getElementById('side');
     function show(page) {
       document.querySelectorAll('[data-view]').forEach(node => node.classList.toggle('hidden', node.dataset.view !== page));
-      document.querySelectorAll('.nav button[data-page]').forEach(node => node.setAttribute('aria-current', node.dataset.page === page || (page === 'cache' && node.dataset.page === 'data') ? 'page' : 'false'));
+      document.querySelectorAll('.nav button[data-page]').forEach(node => node.setAttribute('aria-current', node.dataset.page === page || (page === 'cache' && node.dataset.page === 'data') || (page === 'trash' && node.dataset.page === 'messages') ? 'page' : 'false'));
       document.getElementById('title').textContent = titles[page] || '设置';
       side.classList.toggle('subpage', page !== 'home');
       document.querySelector('.back').classList.toggle('hidden', page === 'home');
@@ -212,6 +230,12 @@
     document.getElementById('clearButton').addEventListener('click', () => {
       document.getElementById('cacheRows').innerHTML = '<div class="cache-row"><span class="muted">原型中的本地加密缓存已清理。真实页面会先弹出确认对话框。</span></div>';
       document.getElementById('clearNotice').textContent = '消息与云空间不受影响，下次打开需要重新下载并授权。';
+    });
+    document.getElementById('trashRows').addEventListener('click', event => {
+      const button = event.target.closest('[data-restore]');
+      if (!button) return;
+      button.closest('.message-row').remove();
+      if (!document.querySelector('#trashRows .message-row')) document.getElementById('trashEmpty').classList.remove('hidden');
     });
     const stage = document.getElementById('stage'), mark = document.getElementById('mark');
     const logo = '../../../packages/frontend/src/assets/brand/closechat-logo.svg';
