@@ -15,13 +15,13 @@ import { log } from '../log.ts';
 import type { MediaStorage, UploadTarget } from './storage.ts';
 import { checkCapacity, claimExpired, cloudFiles, compactDuplicates } from './cloud.ts';
 
-const maxPixels = 24_000_000;
-const stagedLifetimeMs = 60 * 60 * 1000;
-const uploadPattern = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
-const variants = ['original', 'preview'] as const;
-type Variant = typeof variants[number];
+export const maxPixels = 24_000_000;
+export const stagedLifetimeMs = 60 * 60 * 1000;
+export const uploadPattern = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+export const variants = ['original', 'preview'] as const;
+export type Variant = typeof variants[number];
 type VariantInfo = { size: number; sha256: string; uploadId?: string };
-interface Descriptor {
+export interface Descriptor {
   attachment: ImageAttachment;
   variants: Record<Variant, VariantInfo>;
   key?: string;
@@ -30,7 +30,7 @@ interface Descriptor {
   proof?: string;
 }
 
-function fingerprint(bytes: Buffer) {
+export function fingerprint(bytes: Buffer) {
   return {
     digest: createHash('sha256').update(bytes).digest('hex'),
     proof: createHash('sha256').update('closechat/media/proof/v1:').update(bytes).digest('hex'),
@@ -42,7 +42,7 @@ interface Location {
   descriptor: Descriptor;
 }
 
-function imageId(now: number): string {
+export function imageId(now: number): string {
   const bytes = randomBytes(16);
   bytes.writeUIntBE(now, 0, 6);
   bytes[6] = (bytes[6]! & 0x0f) | 0x70;
@@ -51,11 +51,11 @@ function imageId(now: number): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-function keyFor(prefix: string, variant: Variant): string {
+export function keyFor(prefix: string, variant: Variant): string {
   return prefix + '/' + variant + '.enc';
 }
 
-function sealVariant(key: Buffer, objectKey: string, body: Buffer): Buffer {
+export function sealVariant(key: Buffer, objectKey: string, body: Buffer): Buffer {
   const version = Buffer.from([1]);
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
@@ -64,7 +64,7 @@ function sealVariant(key: Buffer, objectKey: string, body: Buffer): Buffer {
   return Buffer.concat([version, nonce, cipher.getAuthTag(), ciphertext]);
 }
 
-function openVariant(key: Buffer, objectKey: string, body: Buffer): Buffer {
+export function openVariant(key: Buffer, objectKey: string, body: Buffer): Buffer {
   if (body[0] !== 1 || body.length <= 29) throw new Error('invalid_media_ciphertext');
   const cipher = createDecipheriv('aes-256-gcm', key, body.subarray(1, 13));
   cipher.setAAD(Buffer.concat([body.subarray(0, 1), Buffer.from(objectKey)]));
@@ -72,7 +72,7 @@ function openVariant(key: Buffer, objectKey: string, body: Buffer): Buffer {
   return Buffer.concat([cipher.update(body.subarray(29)), cipher.final()]);
 }
 
-async function normalizeImage(bytes: Buffer) {
+export async function normalizeImage(bytes: Buffer) {
   const source = sharp(bytes, { failOn: 'warning', limitInputPixels: maxPixels });
   const metadata = await source.metadata();
   if (!metadata.format || !['jpeg', 'png', 'webp'].includes(metadata.format) || (metadata.pages ?? 1) !== 1) {
@@ -88,7 +88,7 @@ async function normalizeImage(bytes: Buffer) {
   return { original, preview };
 }
 
-class UploadError extends Error {
+export class UploadError extends Error {
   readonly status: number;
 
   constructor(status: number, code: string) {
@@ -97,7 +97,7 @@ class UploadError extends Error {
   }
 }
 
-async function readJson(ctx: Context): Promise<Record<string, unknown>> {
+export async function readJson(ctx: Context): Promise<Record<string, unknown>> {
   if (!ctx.is('application/json') || (ctx.get('content-encoding') && ctx.get('content-encoding') !== 'identity')) {
     throw new UploadError(415, 'unsupported_media_request');
   }
@@ -113,7 +113,7 @@ async function readJson(ctx: Context): Promise<Record<string, unknown>> {
   } catch { throw new UploadError(400, 'invalid_request'); }
 }
 
-async function readUpload(ctx: Context): Promise<Buffer> {
+export async function readUpload(ctx: Context): Promise<Buffer> {
   const length = Number(ctx.get('content-length'));
   if (!ctx.is('application/octet-stream') || (ctx.get('content-encoding') && ctx.get('content-encoding') !== 'identity')) {
     throw new UploadError(415, 'unsupported_image_upload');

@@ -23,6 +23,7 @@ import { browserTimeZone, formatMessageStamp, normalizeMessageEnding } from '../
 import type { ChatTimeline, TimelineMessage } from './chat-timeline.ts';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
 import { buildDisplayRows, type DisplayRow } from './timeline-rows.ts';
+import { isBareImageMessage } from './message-presentation.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
 
 const useStyles = makeStyles({
@@ -88,6 +89,11 @@ const useStyles = makeStyles({
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   mediaCopy: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   bubbleImage: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '7px', padding: '9px', width: 'max-content', minWidth: 0 },
+  bubbleBare: {
+    padding: 0, backgroundColor: 'transparent', borderRadius: 0,
+    // 窄屏没有悬浮操作按钮：透明留白保留点按消息菜单的触区，图片本身仍直接打开查看器。
+    '@media (max-width: 767px)': { padding: '6px' },
+  },
 });
 
 interface MessageRowProps {
@@ -127,6 +133,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const quoteName = quote?.sender_account_id === accountId ? selfName : peerName;
   const quoteText = quote ? (quote.reply_media ? '[图片] ' : '') + quote.quote_text : '';
   const images = placedImages(message);
+  const bareImage = isBareImageMessage(message);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuTarget, setMenuTarget] = useState<HTMLElement>();
   const sent = message.status === 'sent';
@@ -142,7 +149,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       tabIndex={-1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
       {avatar}
       <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn)}>
-        <div className={mergeClasses(styles.bubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage)}
+        <div className={mergeClasses(styles.bubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage, bareImage && styles.bubbleBare)}
           tabIndex={sent ? 0 : undefined} aria-haspopup={sent ? 'menu' : undefined}
           onClickCapture={event => {
             if (!sent || !window.matchMedia('(pointer: coarse), (max-width: 767px)').matches) return;

@@ -2,6 +2,18 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-15 表情库服务端
+
+**需求。** 每个账号拥有服务端同步的静态 WebP 表情库（最多 100 张，不占聊天 5 GiB 配额）：支持从可见消息图片收藏、从相册上传添加、列表/下载/删除，并在发送时物化为普通图片消息媒体。表情库只存自己的 `sticker_id` 与独立对象，消息内容不出现 `sticker_id`。
+
+**实现。** [schema.ts](packages/api-server/src/schema.ts) 新增独立 `stickers` 表（`owner_id`、独立 `stickers/` 对象前缀、`ready`/`expires_at` 暂存生命周期）；新增 [stickers.ts](packages/api-server/src/media/stickers.ts) 的 `ChatStickers`，由 `server.ts` 与 `http.ts` 接入 `/api/v1/stickers` 路由；共享 [endpoints.ts](packages/shared/src/endpoints.ts) 与 [protocol.ts](packages/shared/src/protocol.ts) 增加端点与 `StickerDownloadTicket` / `StickerUploadTicket` / `MAX_STICKERS_PER_ACCOUNT`。接口包括列表（设备封包）、消息图片收藏（复用消息查看授权并复制重加密）、相册上传 init/本地变体/complete（WebP 与尺寸复验、按账号+digest/proof 去重、101 张上限，账号行锁串行）、设备封包下载票据/密文中转、物化为 `media_objects` 暂存行（按 digest/proof 复用已有媒体位置并重封密钥，否则复制两个变体）、删除；文件密钥按 `closechat/stickers/v1` 独立派生，存储层键格式允许 `stickers/`。文档见 [STICKERS.md](docs/media/STICKERS.md)、协议表与数据库运维说明。本轮只完成服务端，浏览器表情面板、收藏/相册入口与发送端调用尚未接入。
+
+**验证。** `pnpm run typecheck` 三包通过；`pnpm run test` 245 项全部通过（含 schema 测试断言 `stickers` 表、存储层 `stickers/` 键前缀测试，以及表情路由需登录且只分发已知子路径的 HTTP 测试）；`pnpm run check:workspace` 与 `git diff --check` 通过。
+
+**未验证。** 真实 MySQL/Redis 隔离集成测试、S3 实际读写、HTTP 级表情接口与并发/上限/清理的实跑均未执行；新增 `stickers` 表必须在部署前按 `pnpm db:plan` → `pnpm db:sync` 审阅并应用，未同步时聊天进程会拒绝启动；客户端尚未接入，浏览器夹具无表情用例。
+
+**下一步（单一动作，人工闸门）。** 在隔离测试库审阅并应用 `stickers` 表结构计划（`db:plan` 后 `db:sync`），据此补跑服务端表情接口集成验证。
+
 ## 2026-12-15 合并后 CI 触摸按下态断言时序问题
 
 刚刚把工作区对齐 origin/main（26b48d4）后复现远程 CI 失败为：
@@ -20,6 +32,16 @@
 **验证。** 用本机 Edge（触摸上下文，`hasTouch`/`isMobile`）与 Chrome DevTools 触摸模拟验证：无 `:hover` 时程序化打开菜单，背景由透明变为按下色，关闭后恢复透明；`pnpm --filter @closechat/frontend run typecheck`、api-server 类型检查、`pnpm run test:frontend`、`git diff --check` 通过。
 
 **未验证。** GitHub Actions Linux Chromium 的集成夹具（需推送后看 CI）。
+
+## 2026-12-15 单张图片消息不渲染气泡
+
+**需求。** 表情与相册单图消息按 QQ/微信习惯：消息只有一张图片、没有文字也没有引用时不画气泡；多图、带文字或带引用的单图仍保留气泡。
+
+**实现。** 抽出纯函数 `isBareImageMessage()`（按 `text`、`attachment`/`inline_media`、`reply_to` 判定）供离线测试；`message-list.tsx` 对满足条件的 `bubble` 叠加透明无内边距样式（窄屏保留 6px 透明触区，避免窄屏点按消息菜单失去入口），气泡 DOM、菜单与操作按钮结构不变。表情库服务端与表情面板尚未开始。
+
+**验证。** 新增 `packages/frontend/test/message-presentation.test.ts` 通过；前端类型检查、`test:frontend`、`git diff --check` 通过；浏览器夹具新增「单图无气泡专项」断言。维护者于 2026-12-15 经 `dev:frontend` 代理在 Windows Edge 手测通过单图无气泡与多图/引用单图保留气泡。
+
+**未验证。** 浏览器夹具断言未在本机运行（待集成/CI）；窄屏与移动端未单独手测。下一步：进入表情库的服务端设计。
 
 ## 2026-12-15 移动端触摸菜单按压状态残留
 

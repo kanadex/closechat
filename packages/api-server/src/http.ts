@@ -36,6 +36,7 @@ export interface ChatApiDependencies {
   profileRead?: (ctx: Koa.Context, viewer: AccessClaims | null, username: string) => Promise<void>;
   social?: (ctx: Koa.Context, claims: AccessClaims) => Promise<boolean>;
   media?: (ctx: Koa.Context, claims: AccessClaims, path: string) => Promise<boolean>;
+  stickers?: (ctx: Koa.Context, claims: AccessClaims, path: string) => Promise<boolean>;
   adminPath?: string;
   wsPath?: string;
   webRoot?: string;
@@ -148,10 +149,11 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
         }
       }
     }
-    if (pathWithin(path, EP.media.root) && dependencies.media && dependencies.authenticate) {
-      const claims = await dependencies.authenticate(ctx);
+    if ((pathWithin(path, EP.media.root) && dependencies.media) || (pathWithin(path, EP.stickers.root) && dependencies.stickers)) {
+      const claims = await dependencies.authenticate?.(ctx);
       if (!claims) { writeError(ctx, 401, 'auth_required', 'Authentication required'); return; }
-      if (await dependencies.media(ctx, claims, path)) return;
+      if (pathWithin(path, EP.media.root) && dependencies.media && await dependencies.media(ctx, claims, path)) return;
+      if (pathWithin(path, EP.stickers.root) && dependencies.stickers && await dependencies.stickers(ctx, claims, path)) return;
       writeError(ctx, 404, 'not_found', 'Not found');
       return;
     }
