@@ -2,6 +2,18 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-16 CI 窄屏多选高度夹具竞态修复
+
+**现象。** GitHub `test:integration` 第二次失败在浏览器夹具第 1626 行：进入选择态后 `data-selection-bar` 与进入前记录的 `data-chat-composer` 高度差超过 20px；本地 WSL 完整门禁通过。
+
+**根因。** 新的搜索/多选夹具在 `setViewportSize(320)` 后立即读取 `data-chat-composer` 的矩形，再触发触摸进入选择态。本地布局恰好在测量前稳定；CI 上响应式布局/首帧尚未稳定时测得的高度不是窄屏输入区高度（或元素瞬时不可测），随后选择态按窄屏 `minHeight: calc(56px + safe-area)` 显示 56px 操作栏，前后差值超过断言。实际窄屏样式是普通输入区约 53px、选择态最低 56px，差值本应远小于 20px；产品代码未出现布局回归。
+
+**修复。** 仅改 [chat.browser-fixture.ts](packages/api-server/tests/chat.browser-fixture.ts)：先将视口切到 320，等待窄屏分界线隐藏、输入区可见且宽度受视口约束，再等两帧布局后记录输入区高度；进入选择态后用 `waitForNumber` 等待选择栏高度稳定，再断言高度差。未改产品样式、搜索逻辑或设置页。
+
+**验证。** `node scripts/test-local.mjs` 完整通过：离线与三包类型检查 **266 项通过**，隔离集成 **5 项通过**（正式浏览器夹具 **60 个阶段**）。本轮未执行远端 CI；需提交此夹具修复后重跑确认。
+
+**下一步。** 提交 `chat.browser-fixture.ts` 与交接记录，重跑 GitHub `test:integration`；若仍失败，`waitForNumber` 超时信息会带实际高度差，便于定位真实布局变化。
+
 ## 2026-12-16 CI 连续发送夹具竞态修复
 
 **现象。** GitHub `test:integration` 在浏览器夹具的多选转发步骤报 `locator.click: Timeout`，`发送` 按钮一直为 disabled；本地 WSL 门禁此前全部通过。

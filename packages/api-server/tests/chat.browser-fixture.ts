@@ -1614,6 +1614,14 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await searchPage.locator('[aria-label="消息历史"] [data-seq="128"]').waitFor();
   await searchPage.waitForFunction(() => document.activeElement?.getAttribute('data-seq') === '128');
   await searchPage.setViewportSize({ width: 320, height: 740 });
+  await searchPage.waitForFunction(() => {
+    const composer = document.querySelector<HTMLElement>('[data-chat-composer]');
+    const handle = document.querySelector<HTMLElement>('[aria-label="调整发送区域高度"]');
+    if (!composer || !handle || window.getComputedStyle(handle).display !== 'none') return false;
+    const rect = composer.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.width <= window.innerWidth;
+  });
+  await searchPage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const anchored = searchPage.locator('[aria-label="消息历史"] [data-seq="128"]');
   const narrowComposer = await searchPage.locator('[data-chat-composer]').boundingBox();
   const bubble = anchored.getByText('远端引用锚点', { exact: true });
@@ -1622,7 +1630,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await bubble.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true, button: 0 });
   await bubble.dispatchEvent('click');
   assert.equal(await anchored.getAttribute('aria-checked'), 'true');
-  const narrowBar = await searchPage.locator('[data-selection-bar]').boundingBox();
+  const narrowBarLocator = searchPage.locator('[data-selection-bar]');
+  await waitForNumber(async () => {
+    const box = await narrowBarLocator.boundingBox();
+    return box && narrowComposer ? Math.abs(box.height - narrowComposer.height) : 999;
+  }, difference => difference < 20, 'narrow selection bar keeps the narrowed composer height');
+  const narrowBar = await narrowBarLocator.boundingBox();
   assert.ok(narrowBar && narrowComposer && Math.abs(narrowBar.height - narrowComposer.height) < 20);
   await anchored.click({ position: { x: 5, y: 12 } });
   await searchPage.locator('[data-selection-bar]').waitFor({ state: 'detached' });
