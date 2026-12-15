@@ -104,6 +104,30 @@ export class ChatSocket {
     return id;
   }
 
+  deleteMessages(conversationId: string, seqs: number[], id = randomUuid()): string {
+    this.sendSealed(id, { action: 'delete', conversation_id: conversationId, seqs }, ciphertext => ({
+      type: 'message.delete', request_id: id, conversation_id: conversationId, seqs, ciphertext,
+    }));
+    return id;
+  }
+
+  restoreMessages(conversationId: string, seqs: number[], id = randomUuid()): string {
+    this.sendSealed(id, { action: 'restore', conversation_id: conversationId, seqs }, ciphertext => ({
+      type: 'message.restore', request_id: id, conversation_id: conversationId, seqs, ciphertext,
+    }));
+    return id;
+  }
+
+  forwardMessages(conversationId: string, sourceConversationId: string, seqs: number[], mode: 'single' | 'group', id = randomUuid()): string {
+    // 多选顺序由用户点击顺序决定，协议与时间线语义固定按源消息序号升序。
+    const orderedSeqs = [...seqs].sort((left, right) => left - right);
+    this.sendSealed(id, { action: 'forward', conversation_id: conversationId, source_conversation_id: sourceConversationId, seqs: orderedSeqs, mode }, ciphertext => ({
+      type: 'message.forward', request_id: id, client_msg_id: id, conversation_id: conversationId,
+      source_conversation_id: sourceConversationId, seqs: orderedSeqs, mode, ciphertext,
+    }));
+    return id;
+  }
+
   private sendSealed(requestId: string, body: unknown, frame: (ciphertext: string) => ClientFrame): void {
     const wire = this.wire;
     const socket = this.socket;

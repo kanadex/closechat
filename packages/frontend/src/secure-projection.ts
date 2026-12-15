@@ -1,7 +1,7 @@
 /* Opens server-to-device projections. Plain profile models stay inside browser memory only. */
 import { base64ToBytes, openMessage } from '@closechat/shared/client-crypto';
-import type { DeviceCiphertext, FriendRequestState, FriendState } from '@closechat/shared/protocol';
-import type { Conversation, Friend, FriendRequest, ProfileView, UserProfile, WireConversation, WireFriend, WireFriendRequest, WireProfile, WireProfileView } from './api.ts';
+import type { DeviceCiphertext, ForwardGroupMeta, FriendRequestState, FriendState, MessageContent } from '@closechat/shared/protocol';
+import type { Conversation, Friend, FriendRequest, ProfileView, UserProfile, WireConversation, WireFriend, WireFriendRequest, WireProfile, WireProfileView, WireTrashPage } from './api.ts';
 import { sessionStore } from './stores.ts';
 
 /** The device key every projection in this tab is sealed with; absent before handshake. */
@@ -12,6 +12,11 @@ export function currentDeviceKey(): Uint8Array | undefined {
 export async function openDeviceValue<T>(authKey: Uint8Array, sealed: DeviceCiphertext): Promise<T> {
   const plaintext = await openMessage(authKey, base64ToBytes(sealed.ciphertext), 'server-to-client');
   return JSON.parse(new TextDecoder().decode(plaintext)) as T;
+}
+
+export async function openForwardMeta(authKey: Uint8Array, packet: string): Promise<ForwardGroupMeta> {
+  const plaintext = await openMessage(authKey, base64ToBytes(packet), 'server-to-client');
+  return JSON.parse(new TextDecoder().decode(plaintext)) as ForwardGroupMeta;
 }
 
 export async function openAvatar(authKey: Uint8Array, avatar: DeviceCiphertext | null): Promise<string | null> {
@@ -55,4 +60,27 @@ export async function openProfile(authKey: Uint8Array, wire: WireProfile): Promi
 
 export async function openProfileView(authKey: Uint8Array, wire: WireProfileView): Promise<ProfileView> {
   return { ...wire, avatar: await openAvatar(authKey, wire.avatar) } as ProfileView;
+}
+
+export interface TrashMessage {
+  conversationId: string;
+  seq: number;
+  sender: string;
+  at: number;
+  deletedAt: number;
+  content: MessageContent;
+}
+
+export interface TrashPage {
+  items: TrashMessage[];
+  nextBefore: string | null;
+}
+
+export async function openTrashPage(authKey: Uint8Array, wire: WireTrashPage): Promise<TrashPage> {
+  const items = await Promise.all(wire.items.map(async item => ({
+    conversationId: item.conversation_id, seq: item.seq, sender: item.sender,
+    at: item.at, deletedAt: item.deleted_at,
+    content: await openDeviceValue<MessageContent>(authKey, { ciphertext: item.ciphertext }),
+  })));
+  return { items, nextBefore: wire.next_before };
 }

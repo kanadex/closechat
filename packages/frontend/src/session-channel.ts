@@ -106,7 +106,7 @@ export async function requestOwner(body: RequestBody, id = randomUuid()): Promis
   });
 }
 
-function sendAction(request: Extract<RequestBody, { type: 'send' | 'recall' }>, id: string) {
+function sendAction(request: Extract<RequestBody, { type: 'send' | 'recall' | 'delete' | 'restore' | 'forward' }>, id: string) {
   const status = socketStore.get();
   if (status.state !== 'ready' || !status.synced) throw new Error('连接尚未就绪，请重试');
   void requestOwner(request, id).catch(() => receive({ type: 'frame', frame: {
@@ -169,6 +169,21 @@ export const sharedChat = {
   recall(conversationId: string, seq: number): string {
     const id = randomUuid();
     sendAction({ type: 'recall', conversationId, seq }, id);
+    return id;
+  },
+  deleteMessages(conversationId: string, seqs: number[]): string {
+    const id = randomUuid();
+    sendAction({ type: 'delete', conversationId, seqs }, id);
+    return id;
+  },
+  restoreMessages(conversationId: string, seqs: number[]): string {
+    const id = randomUuid();
+    sendAction({ type: 'restore', conversationId, seqs }, id);
+    return id;
+  },
+  forwardMessages(sourceConversationId: string, conversationId: string, seqs: number[], mode: 'single' | 'group'): string {
+    const id = randomUuid();
+    sendAction({ type: 'forward', conversationId, sourceConversationId, seqs, mode, clientMsgId: id }, id);
     return id;
   },
 };

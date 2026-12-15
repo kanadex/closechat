@@ -24,6 +24,9 @@ export type OwnerRequest = { id: string } & (
   | { type: 'outbox-retry'; clientMsgId: string }
   | { type: 'outbox-discard'; clientMsgId: string }
   | { type: 'recall'; conversationId: string; seq: number }
+  | { type: 'delete'; conversationId: string; seqs: number[] }
+  | { type: 'restore'; conversationId: string; seqs: number[] }
+  | { type: 'forward'; conversationId: string; sourceConversationId: string; seqs: number[]; mode: 'single' | 'group'; clientMsgId: string }
   | { type: 'read'; conversationId: string; seq: number }
 );
 export type OwnerEvent =
@@ -79,6 +82,20 @@ export function createSessionOwner() {
         bootstrap.requests = bootstrap.requests.filter(item => item.account_id !== frame.account_id);
         bootstrap.conversations = bootstrap.conversations.map(item => item.peer_account_id === frame.account_id ? { ...item, is_friend: false } : item);
         break;
+      case 'message.deleted': {
+        const removed = new Set(frame.seqs);
+        const existing = (bootstrap.deleted_messages ?? []).filter(mark => !(mark.conversation_id === frame.conversation_id && removed.has(mark.seq)));
+        bootstrap.deleted_messages = [...existing, ...frame.seqs.map(seq => ({
+          conversation_id: frame.conversation_id, seq, deleted_at: Date.now(),
+        }))];
+        break;
+      }
+      case 'message.restored': {
+        const removed = new Set(frame.seqs);
+        bootstrap.deleted_messages = (bootstrap.deleted_messages ?? []).filter(mark =>
+          !(mark.conversation_id === frame.conversation_id && removed.has(mark.seq)));
+        break;
+      }
     }
   }
 
@@ -264,6 +281,18 @@ export function createSessionOwner() {
           case 'recall':
             if (!socket) throw new Error('连接尚未就绪，请重试');
             socket.recall(message.conversationId, message.seq, message.id);
+            break;
+          case 'delete':
+            if (!socket) throw new Error('连接尚未就绪，请重试');
+            socket.deleteMessages(message.conversationId, message.seqs, message.id);
+            break;
+          case 'restore':
+            if (!socket) throw new Error('连接尚未就绪，请重试');
+            socket.restoreMessages(message.conversationId, message.seqs, message.id);
+            break;
+          case 'forward':
+            if (!socket) throw new Error('连接尚未就绪，请重试');
+            socket.forwardMessages(message.conversationId, message.sourceConversationId, message.seqs, message.mode, message.clientMsgId);
             break;
           default:
             throw new Error('会话所有者不支持该请求，请刷新页面');

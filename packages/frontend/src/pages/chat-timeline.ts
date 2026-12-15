@@ -64,6 +64,15 @@ export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage
   });
 }
 
+export async function decodeHistoryMessage(keys: DeviceSession, message: HistoryMessage, accountId: string): Promise<TimelineMessage> {
+  const payload = await openMessage(keys.authKey, base64ToBytes(message.ciphertext), 'server-to-client');
+  const content = JSON.parse(new TextDecoder().decode(payload)) as MessageContent;
+  if (typeof content.text !== 'string') throw new Error('消息格式不正确');
+  return { ...content, key: 'message:' + message.seq, seq: message.seq,
+    own: message.sender === accountId, from: message.sender, at: message.at, status: 'sent',
+    ...(message.anchor_seq === undefined ? {} : { anchor: message.anchor_seq }) };
+}
+
 export function useChatTimeline(conversationId: string, accountId: string, keys: DeviceSession, socket: typeof sharedChat, lastSeq: number) {
   const resumeKey = `messages:history:${accountId}`;
   const [resume] = useState(() => {
@@ -87,6 +96,9 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const [hasOlder, setHasOlder] = useState(false);
   const [hasNewer, setHasNewer] = useState(false);
   const [recallPending, setRecallPending] = useState<number>();
+  const [recallBatchPending, setRecallBatchPending] = useState(false);
+  const [deletePending, setDeletePending] = useState<number>();
+  const [deleteBatchPending, setDeleteBatchPending] = useState(false);
   const following = useRef(true);
   const [isFollowing, setIsFollowing] = useState(true);
   // Sending is an explicit "take me to the newest row" intent, distinct from being near the bottom.
@@ -100,28 +112,25 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const currentLast = useRef(lastSeq);
   currentLast.current = lastSeq;
   const recallAction = useRef<{ id: string; timer: number }>();
+  const recallBatch = useRef<{ ids: Set<string>; remaining: number; timer?: number; queueTimer?: number }>();
+  const deleteAction = useRef<{ id: string; timer: number; batch: boolean }>();
+  const deletedSeqs = useRef(new Set<number>());
   const active = useRef<AbortController>();
   const bounds = useRef({ first: 0, last: 0, older: false, newer: false, loaded: false });
   const live = useRef(new Map<number, TimelineMessage>());
   const recalled = useRef(new Set<number>());
 
-  const decode = useCallback(async (message: HistoryMessage): Promise<TimelineMessage> => {
-    const payload = await openMessage(keys.authKey, base64ToBytes(message.ciphertext), 'server-to-client');
-    const content = JSON.parse(new TextDecoder().decode(payload)) as MessageContent;
-    if (typeof content.text !== 'string') throw new Error('消息格式不正确');
-    return { ...content, key: 'message:' + message.seq, seq: message.seq,
-      own: message.sender === accountId, from: message.sender, at: message.at, status: 'sent',
-      ...(message.anchor_seq === undefined ? {} : { anchor: message.anchor_seq }) };
-  }, [accountId, keys]);
+  const decode = useCallback((message: HistoryMessage) => decodeHistoryMessage(keys, message, accountId), [accountId, keys]);
 
   const apply = useCallback((rows: TimelineMessage[], replace = false) => {
-    for (const row of rows) {
+    const visible = rows.filter(row => !deletedSeqs.current.has(row.seq));
+    for (const row of visible) {
       if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
       if (row.is_recalled) recalled.current.add(row.seq);
       if (row.reply_recalled && row.reply_to) recalled.current.add(row.reply_to.reply_to_msg_id);
     }
     const affected = new Set(recalled.current);
-    setRows(previous => mergeTimeline(replace ? [] : previous, rows, affected));
+    setRows(previous => mergeTimeline(replace ? [] : previous, visible, affected));
   }, []);
 
   const flushLive = useCallback(() => {
@@ -129,14 +138,25 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     if (!window.loaded) return;
     const contiguous: TimelineMessage[] = [];
     for (const row of live.current.values()) {
+      if (deletedSeqs.current.has(row.seq)) continue;
       if (row.seq >= window.first && row.seq <= window.last) contiguous.push(row);
     }
     if (!window.newer) {
-      while (live.current.has(window.last + 1)) contiguous.push(live.current.get(++window.last)!);
+      while (live.current.has(window.last + 1)) {
+        const next = live.current.get(++window.last)!;
+        if (!deletedSeqs.current.has(next.seq)) contiguous.push(next);
+      }
       if (!window.first && contiguous.length) window.first = contiguous[0]!.seq;
     }
     apply(contiguous);
   }, [apply]);
+
+  const removeRows = useCallback((seqs: readonly number[]) => {
+    if (!seqs.length) return;
+    const removed = new Set(seqs);
+    live.current = new Map([...live.current].filter(([seq]) => !removed.has(seq)));
+    setRows(previous => previous.filter(row => !removed.has(row.seq)));
+  }, []);
 
   const load = useCallback(async (direction: Direction, seq?: number) => {
     const window = bounds.current;
@@ -214,6 +234,24 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     let disposed = false;
     let receiving = Promise.resolve();
     const unsubscribe = socket.subscribe((frame: ServerFrame) => {
+      if (frame.type === 'message.deleted' && frame.conversation_id === conversationId) {
+        for (const seq of frame.seqs) deletedSeqs.current.add(seq);
+        removeRows(frame.seqs);
+        return;
+      }
+      if (frame.type === 'message.restored' && frame.conversation_id === conversationId) {
+        for (const seq of frame.seqs) deletedSeqs.current.delete(seq);
+        void load('latest');
+        return;
+      }
+      if (frame.type === 'sync.response') {
+        const previous = deletedSeqs.current;
+        deletedSeqs.current = new Set((frame.deleted_messages ?? [])
+          .filter(mark => mark.conversation_id === conversationId).map(mark => mark.seq));
+        removeRows([...deletedSeqs.current]);
+        const restored = [...previous].filter(seq => !deletedSeqs.current.has(seq));
+        if (restored.length) void load('latest');
+      }
       if (frame.type === 'message.new' || frame.type === 'sync.response') {
         const incoming = (frame.type === 'message.new' ? [frame.message] : frame.messages)
           .filter(message => message.conversation_id === conversationId);
@@ -240,7 +278,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
             } catch { if (!disposed) reportProblem('收到了一条无法解密的消息'); }
           }
           flushLive();
-          const current = bounds.current;
+      const current = bounds.current;
           const hasGap = incoming.some(message => message.seq > current.last);
           if (current.loaded && !current.newer && !active.current && (hasGap || (frame.type === 'sync.response' && current.last < currentLast.current))) {
             current.newer = true;
@@ -248,6 +286,26 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
             if (following.current) void load('newer');
           }
         });
+        return;
+      }
+      if ((frame.type === 'message.recall.ack' || frame.type === 'error') && typeof frame.request_id === 'string'
+        && recallBatch.current?.ids.delete(frame.request_id)) {
+        window.clearTimeout(recallBatch.current.timer);
+        const batch = recallBatch.current;
+        if (frame.type === 'error') {
+          window.clearTimeout(batch.queueTimer);
+          recallBatch.current = undefined;
+          setRecallBatchPending(false);
+          reportProblem(frame.code === 'recall_forbidden' ? '只能撤回自己发送的消息' : '撤回失败，请重试');
+          return;
+        }
+        batch.remaining -= 1;
+        if (batch.remaining === 0) {
+          window.clearTimeout(batch.queueTimer);
+          recallBatch.current = undefined;
+          setRecallBatchPending(false);
+          setNotice('已撤回所选消息');
+        }
         return;
       }
       if ((frame.type === 'message.recall.ack' || frame.type === 'error') && recallAction.current?.id === frame.request_id) {
@@ -258,13 +316,25 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         else setNotice('已撤回消息');
         return;
       }
+      if ((frame.type === 'message.delete.ack' || frame.type === 'error') && deleteAction.current?.id === frame.request_id) {
+        window.clearTimeout(deleteAction.current.timer);
+        deleteAction.current = undefined;
+        setDeletePending(undefined);
+        setDeleteBatchPending(false);
+        if (frame.type === 'error') reportProblem(frame.code === 'delete_forbidden' ? '这条消息无法删除' : '删除失败，请重试');
+        else setNotice('已移入消息回收站');
+        return;
+      }
     });
     return () => {
       disposed = true;
       unsubscribe();
       window.clearTimeout(recallAction.current?.timer);
+      window.clearTimeout(recallBatch.current?.timer);
+      window.clearTimeout(recallBatch.current?.queueTimer);
+      window.clearTimeout(deleteAction.current?.timer);
     };
-  }, [conversationId, decode, flushLive, load, reportProblem, socket]);
+  }, [conversationId, decode, flushLive, load, removeRows, reportProblem, socket]);
 
   function scroll(element: HTMLElement, movement: number): void {
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -332,13 +402,67 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     } catch { reportProblem('连接尚未就绪，请重试'); }
   }
 
+  function requestRecallMany(seqs: number[]): void {
+    if (recallBatch.current || recallAction.current) return;
+    const unique = [...new Set(seqs)].sort((left, right) => left - right);
+    if (!unique.length) return;
+    const batch: { ids: Set<string>; remaining: number; timer?: number; queueTimer?: number } = {
+      ids: new Set(), remaining: unique.length,
+    };
+    recallBatch.current = batch;
+    setRecallBatchPending(true);
+    let index = 0;
+    const sendNext = () => {
+      const seq = unique[index++];
+      if (seq === undefined || recallBatch.current !== batch) return;
+      try {
+        batch.ids.add(socket.recall(conversationId, seq));
+      } catch {
+        window.clearTimeout(batch.timer);
+        window.clearTimeout(batch.queueTimer);
+        recallBatch.current = undefined;
+        setRecallBatchPending(false);
+        reportProblem('连接尚未就绪，请重试');
+        return;
+      }
+      if (index < unique.length) batch.queueTimer = window.setTimeout(sendNext, 60);
+    };
+    sendNext();
+    batch.timer = window.setTimeout(() => {
+      if (recallBatch.current !== batch) return;
+      window.clearTimeout(batch.queueTimer);
+      recallBatch.current = undefined;
+      setRecallBatchPending(false);
+      reportProblem('撤回确认超时，请重试');
+    }, pendingTimeoutMs + unique.length * 60);
+  }
+
+  function requestDelete(input: number | number[]): void {
+    if (deleteAction.current) return;
+    const seqs = (Array.isArray(input) ? input : [input]).slice().sort((left, right) => left - right);
+    if (!seqs.length) return;
+    try {
+      const id = socket.deleteMessages(conversationId, seqs);
+      reportProblem('');
+      setDeletePending(seqs.length === 1 ? seqs[0] : undefined);
+      setDeleteBatchPending(seqs.length > 1);
+      deleteAction.current = { id, batch: seqs.length > 1, timer: window.setTimeout(() => {
+        deleteAction.current = undefined;
+        setDeletePending(undefined);
+        setDeleteBatchPending(false);
+        reportProblem('删除确认超时，请重试');
+      }, pendingTimeoutMs) };
+    } catch { reportProblem('连接尚未就绪，请重试'); }
+  }
+
   // 稳定的数组身份：列表的投影与行布局以它做记忆化，不能每帧都换新数组。
   const messages = useMemo(() => hasNewer ? windowRows : [...windowRows, ...pendingRows], [hasNewer, pendingRows, windowRows]);
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
   return { resume, resumeKey, messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
     pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
-    pinTick, requestRecall, recallPending };
+    pinTick, requestRecall, recallPending, requestRecallMany, recallBatchPending,
+    requestDelete, deletePending, deleteBatchPending };
 }
 
 export type ChatTimeline = ReturnType<typeof useChatTimeline>;

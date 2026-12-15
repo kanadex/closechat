@@ -51,6 +51,8 @@ export const EP = {
     download: (mediaId: string, variant: 'preview' | 'original') => API_BASE_PATH + '/media/' + encodeURIComponent(mediaId) + '/' + variant + '/ticket',
     object: (mediaId: string, variant: 'preview' | 'original') => API_BASE_PATH + '/media/' + encodeURIComponent(mediaId) + '/' + variant,
   },
+  messageTrash: API_BASE_PATH + '/message-trash',
+  messageSettings: API_BASE_PATH + '/settings/messages',
   conversations: {
     list: API_BASE_PATH + '/conversations',
     open: API_BASE_PATH + '/conversations',

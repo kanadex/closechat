@@ -111,6 +111,21 @@ export interface HistoryMessage {
   anchor_seq?: number;
 }
 
+export interface WireTrashItem {
+  conversation_id: string;
+  seq: number;
+  sender: string;
+  at: number;
+  deleted_at: number;
+  anchor_seq?: number;
+  ciphertext: string;
+}
+
+export interface WireTrashPage {
+  items: WireTrashItem[];
+  next_before: string | null;
+}
+
 export class ApiError extends Error {
   readonly code: string;
 
@@ -214,6 +229,8 @@ export const api = {
     complete: (serverNonce: string, encryptedGB: string) => send<{ authKeyId: string }>(EP.auth.handshake + '/complete', { server_nonce: serverNonce, encrypted_g_b: encryptedGB }),
   } as HandshakeTransport,
   profile: () => call<WireProfile>(EP.profile.self),
+  messageSettings: () => call<{ forward_privacy: boolean }>(EP.messageSettings),
+  updateMessageSettings: (forward_privacy: boolean) => send<{ forward_privacy: boolean }>(EP.messageSettings, { forward_privacy }, 'PUT'),
   updateProfile: (patch: { username?: string; nickname?: string; bio?: string; avatar?: string | null; privacy?: Partial<PrivacySettings> }) =>
     call<WireProfile>(EP.profile.self, { method: 'PATCH', body: JSON.stringify(patch) }),
   lookup: (username: string) => call<{ result: (WireProfileView & { relationship: 'available' | 'friend' | 'pending' | 'self' }) | null }>(EP.profile.lookup + '?username=' + encodeURIComponent(username)),
@@ -359,16 +376,27 @@ export const api = {
     }
     return persist(await decode(await request(EP.media.object(mediaId, variant), { signal, cache: 'no-store' })));
   },
-  history: (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number } = {}, signal?: AbortSignal) => {
+  history: (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string } = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.before_seq !== undefined) params.set('before_seq', String(query.before_seq));
     if (query.after_seq !== undefined) params.set('after_seq', String(query.after_seq));
     if (query.around_seq !== undefined) params.set('around_seq', String(query.around_seq));
     if (query.limit !== undefined) params.set('limit', String(query.limit));
+    if (query.forward_group !== undefined) params.set('forward_group', query.forward_group);
     const suffix = params.toString();
-    return call<{ messages: HistoryMessage[]; conversation: Conversation; has_more: boolean; next_before: number | null; has_newer: boolean; next_after: number | null }>(
+    return call<{ messages: HistoryMessage[]; conversation: Conversation; forward_meta?: string;
+      has_more: boolean; next_before: number | null; has_newer: boolean; next_after: number | null }>(
       EP.conversations.messages(conversationId) + (suffix ? '?' + suffix : ''), signal ? { signal } : {},
     );
+  },
+  trash: (query: { before?: string; conversationId?: string; since?: number; until?: number } = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (query.before) params.set('before', query.before);
+    if (query.conversationId) params.set('conversation_id', query.conversationId);
+    if (query.since !== undefined) params.set('since', String(query.since));
+    if (query.until !== undefined) params.set('until', String(query.until));
+    const suffix = params.toString();
+    return call<WireTrashPage>(EP.messageTrash + (suffix ? '?' + suffix : ''), { signal: signal ?? null, cache: 'no-store' });
   },
   markRead: (conversationId: string, seq: number) => send<{ conversation: Conversation }>(EP.conversations.read(conversationId), { seq }),
 };
@@ -404,6 +432,10 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       invalid_attachment: '这张图片已失效，请重新发送',
       invalid_reply: '原消息已无法引用，请取消引用后重发',
       recall_forbidden: '只能撤回自己发送的消息',
+      delete_forbidden: '这条消息已无法删除',
+      invalid_selection: '所选消息已不可用，请重新选择',
+      invalid_forward: '所选消息已不可转发，请重新选择',
+      forward_too_deep: '聊天记录已达可打开层级上限',
       duplicate_conflict: '这条消息与之前的发送记录冲突，请重新编辑',
       invalid_invitation: '邀请码无效、已过期或已用尽',
       invitation_required: '请输入邀请码',
