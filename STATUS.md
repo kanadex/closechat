@@ -2,6 +2,18 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-15 表情库服务端
+
+**需求。** 每个账号拥有服务端同步的静态 WebP 表情库（最多 100 张，不占聊天 5 GiB 配额）：支持从可见消息图片收藏、从相册上传添加、列表/下载/删除，并在发送时物化为普通图片消息媒体。表情库只存自己的 `sticker_id` 与独立对象，消息内容不出现 `sticker_id`。
+
+**实现。** [schema.ts](packages/api-server/src/schema.ts) 新增独立 `stickers` 表（`owner_id`、独立 `stickers/` 对象前缀、`ready`/`expires_at` 暂存生命周期）；新增 [stickers.ts](packages/api-server/src/media/stickers.ts) 的 `ChatStickers`，由 `server.ts` 与 `http.ts` 接入 `/api/v1/stickers` 路由；共享 [endpoints.ts](packages/shared/src/endpoints.ts) 与 [protocol.ts](packages/shared/src/protocol.ts) 增加端点与 `StickerDownloadTicket` / `StickerUploadTicket` / `MAX_STICKERS_PER_ACCOUNT`。接口包括列表（设备封包）、消息图片收藏（复用消息查看授权并复制重加密）、相册上传 init/本地变体/complete（WebP 与尺寸复验、按账号+digest/proof 去重、101 张上限，账号行锁串行）、设备封包下载票据/密文中转、物化为 `media_objects` 暂存行（按 digest/proof 复用已有媒体位置并重封密钥，否则复制两个变体）、删除；文件密钥按 `closechat/stickers/v1` 独立派生，存储层键格式允许 `stickers/`。文档见 [STICKERS.md](docs/media/STICKERS.md)、协议表与数据库运维说明。本轮只完成服务端，浏览器表情面板、收藏/相册入口与发送端调用尚未接入。
+
+**验证。** `pnpm run typecheck` 三包通过；`pnpm run test` 245 项全部通过（含 schema 测试断言 `stickers` 表、存储层 `stickers/` 键前缀测试，以及表情路由需登录且只分发已知子路径的 HTTP 测试）；`pnpm run check:workspace` 与 `git diff --check` 通过。
+
+**未验证。** 真实 MySQL/Redis 隔离集成测试、S3 实际读写、HTTP 级表情接口与并发/上限/清理的实跑均未执行；新增 `stickers` 表必须在部署前按 `pnpm db:plan` → `pnpm db:sync` 审阅并应用，未同步时聊天进程会拒绝启动；客户端尚未接入，浏览器夹具无表情用例。
+
+**下一步（单一动作，人工闸门）。** 在隔离测试库审阅并应用 `stickers` 表结构计划（`db:plan` 后 `db:sync`），据此补跑服务端表情接口集成验证。
+
 ## 2026-12-15 CI 触摸菜单按下态：无悬浮环境补显式背景
 
 **现象。** GitHub Actions 的浏览器夹具在 `theme menu trigger shows its pressed background while open` 失败：`getComputedStyle` 背景在打开前后都是 `rgba(0, 0, 0, 0)`；本机 Windows Edge 触摸模拟能通过。

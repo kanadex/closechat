@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { createChatApi } from '../../packages/api-server/src/http.ts';
 import { ChatSessions } from '../../packages/api-server/src/session.ts';
-import type { SessionPorts } from '../../packages/api-server/src/session.ts';
+import type { AccessClaims, SessionPorts } from '../../packages/api-server/src/session.ts';
 import { EP } from '../../packages/shared/src/endpoints.ts';
 
 const secret = () => Buffer.alloc(32, 5).toString('base64url');
@@ -45,7 +45,10 @@ function refreshCookieFrom(headers: Headers): string | null {
   return raw.split(';')[0]!;
 }
 
-async function serve(t: any, options: { ensureDevice?: (accountId: string, deviceId: string, label: string) => Promise<boolean> } = {}) {
+async function serve(t: any, options: {
+  ensureDevice?: (accountId: string, deviceId: string, label: string) => Promise<boolean>;
+  stickers?: (ctx: any, claims: AccessClaims, path: string) => Promise<boolean>;
+} = {}) {
   const ports = sessionsPort();
   const sessions = new ChatSessions(secret(), secret(), 900);
   const app = createChatApi({
@@ -60,6 +63,7 @@ async function serve(t: any, options: { ensureDevice?: (accountId: string, devic
       return claims && await ports.isSessionActive(claims.sessionId, claims.sub, claims.deviceId) ? claims : null;
     },
     ensureDevice: options.ensureDevice ?? (async (accountId, deviceId) => accountId === 'acc-a' && deviceId === 'dev-a'),
+    stickers: options.stickers,
   });
   const server = app.listen(0, '127.0.0.1');
   t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
@@ -68,7 +72,7 @@ async function serve(t: any, options: { ensureDevice?: (accountId: string, devic
   assert.ok(address && typeof address === 'object');
   const base = 'http://127.0.0.1:' + address.port;
   return {
-    ports, sessions,
+    ports, sessions, base,
     async post(path: string, body: unknown, options: { accessToken?: string; cookie?: string } = {}) {
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (options.accessToken) headers.authorization = 'Bearer ' + options.accessToken;
@@ -169,4 +173,30 @@ test('device binding and service failures keep their own login codes', async (t)
   });
   assert.equal(down.status, 503);
   assert.equal(down.body.code, 'login_unavailable');
+});
+
+test('sticker routes require a session and dispatch only known sticker paths', async (t) => {
+  const seen: string[] = [];
+  const api = await serve(t, {
+    stickers: async (ctx, _claims, path) => {
+      seen.push(path);
+      if (path !== EP.stickers.list) return false;
+      ctx.body = { code: 0, message: 'ok', data: { packet: 'fixture' } };
+      return true;
+    },
+  });
+  const anonymous = await fetch(api.base + EP.stickers.list, { signal: AbortSignal.timeout(4000) });
+  assert.equal(anonymous.status, 401);
+  assert.deepEqual(seen, []);
+
+  const login = await api.post(EP.auth.login, { username: 'alice-dev', password: 'correct horse battery staple', device_id: 'dev-a' });
+  assert.equal(login.status, 200);
+  const headers = { authorization: 'Bearer ' + login.body.data.access_token };
+  const listed = await fetch(api.base + EP.stickers.list, { headers, signal: AbortSignal.timeout(4000) });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), { code: 0, message: 'ok', data: { packet: 'fixture' } });
+
+  const collect = await api.post(EP.stickers.collect, {}, { accessToken: login.body.data.access_token });
+  assert.equal(collect.status, 404);
+  assert.deepEqual(seen, [EP.stickers.list, EP.stickers.collect]);
 });

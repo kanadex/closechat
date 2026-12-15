@@ -30,6 +30,18 @@ export const EP = {
     remove: API_BASE_PATH + '/friends/remove',
   },
   cloudFiles: API_BASE_PATH + '/media/files',
+  stickers: {
+    root: API_BASE_PATH + '/stickers',
+    list: API_BASE_PATH + '/stickers',
+    collect: API_BASE_PATH + '/stickers/collect',
+    uploadInit: API_BASE_PATH + '/stickers/uploads/init',
+    uploadPart: (stickerId: string, variant: 'preview' | 'original') => API_BASE_PATH + '/stickers/uploads/' + encodeURIComponent(stickerId) + '/' + variant,
+    uploadComplete: (stickerId: string) => API_BASE_PATH + '/stickers/uploads/' + encodeURIComponent(stickerId) + '/complete',
+    download: (stickerId: string, variant: 'preview' | 'original') => API_BASE_PATH + '/stickers/' + encodeURIComponent(stickerId) + '/' + variant + '/ticket',
+    object: (stickerId: string, variant: 'preview' | 'original') => API_BASE_PATH + '/stickers/' + encodeURIComponent(stickerId) + '/' + variant,
+    materialize: (stickerId: string) => API_BASE_PATH + '/stickers/' + encodeURIComponent(stickerId) + '/materialize',
+    remove: (stickerId: string) => API_BASE_PATH + '/stickers/' + encodeURIComponent(stickerId),
+  },
   media: {
     root: API_BASE_PATH + '/media',
     upload: (conversationId: string) => API_BASE_PATH + '/media/uploads/' + encodeURIComponent(conversationId),

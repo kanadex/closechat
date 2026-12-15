@@ -168,6 +168,21 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       'CONSTRAINT media_conversation_fk FOREIGN KEY (conversation_id) REFERENCES conversations (conversation_id)',
       'CONSTRAINT media_message_fk FOREIGN KEY (conversation_id, message_seq) REFERENCES messages (conversation_id, seq)',
     ] },
+    { name: 'stickers', columns: {
+      sticker_id: 'BINARY(16) NOT NULL',
+      owner_id: 'BINARY(16) NOT NULL',
+      backend_id: 'VARCHAR(67) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+      key_prefix: 'VARCHAR(120) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+      descriptor: 'JSON NOT NULL',
+      ready: 'BOOLEAN NOT NULL DEFAULT FALSE',
+      expires_at: 'DATETIME(3) NULL',
+      created_at: 'DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)',
+    }, constraints: [
+      'PRIMARY KEY (sticker_id)',
+      'KEY stickers_owner (owner_id, ready, created_at)',
+      'KEY stickers_expiry (ready, expires_at)',
+      'CONSTRAINT stickers_owner_fk FOREIGN KEY (owner_id) REFERENCES users (account_id)',
+    ] },
     { name: 'message_deliveries', columns: {
       device_id: "BINARY(16) NOT NULL",
       conversation_id: "BINARY(16) NOT NULL",

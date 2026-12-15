@@ -359,3 +359,17 @@ test('media scheduler: completed previews survive more than the old 64-entry mul
   assert.equal(delivered, 1);
   release();
 });
+
+test('sticker assets use the independent stickers/ storage prefix', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'closechat-sticker-'));
+  try {
+    const store = new LocalMediaStore(root);
+    const key = 'stickers/2026-12/42/019adbbe-5100-7000-8000-000000000042/original.enc';
+    const bytes = Buffer.from('encrypted sticker bytes');
+    await store.put(key, bytes);
+    assert.deepEqual(await store.get(key, bytes.length), bytes);
+    await assert.rejects(store.put('elsewhere/2026-12/42/019adbbe-5100-7000-8000-000000000042/original.enc', bytes), /invalid_media_key/);
+    await store.delete(key);
+    assert.equal(await store.get(key, bytes.length), null);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

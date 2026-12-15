@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { secretsFile, signingKeyFile } from './local-paths.ts';
 import { once } from 'node:events';
 import { ChatImages } from './media/images.ts';
+import { ChatStickers } from './media/stickers.ts';
 import { createMediaStorage } from './media/storage.ts';
 import { mysqlPool, resolveDatabaseTargets } from './database.ts';
 import { loadEnvironment } from './config.ts';
@@ -67,7 +68,10 @@ async function main(): Promise<void> {
   const handshake = new DeviceHandshake(loadServerKeys(readFileSync(signingKeyFile(process.env.CLOSECHAT_RSA_KEY_FILE), 'utf8')), store);
   const downloadMode = process.env.CLOSECHAT_MEDIA_DOWNLOAD_MODE?.trim() || 'direct';
   if (downloadMode !== 'direct' && downloadMode !== 'relay') throw new Error('CLOSECHAT_MEDIA_DOWNLOAD_MODE must be direct or relay');
-  const media = new ChatImages(business, store, createMediaStorage(process.env), limiter, readRequiredEnv('CLOSECHAT_MESSAGE_KEY'), downloadMode);
+  const mediaStorage = createMediaStorage(process.env);
+  const mediaKey = readRequiredEnv('CLOSECHAT_MESSAGE_KEY');
+  const media = new ChatImages(business, store, mediaStorage, limiter, mediaKey, downloadMode);
+  const stickers = new ChatStickers(business, store, mediaStorage, limiter, mediaKey, downloadMode);
   const gateway = new ChatGateway({
     store, keys: store, presence,
     auth: {
@@ -111,6 +115,12 @@ async function main(): Promise<void> {
       ctx.body = { code: 'message_upgrade_pending', message: 'Media schema upgrade pending', data: null, request_id: ctx.state.requestId };
       return Promise.resolve(true);
     },
+    stickers: (ctx, claims, path) => {
+      if (mediaReady) return stickers.handle(ctx, claims, path);
+      ctx.status = 503;
+      ctx.body = { code: 'message_upgrade_pending', message: 'Sticker schema upgrade pending', data: null, request_id: ctx.state.requestId };
+      return Promise.resolve(true);
+    },
     profileRead: (ctx, viewer, username) => handleProfileRead(ctx, social, viewer, username),
     authenticate: async (ctx) => {
       const header = ctx.get('authorization') ?? '';
@@ -145,6 +155,7 @@ async function main(): Promise<void> {
       redis.disconnect();
       await devPage.current?.close().catch(() => undefined);
       await gateway.close();
+      await stickers.close();
       await media.close();
       await listener;
       await Promise.allSettled([business.end(), keys.end()]);
@@ -195,7 +206,10 @@ async function main(): Promise<void> {
       });
     });
     redisJudged = true;
-    if (mediaReady) await media.start();
+    if (mediaReady) {
+      await media.start();
+      await stickers.start();
+    }
     if (limiter.currentMode === 'redis') log('redis', '← 连接正常', { address: redisHost });
     if (stopping) return;
     await once(ingress.listen(listenPort, host), 'listening');

@@ -84,6 +84,22 @@
 
 `variant` 只有 `original` 与 `preview`。两条下载路径都只返回密文，浏览器校验长度与摘要后自行解密。
 
+### 2.6 表情库
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/stickers` | 列出当前账号已完成的表情，设备封包 |
+| POST | `/stickers/collect` | 从可见消息图片收藏为表情（`{ media_id }`） |
+| POST | `/stickers/uploads/init` | 相册添加表情的上传初始化 |
+| PUT | `/stickers/uploads/:stickerId/:variant` | 本地模式写入密文变体 |
+| POST | `/stickers/uploads/:stickerId/complete` | 校验摘要、WebP 与尺寸并完成上传 |
+| GET | `/stickers/:stickerId/:variant/ticket` | 取设备封包的下载票据 |
+| GET | `/stickers/:stickerId/:variant` | 同源密文中转 |
+| POST | `/stickers/:stickerId/materialize` | 物化为暂存聊天媒体（`{ conversation_id }`） |
+| DELETE | `/stickers/:stickerId` | 从当前账号删除表情 |
+
+表情库按账号隔离，每账号最多 100 张，不占聊天 5 GiB 配额；物化返回普通 `ImageAttachment`，消息只保存物化后的媒体 ID。设计与鉴权细节见[表情库](../media/STICKERS.md)。
+
 ## 3 WebSocket
 
 连接后必须先 `auth`，再 `sync.request`，收到 `sync.response` 后才允许发送；`message.send` 在提交事务后才回 `message.ack`。

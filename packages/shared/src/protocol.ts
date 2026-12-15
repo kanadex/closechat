@@ -98,6 +98,32 @@ export interface ImageDownloadTicket {
   direct_url: string | null;
 }
 
+export const MAX_STICKERS_PER_ACCOUNT = 100;
+
+export interface StickerList {
+  stickers: ImageAttachment[];
+}
+
+export interface StickerDownloadTicket {
+  sticker_id: string;
+  variant: 'preview' | 'original';
+  key: string;
+  object_key: string;
+  size: number;
+  sha256: string;
+  direct_url: string | null;
+}
+
+type StickerUploadTarget = { size: number } & ({ url: string } | { parts: Array<{ number: number; size: number; url: string }> });
+
+export interface StickerUploadTicket {
+  sticker_id: string;
+  key: string;
+  key_prefix: string;
+  mode: 's3' | 'local';
+  uploads: Record<'original' | 'preview', StickerUploadTarget>;
+}
+
 export interface CloudPage {
   used: number;
   quota: number;

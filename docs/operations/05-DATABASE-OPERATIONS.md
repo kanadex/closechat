@@ -60,6 +60,8 @@ pnpm run db:check     # 期望三套库 add=0 blockers=0
 
 图片、引用和系统消息新增 `media_objects` 表及 `messages` 扩展列。旧消息保持原格式。只缺这批新增结构时服务保留原有文本链路，审阅并应用结构计划后重新加载聊天进程。媒体卷、私有桶和备份与回读见 [媒体运维](../media/MEDIA-STORAGE-AND-CONFIGURATION.md)。
 
+表情库新增独立 `stickers` 表（不参与聊天媒体配额与清理，见[表情库](../media/STICKERS.md)）。该表同样需要先 `pnpm db:plan` 审阅，再 `pnpm db:sync` 应用；聊天进程启动不会自动建表，结构未同步时会拒绝启动。
+
 ## 驱动支持范围
 
 运行时仓储只按 MySQL 语义实现并测试，部署也只支持 MySQL。结构工具内部保留了 SQLite 分支，

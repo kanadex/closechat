@@ -20,6 +20,7 @@ test('schema ownership stays separate across renderers', () => {
     const audit = planSchema(client, databaseSchema.audit, new Map());
     assert.ok(business.actions.some(action => action.table === 'devices'));
     assert.ok(business.actions.some(action => action.table === 'chat_refresh_sessions'));
+    assert.ok(business.actions.some(action => action.table === 'stickers'));
     assert.ok(!business.actions.some(action => action.table === 'device_auth_keys' || action.table === 'account_message_keys'));
     assert.ok(keys.actions.some(action => action.table === 'device_auth_keys'));
     assert.ok(audit.actions.every(action => action.table === 'admin_audit_events'));
