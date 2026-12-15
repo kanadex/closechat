@@ -37,6 +37,7 @@ export const mediaDownloadBudget = { global: 6000, source: 600, pair: 360 } as c
 
 const budgets = {
   registration: { global: 120, source: 12, pair: 5 },
+  search: { global: 2400, source: 360, pair: 180 },
   lookup: { global: 600, source: 60, pair: 20 },
   mediaUpload: { global: 120, source: 24, pair: 12 },
   mediaDownload: mediaDownloadBudget,
@@ -106,6 +107,10 @@ export class AdmissionLimiter implements AdmissionBudget {
     // 注册是唯一的失败关闭通道：降级时宁可拒绝新账号，也不放开无全局配额的注册。
     if (this.mode === 'memory') return Promise.reject(new Error('admission_degraded'));
     return this.consume('registration', remoteAddress, inviteCode);
+  }
+
+  search(remoteAddress: string, accountId: string): Promise<RateLimitDecision> {
+    return this.consume('search', remoteAddress, accountId);
   }
 
   lookup(remoteAddress: string, username: string): Promise<RateLimitDecision> {

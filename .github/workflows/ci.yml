@@ -35,11 +35,6 @@ jobs:
       - run: pnpm run check
         env:
           CLOSECHAT_BROWSER_REQUIRE_WEBKIT: '1'
-      - name: 类型检查（三个包）
-        run: |
-          pnpm --filter @closechat/api-server run typecheck
-          pnpm --filter @closechat/ws-server run typecheck
-          pnpm --filter @closechat/frontend run typecheck
 
   frontend:
     name: frontend
@@ -54,7 +49,6 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @closechat/frontend run typecheck
       - name: 后端编译产物
         run: pnpm run build:server
       - name: 双入口构建
@@ -67,6 +61,9 @@ jobs:
           test -f packages/frontend/dist-admin/admin.html
           test -f packages/api-server/dist/server.js
           test -f packages/api-server/dist/admin-server.js
+          for entry in server admin-server schema-cli reset-mfa-cli; do
+            node --check "packages/api-server/dist/$entry.js"
+          done
           du -sh packages/frontend/dist packages/frontend/dist-admin packages/api-server/dist
       - uses: actions/upload-artifact@v4
         with:

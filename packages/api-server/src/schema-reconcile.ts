@@ -138,8 +138,16 @@ export function isDeferredCloudAction(action: SchemaAction): boolean {
   return action.table === 'media_objects' && /^CREATE INDEX `media_(usage|location)` ON `media_objects` /.test(action.sql);
 }
 
+export function isPendingSearch(action: SchemaAction): boolean {
+  if (action.table === 'search_terms' || action.table === 'search_accounts') {
+    return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ' + quote('mysql', action.table) + ' ');
+  }
+  return action.table === 'messages' && (action.sql.startsWith('ALTER TABLE `messages` ADD COLUMN `search_indexed` ')
+    || action.sql.startsWith('CREATE INDEX `messages_search_backlog` ON `messages` '));
+}
+
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
-  if (isDeferredCloudAction(action)) return true;
+  if (isPendingSearch(action) || isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
   if (action.table !== 'messages') return false;
   const columns = Object.keys(chatMessageExtensionColumns);

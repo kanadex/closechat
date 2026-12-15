@@ -13,6 +13,8 @@ import { ProfileDialog } from './profile.tsx';
 import { navigate, tabResume } from '../router.tsx';
 import { useCalendarClock } from '../calendar-clock.ts';
 import { EmptyState, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
+import { SearchBox, SearchWorkspace } from '../search/search.tsx';
+import type { SearchRoute } from '../route-path.ts';
 import { ChatPane } from './chat-pane.tsx';
 import { ForwardRecordPane } from './forward-record.tsx';
 import { ConversationRow } from './conversation-list.tsx';
@@ -23,7 +25,7 @@ const chatMinPx = 260;
 
 const useStyles = makeStyles({
   root: {
-    display: 'grid', gridTemplateColumns: 'clamp(' + listWidthBounds.min + 'px, var(--list-width), calc(100% - ' + chatMinPx + 'px)) minmax(0, 1fr)', height: '100%', minHeight: 0,
+    position: 'relative', display: 'grid', gridTemplateColumns: 'clamp(' + listWidthBounds.min + 'px, var(--list-width), calc(100% - ' + chatMinPx + 'px)) minmax(0, 1fr)', height: '100%', minHeight: 0,
     '@media (max-width: 767px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
   },
   listSplit: { position: 'absolute', insetBlock: 0, insetInlineEnd: '-5px', width: '9px', zIndex: 2, cursor: 'ew-resize', touchAction: 'none',
@@ -51,7 +53,7 @@ function ConnectionStatus() {
   return <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>连接中</Text>;
 }
 
-export function MessagesPage({ conversationId, forwardGroupId }: { conversationId?: string; forwardGroupId?: string }) {
+export function MessagesPage({ conversationId, forwardGroupId, search }: { search?: SearchRoute; conversationId?: string; forwardGroupId?: string }) {
   const styles = useStyles();
   const now = useCalendarClock();
   const root = useRef<HTMLDivElement>(null);
@@ -113,9 +115,11 @@ export function MessagesPage({ conversationId, forwardGroupId }: { conversationI
 
   return (
     <div ref={root} className={styles.root} style={{ '--list-width': split.value + 'px' } as CSSProperties}>
+      {search ? <SearchWorkspace route={search} /> : null}
       {listProfile ? <ProfileDialog key={listProfile} username={listProfile} onClose={() => setListProfile(null)} /> : null}
       <section ref={listPane} aria-label="会话列表" className={mergeClasses(styles.listPane, conversationId ? styles.hiddenNarrow : '')}>
         <div className={styles.listHeader}><PageHeader title="消息" actions={<ConnectionStatus />} /></div>
+        <SearchBox active={!!search} />
         <div ref={listBody} className={styles.listBody}>
           {state.phase === 'loading' || state.phase === 'idle' ? <LoadingState label="正在加载会话" /> : null}
           {state.phase === 'error' ? <ErrorState message={state.error || '会话列表加载失败'} onRetry={() => void load()} /> : null}

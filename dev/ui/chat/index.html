@@ -96,14 +96,21 @@
   .msg-actions button { border:none; background:transparent; cursor:pointer; padding:2px; border-radius:4px; color:var(--muted); display:grid; place-items:center; }
   .msg-actions button:hover { background:var(--hover); color:var(--ink); }
   .msg-actions svg { width:12px; height:12px; fill:currentColor; }
-  .bubble-wrap.selected { outline:2px solid var(--accent); outline-offset:2px; border-radius:12px; background:var(--accent-soft); }
+  .bubble-wrap.picking { align-self:stretch; max-width:none; position:relative; padding:6px 0 6px 32px; cursor:pointer }
+  .bubble-wrap.picking .msg-actions {display:none}
+  .bubble-wrap.picking .bubble-stack {max-width:min(78%,32rem)}
+  .bubble-wrap.picking::before {content:"";position:absolute;left:3px;top:12px;border:1px solid var(--muted);border-radius:50%;width:18px;height:18px;text-align:center;line-height:18px}
+  .bubble-wrap.selected {background:var(--accent-soft)}
+  .bubble-wrap.selected::before {content:"✓";color:white;background:var(--accent);border-color:var(--accent)}
   .forward-card { min-width:190px; max-width:100%; cursor:pointer; text-align:left; }
   .forward-lines { display:flex; flex-direction:column; gap:3px; }
   .forward-line { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
   .forward-divider { height:1px; background:var(--line); margin:8px 0 5px; }
   .forward-label { color:var(--muted); font-size:11px; }
   .selection-bar { display:none; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 12px; border-bottom:1px solid var(--line); background:var(--panel); }
-  .selection-bar.show { display:flex; }
+  .selection-bar.show { display:flex; height:100%; justify-content:center; border:0 }
+  .frame.compact .selection-actions button {font-size:12px;padding:4px}
+  .frame.compact .selection-bar {padding:5px;gap:4px}
   .selection-actions { display:flex; flex-wrap:wrap; gap:6px; }
   .selection-actions button { border:1px solid var(--line); border-radius:7px; padding:6px 9px; color:inherit; background:var(--surface); cursor:pointer; }
   .selection-actions button.danger { color:var(--danger); }
@@ -416,7 +423,7 @@
       </div>
     `;
 
-    return `<div class="bubble-wrap ${own ? 'own' : ''} ${selectedMessageIds.has(msg.id) ? 'selected' : ''}" data-at="${msg.time}" id="msg-${msg.id}">
+    return `<div class="bubble-wrap ${selectionActive ? 'picking' : ''} ${own ? 'own' : ''} ${selectedMessageIds.has(msg.id) ? 'selected' : ''}" data-at="${msg.time}" id="msg-${msg.id}">
       <span class="bubble-avatar">${own ? 'ME' : 'OP'}</span>
       <div class="bubble-stack">
         ${contentHtml}
@@ -907,6 +914,13 @@
     const container = document.getElementById('message-container');
     if (!container) return;
     let pressTimer = 0, longPressOpened = false;
+    container.addEventListener('click', event => {
+      const row = event.target.closest('.picking');
+      if (!row) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleSelected(row.id.slice(4));
+    }, true);
     container.addEventListener('pointerdown', event => {
       if (!frame.classList.contains('compact') || event.button !== 0) return;
       const row = event.target.closest('.bubble-wrap[id^="msg-"]');
@@ -1099,7 +1113,9 @@
     const editorWasOpen = !!(editorEl && editorEl.classList.contains('show'));
     const draft = editorWasOpen ? editorBody.value : null;
 
+    const height = pane.querySelector('.composer')?.style.height;
     pane.innerHTML = chatView();
+    if (height && pane.querySelector('.composer')) pane.querySelector('.composer').style.height = height;
     returnTarget = null;
     frame.style.setProperty('--frame', state.width + 'px');
     document.documentElement.dataset.theme = state.theme;

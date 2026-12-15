@@ -111,6 +111,42 @@ export const MAX_MESSAGE_TEXT = 8000;
 
 /** 单次多选上限；逐条转发与合并转发共用同一个选择集合。 */
 export const MAX_FORWARD_MESSAGES = 100;
+
+// 搜索词和结果仅在设备封包内部出现。区间采用原文的 UTF-16 半开偏移
+export type SearchRange = [number, number];
+export type SearchPreferences = { gap: 0 | 2 | 6; order: 'relevance' | 'recent'; groups: boolean };
+export const defaultSearchPreferences: SearchPreferences = { gap: 2, order: 'relevance', groups: true };
+export const MAX_SEARCH_TEXT = 64;
+export type SearchCommand =
+  | { action: 'recent' | 'clear' | 'preferences' }
+  | { action: 'remember' | 'forget'; conversation: string }
+  | { action: 'configure'; preferences: SearchPreferences }
+  | { action: 'query'; text: string; scope: 'all' | 'contacts' | 'records' | 'hits'; conversation?: string; cursor?: string };
+
+export interface SearchPeer {
+  id: string;
+  username: string;
+  nickname: string;
+  usernameRanges: SearchRange[];
+  nicknameRanges: SearchRange[];
+  count: number;
+}
+export interface SearchHit {
+  seq: number;
+  sender: string;
+  at: number;
+  content: MessageContent;
+  ranges: SearchRange[];
+  snapshot?: { path: number[]; name: string; text: string; at: number; matches: number };
+}
+export interface SearchResult {
+  preferences: SearchPreferences;
+  contacts: SearchPeer[];
+  records: SearchPeer[];
+  hits: SearchHit[];
+  next?: string;
+  indexing?: boolean;
+}
 /** 一个聊天记录卡片里的消息条数上限。 */
 export const MAX_FORWARD_GROUP_ITEMS = 100;
 /** 卡片里所有文本快照的合计上限，超出整笔转发失败，不截断。 */

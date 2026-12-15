@@ -2,6 +2,7 @@
 
 ```powershell
 Start-Process ./dev/ui/chat/index.html
+Start-Process ./dev/ui/search/index.html
 Start-Process ./dev/ui/queue/index.html
 Start-Process ./dev/ui/settings/index.html
 ```
@@ -15,6 +16,12 @@ Start-Process ./dev/ui/settings/index.html
 消息多选与转发的设计基线、合集卡片和嵌套深度见[消息卡片、多选与转发](../../docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)。聊天原型随后在同一页面演示消息行菜单进入选择模式、逐条/合并转发预览、嵌套卡片的只读展开和深度上限；它只使用虚构消息，不代表服务端功能已经接入。
 
 在 [聊天原型](chat/index.html) 查看消息、回复、图片和撤回。新增独立交互域使用自己的子目录与入口，索引保留到该区域的链接。
+
+[多选规范](../../docs/ui/MESSAGE-SELECTION.md)要求双方的对勾同列，同行留白可切换选择，操作层沿用原输入区。正式夹具另外核对键盘、长按和草稿恢复。
+
+## 消息页全局搜索
+
+打开[搜索原型](search/index.html)，先聚焦空输入框查看最近会话，再输入关键词核对分组与更多入口。切换 320、600、960 px，检查列表与记录预览的切换、会话选择和点击定位。原型演示合成结果，不测后台算法。账号记录、设备投影、旧消息索引和高亮由[正式实现](../../packages/frontend/src/search/search.tsx)与[服务端契约](../../docs/chat/GLOBAL-SEARCH.md)共同定义。
 
 ## 文件与云空间
 
@@ -56,6 +63,8 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 | 路由 | `/queue`，与聊天同级；桌面入口是导航项，移动端入口在顶栏 |
 
 ## 设置、个性化与关于原型
+
+在[设置原型](settings/index.html)打开「消息」，核对聊天记录、转发、搜索三组。点击模糊搜索，方向键移动、回车选择，重新打开后按 Escape 返回触发器。隐私与缓存共用同一合成单选交互。正式子页使用 ChoiceMenu 和 AppMenu，入口、保存语义和窄屏规则见[设置规范](../../docs/settings/SETTINGS-AND-PERSONALIZATION.md)。首页维持原有布局。
 
 [设置原型](settings/index.html) 是离线静态页，覆盖桌面左栏与移动列表两种布局、资料概要、隐私、安全、本地缓存、缓存内容、个性化与关于。点击设置导航或卡片切换页面；窄屏进入子页后左栏隐藏，标题栏出现返回设置的入口。缓存页可以模拟清理本地缓存，个性化页可切换主题卡片和强调色，关于页的标志可拖动或用方向键旋转。正式设置缓存页还会用 `tabResume` 保存页号和滚动锚点，原型只演示视觉。
 

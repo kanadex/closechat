@@ -15,7 +15,7 @@ import {
   ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatRegular, CheckmarkRegular, CopyRegular, DeleteRegular,
   ImageRegular, MoreHorizontalRegular,
 } from '@fluentui/react-icons';
-import { placedImages, type ImageAttachment } from '@closechat/shared/protocol';
+import { placedImages, type SearchRange, type ImageAttachment } from '@closechat/shared/protocol';
 import { api, type Conversation } from '../api.ts';
 import { currentDeviceKey, openProfileView } from '../secure-projection.ts';
 import { currentPath, tabResume, Link } from '../router.tsx';
@@ -143,9 +143,21 @@ const useStyles = makeStyles({
     ':focus-within': { '& .closechat-message-actions': { opacity: 1 }, '& .closechat-message-stamp': { opacity: 1 } },
   },
   highlighted: { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '3px', borderRadius: tokens.borderRadiusMedium },
-  selectedRow: { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '3px', borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorBrandBackground2 },
-  selectableRow: { cursor: 'pointer' },
+  selectedRow: { backgroundColor: tokens.colorNeutralBackground3Selected },
+  selectableRow: {
+    position: 'relative', alignSelf: 'stretch', maxWidth: 'none', cursor: 'pointer', userSelect: 'none',
+    marginInline: '-16px', padding: '4px 16px 4px 46px', marginBlock: '-4px',
+    '& button, & a': { pointerEvents: 'none' },
+    ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' },
+    '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground3Hover } },
+  },
+  pick: {
+    position: 'absolute', left: '14px', top: '12px', width: '18px', height: '18px', borderRadius: tokens.borderRadiusCircular,
+    border: '1px solid ' + tokens.colorNeutralStrokeAccessible, display: 'grid', placeItems: 'center',
+  },
+  checked: { border: '1px solid ' + tokens.colorBrandBackground, backgroundColor: tokens.colorBrandBackground, color: tokens.colorNeutralForegroundOnBrand },
+  selectionStack: { maxWidth: 'min(78%, 33rem)' },
+  match: { backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground2, fontWeight: tokens.fontWeightSemibold },
   forwardSource: {
     display: 'flex', alignItems: 'center', gap: '6px', justifySelf: 'flex-start', minHeight: 0, height: 'auto',
     padding: '2px 4px', margin: '-2px -4px 4px', borderRadius: tokens.borderRadiusMedium,
@@ -206,6 +218,7 @@ interface MessageRowProps {
   deletePending?: boolean;
   selecting?: boolean;
   selected?: boolean;
+  ranges?: SearchRange[];
   onStartSelect?: (seq: number) => void;
   onToggleSelect?: (seq: number) => void;
   onOpenGroup?: (groupId: string) => void;
@@ -222,6 +235,19 @@ interface MessageRowProps {
   profileLink?: string;
 }
 
+export function Highlight({ text, ranges, offset = 0 }: { text: string; ranges: SearchRange[]; offset?: number }) {
+  const styles = useStyles();
+  let end = 0;
+  const parts = [];
+  for (const [a, b] of ranges) {
+    const start = Math.max(0, a - offset), stop = Math.min(text.length, b - offset);
+    if (stop <= start) continue;
+    parts.push(text.slice(end, start), <mark key={a} className={styles.match}>{text.slice(start, stop)}</mark>);
+    end = stop;
+  }
+  return <>{parts}{text.slice(end)}</>;
+}
+
 /* 一行只按自己的数据重渲染：输入框里的每个字都不该碰到这里。 */
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const { message, now, highlighted, recallPending, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
@@ -236,7 +262,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const avatarContent = <AvatarView name={name} src={avatarSrc} size={32} />;
   const avatar = props.profileLink
     ? <Link to={props.profileLink} className={styles.avatarStatic} label={'查看 ' + name + ' 的主页'}>{avatarContent}</Link>
-    : props.readOnly || !props.onProfile
+    : props.readOnly || props.selecting || !props.onProfile
       ? <span className={styles.avatarStatic} aria-hidden="true">{avatarContent}</span>
       : <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + name + ' 的资料'}
         disabled={!name} onClick={() => props.onProfile?.(name)}>
@@ -271,6 +297,10 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const [menuTarget, setMenuTarget] = useState<HTMLElement>();
   const sent = message.status === 'sent';
   const selecting = Boolean(props.selecting);
+  const selectable = selecting && sent && !message.is_recalled && !!props.onToggleSelect;
+  useEffect(() => clearPress, []);
+  const copy = (text: string, offset: number) => props.ranges
+    ? <Highlight text={text} ranges={props.ranges} offset={offset} /> : text;
   const hasMenuActions = Boolean(sent && !selecting && (
     props.onReply || (props.onCopy && message.text) || props.onForward
     || (images.length > 0 && props.onOpenImage) || (own && props.onRecall)
@@ -285,10 +315,26 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   return <><AppMenu open={menuOpen} onOpenChange={(_, data) => setMenuOpen(data.open)}
     {...(menuTarget ? { positioning: { target: menuTarget } } : {})}>
     <div className={mergeClasses(styles.bubbleRow, styles.messageInteractive, own && styles.bubbleRowOwn, highlighted && styles.highlighted,
-      selecting && styles.selectableRow, selecting && props.selected && styles.selectedRow)}
-      tabIndex={-1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
+      selectable && styles.selectableRow, selectable && props.selected && styles.selectedRow)}
+      role={selectable ? 'checkbox' : undefined} aria-checked={selectable ? !!props.selected : undefined}
+      onClickCapture={selectable ? event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (longPressed.current) { longPressed.current = false; return; }
+        props.onToggleSelect?.(message.seq);
+      } : undefined}
+      onPointerDownCapture={() => { longPressed.current = false; }}
+      onKeyDown={selectable ? event => {
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        event.preventDefault();
+        if (!event.repeat) props.onToggleSelect?.(message.seq);
+      } : undefined}
+      tabIndex={selectable ? 0 : -1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
+      {selectable ? <span aria-hidden="true" data-selection-check className={mergeClasses(styles.pick, props.selected && styles.checked)}>
+        {props.selected ? <CheckmarkRegular /> : null}
+      </span> : null}
       {avatar}
-      <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn)}>
+      <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn, selectable && styles.selectionStack)}>
         <div className={mergeClasses(styles.bubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage, bareImage && styles.bubbleBare)}
           tabIndex={hasMenuActions ? 0 : undefined} aria-haspopup={hasMenuActions ? 'menu' : undefined}
           onClickCapture={event => {
@@ -307,14 +353,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             event.preventDefault();
             openFromBubble(event.currentTarget);
           }}
-          onClick={event => {
-            if (!selecting || !sent || !props.onToggleSelect) return;
-            if (event.target instanceof Element && event.target.closest('button')) return;
-            props.onToggleSelect(message.seq);
-          }}
           onPointerDown={event => {
-            if (!sent || selecting || !props.onStartSelect) return;
-            if (event.target instanceof Element && event.target.closest('button')) return;
+            if (!sent || selecting || !props.onStartSelect || !event.isPrimary || event.button !== 0) return;
             if (!window.matchMedia('(pointer: coarse), (max-width: 767px)').matches) return;
             longPressed.current = false;
             clearPress();
@@ -338,12 +378,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             </span>
           )) : null}
           {message.forward_group ? (
-            <button type="button" className={styles.forwardCard}
+            <button type="button" className={styles.forwardCard} tabIndex={selecting ? -1 : undefined}
               data-forward-card={message.forward_group.group_id || 'closed'}
               disabled={(!message.forward_group.group_id && !props.selecting) || Boolean(props.readOnly && !props.onOpenGroup)}
               aria-label={message.forward_group.group_id ? '打开聊天记录' : '聊天记录已达可打开层级上限'}
               onClick={() => {
-                if (selecting && props.onToggleSelect) { props.onToggleSelect(message.seq); return; }
                 if (message.forward_group?.group_id) props.onOpenGroup?.(message.forward_group.group_id);
               }}>
               {message.forward_group.preview.map((line, index) => <span key={index} className={styles.forwardLine}>
@@ -354,7 +393,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             </button>
           ) : <>
             {quote ? <Button appearance="subtle" size="small" className={styles.quote}
-              disabled={Boolean(message.reply_recalled) || !props.onQuoteJump}
+              disabled={selecting || Boolean(message.reply_recalled) || !props.onQuoteJump}
               onClick={() => props.onQuoteJump?.(message.seq, quote.reply_to_msg_id)}>
               <span className={styles.quoteName}>{quoteName}</span>
               <span className={styles.ellipsis}>{message.reply_recalled ? '原消息已撤回 · ' : ''}{quoteText}</span>
@@ -362,13 +401,13 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             {images.map(({ attachment, offset }, index) => {
               const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
               return <Fragment key={attachment.id}>
-                {text ? <span className={styles.mediaCopy}>{text}</span> : null}
-                {sent && props.onOpenImage ? <ImageFrame attachment={attachment} onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
+                {text ? <span className={styles.mediaCopy}>{copy(text, images[index - 1]?.offset ?? 0)}</span> : null}
+                {sent && !selecting && props.onOpenImage ? <ImageFrame attachment={attachment} onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
                   : <ImageFrame attachment={attachment} />}
               </Fragment>;
             })}
             {message.text.length > (images.at(-1)?.offset ?? 0) ? <span className={styles.mediaCopy}>
-              {message.text.slice(images.at(-1)?.offset ?? 0)}
+              {copy(message.text.slice(images.at(-1)?.offset ?? 0), images.at(-1)?.offset ?? 0)}
             </span> : null}
           </>}
         </div>
@@ -421,8 +460,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   </>;
 });
 
-export function ReadOnlyMessage({ message, now, senderName, avatar = null, onOpenGroup, onCopy, onOpenImage }: {
-  message: TimelineMessage; now: number; senderName: string; avatar?: string | null;
+export function ReadOnlyMessage({ message, now, ranges, senderName, avatar = null, onOpenGroup, onCopy, onOpenImage }: {
+  message: TimelineMessage; now: number; ranges?: SearchRange[]; senderName: string; avatar?: string | null;
   onOpenGroup?: (groupId: string) => void;
   onCopy?: (message: TimelineMessage) => void;
   onOpenImage?: (id: string, seq: number) => void;
@@ -435,7 +474,7 @@ export function ReadOnlyMessage({ message, now, senderName, avatar = null, onOpe
   const profileLink = message.forward_sender_account_username
     ? profileHref(message.forward_sender_account_username) : undefined;
   // 只传当前语境真正可用的动作；菜单会按传入的能力动态裁剪，而不是另造一套简化消息行。
-  return <MessageRow message={message} now={now} highlighted={false} accountId=""
+  return <MessageRow message={message} now={now} {...(ranges ? { ranges } : {})} highlighted={false} accountId=""
     selfName={resolvedName} selfAvatar={resolvedAvatar} peerName={resolvedName} peerAvatar={resolvedAvatar} readOnly
     displayName={resolvedName} avatarOverride={resolvedAvatar}
     {...(profileLink ? { profileLink } : {})}

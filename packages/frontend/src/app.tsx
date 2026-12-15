@@ -13,6 +13,7 @@ import { PageTransition, RouteProgress } from './motion.tsx';
 import { matchRoute, navigate, tabResume, usePath } from './router.tsx';
 import { LoginPage, RegisterPage } from './pages/auth.tsx';
 import { OnboardingPage, hasFinishedOnboarding } from './pages/onboarding.tsx';
+import { searchRoute } from './route-path.ts';
 import { MessagesPage } from './pages/messages.tsx';
 import { FriendsPage } from './pages/friends.tsx';
 import { SettingsPage } from './pages/settings.tsx';
@@ -118,13 +119,16 @@ export function App() {
     const section: Section = path.startsWith('/queue') ? 'queue'
       : (related || matchRoute('/files', path)) ? 'files'
       : path.startsWith('/friends') ? 'friends' : path.startsWith('/settings') ? 'settings' : 'messages';
-    const forwardRecordMatch = matchRoute('/messages/:id/forward/:groupId', path);
-    const conversationMatch = matchRoute('/messages/:id', path);
+    const search = searchRoute(path);
+    const origin = search ? tabResume.read<string>('search:origin') ?? '/messages' : path;
+    const forwardRecordMatch = matchRoute('/messages/:id/forward/:groupId', origin);
+    const conversationMatch = matchRoute('/messages/:id', origin);
     const page = username ? <ProfilePage key={username} username={username} authenticated />
       : section === 'queue' ? <QueuePage />
       : section === 'files' ? (related ? <FilesPage key={related} related={related} /> : <FilesPage key="files" />)
-      : section === 'friends' ? <FriendsPage />
+      : section === 'friends' ? <FriendsPage add={path === '/friends/add'} />
       : section === 'settings' ? <SettingsPage />
+        : search ? <MessagesPage search={search} {...(conversationMatch?.id ? { conversationId: conversationMatch.id } : {})} />
         : forwardRecordMatch ? <MessagesPage conversationId={forwardRecordMatch.id!} forwardGroupId={forwardRecordMatch.groupId!} />
           : conversationMatch ? <MessagesPage conversationId={conversationMatch.id!} /> : <MessagesPage />;
 
@@ -137,7 +141,7 @@ export function App() {
           account={{ username: session.profile.username, nickname: session.profile.nickname, avatar: session.profile.avatar }}
           onSignOut={() => setSignOutOpen(true)}
         >
-          <PageTransition path={path.startsWith('/settings') ? '/settings' : path}>{page}</PageTransition>
+          <PageTransition path={path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
         </AppShell>
         <ConfirmDialog
           open={signOutOpen}

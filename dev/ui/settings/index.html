@@ -96,6 +96,26 @@
       .side.subpage { display: none; }
       .danger { margin-top: 0; }
     }
+      [data-view] h3 { margin:22px 2px 8px; font-size:15px }
+    [data-view] h3:first-child { margin-top:0 }
+    .options { border-radius:10px; background:var(--panel); padding:0 16px; font-size:14px }
+    .setting { width:100%; min-height:56px; display:flex; align-items:center; gap:12px; color:inherit; padding:12px 0; text-align:left; background:none; border:0 }
+    .setting + .setting { border-top:1px solid var(--line) }
+    .setting > span { flex:1; min-width:0 }
+    .setting small { display:block; margin-top:4px; font-size:12px; color:var(--muted); line-height:1.5 }
+    .setting[data-page] { cursor:pointer }
+    .setting[data-page]:hover { color:var(--brand) }
+    .pick { border:1px solid var(--line); border-radius:6px; background:var(--bg); color:inherit; cursor:pointer; display:flex; align-items:center; justify-content:space-between; min-height:34px; width:min(42%,184px); padding:5px 9px; font-size:14px }
+    .pick::after { content:"⌄"; color:var(--muted) }
+    .pick[aria-expanded=true] { outline:1px solid var(--brand) }
+    #choices { position:fixed; margin:0; padding:4px; border:1px solid var(--line); background:var(--panel); color:inherit; min-width:172px; box-shadow:var(--shadow); border-radius:8px; z-index:10 }
+    #choices button { width:100%; display:flex; text-align:left; padding:9px; border:none; background:none; color:inherit; font-size:14px; border-radius:5px; cursor:pointer }
+    #choices button::before { content:""; width:22px }
+    #choices button[aria-checked=true]::before { content:"✓"; color:var(--brand) }
+    #choices button:hover, #choices button:focus-visible { background:var(--side) }
+    @media(prefers-reduced-motion:no-preference) { #choices:not([hidden]) { animation:reveal .16s ease-out; transform-origin:top right } }
+    @keyframes reveal { from {opacity:0; transform:translateY(-4px) scale(.97)} }
+    @media(max-width:480px) { .options {padding:0 10px} .setting {gap:6px} .setting .pick {width:128px; flex-shrink:0} }
   </style>
 </head>
 <body>
@@ -139,10 +159,12 @@
       </section>
 
       <section data-view="privacy" class="hidden">
-        <div class="card"><strong>主页可见范围</strong><span class="muted">所有人 / 我的联系人 / 无人</span></div>
-        <div class="card"><strong>昵称可见范围</strong><span class="muted">所有人 / 我的联系人 / 无人</span></div>
-        <div class="card"><strong>简介可见范围</strong><span class="muted">所有人 / 我的联系人 / 无人</span></div>
-        <div class="card"><strong>允许通过精确用户名搜索到我</strong><span class="muted">开关即时保存，失败原位提示。</span></div>
+        <h3>可见范围</h3>
+        <div class="options"><div class="setting"><span>主页</span><button class="pick" aria-label="主页可见范围" data-choices="公开|仅好友|仅自己">仅好友</button></div>
+          <div class="setting"><span>昵称</span><button class="pick" aria-label="昵称可见范围" data-choices="公开|仅好友|仅自己">仅好友</button></div>
+          <div class="setting"><span>简介</span><button class="pick" aria-label="简介可见范围" data-choices="公开|仅好友|仅自己">仅好友</button></div>
+          <div class="setting"><span>加入时间</span><button class="pick" aria-label="加入时间可见范围" data-choices="公开|仅好友|仅自己">仅好友</button></div></div>
+        <h3>发现与在线状态</h3><div class="options"><label class="setting"><span>允许通过精确用户名搜索到我</span><input type="checkbox" role="switch" checked></label><label class="setting"><span>向好友显示在线状态</span><input type="checkbox" role="switch"></label></div>
       </section>
 
       <section data-view="security" class="hidden">
@@ -156,7 +178,7 @@
       </section>
 
       <section data-view="cache" class="hidden">
-        <div class="card"><div class="cache-toolbar"><label class="cache-scope"><span class="muted">清理范围</span><select aria-label="清理范围"><option>全部缓存</option><option>7 天前未使用的缓存</option><option>30 天前未使用的缓存</option></select></label><button class="button danger-button" type="button" id="clearButton">清理所选缓存</button></div><span class="notice" id="clearNotice">清理前需要确认，消息与云空间不受影响。</span></div>
+        <div class="card"><div class="cache-toolbar"><label class="cache-scope"><span class="muted">清理范围</span><button type="button" class="pick" aria-label="清理范围" data-choices="全部缓存|7 天前未使用的缓存|30 天前未使用的缓存">全部缓存</button></label><button class="button danger-button" type="button" id="clearButton">清理所选缓存</button></div><span class="notice" id="clearNotice">清理前需要确认，消息与云空间不受影响。</span></div>
         <div id="cacheRows">
           <div class="cache-row"><span><span class="pill">预览图</span> 7df3c1a2…</span><span class="muted">12.4 KiB · 上周使用</span></div>
           <div class="cache-row"><span><span class="pill">原图</span> 2bc8a1d0…</span><span class="muted">48.8 KiB · 30 天前使用</span></div>
@@ -164,9 +186,19 @@
         </div>
       </section>
       <section data-view="messages" class="hidden">
-        <div class="card"><strong>他人转发我的消息时</strong><span class="muted">控制别人逐条转发或合并转发你发送的消息时如何显示你的资料：实时同步读取你当前昵称和头像；创建时快照保存转发时的名称与头像，不随之后修改变化。</span><label>来源资料<select aria-label="他人逐条转发我的消息时显示的来源资料" data-forward-profile-mode><option value="live">实时同步</option><option value="snapshot">创建时快照</option></select></label><span class="notice">合并转发中的发送者名称与头像始终使用创建时快照。</span></div>
-        <div class="card"><strong>聊天记录卡片</strong><span class="muted">在会话中显示合并转发的消息预览。</span><label><input type="checkbox" checked> 显示卡片预览</label><span class="notice">卡片中的内容按行截断；打开后只读查看。嵌套内容按需加载，最多打开三层。</span></div>
-        <div class="card"><strong>消息回收站</strong><span class="muted">删除的消息会从你的聊天时间线隐藏，可在这里恢复。</span><div class="row between"><span>3 条消息</span><button class="button primary" data-page="trash" type="button">打开回收站</button></div><span class="notice">回收站管理消息可见性，不会删除图片或释放个人云空间。</span></div>
+        <h3>聊天记录</h3>
+        <div class="options"><button class="setting" aria-label="打开回收站" data-page="trash">♲ <span>消息回收站<small>按会话和日期查看、恢复已删除的消息</small></span>›</button></div>
+        <h3>转发</h3>
+        <div class="options">
+          <div class="setting"><span>他人转发我的消息时<small>实时同步当前昵称和头像，或保留转发时的资料快照。</small></span><button class="pick" aria-label="来源资料" data-choices="实时同步|创建时快照">实时同步</button></div>
+          <div class="setting"><span>聊天记录卡片<small>合并转发的记录按需加载，最多打开三层。</small></span></div>
+        </div>
+        <h3>搜索</h3>
+        <div class="options">
+          <div class="setting"><span>模糊搜索<small>设置相邻关键词之间允许跳过的字数。</small></span><button class="pick" aria-label="模糊搜索" data-choices="仅连续匹配|最多间隔 2 字|最多间隔 6 字">最多间隔 2 字</button></div>
+          <div class="setting"><span>会话排序</span><button class="pick" aria-label="会话排序" data-choices="相关度优先|最新优先">相关度优先</button></div>
+          <label class="setting"><span>搜索合并转发内容</span><input type="checkbox" role="switch" checked></label>
+        </div>
       </section>
       <section data-view="trash" class="hidden">
         <div class="card"><strong>消息回收站</strong><span class="notice">删除与恢复都只影响你自己的聊天列表，不会隐藏对方的任何消息。</span></div>
@@ -199,7 +231,49 @@
       </section>
     </main>
   </div>
+  <div id="choices" role="menu" hidden></div>
   <script>
+    const choices = document.getElementById('choices');
+    let owner;
+    function dismiss(restore) {
+      choices.hidden = true;
+      owner?.setAttribute('aria-expanded','false');
+      if (restore) owner?.focus();
+      owner = undefined;
+    }
+    document.querySelectorAll('[data-choices]').forEach(button => {
+      button.setAttribute('aria-haspopup','menu');
+      button.setAttribute('aria-expanded','false');
+      button.addEventListener('click', () => {
+        if (owner === button) return dismiss(true);
+        dismiss(false);
+        owner = button;
+        button.setAttribute('aria-expanded','true');
+        choices.replaceChildren(...button.dataset.choices.split('|').map(text => {
+          const option = document.createElement('button');
+          option.textContent = text;
+          option.setAttribute('role','menuitemradio');
+          option.setAttribute('aria-checked',String(button.textContent === text));
+          option.onclick = () => { button.textContent = text; dismiss(true); };
+          return option;
+        }));
+        const rect = button.getBoundingClientRect();
+        choices.hidden = false;
+        choices.style.left = Math.max(6,rect.right-choices.offsetWidth)+'px';
+        choices.style.top = (rect.bottom + choices.offsetHeight + 8 < innerHeight ? rect.bottom+4 : rect.top-choices.offsetHeight-4)+'px';
+        choices.querySelector('[aria-checked=true]').focus();
+      });
+    });
+    document.addEventListener('pointerdown',event => { if (!choices.contains(event.target) && !owner?.contains(event.target)) dismiss(false); });
+    choices.addEventListener('keydown', event => {
+      if(event.key === 'Escape' || event.key === 'Tab') dismiss(true);
+      if(event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const current = document.activeElement;
+        (event.key === 'ArrowDown' ? current.nextElementSibling || choices.firstChild : current.previousElementSibling || choices.lastChild).focus();
+      }
+    });
+    window.addEventListener('resize', () => dismiss(false));
     const titles = { home: '设置', profile: '资料与账户', privacy: '隐私与可见范围', security: '安全与密码学指纹', data: '本地缓存', cache: '缓存内容', messages: '消息', trash: '消息回收站', appearance: '个性化', about: '关于 CloseChat' };
     const side = document.getElementById('side');
     function show(page) {

@@ -136,15 +136,33 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       chat_type: "ENUM('cloud', 'secret') NOT NULL DEFAULT 'cloud'",
       body_ciphertext: "MEDIUMBLOB NOT NULL",
       key_version: "SMALLINT UNSIGNED NOT NULL",
+      search_indexed: "BOOLEAN NOT NULL DEFAULT FALSE",
       ...chatMessageExtensionColumns,
       created_at: "DATETIME(3) NOT NULL",
     }, constraints: [
       "PRIMARY KEY (conversation_id, seq)",
       "UNIQUE KEY messages_id (message_id)",
       "UNIQUE KEY messages_client_idempotency (sender_device_id, client_msg_id)",
+      "KEY messages_search_backlog (conversation_id, search_indexed, seq)",
       "KEY messages_created (conversation_id, created_at)",
       "CONSTRAINT messages_conversation_fk FOREIGN KEY (conversation_id) REFERENCES conversations (conversation_id)",
       "CONSTRAINT messages_sender_fk FOREIGN KEY (sender_account_id) REFERENCES users (account_id)",
+    ] },
+    { name: 'search_terms', columns: {
+      conversation_id: 'BINARY(16) NOT NULL',
+      term_digest: 'BINARY(16) NOT NULL',
+      seq: 'BIGINT UNSIGNED NOT NULL',
+    }, constraints: [
+      'PRIMARY KEY (conversation_id, term_digest, seq)',
+      'KEY search_terms_message (conversation_id, seq)',
+      'CONSTRAINT search_terms_message_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)',
+    ] },
+    { name: 'search_accounts', columns: {
+      account_id: 'BINARY(16) NOT NULL',
+      state_ciphertext: 'BLOB NOT NULL',
+    }, constraints: [
+      'PRIMARY KEY (account_id)',
+      'CONSTRAINT search_accounts_owner_fk FOREIGN KEY (account_id) REFERENCES users (account_id)',
     ] },
     { name: 'cloud_policy', columns: {
       owner_id: 'BINARY(16) NOT NULL',

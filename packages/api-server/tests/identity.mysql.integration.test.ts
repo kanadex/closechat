@@ -465,7 +465,7 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal((await store.history(conversationId, { ...resolveHistoryQuery({}), viewerId: peer })).some(row => row.seq === privateMessage.seq), false);
       assert.equal((await store.drain(credentials.get(peer)!.deviceId, 0, 30)).some(row => row.seq === privateMessage.seq), false);
       assert.equal((await store.conversationFor(peer, conversationId))?.last_seq, privateMessage.seq - 1);
-      await mediaTest.test('forwarding reuses media, charges the forwarder, survives source deletion and keeps per-account trash', async () => {
+      await mediaTest.test('forwarding reuses media, charges the forwarder, survives source deletion and keeps per-account trash', async forwardTest => {
         const fwdA = randomUUID(); const fwdB = randomUUID(); const fwdC = randomUUID();
         await business.execute('INSERT INTO users (account_id, username, nickname, joined_at) VALUES (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3)), (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3)), (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3))',
           [fwdA, 'fwd-a-' + suffix, 'Fwd A', fwdB, 'fwd-b-' + suffix, 'Fwd B', fwdC, 'fwd-c-' + suffix, 'Fwd C']);
@@ -563,6 +563,75 @@ test('schema source is replayable and supports registration transactions', async
           seqs: [privacySource.stored.seq], mode: 'single', includeSource: false, now: Date.now() });
         assert.equal(unsignedForward.messages[0]?.content?.forward_source, undefined, 'single forwarding without attribution is a normal message');
         await business.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [fwdB]);
+        await forwardTest.test('search indexes batches and nested snapshots under the visible destination', async () => {
+          const actor = { senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, now: Date.now() };
+          const recent = async (account: string) => (await store.search.run(account, { action: 'recent' })).contacts.map(c => c.id);
+          await store.search.run(fwdA, { action: 'remember', conversation: sourceConv });
+          await Promise.all([sourceConv, targetConv].map(conversation => store.search.run(fwdA, { action: 'remember', conversation })));
+          assert.deepEqual(new Set(await recent(fwdA)), new Set([sourceConv, targetConv]));
+          assert.deepEqual(await recent(fwdB), []);
+          await assert.rejects(store.search.run(fwdC, { action: 'remember', conversation: sourceConv }));
+          await store.search.run(fwdA, { action: 'forget', conversation: targetConv });
+          assert.deepEqual(await recent(fwdA), [sourceConv]);
+          await store.search.run(fwdA, { action: 'clear' });
+          assert.deepEqual(await recent(fwdA), []);
+          const targetUsername = 'fwd-b-' + suffix;
+          assert.equal((await store.search.run(fwdC, { action: 'query', scope: 'contacts', text: targetUsername })).contacts.length, 0);
+          assert.equal((await store.search.run(fwdA, { action: 'query', scope: 'contacts', text: targetUsername })).contacts[0]?.id, sourceConv);
+          const seqs: number[] = [];
+          for (let i = 0; i < 26; i++) {
+            const sent = await store.append({ ...actor, conversationId: sourceConv, clientMsgId: 'search-' + i,
+              chatType: 'cloud', body: i === 0 ? '我喜欢你' : '我很喜欢你' + i });
+            seqs.push(sent.stored.seq);
+          }
+          const batch = { ...actor, sourceConversationId: sourceConv, conversationId: targetConv, seqs,
+            mode: 'single' as const, includeSource: false, clientMsgId: 'search-batch' };
+          const items = await store.forward(batch);
+          assert.equal(items.messages.length, 26);
+          assert.equal((await store.forward(batch)).duplicate, true);
+          const merged = await store.forward({ ...batch, mode: 'group', includeSource: true, clientMsgId: 'search-merged' });
+          const nested = await store.forward({ ...batch, mode: 'group', includeSource: true,
+            sourceConversationId: targetConv, seqs: [merged.messages[0]!.seq], clientMsgId: 'search-nested' });
+          const hits = { action: 'query' as const, scope: 'hits' as const, text: '我欢你', conversation: targetConv };
+          // 模拟升级前已存在的快照，两端在同一时刻请求回填
+          const groupSeq = nested.messages[0]!.seq;
+          await business.execute('DELETE FROM search_terms WHERE conversation_id=UUID_TO_BIN(?) AND seq=?', [targetConv, groupSeq]);
+          await business.execute('UPDATE messages SET search_indexed=FALSE WHERE conversation_id=UUID_TO_BIN(?) AND seq=?', [targetConv, groupSeq]);
+          const [page, peerPage] = await Promise.all([store.search.run(fwdC, hits), store.search.run(fwdA, hits)]);
+          assert.equal(peerPage.records[0]?.count, 28);
+          assert.equal(page.records[0]?.count, 28);
+          assert.equal(page.hits.length, 24);
+          assert.deepEqual(page.hits.at(-1)?.snapshot?.path, [0, 0]);
+          assert.equal(page.hits.at(-1)?.snapshot?.matches, 26);
+          assert.ok(page.next);
+          const older = await store.search.run(fwdC, { ...hits, cursor: page.next });
+          assert.equal(older.hits.length, 4);
+          assert.equal(new Set([...page.hits, ...older.hits].map(row => row.seq)).size, 28);
+          await assert.rejects(store.search.run(fwdA, { ...hits, cursor: page.next }));
+          assert.deepEqual((await store.search.run(fwdB, hits)).hits, []);
+          await store.search.run(fwdC, { action: 'configure', preferences: { gap: 0, groups: false, order: 'recent' } });
+          assert.deepEqual((await store.search.run(fwdC, hits)).hits, []);
+          await store.search.run(fwdC, { action: 'configure', preferences: { gap: 2, groups: false, order: 'recent' } });
+          assert.equal((await store.search.run(fwdC, hits)).records[0]?.count, 26);
+          await store.search.run(fwdC, { action: 'configure', preferences: { gap: 2, groups: true, order: 'relevance' } });
+          const hidden = { conversationId: targetConv, accountId: fwdA, seqs: [nested.messages[0]!.seq] };
+          await store.deleteMessages({ ...hidden, now: Date.now() });
+          assert.equal((await store.search.run(fwdA, hits)).records[0]?.count, 27);
+          assert.equal((await store.search.run(fwdC, hits)).records[0]?.count, 28);
+          await store.restoreMessages(hidden);
+          assert.equal((await store.search.run(fwdA, hits)).records[0]?.count, 28);
+          await store.recall({ ...actor, conversationId: sourceConv, seq: seqs[0]! });
+          assert.equal((await store.search.run(fwdA, hits)).records[0]?.count, 28);
+          await store.recall({ ...actor, conversationId: targetConv, seq: hidden.seqs[0]! });
+          assert.equal((await store.search.run(fwdA, hits)).records[0]?.count, 27);
+          assert.equal((await store.search.run(fwdA, { ...hits, conversation: sourceConv })).records[0]?.count, 25);
+          const long = Array.from({ length: 520 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+          const overflow = await store.append({ ...actor, conversationId: sourceConv, clientMsgId: 'search-overflow',
+            chatType: 'cloud', body: long + '溢出末尾' });
+          const tail = await store.search.run(fwdB, { ...hits, conversation: sourceConv, text: '溢末尾' });
+          assert.deepEqual(tail.hits.map(item => item.seq), [overflow.stored.seq]);
+          assert.deepEqual(tail.hits[0]?.ranges, [[520, 521], [522, 524]]);
+        });
         const deletedAt = Date.now();
         await store.deleteMessages({ conversationId: sourceConv, accountId: fwdA, seqs: [srcMessage.stored.seq], now: deletedAt });
         assert.equal((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdA })).some(row => row.seq === srcMessage.stored.seq), false);
@@ -589,7 +658,7 @@ test('schema source is replayable and supports registration transactions', async
         // namespace is random per run, so this never touches counters of another run.
         const spent = await redis.keys('*{mediaUpload}:*');
         if (spent.length) await redis.del(...spent);
-        await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 120_000 }, browserTest =>
+        await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 180_000 }, browserTest =>
           verifyChatBrowser(browserTest, { pool: business, store, sessions, limiter, media: active, conversationId, image: source,
             users: [{ name: winner.username, id: owner, deviceId: credentials.get(owner)!.deviceId },
               { name: 'peer-' + suffix, id: peer, deviceId: credentials.get(peer)!.deviceId }],

@@ -275,6 +275,24 @@ check('viewer zoom scales inside a dialog', async page => {
   assert(after > before, 'zoom did not grow: before=' + before + ' after=' + after + ' ' + JSON.stringify({ ...inspect, style, after }));
 });
 
+check('search prototype opens recent peers and changes panes without overflow', async page => {
+  await page.goto(new URL('../dev/ui/search/index.html', import.meta.url).href);
+  for (const width of [320, 600, 960]) {
+    await page.setViewportSize({ width, height: 720 });
+    const input = page.locator('aside input');
+    await input.fill('');
+    await input.click();
+    await page.locator('#results .tools').filter({ hasText: '最近搜索' }).waitFor({ timeout: 3000 });
+    await input.fill('我欢你');
+    await page.locator('#results section').last().getByRole('button', { name: '更多' }).click();
+    await page.locator('nav .row').first().click();
+    await page.locator('article mark').first().waitFor();
+    assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth && document.querySelector('dialog').scrollWidth <= innerWidth), 'overflow at ' + width);
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'hidden' });
+  }
+});
+
 check('chat prototype multi-select, forward dialog and nested chat-record viewer work', async page => {
   await page.goto(new URL('../dev/ui/chat/index.html', import.meta.url).href);
   await page.locator('#message-container').waitFor();
@@ -302,6 +320,17 @@ check('settings prototype message page opens the trash and restores synthetic me
   await page.getByRole('button', { name: '消息', exact: true }).click();
   const messages = page.locator('section[data-view="messages"]');
   await messages.waitFor({ state: 'visible' });
+  assert((await messages.locator('h3').allTextContents()).join('/') === '聊天记录/转发/搜索', 'settings categories must match the message subpage');
+  await page.setViewportSize({ width: 320, height: 700 });
+  const gap = messages.getByRole('button', { name: '模糊搜索' });
+  await gap.click();
+  await page.getByRole('menuitemradio', { name: '最多间隔 2 字', checked: true }).waitFor();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert(await gap.textContent() === '最多间隔 6 字', 'keyboard did not change the selected search gap');
+  await gap.click();
+  await page.keyboard.press('Escape');
+  assert(await gap.evaluate(node => document.activeElement === node), 'choice trigger must regain focus');
   await messages.getByRole('button', { name: '打开回收站' }).click();
   const trash = page.locator('section[data-view="trash"]');
   await trash.waitFor({ state: 'visible' });

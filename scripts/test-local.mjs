@@ -120,6 +120,10 @@ function newestSource() {
     }
   };
   walk(join(root, 'packages', 'frontend', 'src'));
+  walk(join(root, 'packages', 'shared', 'src'));
+  for (const file of ['index.html', 'vite.config.ts', 'package.json']) {
+    newest = Math.max(newest, statSync(join(root, 'packages', 'frontend', file)).mtimeMs);
+  }
   return newest;
 }
 

@@ -11,6 +11,9 @@ import sharp from 'sharp';
 import { normalizeUsername, parseAvatarDataUrl, projectExactDiscovery, projectProfile, updateProfile, type ProfileRecord } from '@closechat/shared/profile';
 import type { ConversationState, DeviceCiphertext, FriendState, MessageContent, Presence, ServerFrame } from '@closechat/shared/protocol';
 import { readHistoryWindow, resolveHistoryQuery, type MessageStore, type StoredConversationState, type StoredMessage } from '@closechat/shared/chat-store';
+import { parseSearchCommand } from './search/matching.ts';
+import { SearchRequestError } from './search/cloud-search.ts';
+import { sealValue } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
 
 export interface SocialEvents {
@@ -21,7 +24,8 @@ export interface SocialEvents {
 
 export interface SocialDeps {
   pool: Pool;
-  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'>;
+  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice'>>;
+  searchLimit?: (address: string, account: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   lookupLimit?: (remoteAddress: string, username: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   /** Daily rename budget; undefined disables renaming rather than allowing it unpoliced. */
   renameLimit?: (accountId: string, consume: boolean) => Promise<{ allowed: boolean; remaining: number }>;
@@ -144,6 +148,42 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     ctx.status = status;
     ctx.body = { code, message, data, request_id: ctx.state.requestId };
   };
+
+  if (path === EP.search && method === 'POST') {
+    ctx.set('cache-control', 'no-store');
+    if (!deps.store.search?.ready || !deps.store.openFromDevice || !deps.searchLimit) {
+      write(503, 'search_upgrade_pending', 'Search unavailable');
+      return true;
+    }
+    const budget = await deps.searchLimit(ctx.request.ip, claims.sub);
+    if (!budget.allowed) {
+      ctx.set('retry-after', String(budget.retryAfterSeconds ?? 60));
+      write(429, 'rate_limited', 'Search rate limited');
+      return true;
+    }
+    let command;
+    try {
+      if (typeof body.ciphertext !== 'string' || Object.keys(body).length !== 1 || body.ciphertext.length > 4096) throw new SearchRequestError();
+      const packet = await deps.store.openFromDevice(claims.deviceId, Buffer.from(body.ciphertext, 'base64'));
+      const envelope = JSON.parse(packet.payload.toString('utf8'));
+      if (envelope.type !== 'search' || Math.abs(Date.now() / 1000 - packet.header.timestamp) > 300) throw new SearchRequestError();
+      command = parseSearchCommand(envelope.command);
+      if (!command) throw new SearchRequestError();
+    } catch (error) {
+      if (error instanceof Error && (error.message === 'device_unknown' || 'errno' in error)) throw error;
+      write(400, 'invalid_search', 'Invalid search request');
+      return true;
+    }
+    try {
+      const result = await deps.store.search.run(claims.sub, command, () => Boolean(ctx.res?.destroyed));
+      const data = await sealValue((id, bytes) => deps.sealForDevice(id, Buffer.from(bytes)), claims.deviceId, result);
+      ctx.body = { code: 0, message: 'ok', data };
+    } catch (error) {
+      if (!(error instanceof SearchRequestError)) throw error;
+      write(400, 'invalid_search', 'Invalid search request');
+    }
+    return true;
+  }
 
   if (path === EP.profile.self && method === 'GET') {
     const [rows] = await deps.pool.execute(

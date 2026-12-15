@@ -44,11 +44,14 @@ const relationshipLabel: Record<Lookup['relationship'], string> = {
   available: '可以添加', friend: '已是好友', pending: '已发送请求', self: '这是你自己',
 };
 
-export function FriendsPage() {
+export function FriendsPage({ add = false }: { add?: boolean }) {
   const styles = useStyles();
   const now = useCalendarClock();
   const state = useStore(friendsStore);
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(add);
+  useEffect(() => {
+    if (add && !addOpen) navigate('/friends', { replace: true });
+  }, [add, addOpen]);
   const [query, setQuery] = useState('');
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [lookupProblem, setLookupProblem] = useState('');

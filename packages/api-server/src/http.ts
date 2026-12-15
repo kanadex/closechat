@@ -198,7 +198,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
     }
     if ((pathWithin(path, API_BASE_PATH + '/friends') || pathWithin(path, API_BASE_PATH + '/conversations')
       || path === EP.profile.self || pathWithin(path, API_BASE_PATH + '/profiles')
-      || path === EP.messageTrash || path === EP.messageSettings) && dependencies.social && dependencies.authenticate) {
+      || path === EP.search || path === EP.messageTrash || path === EP.messageSettings) && dependencies.social && dependencies.authenticate) {
       const claims = await dependencies.authenticate(ctx);
       if (!claims) {
         writeError(ctx, 401, 'auth_required', 'Authentication required');

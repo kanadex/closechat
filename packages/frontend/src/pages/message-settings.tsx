@@ -3,15 +3,17 @@
  * 日期时间轴模式，不另造消息预览组件或用说明卡片替代设置列表项。
  */
 import { useEffect, useState } from 'react';
-import { Button, Field, Input, Select, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
-import { ChatRegular, ChevronRightRegular } from '@fluentui/react-icons';
+import { Button, Field, Input, Spinner, Switch, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { DeleteRegular } from '@fluentui/react-icons';
 import { api, describeError } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
-import { openTrashPage, type TrashMessage } from '../secure-projection.ts';
+import type { SearchPreferences } from '@closechat/shared/protocol';
+import { searchCloud, openTrashPage, type TrashMessage } from '../secure-projection.ts';
 import { sharedChat } from '../session-channel.ts';
 import { conversationsStore, sessionStore, useStore } from '../stores.ts';
-import { Link, navigate } from '../router.tsx';
-import { EmptyState, ErrorState, LoadingState, PageHeader } from '../ui.tsx';
+import { ChoiceMenu } from '../surface-motion.tsx';
+import { navigate } from '../router.tsx';
+import { EmptyState, ErrorState, LoadingState, PageHeader, SettingRow, SettingsBody, SettingsGroup } from '../ui.tsx';
 import { useCalendarClock } from '../calendar-clock.ts';
 import { ReadOnlyMessage } from './message-list.tsx';
 import { formatClock, formatDayDivider, startOfDay } from '../format.ts';
@@ -21,30 +23,12 @@ type TrashDraft = { conversationId: string; start: string; end: string };
 const emptyFilter: TrashDraft = { conversationId: '', start: '', end: '' };
 
 const useStyles = makeStyles({
-  body: {
-    flexGrow: 1, overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px',
-    maxWidth: '960px', width: '100%', margin: '0 auto', boxSizing: 'border-box',
-  },
-  list: { display: 'flex', flexDirection: 'column', width: '100%', maxWidth: '760px' },
-  row: {
-    display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, padding: '14px 4px',
-    borderBottom: '1px solid ' + tokens.colorNeutralStroke3,
-  },
-  linkRow: {
-    display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, padding: '12px 8px', color: 'inherit',
-    textDecoration: 'none', borderRadius: tokens.borderRadiusMedium,
-    borderBottom: '1px solid ' + tokens.colorNeutralStroke3,
-    ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover },
-  },
-  rowMain: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flexGrow: 1 },
-  rowIcon: { fontSize: '20px', color: tokens.colorNeutralForeground2, flexShrink: 0 },
-  rowChevron: { color: tokens.colorNeutralForeground3, flexShrink: 0 },
   muted: { color: tokens.colorNeutralForeground3 },
   controls: {
     display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'end',
-    '& > div': { flex: '1 1 155px', minWidth: 0 },
+    '& > div': { flex: '1 1 155px', minWidth: 0 }, '& [data-choice-trigger]': { minWidth: 0, width: '100%' },
   },
-  control: { width: '100%', minWidth: 0, '& select': { width: '100%', minWidth: 0, textOverflow: 'ellipsis' } },
+  control: { width: '100%', minWidth: 0 },
   day: {
     position: 'sticky', top: 0, zIndex: 2, margin: 0, paddingBlock: '10px', textAlign: 'start',
     fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
@@ -72,13 +56,55 @@ function trashQuery(filter: TrashDraft): { conversationId?: string; since?: numb
 
 type ForwardProfileMode = 'live' | 'snapshot';
 
+function SearchSettings() {
+  const toast = useAppToast();
+  const [value, setValue] = useState<SearchPreferences>();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setProblem('');
+    void searchCloud({ action: 'preferences' }, controller.signal).then(result => setValue(result.preferences))
+      .catch(error => { if (!controller.signal.aborted) setProblem(describeError(error)); });
+    return () => controller.abort();
+  }, [retry]);
+  async function change(patch: Partial<SearchPreferences>) {
+    if (!value || busy) return;
+    setBusy(true);
+    try {
+      const result = await searchCloud({ action: 'configure', preferences: { ...value, ...patch } });
+      setValue(result.preferences);
+    } catch (error) { toast.error('搜索设置保存失败', error); }
+    finally { setBusy(false); }
+  }
+  if (problem) return <ErrorState message={problem} onRetry={() => setRetry(n => n + 1)} />;
+  if (!value) return <LoadingState label="正在读取搜索设置" />;
+  return <>
+    <SettingRow name="search-gap" title="模糊搜索" stack hint="设置相邻两个匹配字符之间允许跳过的字数。">
+      <ChoiceMenu label="模糊搜索" value={String(value.gap)} disabled={busy}
+        options={[{ value: '0', label: '仅连续匹配' }, { value: '2', label: '最多间隔 2 字' }, { value: '6', label: '最多间隔 6 字' }]}
+        onChange={gap => void change({ gap: gap === '6' ? 6 : gap === '2' ? 2 : 0 })} />
+    </SettingRow>
+    <SettingRow name="search-order" title="会话排序">
+      <ChoiceMenu label="搜索会话排序" value={value.order} disabled={busy}
+        options={[{ value: 'relevance', label: '相关度优先' }, { value: 'recent', label: '最新优先' }]}
+        onChange={order => void change({ order })} />
+    </SettingRow>
+    <SettingRow name="search-groups" title="搜索合并转发内容">
+      <Switch aria-label="搜索合并转发内容" checked={value.groups} disabled={busy}
+        onChange={(_, d) => void change({ groups: d.checked })} />
+    </SettingRow>
+  </>;
+}
+
 export function MessageSettingsPage() {
-  const styles = useStyles();
   const toast = useAppToast();
   const session = useStore(sessionStore);
   const [forwardMode, setForwardMode] = useState<ForwardProfileMode>('live');
   const [settingsPhase, setSettingsPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [saving, setSaving] = useState(false);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (session.phase !== 'authenticated') return;
     let disposed = false;
@@ -93,7 +119,7 @@ export function MessageSettingsPage() {
       toast.error('消息设置加载失败', error);
     });
     return () => { disposed = true; };
-  }, [session.phase, toast]);
+  }, [session.phase, toast, retry]);
   const changeForwardMode = async (next: ForwardProfileMode) => {
     if (saving || settingsPhase !== 'ready') return;
     const previous = forwardMode;
@@ -110,37 +136,24 @@ export function MessageSettingsPage() {
   };
   return <>
     <PageHeader title="消息" ancestors={[{ label: '设置', to: '/settings' }]} />
-    <div className={styles.body}>
-      <div className={styles.list} data-message-settings>
-        <Link to="/settings/messages/trash" className={styles.linkRow}>
-          <ChatRegular className={styles.rowIcon} aria-hidden="true" />
-          <span className={styles.rowMain}>
-            <Text weight="semibold">消息回收站</Text>
-            <Text size={200} className={styles.muted}>按会话和日期查看、恢复已删除的消息</Text>
-          </span>
-          <ChevronRightRegular className={styles.rowChevron} aria-hidden="true" />
-        </Link>
-        <div className={styles.row} data-setting-row="forward-profile">
-          <div className={styles.rowMain}>
-            <Text weight="semibold">他人转发我的消息时</Text>
-            <Text size={200} className={styles.muted}>控制别人逐条转发或合并转发你发送的消息时如何显示你的资料：实时同步读取你当前昵称和头像；创建时快照保存转发时的名称和头像，不随之后修改变化。原作者署名可进入资料主页，主页可见性仍由对方的资料隐私设置决定。合并转发的卡片标题与预览仍是创建时摘要，打开记录后的子消息按此设置显示你的资料。</Text>
-            {settingsPhase === 'error' ? <Text size={200} className={styles.muted}>设置暂时无法加载，请刷新页面后重试。</Text> : null}
-          </div>
-          <Select className={styles.control} aria-label="他人逐条转发我的消息时显示的来源资料" data-forward-profile-mode
-            value={forwardMode} disabled={settingsPhase !== 'ready' || saving}
-            onChange={(_, data) => { void changeForwardMode(data.value as ForwardProfileMode); }}>
-            <option value="live">实时同步</option>
-            <option value="snapshot">创建时快照</option>
-          </Select>
-        </div>
-        <div className={styles.row} data-setting-row="forward-cards">
-          <div className={styles.rowMain}>
-            <Text weight="semibold">聊天记录卡片</Text>
-            <Text size={200} className={styles.muted}>合并转发在聊天中显示为聊天记录卡片，正文按需加载，最多打开三层。</Text>
-          </div>
-        </div>
-      </div>
-    </div>
+    <SettingsBody data-message-settings>
+      <SettingsGroup title="聊天记录" rows>
+        <SettingRow to="/settings/messages/trash" icon={<DeleteRegular />} title="消息回收站" hint="按会话和日期查看、恢复已删除的消息" />
+      </SettingsGroup>
+      <SettingsGroup title="转发" rows>
+        <SettingRow name="forward-profile" title="他人转发我的消息时" stack
+          hint="逐条和合并转发可显示你当前的昵称和头像，也可保留转发时的资料快照。">
+          {settingsPhase === 'error' ? <Button onClick={() => setRetry(n => n + 1)}>重新加载</Button> :
+            <ChoiceMenu<ForwardProfileMode> label="他人转发我的消息时显示的来源资料" value={forwardMode}
+              disabled={settingsPhase !== 'ready' || saving} {...(settingsPhase === 'loading' ? { selectedLabel: '正在读取…' } : {})}
+              options={[{ value: 'live', label: '实时同步' }, { value: 'snapshot', label: '创建时快照' }]}
+              onChange={next => void changeForwardMode(next)} />}
+        </SettingRow>
+        <SettingRow name="forward-cards" title="聊天记录卡片"
+          hint="卡片保留转发时的标题和预览。打开后按需加载记录，最多展开三层。" />
+      </SettingsGroup>
+      <SettingsGroup title="搜索" rows><SearchSettings /></SettingsGroup>
+    </SettingsBody>
   </>;
 }
 
@@ -242,23 +255,22 @@ export function MessageTrashPage() {
   return <>
     <PageHeader title="消息回收站" ancestors={[{ label: '设置', to: '/settings' }, { label: '消息', to: '/settings/messages' }]}
       actions={<Button disabled={phase === 'loading'} onClick={() => setReloadTick(value => value + 1)}>刷新</Button>} />
-    <div className={styles.body} data-message-trash>
-      <form className={styles.controls} onSubmit={event => { event.preventDefault(); if (!invalid) setFilter({ ...draft }); }}>
-        <Field label="会话"><Select className={styles.control} value={draft.conversationId}
-          onChange={(_, data) => setDraft({ ...draft, conversationId: data.value })}>
-          <option value="">全部会话</option>
-          {conversations.map(conversation => <option key={conversation.conversation_id} value={conversation.conversation_id}>
-            {conversation.peer_nickname || conversation.peer_username}
-          </option>)}
-        </Select></Field>
-        <Field label="开始日期"><Input className={styles.control} type="date" value={draft.start}
-          onChange={(_, data) => setDraft({ ...draft, start: data.value })} /></Field>
-        <Field label="结束日期" validationMessage={invalid ? '结束日期不能早于开始日期' : null}>
-          <Input className={styles.control} type="date" value={draft.end}
-            onChange={(_, data) => setDraft({ ...draft, end: data.value })} /></Field>
-        <Button type="submit" appearance="primary" disabled={phase === 'loading' || invalid}>筛选</Button>
-        <Button type="button" disabled={phase === 'loading'} onClick={() => { setDraft(emptyFilter); setFilter(emptyFilter); }}>清空筛选</Button>
-      </form>
+    <SettingsBody data-message-trash>
+      <SettingsGroup title="筛选条件">
+        <form className={styles.controls} onSubmit={event => { event.preventDefault(); if (!invalid) setFilter({ ...draft }); }}>
+          <Field label="会话"><ChoiceMenu label="会话" value={draft.conversationId}
+            options={[{ value: '', label: '全部会话' }, ...conversations.map(conversation => ({
+              value: conversation.conversation_id, label: conversation.peer_nickname || conversation.peer_username,
+            }))]} onChange={conversationId => setDraft({ ...draft, conversationId })} /></Field>
+          <Field label="开始日期"><Input className={styles.control} type="date" value={draft.start}
+            onChange={(_, data) => setDraft({ ...draft, start: data.value })} /></Field>
+          <Field label="结束日期" validationMessage={invalid ? '结束日期不能早于开始日期' : null}>
+            <Input className={styles.control} type="date" value={draft.end}
+              onChange={(_, data) => setDraft({ ...draft, end: data.value })} /></Field>
+          <Button type="submit" appearance="primary" disabled={phase === 'loading' || invalid}>筛选</Button>
+          <Button type="button" disabled={phase === 'loading'} onClick={() => { setDraft(emptyFilter); setFilter(emptyFilter); }}>清空筛选</Button>
+        </form>
+      </SettingsGroup>
       {phase === 'loading' ? <LoadingState label="正在加载消息回收站" /> : null}
       {phase === 'error' ? <ErrorState message={problem || '消息回收站加载失败'} onRetry={() => setReloadTick(value => value + 1)} /> : null}
       {phase === 'ready' && items.length === 0
@@ -292,6 +304,6 @@ export function MessageTrashPage() {
         <Button appearance="secondary" disabled={loadingMore} icon={loadingMore ? <Spinner size="tiny" /> : null}
           onClick={() => void loadMore()}>加载更多</Button>
       </div> : null}
-    </div>
+    </SettingsBody>
   </>;
 }

@@ -3,8 +3,8 @@
  * The editable DOM belongs to the browser so React updates never interrupt IME or move the caret.
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
-import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent } from 'react';
-import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ChevronDownRegular, DismissRegular, ImageRegular } from '@fluentui/react-icons';
 import { MAX_IMAGE_UPLOAD_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
@@ -33,6 +33,10 @@ const useStyles = makeStyles({
   pane: { position: 'relative', flexShrink: 0, display: 'flex', flexDirection: 'column',
     height: 'var(--chat-composer-height)', minHeight: minimumHeight + 'px', maxHeight: '65dvh', borderTop: '1px solid ' + tokens.colorNeutralStroke2,
     [narrow]: { height: 'auto', minHeight: 0, maxHeight: '42dvh' } },
+  selecting: {
+    '& > :not([data-selection-bar])': { visibility: 'hidden', pointerEvents: 'none' },
+    [narrow]: { minHeight: 'calc(56px + env(safe-area-inset-bottom))' },
+  },
   split: { position: 'absolute', zIndex: 1, insetInline: 0, top: '-5px', height: '9px', cursor: 'ns-resize', touchAction: 'none',
     ':focus-visible': { outline: '1px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' },
     [narrow]: { display: 'none' } },
@@ -109,6 +113,7 @@ function caretAtDraftStart(element: HTMLElement): boolean {
 }
 
 interface ComposerProps {
+  selection?: ReactNode;
   conversationId: string;
   isFriend: boolean;
   canSend: boolean;
@@ -120,7 +125,7 @@ interface ComposerProps {
   onClearReply: () => void;
 }
 
-export function ChatComposer({ conversationId, isFriend, canSend, blockedReason, accountId, selfName, peerName, reply, onClearReply }: ComposerProps) {
+export function ChatComposer({ selection, conversationId, isFriend, canSend, blockedReason, accountId, selfName, peerName, reply, onClearReply }: ComposerProps) {
   const styles = useStyles();
   const toast = useAppToast();
   const [hasDraft, setHasDraft] = useState(false);
@@ -358,8 +363,8 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     }
   }
 
-  return <div ref={pane} className={styles.pane} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer
-    onClick={focusEditorFromBlank}>
+  return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer
+    onClick={selection ? undefined : focusEditorFromBlank}>
     <div className={styles.split} role="separator" aria-label="调整发送区域高度" aria-orientation="horizontal" tabIndex={0}
       aria-valuemin={composerHeightBounds.min} aria-valuemax={composerHeightBounds.max} aria-valuenow={Math.round(split.value)} {...split.handle} />
     {blockedReason ? <Text size={200} className={styles.accessory}>{blockedReason}</Text> : null}
@@ -425,5 +430,6 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
         </AppMenu>
       </div>
     </div>
+    {selection}
   </div>;
 }

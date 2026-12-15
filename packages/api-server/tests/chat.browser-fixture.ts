@@ -85,6 +85,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   } } });
   const social: SocialDeps = {
     pool, store, presence: async () => ({}),
+    searchLimit: (ip, account) => limiter.search(ip, account),
     lookupLimit: async () => ({ allowed: true }),
     events: {
       toAccount: (id, frame) => gateway.emit(id, frame),
@@ -1120,7 +1121,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   });
   assert.ok(cacheScrollTop > 0, 'cache content overflows the narrow viewport for the scroll-resume assertion');
   await settingsPage.getByRole('navigation', { name: '设置分类' }).getByRole('link', { name: '本地缓存', exact: true }).click();
-  await settingsPage.getByRole('button', { name: '查看缓存内容', exact: true }).click();
+  await settingsPage.getByRole('link', { name: /查看缓存内容/ }).click();
   await settingsPage.locator('[data-cache-entry]').first().waitFor();
   await waitForNumber(async () => settingsBody.evaluate(node => node.scrollTop), value => Math.abs(value - cacheScrollTop) <= 2, 'restore settings cache scroll');
   await settingsPage.goto(base + '/settings/about');
@@ -1250,10 +1251,21 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await desktop.getByText(text, { exact: true }).waitFor({ timeout: 10_000 });
   }
   const forwardRow = desktop.locator('[data-seq]').filter({ hasText: '多选转发测试二' }).last();
+  await forwardComposer.fill('保留多选前的草稿');
+  const composerBefore = await desktop.locator('[data-chat-composer]').boundingBox();
   await forwardRow.getByRole('button', { name: '更多消息操作' }).click();
   await desktop.getByRole('menuitem', { name: '选择消息', exact: true }).click();
   await desktop.locator('[data-selection-bar]').getByText('已选择 1 条消息', { exact: true }).waitFor();
+  const selectionBar = desktop.locator('[data-selection-bar]');
+  const composerAfter = await selectionBar.boundingBox();
+  assert.ok(composerBefore && composerAfter && Math.abs(composerAfter.height - composerBefore.height) <= 1);
+  const firstSelectable = desktop.getByRole('checkbox').filter({ hasText: '多选转发测试一' }).last();
+  await firstSelectable.click({ position: { x: 42, y: 12 } });
+  assert.equal(await firstSelectable.getAttribute('aria-checked'), 'true');
+  await firstSelectable.press('Space');
+  assert.equal(await firstSelectable.getAttribute('aria-checked'), 'false');
   await desktop.getByText('多选转发测试一', { exact: true }).click();
+  assert.ok(await forwardRow.evaluate(el => el.querySelector('[data-selection-check]')!.getBoundingClientRect().left - el.getBoundingClientRect().left < 24));
   await desktop.locator('[data-selection-bar]').getByText('已选择 2 条消息', { exact: true }).waitFor();
   await desktop.locator('[data-selection-bar]').getByRole('button', { name: '转发', exact: true }).click();
   await desktop.getByRole('menuitem', { name: '合并转发', exact: true }).click();
@@ -1264,6 +1276,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.equal(await conversationChoice.locator('input[type="checkbox"]').isChecked(), true, 'selected conversation uses the Fluent checkmark');
   await forwardDialog.getByRole('button', { name: '转发', exact: true }).click();
   await desktop.locator('[data-selection-bar]').waitFor({ state: 'detached' });
+  assert.equal(await forwardComposer.innerText(), '保留多选前的草稿');
+  await forwardComposer.fill('');
   const forwardCard = desktop.locator('[data-forward-card]').last();
   await forwardCard.waitFor();
   assert.ok((await forwardCard.getAttribute('data-forward-card') ?? '').length > 10, 'forwarded card has no group id');
@@ -1351,21 +1365,59 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   messageSettingsPage.setDefaultTimeout(20_000);
   messageSettingsPage.on('pageerror', error => pageErrors.push(error.message));
   await messageSettingsPage.goto(base + '/settings/messages');
-  const profileMode = messageSettingsPage.getByRole('combobox', { name: '他人逐条转发我的消息时显示的来源资料' });
-  await profileMode.waitFor();
-  await waitForNumber(async () => await profileMode.inputValue() === 'live' ? 1 : 0, value => value === 1,
+  const profileMode = messageSettingsPage.getByRole('button', { name: '他人转发我的消息时显示的来源资料' });
+  const gapSetting = messageSettingsPage.getByRole('button', { name: '模糊搜索' });
+  const orderSetting = messageSettingsPage.getByRole('button', { name: '搜索会话排序' });
+  await gapSetting.waitFor();
+  const groups = messageSettingsPage.locator('[data-message-settings] h2');
+  assert.deepEqual(await groups.allTextContents(), ['聊天记录', '转发', '搜索']);
+  assert.equal(await messageSettingsPage.locator('[data-message-settings] select').count(), 0);
+  for (const width of [320, 600, 960]) {
+    await messageSettingsPage.setViewportSize({ width, height: 740 });
+    await waitForNumber(async () => messageSettingsPage.evaluate(() => {
+      const body = document.querySelector<HTMLElement>('[data-message-settings]')!;
+      const controls = Array.from(body.querySelectorAll('[data-choice-trigger]'), el => el.getBoundingClientRect());
+      const edges = controls.map(box => box.right);
+      return body.scrollWidth <= body.clientWidth && controls.length === 3 && Math.max(...edges) - Math.min(...edges) <= 1 ? 1 : 0;
+    }), value => value === 1, 'settings choices align without clipping at ' + width);
+  }
+  await gapSetting.press('Enter');
+  await messageSettingsPage.getByRole('menuitemradio', { name: '最多间隔 2 字', checked: true }).waitFor();
+  await messageSettingsPage.keyboard.press('Escape');
+  await messageSettingsPage.getByRole('menuitemradio').first().waitFor({ state: 'hidden' });
+  assert.ok(await gapSetting.evaluate(node => node === document.activeElement), 'Escape restores selection trigger');
+  async function selectChoice(trigger: typeof gapSetting, value: string) {
+    await trigger.click();
+    await trigger.page().locator('[role="menuitemradio"][data-choice-value="' + value + '"]').click();
+  }
+  async function changeSearchSetting(setting: typeof gapSetting, value: string) {
+    const saved = messageSettingsPage.waitForResponse(response =>
+      new URL(response.url()).pathname === EP.search && response.ok());
+    await selectChoice(setting, value);
+    assert.deepEqual(Object.keys((await (await saved).json()).data), ['ciphertext']);
+    await waitForNumber(async () => await setting.isEnabled() && await setting.getAttribute('data-choice-trigger') === value ? 1 : 0,
+      n => n === 1, 'saved search preference is reflected by the control');
+  }
+  assert.equal(await gapSetting.getAttribute('data-choice-trigger'), '2');
+  await changeSearchSetting(gapSetting, '6');
+  await changeSearchSetting(orderSetting, 'recent');
+  await waitForNumber(async () => await profileMode.getAttribute('data-choice-trigger') === 'live' ? 1 : 0, value => value === 1,
     'forward source setting starts in live mode');
   const savedProfileMode = messageSettingsPage.waitForResponse(response =>
     response.request().method() === 'PUT' && response.url().includes('/settings/messages') && response.ok());
-  await profileMode.selectOption('snapshot');
+  await selectChoice(profileMode, 'snapshot');
   await savedProfileMode;
   await messageSettingsPage.reload();
-  const persistedProfileMode = messageSettingsPage.getByRole('combobox', { name: '他人逐条转发我的消息时显示的来源资料' });
+  const persistedProfileMode = profileMode;
   await persistedProfileMode.waitFor();
-  for (let attempt = 0; attempt < 50 && await persistedProfileMode.inputValue() !== 'snapshot'; attempt++) {
+  for (let attempt = 0; attempt < 50 && await persistedProfileMode.getAttribute('data-choice-trigger') !== 'snapshot'; attempt++) {
     await messageSettingsPage.waitForTimeout(100);
   }
-  assert.equal(await persistedProfileMode.inputValue(), 'snapshot', 'snapshot source setting persists across reload');
+  assert.equal(await persistedProfileMode.getAttribute('data-choice-trigger'), 'snapshot', 'snapshot source setting persists across reload');
+  assert.equal(await gapSetting.getAttribute('data-choice-trigger'), '6');
+  assert.equal(await orderSetting.getAttribute('data-choice-trigger'), 'recent');
+  await changeSearchSetting(gapSetting, '2');
+  await changeSearchSetting(orderSetting, 'relevance');
   await messageSettingsPage.close();
 
   const snapshotText = '快照来源测试';
@@ -1500,8 +1552,9 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const trashItem = trashPage.locator('[data-trash-item]').filter({ hasText: deletedText });
   await trashItem.waitFor();
   await trashPage.locator('[data-trash-day]').first().waitFor();
-  const trashConversation = trashPage.locator('[data-message-trash] form select');
-  await trashConversation.selectOption(conversationId);
+  const trashConversation = trashPage.locator('[data-message-trash] form [data-choice-trigger]');
+  await selectChoice(trashConversation, conversationId);
+  assert.equal(await trashConversation.getAttribute('data-choice-trigger'), conversationId);
   await trashPage.getByRole('button', { name: '筛选', exact: true }).click();
   await trashItem.waitFor();
   assert.equal(await trashItem.locator('[data-message-at][data-row-key]').count(), 1, 'trash entry reuses the normal message bubble');
@@ -1511,15 +1564,117 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await trashPage.getByText('聊天记录卡片', { exact: true }).waitFor();
   const trashLink = trashPage.locator('[data-message-settings] a[href="/settings/messages/trash"]');
   const recordRow = trashPage.locator('[data-setting-row="forward-cards"]');
-  const [trashBorder, recordBorder] = await Promise.all([
-    trashLink.evaluate(element => getComputedStyle(element).borderBottomWidth),
-    recordRow.evaluate(element => getComputedStyle(element).borderBottomWidth),
-  ]);
-  assert.ok(parseFloat(trashBorder) > 0, 'message trash entry has the shared fine divider');
-  assert.equal(trashBorder, recordBorder, 'message settings rows share the same fine divider width');
+  const searchOrder = trashPage.locator('[data-setting-row="search-order"]');
+  await searchOrder.waitFor();
+  const divider = (row: typeof recordRow) => row.evaluate(node => getComputedStyle(node).borderTopWidth);
+  assert.equal(await divider(recordRow), '1px', 'forward rows have a fine divider');
+  assert.equal(await divider(searchOrder), await divider(recordRow), 'same divider in search and forwarding groups');
+  assert.equal(await divider(trashLink), '0px', 'standalone navigation row has no duplicate divider');
   await trashPage.goto(desktop.url());
   await trashPage.getByText(deletedText, { exact: true }).waitFor({ timeout: 20_000 });
   await trashPage.close();
+  await desktop.bringToFront();
+
+  mark('sealed search, older history and compact record navigation');
+  const searchPage = await desktop.context().newPage();
+  searchPage.on('pageerror', error => pageErrors.push(error.message));
+  searchPage.setDefaultTimeout(25_000);
+  await searchPage.goto(base + '/messages');
+  const box = searchPage.locator('[data-search-box]');
+  await box.getByRole('button', { name: '添加', exact: true }).click();
+  await searchPage.getByRole('menuitem', { name: '添加好友' }).click();
+  await searchPage.getByRole('dialog', { name: '添加好友' }).getByRole('textbox', { name: '精确用户名' }).waitFor();
+  await searchPage.goBack();
+  await box.waitFor();
+  async function enterSearch(word: string) {
+    const open = box.getByRole('button', { name: '打开搜索' });
+    if (await open.isVisible()) await open.click();
+    const input = searchPage.getByRole('textbox', { name: '搜索联系人和聊天记录' });
+    await input.click();
+    await input.fill(word);
+  }
+  const searchPanel = searchPage.locator('[data-search-results]');
+  await enterSearch('多转测试');
+  await searchPanel.getByRole('button', { name: '更多聊天记录' }).click();
+  const searchDialog = searchPage.getByRole('dialog', { name: '聊天记录' });
+  await searchDialog.locator('[data-search-hit]').filter({ has: searchPage.locator('[data-forward-card]') }).first().waitFor();
+  await searchDialog.locator('[data-search-hit] mark').first().waitFor();
+  assert.ok(await searchDialog.locator('[data-separator]').count());
+  assert.equal(await searchDialog.locator('[data-floating-time]').count(), 1);
+  const wireSearch = searchPage.waitForResponse(response => new URL(response.url()).pathname === EP.search);
+  await searchDialog.getByRole('textbox', { name: '搜索聊天记录' }).fill('远引锚点');
+  const raw = await wireSearch;
+  assert.equal(raw.status(), 200);
+  assert.deepEqual(Object.keys(raw.request().postDataJSON()), ['ciphertext']);
+  assert.deepEqual(Object.keys((await raw.json()).data), ['ciphertext']);
+  assert.equal(searchPage.url().includes(encodeURIComponent('远引锚点')), false);
+  await searchDialog.locator('[data-search-hit="128"]').click();
+  await searchPage.locator('[aria-label="消息历史"] [data-seq="128"]').waitFor();
+  await searchPage.waitForFunction(() => document.activeElement?.getAttribute('data-seq') === '128');
+  await searchPage.setViewportSize({ width: 320, height: 740 });
+  const anchored = searchPage.locator('[aria-label="消息历史"] [data-seq="128"]');
+  const narrowComposer = await searchPage.locator('[data-chat-composer]').boundingBox();
+  const bubble = anchored.getByText('远端引用锚点', { exact: true });
+  await bubble.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true, button: 0 });
+  await searchPage.locator('[data-selection-bar]').waitFor();
+  await bubble.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true, button: 0 });
+  await bubble.dispatchEvent('click');
+  assert.equal(await anchored.getAttribute('aria-checked'), 'true');
+  const narrowBar = await searchPage.locator('[data-selection-bar]').boundingBox();
+  assert.ok(narrowBar && narrowComposer && Math.abs(narrowBar.height - narrowComposer.height) < 20);
+  await anchored.click({ position: { x: 5, y: 12 } });
+  await searchPage.locator('[data-selection-bar]').waitFor({ state: 'detached' });
+  await searchPage.goto(base + '/messages');
+  await enterSearch('');
+  await searchPanel.locator('[data-search-peer]').first().waitFor();
+  await searchPanel.getByRole('button', { name: '清空最近搜索' }).click();
+  await searchPanel.getByText('暂无最近搜索').waitFor();
+  await enterSearch(receiver.name);
+  await searchPanel.getByRole('button', { name: '更多联系人' }).click();
+  await searchPage.locator('[data-search-page] [data-search-peer] mark').first().waitFor();
+  assert.equal(new URL(searchPage.url()).pathname, '/messages/search/contacts');
+  await searchPage.goBack();
+  await enterSearch('多选转发测试');
+  await searchPanel.getByRole('button', { name: '更多聊天记录' }).click();
+  await searchPage.locator('[data-search-page] [data-search-peer]').first().click();
+  await searchPage.locator('[data-search-page] [data-search-hit]').first().waitFor();
+  assert.equal(new URL(searchPage.url()).pathname, '/messages/search/records/' + conversationId);
+  assert.equal(await searchPage.locator('[data-search-box]').evaluate(el => !!el.closest('[inert]')), true);
+  for (const width of [320, 600, 960]) {
+    await searchPage.setViewportSize({ width, height: 740 });
+    await searchPage.locator('[data-search-timeline]').waitFor();
+    assert.ok(await searchPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+
+  await searchPage.goto(base + '/messages');
+  await enterSearch('移动端文字在前');
+  await searchPanel.getByRole('button', { name: '更多聊天记录' }).click();
+  const imageSearchDialog = searchPage.getByRole('dialog', { name: '聊天记录' });
+  const imageHit = imageSearchDialog.locator('[data-search-hit]').filter({ hasText: '移动端文字在前' }).first();
+  await imageHit.waitFor();
+  const imageSearchUrl = searchPage.url();
+  const searchPreviewImage = imageHit.locator('[data-media-preview] img');
+  await searchPreviewImage.waitFor({ timeout: 20_000 });
+  await waitForNumber(async () => await searchPreviewImage.evaluate(async node => {
+    const image = node as HTMLImageElement;
+    await image.decode();
+    return image.naturalWidth;
+  }), width => width > 0, 'search result preview image loads through the shared chat media pipeline');
+  await imageHit.locator('[data-media-preview]').getByRole('button', { name: '查看大图' }).click();
+  const searchImageViewer = searchPage.getByRole('dialog', { name: '聊天图片' });
+  await searchImageViewer.waitFor();
+  const searchLargeImage = searchImageViewer.getByAltText('聊天图片大图');
+  await searchLargeImage.waitFor();
+  await waitForNumber(async () => await searchLargeImage.evaluate(async node => {
+    const image = node as HTMLImageElement;
+    await image.decode();
+    return image.naturalWidth;
+  }), width => width > 0, 'search result preview opens the shared full image viewer');
+  assert.equal(searchPage.url(), imageSearchUrl,
+    'opening a search result image does not navigate into the chat');
+  await searchImageViewer.getByRole('button', { name: '关闭', exact: true }).click();
+  await searchImageViewer.waitFor({ state: 'detached' });
+  await searchPage.close();
   await desktop.bringToFront();
 
   mark('top tabs preserve chat and files scroll positions');

@@ -54,6 +54,15 @@ export const tabResume = {
   },
   drop(key: string) { snapshots.delete(key); },
 };
+export type SearchRoute = { scope: 'contacts' | 'records'; conversation?: string };
+
+export function searchRoute(path: string): SearchRoute | undefined {
+  const match = /^\/messages\/search\/(contacts|records)(?:\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}))?$/.exec(path.split('?')[0]!);
+  if (!match || (match[1] === 'contacts' && match[2])) return;
+  if (match[1] === 'contacts') return { scope: 'contacts' };
+  return match[2] ? { scope: 'records', conversation: match[2] } : { scope: 'records' };
+}
+
 export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'privacy' | 'security' | 'security/fingerprint'
   | 'data' | 'data/cache-content' | 'messages' | 'messages/trash' | 'appearance' | 'about';
 

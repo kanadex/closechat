@@ -6,6 +6,7 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
+import { CloudSearch } from './search/cloud-search.ts';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
 import { forwardCardPreview, messageSummary, placedImages, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
@@ -76,6 +77,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   private readonly keys: Pool;
 
+  readonly search: CloudSearch;
+
   private extensionReady = true;
 
   private anchorReady = true;
@@ -99,6 +102,10 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     this.bodyKey = Buffer.from(messageKey, 'base64url');
     this.mediaKey = deriveMediaKey(messageKey);
     this.kek = Buffer.from(kekKey, 'base64url');
+    this.search = new CloudSearch(business, this.bodyKey, {
+      seal: data => seal(this.bodyKey, data), open: data => open(this.bodyKey, data),
+      content: row => this.readContent(row),
+    });
     if (this.bodyKey.length !== 32 || this.kek.length !== 32) {
       throw new Error('Message key and KEK must each decode to 32 bytes');
     }
@@ -245,6 +252,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       }
       await connection.execute('UPDATE messages SET recalled_at = UTC_TIMESTAMP(3) WHERE conversation_id = UUID_TO_BIN(?) AND seq = ?',
         [input.conversationId, input.seq]);
+      if (this.search.ready) await connection.execute(
+        'DELETE FROM search_terms WHERE conversation_id=UUID_TO_BIN(?) AND seq=?', [input.conversationId, input.seq]);
       await releaseMessage(connection, input.conversationId, input.seq);
       // 撤回提示不落在时间线末尾：锚点指向被撤回的那一行，显示位置与原来的气泡相同。
       const system = await this.insertMessage(connection, { ...input, clientMsgId: randomUUID(), chatType: 'cloud', body: '' },
@@ -664,6 +673,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           );
         }
         if (item.group) {
+          await this.search.index(connection, input.conversationId, stored.seq, '', item.group.node);
           const body = seal(this.bodyKey, Buffer.from(JSON.stringify(item.group.node), 'utf8'));
           await connection.execute(
             'INSERT INTO forward_groups (group_id, conversation_id, seq, owner_id, body_ciphertext, key_version, created_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, UUID_TO_BIN(?), ?, 1, FROM_UNIXTIME(? / 1000))',
@@ -726,6 +736,10 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       extraValues.push('?');
       extraParams.push(anchorSeq);
     }
+    if (this.search.ready) {
+      extraColumns.push('search_indexed');
+      extraValues.push('TRUE');
+    }
     if (input.forwardBatchId) {
       extraColumns.push('forward_batch_id');
       extraValues.push('?');
@@ -738,6 +752,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       [input.conversationId, seq, messageId, input.senderAccountId, input.senderDeviceId, input.clientMsgId, input.chatType,
         body, input.now, ...extraParams],
     );
+    if (!content.system && !content.forward_group && input.chatType === 'cloud') {
+      await this.search.index(connection, input.conversationId, seq, content.text);
+    }
     await connection.execute(
       'INSERT INTO message_deliveries (device_id, conversation_id, seq) SELECT d.device_id, m.conversation_id, ? FROM conversation_members m JOIN devices d ON d.account_id = m.account_id WHERE m.conversation_id = UUID_TO_BIN(?) AND d.revoked_at IS NULL AND (? IS NULL OR m.account_id = UUID_TO_BIN(?))',
       [seq, input.conversationId, audienceAccountId ?? null, audienceAccountId ?? null],

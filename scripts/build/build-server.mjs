@@ -26,9 +26,12 @@ const entries = {
 };
 
 // esbuild never deletes stale output; a renamed entry would otherwise stay in the archive.
-rmSync(join(root, 'packages/api-server/dist'), { recursive: true, force: true });
+const checkOnly = process.argv.includes('--check');
+if (!checkOnly) rmSync(join(root, 'packages/api-server/dist'), { recursive: true, force: true });
 
-await build({
+const { metafile, outputFiles } = await build({
+  write: !checkOnly,
+  metafile: true,
   absWorkingDir: root,
   entryPoints: entries,
   outdir: 'packages/api-server/dist',
@@ -47,11 +50,24 @@ await build({
 
 });
 
-const verify = ['server', 'admin-server', 'schema-cli', 'reset-mfa-cli']
-  .map(name => readFileSync(join(root, 'packages/api-server/dist', name + '.js'), 'utf8'));
+// 用构建依赖图检查进程边界，不在压缩产物中猜测函数名
+for (const [output, metadata] of Object.entries(metafile.outputs)) {
+  if (!metadata.entryPoint) continue;
+  const usesSearch = Object.keys(metadata.inputs).some(file => file.startsWith('packages/api-server/src/search/'));
+  if (usesSearch !== (metadata.entryPoint === entries.server)) throw new Error('unexpected search dependency: ' + output);
+}
+
+const verify = Object.keys(entries)
+  .map(name => {
+    const file = join(root, 'packages/api-server/dist', name + '.js');
+    if (!checkOnly) return readFileSync(file, 'utf8');
+    const output = outputFiles.find(entry => entry.path === file);
+    if (!output) throw new Error('missing build output: ' + name);
+    return output.text;
+  });
 for (const [index, source] of verify.entries()) {
   if (/from\s+["']\.{1,2}\//.test(source) || /from\s+["']@closechat\/.*\.ts["']/.test(source)) {
     throw new Error('bundle still imports relative sources: ' + Object.keys(entries)[index]);
   }
 }
-console.log('[build:server] dist ready: ' + Object.keys(entries).join(', '));
+console.log('[build:server] ' + (checkOnly ? 'verified in memory: ' : 'dist ready: ') + Object.keys(entries).join(', '));

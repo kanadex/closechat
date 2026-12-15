@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>消息搜索 · 离线合成数据</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.5 system-ui;color-scheme:light;--bg:white;--input:#f3f3f3;--hover:#ebf3fc;--line:#ddd;--dim:#616161;--brand:#07599e}
+.dark{color-scheme:dark;--bg:#252525;--input:#303030;--hover:#393939;--line:#474747;--dim:#bbb;--brand:#80caff;color:white}
+body{margin:0;background:var(--bg)}
+button,input{border:0;border-radius:6px;font:inherit;color:inherit;background:transparent;padding:8px;min-height:36px}
+button{cursor:pointer}button:hover,button:focus-visible{background:var(--hover)}
+input{min-width:0;background:var(--input);flex:1}
+header,footer,.tools{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px}
+header{border-bottom:1px solid var(--line);font-size:18px;font-weight:600}
+aside{position:relative;width:min(100%,320px);border-right:1px solid var(--line);height:100dvh}
+small,footer{color:var(--dim);font-size:13px}
+.row{display:flex;gap:10px;align-items:center;text-align:left;width:100%;overflow-wrap:anywhere}
+.avatar{border-radius:50%;background:var(--input);flex:none;width:40px;line-height:40px;text-align:center}
+#results,#menu,dialog{background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 32px #0002;padding:10px}
+#results,#menu{position:absolute;top:114px;left:10px;width:min(370px,100vw - 20px);max-height:calc(100dvh - 125px);overflow:auto}
+#menu{left:auto;right:10px;width:auto}
+dialog{height:min(80dvh,660px);width:min(90vw,880px);max-width:none;max-height:none}
+dialog::backdrop{background:#0006}
+.split{display:grid;grid-template-columns:minmax(220px,36%) 1fr;height:calc(100% - 125px)}
+nav,article{overflow:auto;padding:8px}
+article{border-left:1px solid var(--line)}
+mark{color:var(--brand);background:transparent;font-weight:bold}
+time{display:block;text-align:center;color:var(--dim);margin:12px}
+.bubble{margin:8px;background:var(--input);padding:12px;max-width:85%;text-align:left;overflow-wrap:anywhere}
+.me{display:block;margin-left:auto;background:var(--hover)}
+footer{position:absolute;bottom:0;flex-wrap:wrap}
+@media(max-width:767px){aside,dialog{width:100%;height:100dvh;border:0;border-radius:0}.split{display:block}nav,article{height:100%}article:not(.show),nav:has(+.show){display:none}}
+@media(prefers-reduced-motion:no-preference){dialog[open],#results:not([hidden]){animation:enter 200ms ease-in}@keyframes enter{from{opacity:0;transform:translateY(-4px)}}}
+</style>
+<aside>
+<header>消息<button id="theme">切换主题</button></header>
+<div class="tools"><input aria-label="搜索" type="search" placeholder="搜索"><button id="plus" aria-label="添加">＋</button></div>
+<div id="list"></div><section id="results" hidden></section>
+<div id="menu" hidden><button>添加好友</button></div>
+<footer>离线合成数据<select aria-label="状态"><option>默认</option><option>加载</option><option>失败</option><option>断线</option><option>空</option><option>长文本</option></select></footer>
+</aside>
+<dialog><header><button id="back">返回</button><span></span><button id="close">关闭</button></header>
+<div class="tools"><input type="search" aria-label="继续搜索"></div><div class="split"><nav></nav><article></article></div></dialog>
+<script>
+const el = q => document.querySelector(q);
+const results = el('#results'), menu = el('#menu'), field = el('input'), dialog = el('dialog'), detail = el('article');
+const peers = ['林欢','林乔','乔木'];
+let recent = peers.slice(0,2), mode;
+const row = (name, label) => '<button class="row"><span class="avatar">'+name[0]+'</span><span>'+name+'<br><small>'+label+'</small></span></button>';
+const show = name => { recent=[name,...recent.filter(n=>n!==name)];dialog.close();results.hidden=true;el('#list').innerHTML=row(name,'已定位 · 我喜欢你') };
+function preview(name) {
+  detail.className='show';
+  detail.innerHTML='<header>'+name+'<button>进入聊天</button></header><time>昨天 12:50</time><button class="bubble"><mark>我</mark>喜<mark>欢你</mark><br><small>12:50</small></button><time>今天 10:25</time><button class="bubble me">来自聊天记录<br><mark>我欢你</mark><br><small>10:25</small></button>';
+  detail.onclick=e=>{if(e.target.closest('button'))show(name)};
+}
+function draw() {
+  const target=dialog.open?el('nav'):results, state=el('select').value;
+  detail.innerHTML='';detail.className='';
+  const q=field.value.trim();
+  if(!dialog.open)results.hidden=false;
+  if(!['默认','长文本'].includes(state)){
+    target.innerHTML=({'加载':'正在搜索…','失败':'搜索失败 <button>重试</button>','断线':'连接已断开','空':'无匹配结果，试试更短的关键词'})[state];
+    if(target.querySelector('button'))target.querySelector('button').onclick=()=>{el('select').selectedIndex=0;draw()};
+    return;
+  }
+  target.replaceChildren();
+  for(const title of !q?['最近搜索']:dialog.open?[mode]:['联系人','聊天记录']){
+    const block=document.createElement('section'), records=title==='聊天记录';
+    block.innerHTML='<div class="tools">'+title+(dialog.open?'':'<button>'+(q?'更多':'清空')+'</button>')+'</div>';
+    const action=block.querySelector('button');
+    if(action)action.onclick=()=>{
+      if(!q){recent=[];draw();return}
+      mode=title;el('dialog header span').textContent=title;el('dialog input').value=q;
+      results.hidden=true;dialog.showModal();draw();
+    };
+    for(const name of q?peers:recent){
+      const label=records?'2 条相关聊天记录':state==='长文本'?'很长的用户名'.repeat(9):'好友';
+      block.insertAdjacentHTML('beforeend',row(name,label));
+      block.lastChild.onclick=()=>{
+        if(!records){show(name);return}
+        if(!dialog.open)action.click();
+        preview(name);
+      };
+    }
+    if(!q&&!recent.length)block.append('暂无最近搜索');
+    target.append(block);
+  }
+  if(dialog.open&&mode==='聊天记录'&&q&&matchMedia('(min-width:768px)').matches)preview(peers[0]);
+}
+el('#list').innerHTML=peers.map(n=>row(n,'我喜欢你')).join('');
+field.onfocus=field.oninput=()=>{menu.hidden=true;draw()};
+el('dialog input').oninput=e=>{field.value=e.target.value;draw()};
+el('select').onchange=draw;
+el('#plus').onclick=()=>{results.hidden=true;menu.hidden=!menu.hidden};
+menu.onclick=()=>{menu.hidden=true;el('#list').textContent='添加好友 · 按完整用户名查找'};
+el('#theme').onclick=()=>document.documentElement.classList.toggle('dark');
+el('#back').onclick=()=>detail.className?detail.className='':dialog.close();
+el('#close').onclick=()=>dialog.close();
+document.onkeydown=e=>{if(e.key==='Escape')results.hidden=menu.hidden=true};
+</script></html>

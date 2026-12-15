@@ -1,6 +1,7 @@
 /* Opens server-to-device projections. Plain profile models stay inside browser memory only. */
-import { base64ToBytes, openMessage } from '@closechat/shared/client-crypto';
-import type { DeviceCiphertext, ForwardGroupMeta, FriendRequestState, FriendState, MessageContent } from '@closechat/shared/protocol';
+import { base64ToBytes, bytesToBase64, sealMessage, openMessage } from '@closechat/shared/client-crypto';
+import type { SearchCommand, SearchResult, DeviceCiphertext, ForwardGroupMeta, FriendRequestState, FriendState, MessageContent } from '@closechat/shared/protocol';
+import { api } from './api.ts';
 import type { Conversation, Friend, FriendRequest, ProfileView, UserProfile, WireConversation, WireFriend, WireFriendRequest, WireProfile, WireProfileView, WireTrashPage } from './api.ts';
 import { sessionStore } from './stores.ts';
 
@@ -12,6 +13,17 @@ export function currentDeviceKey(): Uint8Array | undefined {
 export async function openDeviceValue<T>(authKey: Uint8Array, sealed: DeviceCiphertext): Promise<T> {
   const plaintext = await openMessage(authKey, base64ToBytes(sealed.ciphertext), 'server-to-client');
   return JSON.parse(new TextDecoder().decode(plaintext)) as T;
+}
+
+export async function searchCloud(command: SearchCommand, signal?: AbortSignal): Promise<SearchResult> {
+  const key = currentDeviceKey();
+  if (!key) throw new Error('设备密钥尚未就绪，请稍后重试');
+  const payload = new TextEncoder().encode(JSON.stringify({ type: 'search', command }));
+  const ciphertext = bytesToBase64(await sealMessage(key, payload, 'client-to-server'));
+  const response = await api.search({ ciphertext }, signal);
+  signal?.throwIfAborted();
+  if (currentDeviceKey() !== key) throw new Error('设备已切换，请重新搜索');
+  return openDeviceValue<SearchResult>(key, response).catch(() => { throw new Error('无法读取搜索结果，请重新搜索'); });
 }
 
 export async function openForwardMeta(authKey: Uint8Array, packet: string): Promise<ForwardGroupMeta> {

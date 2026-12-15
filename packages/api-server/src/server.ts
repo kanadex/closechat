@@ -14,7 +14,7 @@ import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire, projectConversation } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
 import { readMySqlSchema } from './schema-reconcile.ts';
-import { isDeferredCloudAction, isDeferredMessageColumn, isPendingChatMessageExtension, planSchema } from './schema-reconcile.ts';
+import { isPendingSearch, isDeferredCloudAction, isDeferredMessageColumn, isPendingChatMessageExtension, planSchema } from './schema-reconcile.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { AdmissionLimiter, createAdmissionRedis } from './rate-limit.ts';
 import { createChatIngress } from './http.ts';
@@ -88,6 +88,7 @@ async function main(): Promise<void> {
   const social: SocialDeps = {
       pool: business,
       store,
+      searchLimit: (address, account) => limiter.search(address, account),
       lookupLimit: (address, username) => limiter.lookup(address, username),
       renameLimit: (accountId, consume) => limiter.usernameChange(accountId, consume),
       presence: accountIds => presence.statusOfMany(accountIds),
@@ -177,12 +178,14 @@ async function main(): Promise<void> {
         const info = (rows as Array<{ name: string; version: string }>)[0];
         if (!info || info.name !== target.name) throw new Error('Unexpected database for ' + role);
         const plan = planSchema('mysql', databaseSchema[role], await readMySqlSchema(connection, target.name));
-        // 允许的待补结构只有两类：已知的消息扩展列，以及可以降级运行的单功能列。
+        // 独立功能的待补表不能关闭已有媒体或文本路径
         const pendingExtension = role === 'business' && plan.actions.length > 0
           && plan.actions.every(action => isPendingChatMessageExtension(action) || isDeferredMessageColumn(action));
         if (plan.blockers.length || (plan.actions.length && !pendingExtension)) throw new Error('Database schema requires review: ' + role + ' · run pnpm db:plan');
         if (role === 'business') {
-          mediaReady = plan.actions.every(action => isDeferredMessageColumn(action) || isDeferredCloudAction(action));
+          mediaReady = plan.actions.every(action => isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action));
+          store.search.ready = mediaReady && !plan.actions.some(isPendingSearch);
+          if (!store.search.ready) log('db', '搜索待升级，请审阅 pnpm run db:plan');
           anchorReady = mediaReady && !plan.actions.some(isDeferredMessageColumn);
           store.setMessageExtensionReady(mediaReady);
           store.setMessageAnchorReady(anchorReady);

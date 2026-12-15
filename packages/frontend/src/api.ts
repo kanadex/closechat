@@ -198,6 +198,8 @@ const send = <T>(path: string, body: unknown, method = 'POST') => call<T>(path, 
 let refreshInFlight: Promise<SessionIdentity> | null = null;
 
 export const api = {
+  search: (packet: DeviceCiphertext, signal?: AbortSignal) =>
+    call<DeviceCiphertext>(EP.search, { method: 'POST', body: JSON.stringify(packet), cache: 'no-store', signal: signal ?? null }),
   cloudFiles: (body: { scope?: 'all' | 'sent' | 'received'; conversationId?: string; since?: number; until?: number;
     cursor?: string; remove?: string; revision?: string; related?: string; auto?: boolean }, signal?: AbortSignal) =>
     call<{ packet: string }>(EP.cloudFiles, { method: 'POST', body: JSON.stringify(body), signal: signal ?? null, cache: 'no-store' }),
@@ -384,7 +386,7 @@ export const api = {
     if (query.limit !== undefined) params.set('limit', String(query.limit));
     if (query.forward_group !== undefined) params.set('forward_group', query.forward_group);
     const suffix = params.toString();
-    return call<{ messages: HistoryMessage[]; conversation: Conversation; forward_meta?: string;
+    return call<{ messages: HistoryMessage[]; conversation: WireConversation; forward_meta?: string;
       has_more: boolean; next_before: number | null; has_newer: boolean; next_after: number | null }>(
       EP.conversations.messages(conversationId) + (suffix ? '?' + suffix : ''), signal ? { signal } : {},
     );
@@ -404,6 +406,8 @@ export const api = {
 export function describeError(error: unknown, fallback = '操作未能完成，请重试'): string {
   if (error instanceof ApiError) {
     const copy: Record<string, string> = {
+      invalid_search: '搜索条件已失效，请重新输入',
+      search_upgrade_pending: '搜索暂不可用，请在服务升级后重试',
       network: '网络不可用，请检查连接后重试',
       auth_required: '登录状态已失效，请重新登录',
       auth_failed: '登录状态已失效，请重新登录',

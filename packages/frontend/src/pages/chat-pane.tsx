@@ -12,7 +12,7 @@ import {
   ArrowDownRegular, ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatMultipleRegular, ChevronDownRegular, CopyRegular,
   DeleteRegular, DismissRegular,
 } from '@fluentui/react-icons';
-import { placedImages, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { MAX_FORWARD_MESSAGES, placedImages, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { api, type Conversation } from '../api.ts';
 import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
@@ -43,11 +43,23 @@ const useStyles = makeStyles({
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   avatarButton: { minWidth: '36px', width: '36px', height: '36px', padding: 0, flexShrink: 0 },
   selectionBar: {
-    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap',
-    padding: '10px 16px', borderTop: '1px solid ' + tokens.colorNeutralStroke2,
-    backgroundColor: tokens.colorNeutralBackground2,
+    position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+    flexDirection: 'column', gap: '10px', backgroundColor: tokens.colorNeutralBackground1,
+    '@media (max-width: 767px)': {
+      flexDirection: 'row', justifyContent: 'space-evenly', gap: '2px', paddingBottom: 'env(safe-area-inset-bottom)',
+      fontSize: tokens.fontSizeBase200,
+    },
   },
-  selectionActions: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
+  selectionActions: {
+    display: 'flex', gap: 'clamp(4px, 1vw, 18px)', alignItems: 'center',
+    '& button': { backgroundColor: tokens.colorNeutralBackground3, width: '40px', height: '40px' },
+    '& button:hover:enabled': { backgroundColor: tokens.colorNeutralBackground3Hover },
+    '& button:active:enabled': { backgroundColor: tokens.colorNeutralBackground3Pressed },
+    '@media (max-width: 767px)': {
+      gap: '2px', '& button': { width: '36px', minWidth: '36px', height: '36px', backgroundColor: 'transparent' },
+    },
+  },
+  selectionCount: { whiteSpace: 'nowrap', '@media (max-width: 767px)': { fontSize: tokens.fontSizeBase200 } },
 
   muted: { color: tokens.colorNeutralForeground3 },
 });
@@ -84,14 +96,20 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     setSelecting(true);
     setSelectedSeqs(new Set([seq]));
   }, []);
+  const selectedRef = useRef(selectedSeqs);
+  selectedRef.current = selectedSeqs;
   const toggleSelection = useCallback((seq: number) => {
+    if (selectedRef.current.size >= MAX_FORWARD_MESSAGES && !selectedRef.current.has(seq)) {
+      toast.notify('error', '无法继续选择', '一次最多选择 ' + MAX_FORWARD_MESSAGES + ' 条消息');
+      return;
+    }
     setSelectedSeqs(previous => {
       const next = new Set(previous);
       if (next.has(seq)) next.delete(seq);
       else next.add(seq);
       return next;
     });
-  }, []);
+  }, [toast]);
   const exitSelection = useCallback(() => {
     setSelecting(false);
     setSelectedSeqs(new Set());
@@ -113,10 +131,11 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   }, [exitSelection, selecting, selectedSeqs]);
   useEffect(() => {
     if (!selecting) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') exitSelection(); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented && !multiDeleteOpen && !forwardRequest
+      && !document.querySelector('[role="menu"], [role="dialog"]')) exitSelection(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [exitSelection, selecting]);
+  }, [exitSelection, selecting, multiDeleteOpen, forwardRequest]);
   const applyOutbox = useRef(timeline.applyOutbox);
   applyOutbox.current = timeline.applyOutbox;
   // 首个快照里的失败是历史状态：页面刚打开时不该重放提示与对话框，
@@ -182,15 +201,21 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const path = usePath();
   const params = new URLSearchParams(path.split('?')[1]);
   const back = params.get('from') === 'files' ? tabResume.destination('/files') : params.get('from') === 'friends' ? '/friends' : backTo;
-  const lastFile = useRef<string | undefined>(undefined);
+  const lastJump = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (timeline.phase !== 'ready' || lastFile.current === path) return;
+    if (timeline.phase !== 'ready' || lastJump.current === path || path.split('?')[0] !== '/messages/' + conversationId) return;
     const query = new URLSearchParams(path.split('?')[1]);
     const seq = Number(query.get('seq')), media = query.get('media');
-    if (query.get('from') !== 'files' || !Number.isSafeInteger(seq) || seq < 1 || !media || !/^[a-f0-9-]{36}$/i.test(media)) return;
-    lastFile.current = path;
+    if (!Number.isSafeInteger(seq) || seq < 1) return;
+    if (query.get('from') === 'search') {
+      lastJump.current = path;
+      listRef.current?.jumpTo(seq);
+      return;
+    }
+    if (query.get('from') !== 'files' || !media || !/^[a-f0-9-]{36}$/i.test(media)) return;
+    lastJump.current = path;
     listRef.current?.jumpTo(seq, media);
-  }, [path, timeline.phase]);
+  }, [conversationId, path, timeline.phase]);
   const subtitle = conversation.is_friend ? undefined : <Badge size="small" appearance="outline" color="warning">非好友</Badge>;
   const blockedReason = !conversation.is_friend ? '已删除好友，无法发送消息'
     : status.state !== 'ready' ? '连接中，暂不能发送'
@@ -265,8 +290,11 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     </div>
     {profileName ? <ProfileDialog key={profileName} username={profileName} onClose={() => setProfileName(null)} /> : null}
     <BlockingErrorDialog open={blocking !== null} title="无法完成操作" message={blocking ?? ''} onClose={() => setBlocking(null)} />
-    {selecting ? <div className={styles.selectionBar} role="toolbar" aria-label="已选消息操作" data-selection-bar>
-      <Text weight="semibold">已选择 {selectedSeqs.size} 条消息</Text>
+    <ChatComposer conversationId={conversationId} isFriend={conversation.is_friend} canSend={canSend}
+      blockedReason={blockedReason} accountId={accountId} selfName={selfName} peerName={peerName}
+      {...(reply ? { reply } : {})} onClearReply={() => setReply(undefined)}
+      selection={selecting ? <div className={styles.selectionBar} role="toolbar" aria-label="已选消息操作" data-selection-bar>
+      <Text aria-live="polite" className={styles.selectionCount} weight="semibold">已选择 {selectedSeqs.size} 条消息</Text>
       <div className={styles.selectionActions}>
         <AppMenu>
           <MenuTrigger disableButtonEnhancement>
@@ -290,9 +318,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         <Button appearance="subtle" shape="circular" icon={<DismissRegular />} aria-label="取消选择" title="取消选择"
           onClick={exitSelection} />
       </div>
-    </div> : <ChatComposer conversationId={conversationId} isFriend={conversation.is_friend} canSend={canSend}
-      blockedReason={blockedReason} accountId={accountId} selfName={selfName} peerName={peerName}
-      {...(reply ? { reply } : {})} onClearReply={() => setReply(undefined)} />}
+    </div> : null} />
     <ConfirmDialog open={multiDeleteOpen} options={{
       title: '删除所选消息',
       message: '删除后消息会从你的聊天中移除并进入设置中的消息回收站，不会影响对方的聊天记录。',
