@@ -1153,23 +1153,26 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     const themeButton = touchPage.getByRole('button', { name: '切换主题' });
     const accountButton = touchPage.getByRole('button', { name: '账户菜单' });
     const backgroundColor = (locator: import('playwright').Locator) => locator.evaluate(el => getComputedStyle(el).backgroundColor);
+    const backgroundMatches = (locator: import('playwright').Locator, expected: string) =>
+      locator.evaluate((el, value) => getComputedStyle(el).backgroundColor === value ? 1 : 0, expected);
+    const waitPressed = (locator: import('playwright').Locator, initial: string, open: boolean, label: string) =>
+      waitForNumber(async () => backgroundMatches(locator, initial), value => value === (open ? 0 : 1), label);
     const initialTheme = await backgroundColor(themeButton);
     const initialAccount = await backgroundColor(accountButton);
     await themeButton.tap();
     await touchPage.getByRole('menu', { name: '切换主题' }).waitFor();
-    assert.notEqual(await backgroundColor(themeButton), initialTheme, 'theme menu trigger shows its pressed background while open');
+    await waitPressed(themeButton, initialTheme, true, 'theme menu trigger shows its pressed background while open');
     await accountButton.tap();
     await touchPage.getByRole('menu', { name: '账户菜单' }).waitFor();
     await touchPage.getByRole('menu', { name: '切换主题' }).waitFor({ state: 'hidden' });
-    assert.notEqual(await backgroundColor(accountButton), initialAccount, 'account menu trigger shows its pressed background while open');
-    assert.equal(await backgroundColor(themeButton), initialTheme, 'closing the theme menu clears its pressed background');
+    await waitPressed(accountButton, initialAccount, true, 'account menu trigger shows its pressed background while open');
+    await waitPressed(themeButton, initialTheme, false, 'closing the theme menu clears its pressed background');
     const messages = touchPage.getByRole('link', { name: '消息', exact: true });
     await messages.tap();
-    await touchPage.waitForTimeout(250);
     await touchPage.getByRole('menu', { name: '账户菜单' }).waitFor({ state: 'hidden' });
     assert.equal(await touchPage.getByRole('menu').count(), 0, 'tapping another tab closes the open popover');
-    assert.equal(await backgroundColor(themeButton), initialTheme, 'theme trigger stays clean after the popover closes');
-    assert.equal(await backgroundColor(accountButton), initialAccount, 'account trigger stays clean after the popover closes');
+    await waitPressed(themeButton, initialTheme, false, 'theme trigger stays clean after the popover closes');
+    await waitPressed(accountButton, initialAccount, false, 'account trigger stays clean after the popover closes');
   } finally { await touchContext.close(); }
   await settingsPage.close();
   mark('file preview recovers after a rate limited ticket');

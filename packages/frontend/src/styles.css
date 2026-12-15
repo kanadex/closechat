@@ -17,9 +17,10 @@ html[data-theme="light"] { background: #f5f5f5; }
     --colorSubtleBackgroundPressed: transparent;
     --colorSubtleBackgroundSelected: transparent;
   }
-  /* Some touch environments (headless Chromium, touch emulation) drop :hover after a tap, so the open
-   * trigger would look identical to the idle state. Paint the subtle pressed background explicitly. */
-  button[data-subtle-menu-trigger][aria-expanded="true"] {
-    background-color: var(--colorSubtleBackgroundPressed);
-  }
+}
+/* Some touch environments (headless Chromium, touch emulation) drop :hover after a tap, so the open
+ * trigger would look identical to the idle state. Paint the subtle pressed background explicitly,
+ * independent of the hover media feature. */
+button[data-subtle-menu-trigger][aria-expanded="true"] {
+  background-color: var(--colorSubtleBackgroundPressed);
 }
