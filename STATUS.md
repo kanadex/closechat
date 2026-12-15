@@ -2,6 +2,16 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-15 PR #8 集成夹具选择器修复
+
+**同步与数据库。** 本地 main 快进到 PR #8 的 0fc13d2（领先 origin/main 3 个提交），包含服务器表情支持与单图无气泡展示。只读执行 pnpm run db:plan 得到 stickers 新表的计划摘要 096ca4763d1e3d97f9a35fa5db19cd32ae4bbb5da348eab19487404f54ec4a70；未执行 db:sync。表情对象走现有 MediaStorage 的 stickers/ 前缀，但前端表情面板尚未接入媒体缓存。
+
+**CI 失败原因。** 远程集成测试在 lone image bubble 用例失败：bareRow.locator('[aria-haspopup="menu"]') 与 ordered.locator('[aria-haspopup="menu"]') 同时匹配消息气泡 div 和内部“更多消息操作”按钮，Playwright strict mode 报错；这不是消息气泡渲染逻辑回归。
+
+**修复。** packages/api-server/tests/chat.browser-fixture.ts 中两处选择器收窄为 div[aria-haspopup="menu"]，只检查气泡容器。
+
+**验证。** 在 WSL Ubuntu-a10 运行 pnpm run test:local，退出码 0：离线套件 248 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 51.24 秒）；夹具第 35 步 lone image bubble 通过。尚未在远程 CI 重跑该修复。
+
 ## 2026-12-15 表情库服务端
 
 **需求。** 每个账号拥有服务端同步的静态 WebP 表情库（最多 100 张，不占聊天 5 GiB 配额）：支持从可见消息图片收藏、从相册上传添加、列表/下载/删除，并在发送时物化为普通图片消息媒体。表情库只存自己的 `sticker_id` 与独立对象，消息内容不出现 `sticker_id`。

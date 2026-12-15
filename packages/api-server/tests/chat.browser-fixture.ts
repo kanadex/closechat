@@ -822,12 +822,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await waitForNumber(() => imageRows.count(), count => count === imageRowsBefore + 1, 'lone image message is appended');
   const bareRow = imageRows.last();
   assert.equal(await bareRow.locator('[data-media-preview]').count(), 1, 'the lone image message has exactly one image');
-  const bareBubble = bareRow.locator('[aria-haspopup="menu"]');
+  const bareBubble = bareRow.locator('div[aria-haspopup="menu"]');
   await waitForNumber(() => bareBubble.evaluate(node => getComputedStyle(node).backgroundColor === 'rgba(0, 0, 0, 0)' ? 1 : 0),
     value => value === 1, 'lone image message renders without a bubble background');
   assert.equal(await bareBubble.evaluate(node => getComputedStyle(node).paddingLeft), '0px',
     'lone image message has no bubble padding on desktop');
-  assert.notEqual(await ordered.locator('[aria-haspopup="menu"]').evaluate(node => getComputedStyle(node).backgroundColor),
+  assert.notEqual(await ordered.locator('div[aria-haspopup="menu"]').evaluate(node => getComputedStyle(node).backgroundColor),
     'rgba(0, 0, 0, 0)', 'multi-image message keeps its bubble');
 
   mark('middle recall');
