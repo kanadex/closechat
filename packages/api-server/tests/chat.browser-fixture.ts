@@ -1557,9 +1557,17 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const trashConversation = trashPage.locator('[data-message-trash] form [data-choice-trigger]');
   await selectChoice(trashConversation, conversationId);
   assert.equal(await trashConversation.getAttribute('data-choice-trigger'), conversationId);
+  const filteredTrash = trashPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === EP.messageTrash && response.request().method() === 'GET'
+      && url.searchParams.get('conversation_id') === conversationId;
+  });
   await trashPage.getByRole('button', { name: '筛选', exact: true }).click();
+  await filteredTrash;
+  await trashPage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await trashItem.waitFor();
-  assert.equal(await trashItem.locator('[data-message-at][data-row-key]').count(), 1, 'trash entry reuses the normal message bubble');
+  await waitForNumber(async () => await trashItem.locator('[data-message-at][data-row-key]').count(), count => count === 1,
+    'trash entry reuses the normal message bubble after the filtered reload');
   await trashItem.getByRole('button', { name: /恢复消息/ }).click();
   await trashItem.waitFor({ state: 'detached' });
   await trashPage.goto(base + '/settings/messages');
@@ -1601,6 +1609,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const searchDialog = searchPage.getByRole('dialog', { name: '聊天记录' });
   await searchDialog.locator('[data-search-hit]').filter({ has: searchPage.locator('[data-forward-card]') }).first().waitFor();
   await searchDialog.locator('[data-search-hit] mark').first().waitFor();
+  await searchDialog.locator('[data-separator]').first().waitFor({ state: 'attached' });
+  await searchDialog.locator('[data-floating-time]').waitFor({ state: 'attached' });
   assert.ok(await searchDialog.locator('[data-separator]').count());
   assert.equal(await searchDialog.locator('[data-floating-time]').count(), 1);
   const wireSearch = searchPage.waitForResponse(response => new URL(response.url()).pathname === EP.search);
@@ -1658,7 +1668,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   for (const width of [320, 600, 960]) {
     await searchPage.setViewportSize({ width, height: 740 });
     await searchPage.locator('[data-search-timeline]').waitFor();
-    assert.ok(await searchPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await searchPage.waitForFunction(() => document.documentElement.scrollWidth <= window.innerWidth);
   }
 
   await searchPage.goto(base + '/messages');

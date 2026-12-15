@@ -2,6 +2,18 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-16 CI 回收站筛选夹具竞态修复
+
+**现象。** GitHub `test:integration` 第三次失败在浏览器夹具第 1562 行：回收站条目已出现，但其中 `[data-message-at][data-row-key]` 数量为 0（期望 1）；本地完整门禁通过。
+
+**根因。** 夹具点击“筛选”后只等待旧的 `trashItem` 出现就立即计数。`MessageTrashPage` 在筛选状态变化后把 `phase` 设为 `loading` 并移除条目；CI 调度下，`waitFor()` 在旧条目仍可见时返回，随后 React 提交 loading 状态移除条目，紧接着的 `count()` 读到 0。本地 fetch/render 顺序恰好落在测量之后，没有触发。不是回收站气泡或搜索/设置功能回归。
+
+**修复。** 仅改 [chat.browser-fixture.ts](packages/api-server/tests/chat.browser-fixture.ts)：点击筛选前等待带 `conversation_id` 的 `GET /api/v1/message-trash` 响应，等待两帧渲染后用 `waitForNumber` 轮询气泡数量稳定为 1 再断言。同时把同一个搜索夹具里剩余的两个即时测量改成先等待：分隔符/悬浮时钟等待 `attached`（它们会被吸顶逻辑合法隐藏，不能等 visible），视口宽度循环用 `waitForFunction` 等待横向溢出稳定。产品代码、搜索和设置页均未改。
+
+**验证。** `node scripts/test-local.mjs` 完整通过：离线与三包类型检查 **266 项通过**，隔离集成 **5 项通过**（正式浏览器夹具 **60 个阶段**）。本地无法证明 CI 时序；需要提交此夹具修复后重跑 GitHub `test:integration`。
+
+**下一步。** 提交夹具与交接记录并 push，查看 CI 结果；若仍有 CI 专属失败，保留完整夹具步骤日志再定位新的等待点。
+
 ## 2026-12-16 CI 窄屏多选高度夹具竞态修复
 
 **现象。** GitHub `test:integration` 第二次失败在浏览器夹具第 1626 行：进入选择态后 `data-selection-bar` 与进入前记录的 `data-chat-composer` 高度差超过 20px；本地 WSL 完整门禁通过。
