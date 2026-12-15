@@ -157,7 +157,8 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
       writeError(ctx, 404, 'not_found', 'Not found');
       return;
     }
-    if (ctx.method === 'POST' || (ctx.method === 'PATCH' && path === EP.profile.self)) {
+    if (ctx.method === 'POST' || (ctx.method === 'PATCH' && path === EP.profile.self)
+      || (ctx.method === 'PUT' && path === EP.messageSettings)) {
       const requestBytes = Number(ctx.get('content-length') || 0);
       if (path === EP.auth.register && requestBytes > 16 * 1024) {
         writeError(ctx, 413, 'body_too_large', 'Registration body is too large');

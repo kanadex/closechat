@@ -449,6 +449,9 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
         const content: MessageContent = {
           text: item.images.length > 0 && item.text.startsWith('[图片] ') ? item.text.slice(4) : item.text,
           forward_sender_name: item.name,
+          ...(item.account_id ? { forward_sender_account_id: item.account_id } : {}),
+          ...(item.account_username ? { forward_sender_account_username: item.account_username } : {}),
+          ...(item.source_mode ? { forward_sender_source_mode: item.source_mode } : {}),
         };
         if (item.images.length) content.inline_media = item.images.map(attachment => ({ offset: 0, attachment }));
         if (item.nested) content.forward_group = { ...item.nested };

@@ -10,7 +10,7 @@ import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
 import { forwardCardPreview, messageSummary, placedImages, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
-import { buildForwardContent, forwardItemText, isForwardable } from '@closechat/shared/forward';
+import { buildForwardContent, buildForwardSource, forwardItemText, isForwardable } from '@closechat/shared/forward';
 import { deriveMediaKey, imageId, openVariant, sealVariant, type Descriptor } from './media/images.ts';
 import type { SessionPorts } from './session.ts';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '@closechat/shared/crypto';
@@ -24,6 +24,10 @@ interface StoredGroupItem {
   text: string;
   at: number;
   images: ImageAttachment[];
+  /** 原发送者允许实时来源资料时的账号引用；快照模式不保存。 */
+  accountId?: string;
+  accountUsername?: string;
+  sourceMode?: 'live' | 'snapshot';
   nested?: StoredGroupNode;
 }
 
@@ -263,6 +267,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         const childDepth = depth + 1;
         return {
           name: item.name, text: item.text, at: item.at, images: item.images,
+          ...(item.accountId ? { account_id: item.accountId } : {}),
+          ...(item.accountUsername ? { account_username: item.accountUsername } : {}),
+          ...(item.sourceMode ? { source_mode: item.sourceMode } : {}),
           ...(nested ? {
             nested: {
               group_id: childDepth <= MAX_FORWARD_DEPTH ? root + ':' + [...path, index].join(':') : '',
@@ -483,7 +490,12 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     for (const item of node.items) {
       budget.bytes += Buffer.byteLength(item.text, 'utf8');
       if (budget.bytes > MAX_FORWARD_GROUP_TEXT) throw new Error('invalid_forward');
-      const next: StoredGroupItem = { name: item.name, text: item.text, at: item.at, images: [] };
+      const next: StoredGroupItem = {
+        name: item.name, text: item.text, at: item.at, images: [],
+        ...(item.accountId ? { accountId: item.accountId } : {}),
+        ...(item.accountUsername ? { accountUsername: item.accountUsername } : {}),
+        ...(item.sourceMode ? { sourceMode: item.sourceMode } : {}),
+      };
       if (depth <= MAX_FORWARD_DEPTH) {
         for (const image of item.images) {
           next.images.push(await this.aliasForwardImage(connection, input, sourceConversationId, image.id, media));
@@ -510,16 +522,13 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     try {
       await connection.beginTransaction();
       await lockCloud(connection, input.senderAccountId);
-      const [privacyRows] = await connection.execute(
-        'SELECT forward_privacy FROM users WHERE account_id = UUID_TO_BIN(?) LIMIT 1', [input.senderAccountId]);
-      const hideForwardSource = Boolean((privacyRows as Array<{ forward_privacy: number }>)[0]?.forward_privacy);
       const conversationIds = [...new Set([input.conversationId, input.sourceConversationId])].sort();
       for (const conversationId of conversationIds) {
         await this.lockConversation(connection, { conversationId, senderAccountId: input.senderAccountId });
       }
       if (!await this.hasAcceptedPeer(connection, input.senderAccountId, input.conversationId, true)) throw new Error('not_friends');
       const batchKey = createHash('sha256').update(JSON.stringify([
-        input.senderDeviceId, input.clientMsgId, input.conversationId, input.sourceConversationId, input.seqs, input.mode,
+        input.senderDeviceId, input.clientMsgId, input.conversationId, input.sourceConversationId, input.seqs, input.mode, input.includeSource,
       ])).digest('hex');
       const [existingRows] = await connection.execute(
         'SELECT ' + this.selectedMessageColumns + ' FROM messages m WHERE m.sender_device_id = UUID_TO_BIN(?) AND m.forward_batch_id = ? ORDER BY m.seq',
@@ -544,16 +553,18 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       }
       const senderIds = [...new Set(ordered.map(row => row!.sender_account_id as string))];
       const [userRows] = await connection.execute(
-        'SELECT BIN_TO_UUID(account_id) AS id, username, nickname, avatar_base64 FROM users WHERE account_id IN ('
+        'SELECT BIN_TO_UUID(account_id) AS id, username, nickname, avatar_base64, forward_privacy FROM users WHERE account_id IN ('
         + senderIds.map(() => 'UUID_TO_BIN(?)').join(',') + ')',
         senderIds,
       );
-      const userRecords = userRows as Array<{ id: string; username: string; nickname: string; avatar_base64: string | null }>;
+      const userRecords = userRows as Array<{ id: string; username: string; nickname: string; avatar_base64: string | null; forward_privacy: number }>;
       const names = new Map(userRecords
         .map(user => [user.id, user.nickname || user.username]));
       const usernames = new Map(userRecords.map(user => [user.id, user.username]));
       const avatars = new Map(userRecords.map(user => [user.id,
         user.avatar_base64 && user.avatar_base64.length <= 48 * 1024 ? user.avatar_base64 : null]));
+      // 来源资料策略属于被转发消息的发送者本人，而不是发起这次转发的账号。
+      const forwardPrivacy = new Map(userRecords.map(user => [user.id, Boolean(user.forward_privacy)]));
       // 标题展示记录里出现的会话参与者，而不是接收这条记录的会话对象。
       const [memberRows] = await connection.execute(
         'SELECT u.username, u.nickname FROM conversation_members cm JOIN users u ON u.account_id = cm.account_id WHERE cm.conversation_id = UUID_TO_BIN(?) ORDER BY (cm.account_id = UUID_TO_BIN(?)) ASC, u.username ASC',
@@ -579,6 +590,11 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           const source = makeSource(row!);
           if (!(source.senderName in avatarBySender)) avatarBySender[source.senderName] = source.senderAvatar ?? null;
           const item: StoredGroupItem = { name: source.senderName, text: '', at: source.at, images: [] };
+          if (source.senderUsername) item.accountUsername = source.senderUsername;
+          item.sourceMode = forwardPrivacy.get(source.senderAccountId) === false ? 'live' : 'snapshot';
+          if (item.sourceMode === 'live') {
+            item.accountId = source.senderAccountId;
+          }
           if (source.content.forward_group) {
             const node = await this.loadForwardNode(connection, input.sourceConversationId, source.content.forward_group.group_id);
             if (!node) throw new Error('invalid_forward');
@@ -602,8 +618,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         for (const row of ordered) {
           const source = makeSource(row!);
           const media = this.newForwardMedia();
-          const reveal = !hideForwardSource
-            && (source.senderAccountId === input.senderAccountId || input.sourceConversationId === input.conversationId);
+          const reveal = forwardPrivacy.get(source.senderAccountId) === false;
           if (source.content.forward_group) {
             const node = await this.loadForwardNode(connection, input.sourceConversationId, source.content.forward_group.group_id);
             if (!node) throw new Error('invalid_forward');
@@ -613,10 +628,14 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
             const card = this.forwardCard(rootId, cloned.title, 1, cloned.items.map(item => ({ name: item.name, text: item.text })));
             const content: MessageContent = {
               text: '', forward_group: card,
+              ...(input.includeSource
+                ? { forward_source: buildForwardSource({ ...source, conversationId: input.sourceConversationId }, reveal) }
+                : {}),
             };
             pending.push({ content, group: { id: rootId, node: cloned }, media });
           } else {
-            const content = buildForwardContent({ ...source, conversationId: input.sourceConversationId }, reveal);
+            const content = buildForwardContent({ ...source, conversationId: input.sourceConversationId }, reveal,
+              { includeSource: input.includeSource });
             if (content.inline_media) {
               const mapped: NonNullable<MessageContent['inline_media']> = [];
               for (const entry of content.inline_media) {

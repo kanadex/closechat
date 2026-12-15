@@ -6,7 +6,7 @@
  */
 import {
   MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_DEPTH, forwardCardPreview, placedImages,
-  type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent,
+  type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ForwardSource, type ImageAttachment, type MessageContent,
 } from './protocol.ts';
 
 export interface ForwardSourceMessage {
@@ -61,22 +61,32 @@ function nestedCard(content: MessageContent, parentDepth: number): ForwardGroup 
   };
 }
 
+export function buildForwardSource(source: { senderAccountId: string; senderName: string;
+  senderUsername?: string | undefined; senderAvatar?: string | null; conversationId: string; seq: number; at: number },
+  revealSource: boolean): ForwardSource {
+  return {
+    display_name: source.senderName,
+    conversation_id: source.conversationId,
+    seq: source.seq,
+    at: source.at,
+    ...(source.senderUsername ? { account_username: source.senderUsername } : {}),
+    ...(revealSource
+      ? { account_id: source.senderAccountId }
+      : { avatar: source.senderAvatar ?? null }),
+    source_mode: revealSource ? 'live' : 'snapshot',
+  };
+}
+
 export function buildForwardContent(source: { content: MessageContent; senderAccountId: string; senderName: string;
-  senderUsername?: string | undefined; conversationId: string; seq: number; at: number }, revealSource: boolean,
+  senderUsername?: string | undefined; senderAvatar?: string | null; conversationId: string; seq: number; at: number }, revealSource: boolean,
   options: { includeSource?: boolean } = {}): MessageContent {
   const content: MessageContent = { text: source.content.text };
   const images = imageList(source.content);
   if (images.length) content.inline_media = placedImages(source.content).map(entry => entry);
   const forwarded = nestedCard(source.content, 0);
   if (forwarded) content.forward_group = forwarded;
-  if (options.includeSource) {
-    content.forward_source = {
-      display_name: source.senderName,
-      conversation_id: source.conversationId,
-      seq: source.seq,
-      at: source.at,
-      ...(revealSource ? { account_id: source.senderAccountId, ...(source.senderUsername ? { account_username: source.senderUsername } : {}) } : {}),
-    };
+  if (options.includeSource !== false) {
+    content.forward_source = buildForwardSource(source, revealSource);
   }
   return content;
 }

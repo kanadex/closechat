@@ -5,7 +5,7 @@
  */
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Badge, Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, MenuItem, MenuList,
+  Badge, Button, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, MenuItem, MenuList,
   MenuPopover, MenuTrigger, Spinner, Text, Tooltip, makeStyles, tokens,
 } from '@fluentui/react-components';
 import {
@@ -38,6 +38,7 @@ const useStyles = makeStyles({
     padding: '8px 16px', backgroundColor: tokens.colorNeutralBackground3, borderBottom: '1px solid ' + tokens.colorNeutralStroke2,
   },
   onlyNarrow: { display: 'none', '@media (max-width: 767px)': { display: 'flex' } },
+  forwardOption: { display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '10px' },
   headerTitle: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   avatarButton: { minWidth: '36px', width: '36px', height: '36px', padding: 0, flexShrink: 0 },
@@ -312,11 +313,13 @@ function ForwardTargetDialog({ mode, sourceConversationId, seqs, onClose, onDone
   const [target, setTarget] = useState('');
   const accountId = sessionStore.get().identity?.account_id ?? '';
   const [busy, setBusy] = useState(false);
+  const [includeSource, setIncludeSource] = useState(true);
   const send = () => {
     if (!target || busy) return;
     setBusy(true);
     let id = '';
-    try { id = sharedChat.forwardMessages(sourceConversationId, target, seqs, mode); }
+    const sourceAttribution = mode === 'group' ? true : includeSource;
+    try { id = sharedChat.forwardMessages(sourceConversationId, target, seqs, mode, sourceAttribution); }
     catch (error) { setBusy(false); toast.error('转发失败', error); return; }
     let settled = false;
     let stop = () => undefined as void;
@@ -354,9 +357,12 @@ function ForwardTargetDialog({ mode, sourceConversationId, seqs, onClose, onDone
         <DialogTitle>{mode === 'group' ? '合并转发' : '逐条转发'} {seqs.length} 条消息</DialogTitle>
         <DialogContent>
           <ConversationPicker conversations={conversations} value={target} accountId={accountId} onChange={setTarget} />
-          <Text size={200} className={styles.muted}>{mode === 'group'
-            ? '合并为一条聊天记录卡片，不复制图片字节。'
-            : '每条消息独立转发，不附带来源署名。'}</Text>
+          {mode === 'single' ? <div className={styles.forwardOption}>
+            <Checkbox checked={includeSource} disabled={busy} label="附带原作者"
+              onChange={(_, data) => setIncludeSource(Boolean(data.checked))} />
+            <Text size={200} className={styles.muted}>开启后将在转发的消息上附带原作者</Text>
+          </div> : null}
+          {mode === 'group' ? <Text size={200} className={styles.muted}>合并为一条聊天记录卡片，不复制图片字节。</Text> : null}
         </DialogContent>
         <DialogActions>
           <Button appearance="secondary" disabled={busy} onClick={onClose}>取消</Button>

@@ -386,7 +386,7 @@ export class ChatGateway {
   private async onForward(session: Session, frame: Extract<ClientFrame, { type: 'message.forward' }>): Promise<void> {
     const body = await this.openAction(session, frame.ciphertext) as {
       action?: string; conversation_id?: string; source_conversation_id?: string;
-      seqs?: number[]; mode?: string;
+      seqs?: number[]; mode?: string; include_source?: boolean;
     } | null;
     const sameSeqs = Array.isArray(body?.seqs) && body.seqs.length === frame.seqs.length
       && body.seqs.every((seq, index) => seq === frame.seqs[index]);
@@ -395,12 +395,17 @@ export class ChatGateway {
       this.fail(session.socket, 'invalid_frame', frame.request_id, 'Forward payload is invalid');
       return;
     }
+    if (typeof body.include_source !== 'boolean' || body.include_source !== frame.include_source
+      || (frame.mode === 'group' && body.include_source !== true)) {
+      this.fail(session.socket, 'invalid_frame', frame.request_id, 'Forward source option is invalid');
+      return;
+    }
     let forwarded;
     try {
       forwarded = await this.options.store.forward({
         conversationId: frame.conversation_id, sourceConversationId: frame.source_conversation_id,
         senderAccountId: session.accountId, senderDeviceId: session.deviceId,
-        clientMsgId: frame.client_msg_id, seqs: frame.seqs, mode: frame.mode, now: this.now(),
+        clientMsgId: frame.client_msg_id, seqs: frame.seqs, mode: frame.mode, includeSource: frame.include_source, now: this.now(),
       });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';

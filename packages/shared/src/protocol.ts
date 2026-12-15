@@ -34,6 +34,11 @@ export interface MessageContent {
   forward_group?: ForwardGroup;
   /** 聊天记录快照中的发送者显示名，随同一设备密文正文下发，不作为实时账号资料。 */
   forward_sender_name?: string;
+  /** 聊天记录子消息的来源账号引用：仅当原发送者允许实时来源资料时存在，前端据此读取当前资料；快照模式不写入。 */
+  forward_sender_account_id?: string;
+  forward_sender_account_username?: string;
+  /** 聊天记录子消息的来源显示策略：实时读取当前资料，或固定使用创建时名称/头像；旧消息缺省时按是否有账号引用推断。 */
+  forward_sender_source_mode?: 'live' | 'snapshot';
 }
 
 export interface ForwardSource {
@@ -43,6 +48,10 @@ export interface ForwardSource {
   account_username?: string;
   /** 来源不可见或用户隐藏来源时的纯文本署名。 */
   display_name: string;
+  /** 快照模式保存的创建时头像；实时同步模式不保存头像，按 account_username 读取当前资料。 */
+  avatar?: string | null;
+  /** 显示名与头像跟随当前资料，还是固定为创建时快照；旧消息缺省时按是否有账号引用推断。 */
+  source_mode?: 'live' | 'snapshot';
   conversation_id: string;
   seq: number;
   at: number;
@@ -67,6 +76,10 @@ export interface ForwardGroupItem {
   text: string;
   at: number;
   images: ImageAttachment[];
+  /** 原发送者允许实时来源资料时的账号引用；快照模式下不存在。 */
+  account_id?: string;
+  account_username?: string;
+  source_mode?: 'live' | 'snapshot';
   /** 内层合集只给卡片摘要；打开时再请求它的正文。 */
   nested?: ForwardGroup;
 }
@@ -241,7 +254,7 @@ export type ClientFrame =
   | { type: 'message.send'; request_id: string; client_msg_id: string; conversation_id: string; chat_type: ChatType; ciphertext: string }
   | { type: 'message.recall'; request_id: string; conversation_id: string; seq: number; ciphertext: string }
   | { type: 'message.forward'; request_id: string; client_msg_id: string; conversation_id: string;
-      source_conversation_id: string; seqs: number[]; mode: 'single' | 'group'; ciphertext: string }
+      source_conversation_id: string; seqs: number[]; mode: 'single' | 'group'; include_source: boolean; ciphertext: string }
   | { type: 'message.delete'; request_id: string; conversation_id: string; seqs: number[]; ciphertext: string }
   | { type: 'message.restore'; request_id: string; conversation_id: string; seqs: number[]; ciphertext: string }
   | { type: 'sync.ack'; message_ids: string[] }
@@ -363,6 +376,7 @@ export function parseClientFrame(input: unknown): ClientFrame | null {
     case 'message.forward':
       return limit(frame.request_id, 64) && limit(frame.client_msg_id, 64) && limit(frame.conversation_id, 64)
         && limit(frame.source_conversation_id, 64) && (frame.mode === 'single' || frame.mode === 'group')
+        && typeof frame.include_source === 'boolean' && (frame.mode === 'single' || frame.include_source === true)
         && validSelection(frame.seqs) && limit(frame.ciphertext, 1_048_576) ? frame as ClientFrame : null;
     case 'message.delete':
       return !('scope' in frame) && limit(frame.request_id, 64) && limit(frame.conversation_id, 64)

@@ -40,6 +40,7 @@ export class MemoryStore implements MessageStore {
   private readonly uploaded = new Map<string, { conversationId: string; ownerId: string; attachment: ImageAttachment }>();
   private readonly forwardBatches = new Map<string, { signature: string; messages: StoredMessage[] }>();
   private readonly forwardGroups = new Map<string, ForwardGroupBody>();
+  private readonly forwardPrivacy = new Set<string>();
   private readonly visibility = new Map<string, Map<number, number>>();
 
   stageImage(conversationId: string, ownerId: string, attachment: ImageAttachment): void {
@@ -136,7 +137,7 @@ export class MemoryStore implements MessageStore {
     if (!Array.isArray(input.seqs) || !input.seqs.length || input.seqs.length > 100
       || input.seqs.some((seq, index) => !Number.isSafeInteger(seq) || seq < 1 || (index > 0 && seq <= input.seqs[index - 1]!))) throw new Error('invalid_selection');
     const batchKey = input.senderAccountId + ':' + input.senderDeviceId + ':' + input.clientMsgId;
-    const signature = JSON.stringify([input.conversationId, input.sourceConversationId, input.seqs, input.mode]);
+    const signature = JSON.stringify([input.conversationId, input.sourceConversationId, input.seqs, input.mode, input.includeSource]);
     const prior = this.forwardBatches.get(batchKey);
     if (prior) {
       if (prior.signature !== signature) throw new Error('duplicate_conflict');
@@ -154,6 +155,13 @@ export class MemoryStore implements MessageStore {
     const created: StoredMessage[] = [];
     if (input.mode === 'group') {
       const built = buildForwardGroup({ title, depth: 1, sources });
+      built.body.items.forEach((item, index) => {
+        const sender = sources[index];
+        if (!sender) return;
+        item.account_username = sender.senderUsername;
+        item.source_mode = this.forwardPrivacy.has(sender.senderAccountId) ? 'snapshot' : 'live';
+        if (item.source_mode === 'live') item.account_id = sender.senderAccountId;
+      });
       const groupId = randomUUID();
       this.forwardGroups.set(groupId, built.body);
       const stored = this.insert({ ...input, clientMsgId: input.clientMsgId, chatType: 'cloud', body: '' },
@@ -161,8 +169,9 @@ export class MemoryStore implements MessageStore {
       created.push(stored);
     } else {
       for (const [index, entry] of sources.entries()) {
-        const reveal = entry.senderAccountId === input.senderAccountId || input.sourceConversationId === input.conversationId;
-        const content = buildForwardContent({ ...entry, conversationId: input.sourceConversationId }, reveal);
+        const reveal = !this.forwardPrivacy.has(entry.senderAccountId);
+        const content = buildForwardContent({ ...entry, conversationId: input.sourceConversationId }, reveal,
+          { includeSource: input.includeSource });
         const body = content.text;
         const derivedId = index === 0 ? input.clientMsgId : createHash('sha256').update(input.clientMsgId + ':' + index).digest('hex');
         const stored = this.insert({ ...input, clientMsgId: derivedId, chatType: 'cloud', body },
@@ -177,6 +186,11 @@ export class MemoryStore implements MessageStore {
   async forwardGroup(accountId: string, conversationId: string, groupId: string): Promise<ForwardGroupBody | null> {
     if (!this.conversations.get(conversationId)?.participants.includes(accountId)) return null;
     return this.forwardGroups.get(groupId) ?? null;
+  }
+
+  /** Test/dev hook mirroring users.forward_privacy: true stores only snapshot attribution. */
+  setForwardPrivacy(accountId: string, hidden: boolean): void {
+    if (hidden) this.forwardPrivacy.add(accountId); else this.forwardPrivacy.delete(accountId);
   }
 
   private deletedFor(accountId: string, conversationId: string): Map<number, number> | undefined {

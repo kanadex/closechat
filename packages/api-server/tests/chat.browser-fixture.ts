@@ -85,6 +85,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   } } });
   const social: SocialDeps = {
     pool, store, presence: async () => ({}),
+    lookupLimit: async () => ({ allowed: true }),
     events: {
       toAccount: (id, frame) => gateway.emit(id, frame),
       toAccountDevices: (id, project) => gateway.emitForDevices(id, project),
@@ -1266,6 +1267,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const forwardCard = desktop.locator('[data-forward-card]').last();
   await forwardCard.waitFor();
   assert.ok((await forwardCard.getAttribute('data-forward-card') ?? '').length > 10, 'forwarded card has no group id');
+  const liveAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  await fixture.pool.execute('UPDATE users SET avatar_base64 = ? WHERE account_id = UUID_TO_BIN(?)', [liveAvatar, sender.id]);
   const chatAnchor = () => desktop.evaluate(() => {
     const scroller = document.querySelector<HTMLElement>('[aria-label="消息历史"]');
     if (!scroller) return null;
@@ -1299,7 +1302,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.equal(await recordPane.locator('[data-message-at][data-row-key]').count(), 2, 'chat-record route reuses the normal message bubbles');
   assert.equal((await desktop.locator('[data-forward-title]').textContent())?.trim(), 'Peer 与 ' + sender.name,
     'chat record title names the record participants, not the target conversation peer');
-  assert.ok(await recordPane.locator('img[src^="data:image/png"]').count() >= 1, 'chat-record bubbles show the sender avatar snapshot');
+  await waitForNumber(async () => await recordPane.locator('img[src="' + liveAvatar + '"]').count(), count => count >= 1,
+    'chat-record live sender avatar follows the current profile');
   assert.ok(await recordPane.locator('[data-separator]').count() >= 1, 'chat record uses the shared timeline separators');
   await recordPane.locator('[data-floating-time]').waitFor({ state: 'visible' });
   assert.ok(((await recordPane.locator('[data-floating-time]').textContent()) ?? '').trim().length > 0, 'chat record keeps the sticky time clock');
@@ -1313,6 +1317,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     if (!current || current.seq !== anchorBeforeForward.seq) return 999;
     return Math.abs(current.offset - anchorBeforeForward.offset);
   }, difference => difference <= 8, 'restore chat reading anchor after returning from the chat record');
+  await fixture.pool.execute('UPDATE users SET avatar_base64 = ? WHERE account_id = UUID_TO_BIN(?)', [snapshotAvatar, sender.id]);
 
   const messageRowsBeforeSingle = await desktop.locator('[data-seq]').count();
   const singleForwardRow = desktop.locator('[data-seq]').filter({ hasText: '多选转发测试二' }).last();
@@ -1324,8 +1329,152 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await singleForwardDialog.getByRole('button', { name: '转发', exact: true }).click();
   await desktop.getByText('已逐条转发', { exact: true }).last().waitFor();
   assert.ok(await desktop.locator('[data-seq]').count() > messageRowsBeforeSingle, 'single-message forward sends through the default single path');
-  assert.equal(await desktop.getByLabel('消息历史').getByText(/^转发自 /).count(), 0,
-    'single-message forwarding stays clean without a source signature');
+  const [senderProfileRows] = await pool.query('SELECT nickname, username FROM users WHERE account_id = UUID_TO_BIN(?)', [sender.id]);
+  const senderProfile = (senderProfileRows as Array<{ nickname: string; username: string }>)[0]!;
+  const senderDisplayName = senderProfile.nickname || senderProfile.username;
+  const liveSourceHeader = desktop.getByLabel('消息历史').locator('[data-forward-source="live"]').last();
+  await liveSourceHeader.waitFor();
+  assert.ok((await liveSourceHeader.innerText()).includes(senderDisplayName), 'live forwarded source shows the current profile name');
+  assert.equal(await liveSourceHeader.evaluate(node => node.tagName), 'A', 'forwarded source is a normal profile link, not a dialog trigger');
+  const liveSourceHref = await liveSourceHeader.getAttribute('href');
+  assert.ok(liveSourceHref?.endsWith('/' + senderProfile.username), 'source link targets the original sender username homepage');
+  await liveSourceHeader.click();
+  await desktop.waitForURL(url => url.pathname === liveSourceHref);
+  assert.equal(await desktop.getByRole('dialog').count(), 0, 'clicking the source opens the homepage without a profile dialog');
+  await desktop.goBack();
+  await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
+  assert.equal(await desktop.getByLabel('消息历史').locator('[data-forward-source="snapshot"]').count(), 0,
+    'default live mode does not freeze source attribution');
+
+  mark('message settings switch forward source profile between live and snapshot');
+  const messageSettingsPage = await desktop.context().newPage();
+  messageSettingsPage.setDefaultTimeout(20_000);
+  messageSettingsPage.on('pageerror', error => pageErrors.push(error.message));
+  await messageSettingsPage.goto(base + '/settings/messages');
+  const profileMode = messageSettingsPage.getByRole('combobox', { name: '他人逐条转发我的消息时显示的来源资料' });
+  await profileMode.waitFor();
+  await waitForNumber(async () => await profileMode.inputValue() === 'live' ? 1 : 0, value => value === 1,
+    'forward source setting starts in live mode');
+  const savedProfileMode = messageSettingsPage.waitForResponse(response =>
+    response.request().method() === 'PUT' && response.url().includes('/settings/messages') && response.ok());
+  await profileMode.selectOption('snapshot');
+  await savedProfileMode;
+  await messageSettingsPage.reload();
+  const persistedProfileMode = messageSettingsPage.getByRole('combobox', { name: '他人逐条转发我的消息时显示的来源资料' });
+  await persistedProfileMode.waitFor();
+  for (let attempt = 0; attempt < 50 && await persistedProfileMode.inputValue() !== 'snapshot'; attempt++) {
+    await messageSettingsPage.waitForTimeout(100);
+  }
+  assert.equal(await persistedProfileMode.inputValue(), 'snapshot', 'snapshot source setting persists across reload');
+  await messageSettingsPage.close();
+
+  const snapshotText = '快照来源测试';
+  await forwardComposer.fill(snapshotText);
+  await desktop.getByRole('button', { name: '发送', exact: true }).click();
+  await desktop.getByText(snapshotText, { exact: true }).last().waitFor({ timeout: 10_000 });
+  const snapshotRow = desktop.locator('[data-seq]').filter({ hasText: snapshotText }).last();
+  await snapshotRow.getByRole('button', { name: '更多消息操作' }).click();
+  await desktop.getByRole('menuitem', { name: '转发', exact: true }).click();
+  const snapshotForwardDialog = desktop.getByRole('dialog').filter({ hasText: '逐条转发 1 条消息' });
+  await snapshotForwardDialog.waitFor();
+  await snapshotForwardDialog.locator('[data-conversation-choice]').filter({ hasText: 'Peer' }).first().click();
+  await snapshotForwardDialog.getByRole('button', { name: '转发', exact: true }).click();
+  await desktop.getByText('已逐条转发', { exact: true }).last().waitFor();
+  const snapshotSourceHeader = desktop.getByLabel('消息历史').locator('[data-forward-source="snapshot"]').last();
+  await snapshotSourceHeader.waitFor();
+  assert.ok((await snapshotSourceHeader.innerText()).includes(senderDisplayName), 'snapshot source shows the forwarding-time name');
+  const changedName = senderDisplayName + '-实时更新';
+  await pool.execute('UPDATE users SET nickname = ? WHERE account_id = UUID_TO_BIN(?)', [changedName, sender.id]);
+  await desktop.reload();
+  await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
+  await desktop.getByText(snapshotText, { exact: true }).last().waitFor({ timeout: 20_000 });
+  const liveSourceAfter = desktop.getByLabel('消息历史').locator('[data-forward-source="live"]').last();
+  const snapshotSourceAfter = desktop.getByLabel('消息历史').locator('[data-forward-source="snapshot"]').last();
+  await liveSourceAfter.waitFor();
+  await snapshotSourceAfter.waitFor();
+  await waitForNumber(async () => (await liveSourceAfter.innerText()).includes(changedName) ? 1 : 0, value => value === 1,
+    'live forwarded source follows profile rename');
+  assert.ok((await snapshotSourceAfter.innerText()).includes(senderDisplayName), 'snapshot source keeps the forwarding-time name after rename');
+  assert.equal((await snapshotSourceAfter.innerText()).includes(changedName), false);
+  assert.equal(await snapshotSourceAfter.evaluate(node => node.tagName), 'A', 'snapshot source still navigates to the homepage');
+  assert.ok((await snapshotSourceAfter.getAttribute('href'))?.endsWith('/' + senderProfile.username));
+  await pool.execute('UPDATE users SET nickname = ? WHERE account_id = UUID_TO_BIN(?)', [senderProfile.nickname, sender.id]);
+
+  mark('single forwarding can omit source attribution');
+  const unsignedText = '无署名转发测试';
+  const rowsBeforeUnsignedSend = await desktop.locator('[data-seq]').count();
+  await forwardComposer.fill(unsignedText);
+  await desktop.getByRole('button', { name: '发送', exact: true }).click();
+  await desktop.getByText(unsignedText, { exact: true }).last().waitFor({ timeout: 10_000 });
+  const unsignedRow = desktop.locator('[data-seq]').filter({ hasText: unsignedText }).last();
+  await unsignedRow.getByRole('button', { name: '更多消息操作' }).click();
+  await desktop.getByRole('menuitem', { name: '转发', exact: true }).click();
+  const unsignedDialog = desktop.getByRole('dialog').filter({ hasText: '逐条转发 1 条消息' });
+  await unsignedDialog.waitFor();
+  const attributionCheckbox = unsignedDialog.getByRole('checkbox', { name: '附带原作者' });
+  assert.equal(await attributionCheckbox.isChecked(), true, 'single forwarding includes source attribution by default');
+  await attributionCheckbox.uncheck();
+  await unsignedDialog.locator('[data-conversation-choice]').filter({ hasText: 'Peer' }).first().click();
+  const rowsBeforeUnsignedForward = await desktop.locator('[data-seq]').count();
+  await unsignedDialog.getByRole('button', { name: '转发', exact: true }).click();
+  await desktop.getByText('已逐条转发', { exact: true }).last().waitFor();
+  await waitForNumber(async () => await desktop.locator('[data-seq]').count(), count => count > rowsBeforeUnsignedForward,
+    'unsigned forwarded message is added');
+  assert.ok(rowsBeforeUnsignedForward >= rowsBeforeUnsignedSend, 'sending and forwarding increase the loaded row count');
+  const unsignedForwarded = desktop.locator('[data-seq]').last();
+  assert.equal(await unsignedForwarded.locator('[data-forward-source]').count(), 0,
+    'single forwarding without attribution is a plain message with no source header');
+
+  mark('other users forwarding my message follows my source privacy setting');
+  const [receiverProfileRows] = await pool.query('SELECT nickname, username FROM users WHERE account_id = UUID_TO_BIN(?)', [receiver.id]);
+  const receiverProfile = (receiverProfileRows as Array<{ nickname: string; username: string }>)[0]!;
+  const receiverDisplayName = receiverProfile.nickname || receiverProfile.username;
+  const receivedSourceText = '对方来源实时测试';
+  const receivedSource = await store.append({ conversationId, senderAccountId: receiver.id, senderDeviceId: receiver.deviceId,
+    clientMsgId: 'browser-peer-live-source', chatType: 'cloud', body: receivedSourceText, now: Date.now() });
+  await pool.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [receiver.id]);
+  await pool.execute('UPDATE users SET forward_privacy = 1 WHERE account_id = UUID_TO_BIN(?)', [sender.id]);
+  await desktop.reload();
+  await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
+  await desktop.getByText(receivedSourceText, { exact: true }).last().waitFor({ timeout: 20_000 });
+  const forwardReceived = async () => {
+    const rowsBefore = await desktop.locator('[data-seq]').count();
+    const row = desktop.locator('[data-seq="' + receivedSource.stored.seq + '"]');
+    await row.getByRole('button', { name: '更多消息操作' }).click();
+    await desktop.getByRole('menuitem', { name: '转发', exact: true }).click();
+    const dialog = desktop.getByRole('dialog').filter({ hasText: '逐条转发 1 条消息' });
+    await dialog.waitFor();
+    await dialog.locator('[data-conversation-choice]').filter({ hasText: 'Peer' }).first().click();
+    await dialog.getByRole('button', { name: '转发', exact: true }).click();
+    await desktop.getByText('已逐条转发', { exact: true }).last().waitFor();
+    await waitForNumber(async () => await desktop.locator('[data-seq]').count(), count => count > rowsBefore,
+      'forwarded copy of the received message is added');
+  };
+  await forwardReceived();
+  const peerLiveSource = desktop.getByLabel('消息历史').locator('[data-forward-source="live"]').last();
+  await peerLiveSource.waitFor();
+  await waitForNumber(async () => (await peerLiveSource.innerText()).includes(receiverDisplayName) ? 1 : 0, value => value === 1,
+    'my live source setting is used when another user forwards my message');
+  await pool.execute('UPDATE users SET forward_privacy = 1 WHERE account_id = UUID_TO_BIN(?)', [receiver.id]);
+  await pool.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [sender.id]);
+  await forwardReceived();
+  const peerSnapshotSource = desktop.getByLabel('消息历史').locator('[data-forward-source="snapshot"]').last();
+  await peerSnapshotSource.waitFor();
+  assert.ok((await peerSnapshotSource.innerText()).includes(receiverDisplayName), 'my snapshot setting is used when another user forwards my message');
+  const receiverRenamed = receiverDisplayName + '-被转发后改名';
+  await pool.execute('UPDATE users SET nickname = ? WHERE account_id = UUID_TO_BIN(?)', [receiverRenamed, receiver.id]);
+  await desktop.reload();
+  await desktop.getByRole('textbox', { name: '输入消息' }).waitFor({ timeout: 20_000 });
+  const peerLiveAfter = desktop.getByLabel('消息历史').locator('[data-forward-source="live"]').last();
+  const peerSnapshotAfter = desktop.getByLabel('消息历史').locator('[data-forward-source="snapshot"]').last();
+  await peerLiveAfter.waitFor();
+  await peerSnapshotAfter.waitFor();
+  await waitForNumber(async () => (await peerLiveAfter.innerText()).includes(receiverRenamed) ? 1 : 0, value => value === 1,
+    'another user forwarding my message still follows my renamed profile');
+  assert.ok((await peerSnapshotAfter.innerText()).includes(receiverDisplayName), 'my snapshot keeps the old name even after I rename');
+  assert.equal((await peerSnapshotAfter.innerText()).includes(receiverRenamed), false);
+  await pool.execute('UPDATE users SET nickname = ? WHERE account_id = UUID_TO_BIN(?)', [receiverProfile.nickname, receiver.id]);
+  await pool.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [receiver.id]);
 
   mark('delete message and restore from message trash settings');
   const deletedText = '删除与恢复测试消息';

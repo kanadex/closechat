@@ -476,11 +476,12 @@ test('single and grouped forwards commit as sealed messages and retry idempotent
   };
   await sendText('one', '第一件');
   await sendText('two', '第二件');
-  const forward = (id: string, seqs: number[], mode: 'single' | 'group', clientMsgId = id) => {
-    const payload = { action: 'forward', conversation_id: 'conv-1', source_conversation_id: 'conv-1', seqs, mode };
+  const forward = (id: string, seqs: number[], mode: 'single' | 'group', clientMsgId = id, includeSource = true) => {
+    const payload = { action: 'forward', conversation_id: 'conv-1', source_conversation_id: 'conv-1', seqs, mode,
+      include_source: includeSource };
     a.send({
       type: 'message.forward', request_id: id, client_msg_id: clientMsgId, conversation_id: 'conv-1',
-      source_conversation_id: 'conv-1', seqs, mode,
+      source_conversation_id: 'conv-1', seqs, mode, include_source: includeSource,
       ciphertext: a.seal(sender, Buffer.from(JSON.stringify(payload))).toString('base64'),
     });
     return a.next(frame => frame.request_id === id && (frame.type === 'message.forward.ack' || frame.type === 'error'), id);
@@ -491,7 +492,10 @@ test('single and grouped forwards commit as sealed messages and retry idempotent
   for (const seq of [3, 4]) {
     const event = await b.next(frame => frame.type === 'message.new' && frame.message.seq === seq, 'forwarded ' + seq);
     const body = JSON.parse(receiver.open(Buffer.from(event.message.ciphertext, 'base64')).toString('utf8'));
-    assert.equal(body.forward_source, undefined, 'current single forwarding is clean without source attribution');
+    assert.equal(body.forward_source.account_id, 'acc-a');
+    assert.equal(body.forward_source.account_username, 'acc-a');
+    assert.equal(body.forward_source.conversation_id, 'conv-1');
+    assert.equal(body.forward_source.seq, seq - 2);
     assert.equal('reply_to' in body, false);
   }
   const repeated = await forward('single-again', [1, 2], 'single', 'single');
@@ -499,11 +503,16 @@ test('single and grouped forwards commit as sealed messages and retry idempotent
   assert.deepEqual(repeated.seqs, [3, 4]);
   await sleep(100);
   assert.equal(b.frames.filter(frame => frame.type === 'message.new' && [3, 4].includes(frame.message.seq)).length, 2);
+  const unsigned = await forward('single-unsigned', [1], 'single', 'single-unsigned', false);
+  assert.equal(unsigned.type, 'message.forward.ack');
+  const unsignedEvent = await b.next(frame => frame.type === 'message.new' && frame.message.seq === unsigned.seqs[0], 'unsigned forwarded');
+  const unsignedBody = JSON.parse(receiver.open(Buffer.from(unsignedEvent.message.ciphertext, 'base64')).toString('utf8'));
+  assert.equal('forward_source' in unsignedBody, false, 'single forwarding can be sent as a normal message without source attribution');
 
   const grouped = await forward('group', [1, 2], 'group');
   assert.equal(grouped.type, 'message.forward.ack');
-  assert.deepEqual(grouped.seqs, [5]);
-  const cardEvent = await b.next(frame => frame.type === 'message.new' && frame.message.seq === 5, 'grouped');
+  assert.deepEqual(grouped.seqs, [6]);
+  const cardEvent = await b.next(frame => frame.type === 'message.new' && frame.message.seq === 6, 'grouped');
   const card = JSON.parse(receiver.open(Buffer.from(cardEvent.message.ciphertext, 'base64')).toString('utf8'));
   assert.equal(card.forward_group.depth, 1);
   assert.equal(card.forward_group.total, 2);
@@ -512,15 +521,17 @@ test('single and grouped forwards commit as sealed messages and retry idempotent
   const groupBody = await h.store.forwardGroup('acc-b', 'conv-1', card.forward_group.group_id);
   assert.equal(groupBody?.items.length, 2);
   assert.equal(groupBody?.items[0]?.text, '第一件');
+  assert.equal(groupBody?.items[0]?.account_username, 'acc-a', 'merged record items keep the original sender reference when live');
+  assert.equal(groupBody?.items[0]?.source_mode, 'live');
   assert.equal(await h.store.forwardGroup('acc-other', 'conv-1', card.forward_group.group_id), null);
   const repeatedGroup = await forward('group-again', [1, 2], 'group', 'group');
   assert.equal(repeatedGroup.duplicate, true);
-  assert.deepEqual(repeatedGroup.seqs, [5]);
+  assert.deepEqual(repeatedGroup.seqs, [6]);
   const history = await h.store.history('conv-1', { limit: 20, order: 'descending' });
-  assert.equal(history.filter(row => row.seq === 5).length, 1);
+  assert.equal(history.filter(row => row.seq === 6).length, 1);
 
   a.send({ type: 'message.forward', request_id: 'bad', client_msg_id: 'bad', conversation_id: 'conv-1',
-    source_conversation_id: 'conv-1', seqs: [1, 2], mode: 'group', ciphertext: 'AAAA' });
+    source_conversation_id: 'conv-1', seqs: [1, 2], mode: 'group', include_source: true, ciphertext: 'AAAA' });
   const rejected = await a.next(frame => frame.request_id === 'bad', 'invalid forward envelope');
   assert.equal(rejected.type, 'error');
   assert.equal(rejected.code, 'invalid_frame');

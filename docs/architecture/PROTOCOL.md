@@ -121,7 +121,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | `sync.request` | `cursors[]` | 每会话 `after_seq`，最多 200 条 |
 | `message.send` | `client_msg_id`、`conversation_id`、`chat_type`、`ciphertext` | 密文上限 1 MiB |
 | `message.recall` | `conversation_id`、`seq`、`ciphertext` | 只能撤回自己发送的 |
-| `message.forward` | `client_msg_id`、`conversation_id`、`source_conversation_id`、`seqs[]`、`mode`、`ciphertext` | 客户端帧字段与密文动作 `{action:'forward', ...}` 一致；目标会话须为好友且来源与目标均为成员；批内重试复用同一 `client_msg_id` |
+| `message.forward` | `client_msg_id`、`conversation_id`、`source_conversation_id`、`seqs[]`、`mode`、`include_source`、`ciphertext` | 客户端帧字段与密文动作 `{action:'forward', ...}` 一致；逐条模式 `include_source=false` 表示按普通消息转发且不写来源署名，合并模式固定为 `true`；目标会话须为好友且来源与目标均为成员；批内重试复用同一 `client_msg_id` |
 | `message.delete` | `conversation_id`、`seqs[]`、`ciphertext` | 密文动作 `{action:'delete', conversation_id, seqs}`；只隐藏当前账号自己的消息可见性并进入本人回收站，绝不修改对方列表或回收站；不得携带 `scope`，旧客户端带 `scope` 或替对方删除的动作必须拒绝 |
 | `message.restore` | `conversation_id`、`seqs[]`、`ciphertext` | 密文动作 `{action:'restore', ...}` 一致；只恢复当前账号自己的可见性 |
 | `message.read` | `conversation_id`、`seq` | 只接受真实序号 |
@@ -192,7 +192,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 
 - [私聊契约与验收](../chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)：页面级状态与验收判据。
 - [消息时间线](../chat/MESSAGE-TIMELINE.md)：`seq`、`anchor_seq` 与撤回。
-- [消息卡片、多选与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)：目标消息类型、来源隐私、嵌套读取、删除与回收站；当前尚未实现。
+- [消息卡片、多选与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)：消息类型、来源资料实时/快照、嵌套读取、删除与回收站。
 - [发件箱与上传队列](../chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)：客户端两段式发送。
 - [传输保密](../chat/MESSAGE-TRANSPORT-SECRECY.md)：封包投影与解包单点。
 - [管理面板](../operations/06-ADMIN-CONSOLE.md)：进程隔离与审计。

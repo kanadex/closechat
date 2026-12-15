@@ -92,4 +92,5 @@ export async function reloadProfile(): Promise<UserProfile> {
 export function saveProfile(profile: UserProfile): void {
   const current = sessionStore.get();
   sessionStore.set({ ...current, profile });
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('closechat-profile-updated'));
 }

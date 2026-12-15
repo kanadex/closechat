@@ -77,6 +77,8 @@ export interface ForwardInput {
   /** 源会话内序号，升序去重；顺序固定为源时间升序。 */
   seqs: number[];
   mode: ForwardMode;
+  /** 逐条转发时是否附带来源署名；关闭后按普通消息转发。合并模式固定为 true。 */
+  includeSource: boolean;
   now: number;
 }
 

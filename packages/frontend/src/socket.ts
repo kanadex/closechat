@@ -118,12 +118,12 @@ export class ChatSocket {
     return id;
   }
 
-  forwardMessages(conversationId: string, sourceConversationId: string, seqs: number[], mode: 'single' | 'group', id = randomUuid()): string {
+  forwardMessages(conversationId: string, sourceConversationId: string, seqs: number[], mode: 'single' | 'group', includeSource: boolean, id = randomUuid()): string {
     // 多选顺序由用户点击顺序决定，协议与时间线语义固定按源消息序号升序。
     const orderedSeqs = [...seqs].sort((left, right) => left - right);
-    this.sendSealed(id, { action: 'forward', conversation_id: conversationId, source_conversation_id: sourceConversationId, seqs: orderedSeqs, mode }, ciphertext => ({
+    this.sendSealed(id, { action: 'forward', conversation_id: conversationId, source_conversation_id: sourceConversationId, seqs: orderedSeqs, mode, include_source: includeSource }, ciphertext => ({
       type: 'message.forward', request_id: id, client_msg_id: id, conversation_id: conversationId,
-      source_conversation_id: sourceConversationId, seqs: orderedSeqs, mode, ciphertext,
+      source_conversation_id: sourceConversationId, seqs: orderedSeqs, mode, include_source: includeSource, ciphertext,
     }));
     return id;
   }

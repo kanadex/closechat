@@ -181,9 +181,9 @@ export const sharedChat = {
     sendAction({ type: 'restore', conversationId, seqs }, id);
     return id;
   },
-  forwardMessages(sourceConversationId: string, conversationId: string, seqs: number[], mode: 'single' | 'group'): string {
+  forwardMessages(sourceConversationId: string, conversationId: string, seqs: number[], mode: 'single' | 'group', includeSource: boolean): string {
     const id = randomUuid();
-    sendAction({ type: 'forward', conversationId, sourceConversationId, seqs, mode, clientMsgId: id }, id);
+    sendAction({ type: 'forward', conversationId, sourceConversationId, seqs, mode, includeSource, clientMsgId: id }, id);
     return id;
   },
 };

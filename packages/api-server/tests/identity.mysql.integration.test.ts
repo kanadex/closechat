@@ -489,13 +489,16 @@ test('schema source is replayable and supports registration transactions', async
         const before = await cloudFiles(business, fwdA, { scope: 'sent' });
         const forwarded = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
           senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-group',
-          seqs: [srcMessage.stored.seq], mode: 'group', now: Date.now() });
+          seqs: [srcMessage.stored.seq], mode: 'group', includeSource: true, now: Date.now() });
         assert.equal(forwarded.messages.length, 1);
         const groupId = forwarded.messages[0]?.content?.forward_group?.group_id;
         assert.ok(groupId);
         const body = await store.forwardGroup(fwdA, targetConv, groupId!);
         assert.equal(body?.items[0]?.text, '[图片] 转发源图片');
         assert.ok(body?.items[0]?.images[0]?.id);
+        assert.equal(body?.items[0]?.account_id, fwdA, 'live merged record items keep the original sender reference');
+        assert.equal(body?.items[0]?.account_username, 'fwd-a-' + suffix);
+        assert.equal(body?.items[0]?.source_mode, 'live');
         assert.equal(body?.avatars?.['Fwd A'], snapshotAvatar, 'chat record keeps one sender avatar snapshot per group');
         assert.equal('avatar' in (body?.items[0] ?? {}), false, 'message items do not repeat avatar bytes');
         assert.ok(body?.title.includes('Fwd A') && body?.title.includes('Fwd B'), 'chat record title names its participants');
@@ -506,18 +509,60 @@ test('schema source is replayable and supports registration transactions', async
         assert.deepEqual(aliasRow, sourceRow, 'forward reuses the physical media location');
         const after = await cloudFiles(business, fwdA, { scope: 'sent' });
         assert.equal(after.used, before.used, 'forwarding the same content does not double-charge quota');
-        const privacySource = await store.append({ conversationId: sourceConv, senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId,
+        await business.execute('UPDATE users SET avatar_base64 = ? WHERE account_id = UUID_TO_BIN(?)', [snapshotAvatar, fwdB]);
+        const privacySource = await store.append({ conversationId: sourceConv, senderAccountId: fwdB, senderDeviceId: credentials.get(fwdB)!.deviceId,
           clientMsgId: 'privacy-source', chatType: 'cloud', body: '隐私来源测试', now: Date.now() });
+        // 被转发消息的发送者是 fwdB，发起转发的是 fwdA。转发者自己的快照设置不得覆盖来源发送者的实时策略。
         await business.execute('UPDATE users SET forward_privacy = 1 WHERE account_id = UUID_TO_BIN(?)', [fwdA]);
-        const hiddenForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
-          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-single-hidden',
-          seqs: [privacySource.stored.seq], mode: 'single', now: Date.now() });
-        assert.equal(hiddenForward.messages[0]?.content?.forward_source, undefined, 'current single forwarding stays clean with source privacy on');
+        await business.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [fwdB]);
+        const liveOtherForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-single-other-live',
+          seqs: [privacySource.stored.seq], mode: 'single', includeSource: true, now: Date.now() });
+        const liveOtherSource = liveOtherForward.messages[0]?.content?.forward_source;
+        assert.ok(liveOtherSource, 'another user forwarding my message still carries source attribution');
+        assert.equal(liveOtherSource.account_id, fwdB, 'live attribution belongs to the original sender, not the forwarder');
+        assert.equal(liveOtherSource.account_username, 'fwd-b-' + suffix);
+        assert.equal(liveOtherSource.source_mode, 'live');
+        assert.equal(liveOtherSource.display_name, 'Fwd B');
+        assert.equal(liveOtherSource.avatar, undefined, 'trusted live source reads the current profile instead of freezing an avatar');
+        const liveOtherGroup = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-group-other-live',
+          seqs: [privacySource.stored.seq], mode: 'group', includeSource: true, now: Date.now() });
+        const liveOtherGroupId = liveOtherGroup.messages[0]?.content?.forward_group?.group_id;
+        assert.ok(liveOtherGroupId);
+        const liveOtherGroupBody = await store.forwardGroup(fwdA, targetConv, liveOtherGroupId!);
+        assert.equal(liveOtherGroupBody?.items[0]?.account_id, fwdB, 'live merged record follows the original sender live setting');
+        assert.equal(liveOtherGroupBody?.items[0]?.account_username, 'fwd-b-' + suffix);
+        assert.equal(liveOtherGroupBody?.items[0]?.source_mode, 'live');
+        // 来源发送者选择快照后，即使转发者保持实时，也必须只保存不可链接的名称和头像快照。
+        await business.execute('UPDATE users SET forward_privacy = 1 WHERE account_id = UUID_TO_BIN(?)', [fwdB]);
         await business.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [fwdA]);
-        const shownForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
-          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-single-shown',
-          seqs: [privacySource.stored.seq], mode: 'single', now: Date.now() });
-        assert.equal(shownForward.messages[0]?.content?.forward_source, undefined, 'current single forwarding stays clean with source privacy off');
+        const hiddenForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-single-other-snapshot',
+          seqs: [privacySource.stored.seq], mode: 'single', includeSource: true, now: Date.now() });
+        const hiddenSource = hiddenForward.messages[0]?.content?.forward_source;
+        assert.ok(hiddenSource, 'snapshot mode still carries source attribution');
+        assert.equal(hiddenSource.account_id, undefined);
+        assert.equal(hiddenSource.account_username, 'fwd-b-' + suffix, 'snapshot keeps the stable username for homepage navigation');
+        assert.equal(hiddenSource.source_mode, 'snapshot');
+        assert.equal(hiddenSource.display_name, 'Fwd B');
+        assert.equal(hiddenSource.avatar, snapshotAvatar, 'source user snapshot freezes the sender avatar');
+        const snapshotGroupForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-group-other-snapshot',
+          seqs: [privacySource.stored.seq], mode: 'group', includeSource: true, now: Date.now() });
+        const snapshotGroupId = snapshotGroupForward.messages[0]?.content?.forward_group?.group_id;
+        assert.ok(snapshotGroupId);
+        const snapshotGroupBody = await store.forwardGroup(fwdA, targetConv, snapshotGroupId!);
+        assert.equal(snapshotGroupBody?.items[0]?.account_id, undefined, 'snapshot merged record does not link the source account');
+        assert.equal(snapshotGroupBody?.items[0]?.account_username, 'fwd-b-' + suffix);
+        assert.equal(snapshotGroupBody?.items[0]?.source_mode, 'snapshot');
+        assert.equal(snapshotGroupBody?.items[0]?.name, 'Fwd B');
+        assert.equal(snapshotGroupBody?.avatars?.['Fwd B'], snapshotAvatar);
+        const unsignedForward = await store.forward({ conversationId: targetConv, sourceConversationId: sourceConv,
+          senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId, clientMsgId: 'fwd-single-unsigned',
+          seqs: [privacySource.stored.seq], mode: 'single', includeSource: false, now: Date.now() });
+        assert.equal(unsignedForward.messages[0]?.content?.forward_source, undefined, 'single forwarding without attribution is a normal message');
+        await business.execute('UPDATE users SET forward_privacy = 0 WHERE account_id = UUID_TO_BIN(?)', [fwdB]);
         const deletedAt = Date.now();
         await store.deleteMessages({ conversationId: sourceConv, accountId: fwdA, seqs: [srcMessage.stored.seq], now: deletedAt });
         assert.equal((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdA })).some(row => row.seq === srcMessage.stored.seq), false);

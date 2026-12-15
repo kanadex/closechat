@@ -26,7 +26,7 @@ export type OwnerRequest = { id: string } & (
   | { type: 'recall'; conversationId: string; seq: number }
   | { type: 'delete'; conversationId: string; seqs: number[] }
   | { type: 'restore'; conversationId: string; seqs: number[] }
-  | { type: 'forward'; conversationId: string; sourceConversationId: string; seqs: number[]; mode: 'single' | 'group'; clientMsgId: string }
+  | { type: 'forward'; conversationId: string; sourceConversationId: string; seqs: number[]; mode: 'single' | 'group'; includeSource: boolean; clientMsgId: string }
   | { type: 'read'; conversationId: string; seq: number }
 );
 export type OwnerEvent =
@@ -292,7 +292,7 @@ export function createSessionOwner() {
             break;
           case 'forward':
             if (!socket) throw new Error('连接尚未就绪，请重试');
-            socket.forwardMessages(message.conversationId, message.sourceConversationId, message.seqs, message.mode, message.clientMsgId);
+            socket.forwardMessages(message.conversationId, message.sourceConversationId, message.seqs, message.mode, message.includeSource, message.clientMsgId);
             break;
           default:
             throw new Error('会话所有者不支持该请求，请刷新页面');

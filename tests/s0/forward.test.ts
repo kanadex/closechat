@@ -40,19 +40,24 @@ test('summaries name the card instead of leaking its body', () => {
   assert.equal(isForwardable({ text: '', forward_group: { group_id: 'g', title: 't', depth: 1, total: 1, preview: [] } }), true);
 });
 
-test('a forwarded message is clean by default and keeps optional source attribution', () => {
+test('a forwarded message defaults to live source attribution and can fall back to a name/avatar snapshot', () => {
   const source = { content: { text: '看图', inline_media: [{ offset: 2, attachment: image }] }, senderAccountId: 'acc-a',
-    senderName: 'Lin', conversationId: 'conv-1', seq: 7, at: 1000 };
-  const clean = buildForwardContent(source, true);
-  assert.equal(clean.forward_source, undefined);
-  assert.equal(clean.inline_media?.[0]?.attachment.id, image.id);
-  const revealed = buildForwardContent(source, true, { includeSource: true });
+    senderUsername: 'lin', senderName: 'Lin', senderAvatar: 'data:image/png;base64,avatar', conversationId: 'conv-1', seq: 7, at: 1000 };
+  const revealed = buildForwardContent(source, true);
   assert.equal(revealed.forward_source?.account_id, 'acc-a');
+  assert.equal(revealed.forward_source?.account_username, 'lin');
+  assert.equal(revealed.forward_source?.source_mode, 'live');
+  assert.equal(revealed.forward_source?.avatar, undefined, 'live source reads the current profile instead of storing an avatar snapshot');
   assert.equal(revealed.inline_media?.[0]?.attachment.id, image.id);
-  const hidden = buildForwardContent(source, false, { includeSource: true });
+  const hidden = buildForwardContent(source, false);
   assert.equal(hidden.forward_source?.account_id, undefined);
+  assert.equal(hidden.forward_source?.account_username, 'lin', 'snapshot keeps the stable username for homepage navigation');
   assert.equal(hidden.forward_source?.display_name, 'Lin');
+  assert.equal(hidden.forward_source?.avatar, 'data:image/png;base64,avatar');
+  assert.equal(hidden.forward_source?.source_mode, 'snapshot');
   assert.equal(hidden.forward_source?.seq, 7);
+  const clean = buildForwardContent(source, true, { includeSource: false });
+  assert.equal(clean.forward_source, undefined);
 });
 
 test('a merged forward is bounded and clamps the nested card at the depth limit', () => {
@@ -78,15 +83,18 @@ test('a merged forward is bounded and clamps the nested card at the depth limit'
     { seq: 1, senderAccountId: 'acc-a', senderName: 'Lin', at: 1, content: { text: 'a'.repeat(300_000) } }] }), /invalid_forward/);
 });
 
-test('forward frames require an ascending bounded selection', () => {
+test('forward frames require an ascending bounded selection and an explicit attribution choice', () => {
   const base = { type: 'message.forward', request_id: 'r', client_msg_id: 'c', conversation_id: 't',
-    source_conversation_id: 's', mode: 'group', ciphertext: 'AAAA' };
+    source_conversation_id: 's', mode: 'group', include_source: true, ciphertext: 'AAAA' };
   assert.ok(parseClientFrame({ ...base, seqs: [1, 2] }));
   assert.equal(parseClientFrame({ ...base, seqs: [] }), null);
   assert.equal(parseClientFrame({ ...base, seqs: [2, 1] }), null);
   assert.equal(parseClientFrame({ ...base, seqs: [1, 1] }), null);
   assert.equal(parseClientFrame({ ...base, seqs: Array.from({ length: MAX_FORWARD_MESSAGES + 1 }, (_, index) => index + 1) }), null);
   assert.equal(parseClientFrame({ ...base, mode: 'both', seqs: [1] }), null);
+  assert.ok(parseClientFrame({ ...base, mode: 'single', include_source: false, seqs: [1] }));
+  assert.equal(parseClientFrame({ ...base, include_source: false, seqs: [1] }), null, 'merged records always include source attribution');
+  assert.equal(parseClientFrame({ ...base, include_source: 'yes', seqs: [1] }), null);
   assert.ok(parseClientFrame({ type: 'message.delete', request_id: 'r', conversation_id: 'c', seqs: [3], ciphertext: 'AA' }));
   assert.equal(parseClientFrame({ type: 'message.delete', request_id: 'r', conversation_id: 'c', seqs: [3], scope: 'both', ciphertext: 'AA' }), null);
   assert.equal(parseClientFrame({ type: 'message.delete', request_id: 'r', conversation_id: 'c', seqs: [3], scope: 'me', ciphertext: 'AA' }), null);
@@ -104,7 +112,7 @@ test('the chat-record detail route seals one level for members and refuses outsi
   }
   const forwarded = await store.forward({
     conversationId, sourceConversationId: conversationId, senderAccountId: 'alice', senderDeviceId: 'dev-a',
-    clientMsgId: 'forward-1', seqs: [1, 2], mode: 'group', now: 2000,
+    clientMsgId: 'forward-1', seqs: [1, 2], mode: 'group', includeSource: true, now: 2000,
   });
   const groupId = forwarded.messages[0]?.content?.forward_group?.group_id;
   assert.ok(groupId);

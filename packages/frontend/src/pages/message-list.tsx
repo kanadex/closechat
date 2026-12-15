@@ -16,8 +16,10 @@ import {
   ImageRegular, MoreHorizontalRegular,
 } from '@fluentui/react-icons';
 import { placedImages, type ImageAttachment } from '@closechat/shared/protocol';
-import type { Conversation } from '../api.ts';
-import { currentPath, tabResume } from '../router.tsx';
+import { api, type Conversation } from '../api.ts';
+import { currentDeviceKey, openProfileView } from '../secure-projection.ts';
+import { currentPath, tabResume, Link } from '../router.tsx';
+import { profileHref } from '../route-path.ts';
 import { useAppToast } from '../feedback.tsx';
 import { AppMenu } from '../surface-motion.tsx';
 import { AvatarView, ConfirmDialog, EmptyState, ErrorState, LoadingState } from '../ui.tsx';
@@ -28,6 +30,62 @@ import { ImageFrame, ImageViewer } from './chat-images.tsx';
 import { buildDisplayRows, type DisplayRow } from './timeline-rows.ts';
 import { isBareImageMessage } from './message-presentation.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
+
+interface ForwardSourceProfile {
+  nickname?: string;
+  avatar: string | null;
+}
+
+const forwardSourceProfiles = new Map<string, { value: ForwardSourceProfile; at: number }>();
+const forwardSourceRequests = new Map<string, Promise<ForwardSourceProfile>>();
+const FORWARD_SOURCE_PROFILE_TTL = 30_000;
+
+function fetchForwardSourceProfile(username: string): Promise<ForwardSourceProfile> {
+  const cached = forwardSourceProfiles.get(username);
+  if (cached && Date.now() - cached.at < FORWARD_SOURCE_PROFILE_TTL) return Promise.resolve(cached.value);
+  const pending = forwardSourceRequests.get(username);
+  if (pending) return pending;
+  const request = (async () => {
+    const key = currentDeviceKey();
+    if (!key) throw new Error('设备密钥尚未就绪');
+    const view = await openProfileView(key, await api.profileOf(username, true));
+    const value: ForwardSourceProfile = {
+      ...(view.nickname ? { nickname: view.nickname } : {}),
+      avatar: view.avatar,
+    };
+    forwardSourceProfiles.set(username, { value, at: Date.now() });
+    return value;
+  })().finally(() => { forwardSourceRequests.delete(username); });
+  forwardSourceRequests.set(username, request);
+  return request;
+}
+
+function useForwardSourceProfile(username: string | undefined): ForwardSourceProfile | undefined {
+  const [profile, setProfile] = useState<ForwardSourceProfile | undefined>(() =>
+    username ? forwardSourceProfiles.get(username)?.value : undefined);
+  useEffect(() => {
+    if (!username) { setProfile(undefined); return; }
+    let cancelled = false;
+    const load = (fresh: boolean) => {
+      if (fresh) forwardSourceProfiles.delete(username);
+      void fetchForwardSourceProfile(username).then(value => {
+        if (!cancelled) setProfile(value);
+      }).catch(() => { /* 资料不可见时保留消息中的显示名快照，不把行渲染成错误态。 */ });
+    };
+    const cached = forwardSourceProfiles.get(username);
+    if (cached) setProfile(cached.value);
+    load(false);
+    const refresh = () => load(true);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('closechat-profile-updated', refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('closechat-profile-updated', refresh);
+    };
+  }, [username]);
+  return profile;
+}
 
 const useStyles = makeStyles({
   scroller: {
@@ -88,6 +146,19 @@ const useStyles = makeStyles({
   selectedRow: { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '3px', borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorBrandBackground2 },
   selectableRow: { cursor: 'pointer' },
+  forwardSource: {
+    display: 'flex', alignItems: 'center', gap: '6px', justifySelf: 'flex-start', minHeight: 0, height: 'auto',
+    padding: '2px 4px', margin: '-2px -4px 4px', borderRadius: tokens.borderRadiusMedium,
+    fontSize: tokens.fontSizeBase100, lineHeight: tokens.lineHeightBase100,
+    color: tokens.colorNeutralForeground3, fontWeight: tokens.fontWeightRegular, textDecorationLine: 'none',
+  },
+  forwardSourceLink: {
+    cursor: 'pointer',
+    ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover, color: tokens.colorNeutralForeground2 },
+    ':active': { backgroundColor: tokens.colorNeutralBackground2Pressed },
+    ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '2px' },
+  },
+  forwardSourceLabel: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   forwardCard: {
     display: 'flex', flexDirection: 'column', gap: '3px', minWidth: '200px', maxWidth: '100%',
     border: 0, background: 'transparent', padding: 0, color: 'inherit', font: 'inherit',
@@ -147,6 +218,8 @@ interface MessageRowProps {
   readOnly?: boolean;
   displayName?: string;
   avatarOverride?: string | null;
+  /** 来源资料主页链接；转发来源与聊天记录发送者通过它走正常资料页隐私投影。 */
+  profileLink?: string;
 }
 
 /* 一行只按自己的数据重渲染：输入框里的每个字都不该碰到这里。 */
@@ -160,17 +233,32 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const own = message.own;
   const name = props.displayName ?? (own ? selfName : peerName);
   const avatarSrc = props.avatarOverride !== undefined ? props.avatarOverride : own ? selfAvatar : peerAvatar;
-  const avatar = props.readOnly || !props.onProfile
-    ? <span className={styles.avatarStatic} aria-hidden="true"><AvatarView name={name} src={avatarSrc} size={32} /></span>
-    : <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + name + ' 的资料'}
-      disabled={!name} onClick={() => props.onProfile?.(name)}>
-      <AvatarView name={name} src={avatarSrc} size={32} />
-    </Button>;
+  const avatarContent = <AvatarView name={name} src={avatarSrc} size={32} />;
+  const avatar = props.profileLink
+    ? <Link to={props.profileLink} className={styles.avatarStatic} label={'查看 ' + name + ' 的主页'}>{avatarContent}</Link>
+    : props.readOnly || !props.onProfile
+      ? <span className={styles.avatarStatic} aria-hidden="true">{avatarContent}</span>
+      : <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + name + ' 的资料'}
+        disabled={!name} onClick={() => props.onProfile?.(name)}>
+        {avatarContent}
+      </Button>;
   const quote = message.reply_to;
   const quoteName = quote?.sender_account_id === accountId ? selfName : peerName;
   const quoteText = quote ? (quote.reply_media ? '[图片] ' : '') + quote.quote_text : '';
   const images = placedImages(message);
   const bareImage = isBareImageMessage(message);
+  const forwardSource = message.forward_source;
+  const forwardSourceMode = forwardSource?.source_mode
+    ?? (forwardSource?.account_username ? 'live' : 'snapshot');
+  const forwardProfile = useForwardSourceProfile(forwardSourceMode === 'live' ? forwardSource?.account_username : undefined);
+  const forwardSourceName = forwardSource
+    ? (forwardSourceMode === 'live' ? forwardProfile?.nickname ?? forwardSource.display_name : forwardSource.display_name)
+    : '';
+  const forwardSourceAvatar = forwardSource
+    ? (forwardSourceMode === 'live' ? forwardProfile?.avatar ?? null : forwardSource.avatar ?? null)
+    : null;
+  const forwardSourceUsername = forwardSource?.account_username;
+  const forwardSourceHref = forwardSourceUsername ? profileHref(forwardSourceUsername) : undefined;
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const pressTimer = useRef<number>();
@@ -237,6 +325,18 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             }, 480);
           }}
           onPointerUp={clearPress} onPointerCancel={clearPress} onPointerLeave={clearPress}>
+          {forwardSource ? (forwardSourceHref && !selecting ? (
+            <Link to={forwardSourceHref} className={mergeClasses(styles.forwardSource, styles.forwardSourceLink)} data-forward-source={forwardSourceMode}
+              label={'查看 ' + forwardSourceName + ' 的主页'}>
+              <AvatarView name={forwardSourceName} src={forwardSourceAvatar} size={20} />
+              <span className={styles.forwardSourceLabel}>转发自 {forwardSourceName}</span>
+            </Link>
+          ) : (
+            <span className={styles.forwardSource} data-forward-source={forwardSourceMode}>
+              <AvatarView name={forwardSourceName} src={forwardSourceAvatar} size={20} />
+              <span className={styles.forwardSourceLabel}>转发自 {forwardSourceName}</span>
+            </span>
+          )) : null}
           {message.forward_group ? (
             <button type="button" className={styles.forwardCard}
               data-forward-card={message.forward_group.group_id || 'closed'}
@@ -327,10 +427,18 @@ export function ReadOnlyMessage({ message, now, senderName, avatar = null, onOpe
   onCopy?: (message: TimelineMessage) => void;
   onOpenImage?: (id: string, seq: number) => void;
 }) {
+  const senderMode = message.forward_sender_source_mode
+    ?? (message.forward_sender_account_username ? 'live' : 'snapshot');
+  const liveSender = useForwardSourceProfile(senderMode === 'live' ? message.forward_sender_account_username : undefined);
+  const resolvedName = senderMode === 'live' ? liveSender?.nickname ?? senderName : senderName;
+  const resolvedAvatar = senderMode === 'live' ? liveSender?.avatar ?? avatar : avatar;
+  const profileLink = message.forward_sender_account_username
+    ? profileHref(message.forward_sender_account_username) : undefined;
   // 只传当前语境真正可用的动作；菜单会按传入的能力动态裁剪，而不是另造一套简化消息行。
   return <MessageRow message={message} now={now} highlighted={false} accountId=""
-    selfName={senderName} selfAvatar={avatar} peerName={senderName} peerAvatar={avatar} readOnly
-    displayName={senderName} avatarOverride={avatar}
+    selfName={resolvedName} selfAvatar={resolvedAvatar} peerName={resolvedName} peerAvatar={resolvedAvatar} readOnly
+    displayName={resolvedName} avatarOverride={resolvedAvatar}
+    {...(profileLink ? { profileLink } : {})}
     {...(onOpenGroup ? { onOpenGroup } : {})}
     {...(onCopy ? { onCopy } : {})}
     {...(onOpenImage ? { onOpenImage } : {})} />;

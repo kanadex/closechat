@@ -618,7 +618,7 @@
       dialog.setAttribute('role', 'dialog');
       dialog.setAttribute('aria-modal', 'true');
       dialog.setAttribute('aria-label', action === 'single' ? '逐条转发' : '合并转发');
-      dialog.innerHTML = `<div class="group-viewer-head"><strong>${action === 'single' ? '逐条转发' : '合并转发'} ${ids.length} 条消息</strong><button type="button" aria-label="取消转发">取消</button></div><div class="group-viewer-body"><label class="snapshot-row"><input type="radio" name="forward-target" value="Lin" checked> Lin</label><label class="snapshot-row"><input type="radio" name="forward-target" value="收藏夹"> 收藏夹</label><button class="selection-actions" type="button" data-confirm-forward>确认</button></div>`;
+      dialog.innerHTML = `<div class="group-viewer-head"><strong>${action === 'single' ? '逐条转发' : '合并转发'} ${ids.length} 条消息</strong><button type="button" aria-label="取消转发">取消</button></div><div class="group-viewer-body"><label class="snapshot-row"><input type="radio" name="forward-target" value="Lin" checked> Lin</label><label class="snapshot-row"><input type="radio" name="forward-target" value="收藏夹"> 收藏夹</label>${action === 'single' ? '<label class="snapshot-row"><input type="checkbox" checked> 附带原作者</label>' : '<span class="notice">记录内发送者资料按各自来源设置显示</span>'}<button class="selection-actions" type="button" data-confirm-forward>确认</button></div>`;
       document.body.append(dialog);
       dialog.querySelector('[aria-label="取消转发"]').addEventListener('click', () => dialog.remove());
       dialog.querySelector('[data-confirm-forward]').addEventListener('click', () => {

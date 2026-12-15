@@ -18,14 +18,14 @@
 | `/settings/security/fingerprint` | 密码学指纹 | 完整指纹与清除指纹 | 安全与密码学指纹 |
 | `/settings/data` | 本地缓存 | 加密缓存占用、分布、上限与云空间区别 | 设置 |
 | `/settings/data/cache-content` | 缓存内容 | 缓存条目列表、按时间清理与确认对话框 | 本地缓存 |
-| `/settings/messages` | 消息 | 聊天记录卡片说明和消息回收站入口（当前逐条转发不署名） | 设置 |
+| `/settings/messages` | 消息 | 他人转发我的消息时（实时同步/创建时快照）、聊天记录卡片说明和消息回收站入口 | 设置 |
 | `/settings/messages/trash` | 消息回收站 | 当前账号已删除的消息、只读查看与恢复 | 消息 |
 | `/settings/appearance` | 个性化 | 浅色、深色、跟随系统模式卡片与强调色选择 | 设置 |
 | `/settings/about` | 关于 | 立体标志、名称、版本、技术栈与开发者名单 | 设置 |
 
 设置内部路由解析由 [route-path.ts](../../packages/frontend/src/route-path.ts) 的 `settingsSection` 统一完成，设置页与路由测试共用同一实现。所有深层路径仍归入 `settings` 一级导航，不会被误解析为公开用户名页面。消息设置及回收站属于同一设置资源树；回收站管理消息可见性，不等同于附件缓存或个人云空间清理。其正式行为与数据边界见[消息卡片、多选与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)。
 
-表中的 `/settings/messages` 和 `/settings/messages/trash` 已接入前端设置壳、路由解析、消息回收站页面与恢复请求。回收站正文经设备封包读取，条目复用普通聊天的 `MessageRow` 只读气泡、日期时间轴与共享图片组件；恢复走 `message.restore`，不修改附件与个人云空间。当前单条/逐条转发不写来源署名，消息页不再显示当前无效的“转发来源”开关；`users.forward_privacy`、`GET/PUT /api/v1/settings/messages` 与 `ForwardSource` 作为未来可选署名的隐私机制保留，详见[消息卡片与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)。合并记录仍使用创建时发送者名称与头像快照，不得丢失头像。消息页列表项（含回收站入口与聊天记录卡片说明）统一使用 1px 底部分隔细线，回收站入口是普通列表项，不使用大卡片或解说填充。隔离 MySQL、Redis 与 Edge 浏览器夹具（`node scripts/test-local.mjs`）已实际跑通，最终人工浏览器验收仍需维护者完成。
+表中的 `/settings/messages` 和 `/settings/messages/trash` 已接入前端设置壳、路由解析、消息回收站页面与恢复请求。回收站正文经设备封包读取，条目复用普通聊天的 `MessageRow` 只读气泡、日期时间轴与共享图片组件；恢复走 `message.restore`，不修改附件与个人云空间。单条/逐条转发现在默认带来源署名，消息页提供“他人转发我的消息时”选项，由被转发消息的原发送者本人决定别人逐条转发或合并转发其消息时的来源资料：实时同步（`users.forward_privacy=0`）在逐条转发来源头读取当前昵称和头像，并在合并记录子消息中读取当前资料；创建时快照（`users.forward_privacy=1`）只保存转发时的名称与头像，不随之后修改变化，也不读取当前资料。署名点击按稳定用户名进入现有资料主页路由，不弹资料卡，主页是否可见由资料隐私设置决定。该设置通过 `GET/PUT /api/v1/settings/messages` 读写，转发者自己的设置不会覆盖原发送者，详见[消息卡片与转发](../chat/MESSAGE-CARDS-AND-FORWARDING.md)。合并记录仍保存创建时名称与头像快照作为回退，卡片标题与预览不因后续改名改写。消息页列表项（含回收站入口、他人转发我的消息时与聊天记录卡片说明）统一使用 1px 底部分隔细线，回收站入口是普通列表项，不使用大卡片或解说填充。隔离 MySQL、Redis 与 Edge 浏览器夹具（`node scripts/test-local.mjs`）已实际跑通，最终人工浏览器验收仍需维护者完成。
 
 ## 桌面与移动布局
 

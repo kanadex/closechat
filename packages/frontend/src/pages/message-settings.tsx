@@ -70,8 +70,44 @@ function trashQuery(filter: TrashDraft): { conversationId?: string; since?: numb
   };
 }
 
+type ForwardProfileMode = 'live' | 'snapshot';
+
 export function MessageSettingsPage() {
   const styles = useStyles();
+  const toast = useAppToast();
+  const session = useStore(sessionStore);
+  const [forwardMode, setForwardMode] = useState<ForwardProfileMode>('live');
+  const [settingsPhase, setSettingsPhase] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (session.phase !== 'authenticated') return;
+    let disposed = false;
+    setSettingsPhase('loading');
+    void api.messageSettings().then(result => {
+      if (disposed) return;
+      setForwardMode(result.forward_privacy ? 'snapshot' : 'live');
+      setSettingsPhase('ready');
+    }).catch(error => {
+      if (disposed) return;
+      setSettingsPhase('error');
+      toast.error('消息设置加载失败', error);
+    });
+    return () => { disposed = true; };
+  }, [session.phase, toast]);
+  const changeForwardMode = async (next: ForwardProfileMode) => {
+    if (saving || settingsPhase !== 'ready') return;
+    const previous = forwardMode;
+    setForwardMode(next);
+    setSaving(true);
+    try {
+      const result = await api.updateMessageSettings(next === 'snapshot');
+      setForwardMode(result.forward_privacy ? 'snapshot' : 'live');
+      toast.success(next === 'snapshot' ? '逐条转发将使用创建时资料快照' : '逐条转发将实时同步来源资料');
+    } catch (error) {
+      setForwardMode(previous);
+      toast.error('消息设置保存失败', error);
+    } finally { setSaving(false); }
+  };
   return <>
     <PageHeader title="消息" ancestors={[{ label: '设置', to: '/settings' }]} />
     <div className={styles.body}>
@@ -84,6 +120,19 @@ export function MessageSettingsPage() {
           </span>
           <ChevronRightRegular className={styles.rowChevron} aria-hidden="true" />
         </Link>
+        <div className={styles.row} data-setting-row="forward-profile">
+          <div className={styles.rowMain}>
+            <Text weight="semibold">他人转发我的消息时</Text>
+            <Text size={200} className={styles.muted}>控制别人逐条转发或合并转发你发送的消息时如何显示你的资料：实时同步读取你当前昵称和头像；创建时快照保存转发时的名称和头像，不随之后修改变化。原作者署名可进入资料主页，主页可见性仍由对方的资料隐私设置决定。合并转发的卡片标题与预览仍是创建时摘要，打开记录后的子消息按此设置显示你的资料。</Text>
+            {settingsPhase === 'error' ? <Text size={200} className={styles.muted}>设置暂时无法加载，请刷新页面后重试。</Text> : null}
+          </div>
+          <Select className={styles.control} aria-label="他人逐条转发我的消息时显示的来源资料" data-forward-profile-mode
+            value={forwardMode} disabled={settingsPhase !== 'ready' || saving}
+            onChange={(_, data) => { void changeForwardMode(data.value as ForwardProfileMode); }}>
+            <option value="live">实时同步</option>
+            <option value="snapshot">创建时快照</option>
+          </Select>
+        </div>
         <div className={styles.row} data-setting-row="forward-cards">
           <div className={styles.rowMain}>
             <Text weight="semibold">聊天记录卡片</Text>
