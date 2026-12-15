@@ -1249,6 +1249,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await forwardComposer.fill(text);
     await desktop.getByRole('button', { name: '发送', exact: true }).click();
     await desktop.getByText(text, { exact: true }).waitFor({ timeout: 10_000 });
+    await waitForNumber(async () => await forwardComposer.evaluate(node => node.textContent?.trim().length ?? 0),
+      length => length === 0, 'composer clears the sent draft before the next message is typed');
   }
   const forwardRow = desktop.locator('[data-seq]').filter({ hasText: '多选转发测试二' }).last();
   await forwardComposer.fill('保留多选前的草稿');
