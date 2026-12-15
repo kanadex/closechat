@@ -683,6 +683,15 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await desktop.getByRole('menuitemradio', { name: '按 Enter 发送' }).click();
   mark('发送方式下拉通过');
 
+  mark('输入区空白点击专项');
+  await focusEditor.evaluate(editor => (editor as HTMLElement).blur());
+  const sendForBlankClick = await desktop.getByRole('button', { name: '发送', exact: true }).boundingBox();
+  assert.ok(sendForBlankClick, 'send button must be visible before the blank-click test');
+  await desktop.mouse.click(sendForBlankClick.x + sendForBlankClick.width / 2, sendForBlankClick.y - 12);
+  await waitForNumber(() => focusEditor.evaluate(editor => document.activeElement === editor ? 1 : 0),
+    value => value === 1, 'clicking the empty area above the send button must focus the composer');
+  mark('输入区空白点击通过');
+
   mark('viewer');
   const viewer = mobile.getByRole('dialog', { name: '聊天图片' });
   const full = viewer.getByAltText('聊天图片大图');

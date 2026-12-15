@@ -3,7 +3,7 @@
  * The editable DOM belongs to the browser so React updates never interrupt IME or move the caret.
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
-import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent } from 'react';
 import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { ChevronDownRegular, DismissRegular, ImageRegular } from '@fluentui/react-icons';
 import { MAX_IMAGE_UPLOAD_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
@@ -161,6 +161,15 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
+  }
+
+  // 桌面端发送按钮上方是编辑区右列的空白：点它也算点输入区，聚焦编辑区并回到之前的光标。
+  function focusEditorFromBlank(event: MouseEvent<HTMLDivElement>) {
+    if (!isFriend || window.matchMedia(mobileQuery).matches) return;
+    const target = event.target;
+    if (!(target instanceof Node) || editor.current?.contains(target)) return;
+    if (target instanceof Element && target.closest('button, a, input, [role="menuitem"], [role="separator"]')) return;
+    focusEditorAtSavedRange();
   }
 
   useEffect(() => {
@@ -349,7 +358,8 @@ export function ChatComposer({ conversationId, isFriend, canSend, blockedReason,
     }
   }
 
-  return <div ref={pane} className={styles.pane} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer>
+  return <div ref={pane} className={styles.pane} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer
+    onClick={focusEditorFromBlank}>
     <div className={styles.split} role="separator" aria-label="调整发送区域高度" aria-orientation="horizontal" tabIndex={0}
       aria-valuemin={composerHeightBounds.min} aria-valuemax={composerHeightBounds.max} aria-valuenow={Math.round(split.value)} {...split.handle} />
     {blockedReason ? <Text size={200} className={styles.accessory}>{blockedReason}</Text> : null}
