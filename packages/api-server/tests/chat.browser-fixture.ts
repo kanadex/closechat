@@ -598,7 +598,49 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.ok(relayedPreviews > 0, 'preview falls back to ciphertext relay');
   const after = await frame.boundingBox();
   assert.deepEqual([after?.width, after?.height], [before.width, before.height]);
-  await frame.getByRole('button', { name: '查看大图', exact: true }).click();
+  const photo = frame.locator('img');
+  const previewNode = await photo.elementHandle();
+  const previewUrl = await photo.getAttribute('src');
+  assert.ok(previewNode && previewUrl);
+  async function longPress(target: typeof photo, point?: { x: number; y: number }) {
+    const rect = await target.boundingBox();
+    assert.ok(rect);
+    const pointer = { pointerType: 'touch', isPrimary: true, button: 0, pointerId: 9,
+      clientX: point?.x ?? rect.x + rect.width / 2, clientY: point?.y ?? rect.y + rect.height / 2 };
+    await target.dispatchEvent('pointerdown', pointer);
+    const page = target.page();
+    await page.getByRole('menuitem', { name: '选择消息', exact: true }).waitFor();
+    await target.dispatchEvent('pointerup', pointer);
+    await target.dispatchEvent('click', { ...pointer, detail: 1 });
+    await page.getByRole('menuitem', { name: '选择消息', exact: true }).waitFor({ timeout: 5_000 });
+    assert.equal(await page.locator('[data-selection-bar]').count(), 0, 'long press opens actions before selection');
+    assert.equal(await page.getByRole('dialog', { name: '聊天图片' }).count(), 0, 'release does not open the image');
+  }
+  await longPress(photo);
+  await mobile.getByRole('menuitem', { name: '选择消息', exact: true }).click();
+  await mobile.locator('[data-selection-bar]').waitFor();
+  assert.equal(await incomingPhoto.getAttribute('aria-checked'), 'true');
+  assert.ok(await previewNode.evaluate((img, url) => img.isConnected && img.getAttribute('src') === url &&
+    (img as HTMLImageElement).naturalWidth > 0 && img.getBoundingClientRect().width > 0, previewUrl),
+    'selection keeps the decoded preview and object URL');
+  const selectedPhoto = await photo.boundingBox();
+  assert.ok(selectedPhoto);
+  await mobile.mouse.click(selectedPhoto.x + selectedPhoto.width / 2, selectedPhoto.y + selectedPhoto.height / 2);
+  await mobile.locator('[data-selection-bar]').waitFor({ state: 'detached' });
+  assert.equal(await mobile.getByRole('dialog', { name: '聊天图片' }).count(), 0);
+  assert.equal(await photo.getAttribute('src'), previewUrl);
+  const mousePhoto = await photo.boundingBox();
+  assert.ok(mousePhoto);
+  await mobile.mouse.move(mousePhoto.x + mousePhoto.width / 2, mousePhoto.y + mousePhoto.height / 2);
+  await mobile.mouse.down();
+  await mobile.getByRole('menuitem', { name: '选择消息', exact: true }).waitFor();
+  await mobile.mouse.up();
+  await mobile.getByRole('menuitem', { name: '选择消息', exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await mobile.getByRole('dialog', { name: '聊天图片' }).count(), 0, 'mouse long-press release does not open the image');
+  assert.equal(await mobile.locator('[data-selection-bar]').count(), 0, 'mouse long-press release does not start selection');
+  await mobile.keyboard.press('Escape');
+  await mobile.getByRole('menuitem', { name: '选择消息', exact: true }).waitFor({ state: 'detached' });
+  await previewNode.dispose();
   let directOriginals = 0;
   let relayOriginals = 0;
   const countOriginals = (response: import('playwright').Response) => {
@@ -608,7 +650,9 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     if (url.origin === base && url.pathname.endsWith('/original')) relayOriginals++;
   };
   mobile.on('response', countOriginals);
-  await mobile.getByRole('menuitem', { name: '查看大图' }).click();
+  await photo.click();
+  await mobile.getByRole('dialog', { name: '聊天图片' }).waitFor();
+  assert.equal(await mobile.getByRole('menuitem', { name: '查看大图' }).count(), 0);
   mark('桌面输入焦点专项');
   const focusEditor = desktop.getByRole('textbox', { name: '输入消息' });
   await focusEditor.click();
@@ -1256,8 +1300,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await forwardComposer.fill('保留多选前的草稿');
   const composerBefore = await desktop.locator('[data-chat-composer]').boundingBox();
   await forwardRow.getByRole('button', { name: '更多消息操作' }).click();
+  await desktop.locator('[data-bubble-menu="trigger"]').waitFor();
+  const desktopTop = await forwardRow.locator('[data-message-bubble]').evaluate(node => node.getBoundingClientRect().top);
   await desktop.getByRole('menuitem', { name: '选择消息', exact: true }).click();
   await desktop.locator('[data-selection-bar]').getByText('已选择 1 条消息', { exact: true }).waitFor();
+  await waitForNumber(() => forwardRow.locator('[data-message-bubble]').evaluate((node, top) =>
+    Math.abs(node.getBoundingClientRect().top - top) * devicePixelRatio, desktopTop), pixels => pixels <= 1, 'desktop selection anchor');
   const selectionBar = desktop.locator('[data-selection-bar]');
   const composerAfter = await selectionBar.boundingBox();
   assert.ok(composerBefore && composerAfter && Math.abs(composerAfter.height - composerBefore.height) <= 1);
@@ -1635,10 +1683,11 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const anchored = searchPage.locator('[aria-label="消息历史"] [data-seq="128"]');
   const narrowComposer = await searchPage.locator('[data-chat-composer]').boundingBox();
   const bubble = anchored.getByText('远端引用锚点', { exact: true });
-  await bubble.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true, button: 0 });
+  await bubble.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  await longPress(bubble);
+  await searchPage.locator('[data-bubble-menu="bubble"]').waitFor();
+  await searchPage.getByRole('menuitem', { name: '选择消息', exact: true }).click();
   await searchPage.locator('[data-selection-bar]').waitFor();
-  await bubble.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true, button: 0 });
-  await bubble.dispatchEvent('click');
   assert.equal(await anchored.getAttribute('aria-checked'), 'true');
   const narrowBarLocator = searchPage.locator('[data-selection-bar]');
   await waitForNumber(async () => {
@@ -1649,6 +1698,51 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.ok(narrowBar && narrowComposer && Math.abs(narrowBar.height - narrowComposer.height) < 20);
   await anchored.click({ position: { x: 5, y: 12 } });
   await searchPage.locator('[data-selection-bar]').waitFor({ state: 'detached' });
+
+  mark('touch anchors on very tall messages and selection across reflow');
+  const tallBubble = searchPage.locator('[data-message-history] [data-seq="129"] [data-message-bubble]');
+  const nextBubble = searchPage.locator('[data-message-history] [data-seq="130"] [data-message-bubble]');
+  const point = await tallBubble.evaluate(node => {
+    node.scrollIntoView({ block: 'center' });
+    const rect = node.getBoundingClientRect();
+    const viewport = node.closest('[data-message-history]')!.getBoundingClientRect();
+    if (rect.top >= viewport.top || rect.bottom <= viewport.bottom) throw new Error('fixture must span the viewport');
+    return { x: rect.left + rect.width / 2, y: viewport.top + viewport.height * 0.35 };
+  });
+  const pointMenu = searchPage.locator('[data-bubble-menu="point"]');
+  async function checkPointMenu(y: number) {
+    await pointMenu.waitFor();
+    await waitForNumber(() => pointMenu.evaluate((node, y) => {
+      const rect = node.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > innerHeight + 1 || rect.left < 0 || rect.right > innerWidth + 1) return Infinity;
+      return Math.min(Math.abs(rect.top - y), Math.abs(rect.bottom - y));
+    }, y), distance => distance < 24, 'tall bubble menu is fully visible beside the pointer');
+    await searchPage.keyboard.press('Escape');
+    await pointMenu.waitFor({ state: 'hidden' });
+  }
+  await searchPage.mouse.click(point.x, point.y);
+  await checkPointMenu(point.y);
+  const low = { x: point.x, y: point.y + 220 };
+  await longPress(tallBubble, low);
+  await checkPointMenu(low.y);
+  await nextBubble.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  await nextBubble.click();
+  await searchPage.locator('[data-bubble-menu="bubble"]').waitFor();
+  const topBefore = await nextBubble.evaluate(node => node.getBoundingClientRect().top);
+  const heightBefore = await tallBubble.evaluate(node => node.getBoundingClientRect().height);
+  await searchPage.getByRole('menuitem', { name: '选择消息', exact: true }).click();
+  await searchPage.locator('[data-selection-bar]').waitFor();
+  await searchPage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const heightAfter = await tallBubble.evaluate(node => node.getBoundingClientRect().height);
+  assert.ok(Math.abs(heightBefore - heightAfter) > 50, 'preceding message must actually reflow');
+  const motion = await nextBubble.evaluate((node, top) => Math.abs(node.getBoundingClientRect().top - top) * devicePixelRatio, topBefore);
+  assert.ok(motion <= 1, 'selected bubble top moved ' + motion + ' physical pixels');
+  await searchPage.getByRole('button', { name: '取消选择' }).click();
+  await searchPage.locator('[data-selection-bar]').waitFor({ state: 'detached' });
+  await searchPage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const motionAfterExit = await nextBubble.evaluate((node, top) =>
+    Math.abs(node.getBoundingClientRect().top - top) * devicePixelRatio, topBefore);
+  assert.ok(motionAfterExit <= 1, 'selected bubble top moved after exiting selection by ' + motionAfterExit + ' physical pixels');
   await searchPage.goto(base + '/messages');
   await enterSearch('');
   await searchPanel.locator('[data-search-peer]').first().waitFor();

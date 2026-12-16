@@ -84,7 +84,9 @@ function retainPreview(node: HTMLDivElement, bytes: number, evict: () => void) {
   }
 }
 
-export function ImageFrame({ attachment, onOpen, thumbnail }: { attachment: ImageAttachment; thumbnail?: boolean; onOpen?: () => void }) {
+export function ImageFrame({ attachment, onOpen, thumbnail, passive }: {
+  attachment: ImageAttachment; thumbnail?: boolean; onOpen?: () => void; passive?: boolean;
+}) {
   const styles = useStyles();
   const [image, observe] = useState<HTMLDivElement | null>(null);
   const [near, setNear] = useState(false);
@@ -115,7 +117,7 @@ export function ImageFrame({ attachment, onOpen, thumbnail }: { attachment: Imag
     return () => { visibility.disconnect(); margin.disconnect(); window.clearTimeout(enter); };
   }, [image, enabled, thumbnail]);
   const geometry = thumbnail ? { width: '100%', aspectRatio: '1' } : previewSize(attachment.width, attachment.height);
-  return <div className={styles.imageFrame} style={geometry as CSSProperties} ref={observe} data-media-preview={attachment.id}>
+  return <div {...(passive ? { inert: '' } : {})} className={styles.imageFrame} style={geometry as CSSProperties} ref={observe} data-media-preview={attachment.id}>
     {(visible || near || loaded > 0) && onOpen ? <PreviewImage key={attachment.id} visible={visible} onSize={setLoaded} id={attachment.id} thumbnail={!!thumbnail} onOpen={onOpen} /> : null}
   </div>;
 }

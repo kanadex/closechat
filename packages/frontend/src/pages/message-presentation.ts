@@ -8,3 +8,14 @@ import { placedImages, type MessageContent } from '@closechat/shared/protocol';
 export function isBareImageMessage(message: Pick<MessageContent, 'text' | 'attachment' | 'inline_media' | 'reply_to'>): boolean {
   return placedImages(message).length === 1 && message.text.length === 0 && !message.reply_to;
 }
+type Bounds = { top: number; bottom: number };
+
+// 以可读区域而非整屏为基准。键盘唤出的长气泡菜单没有触点，取可见段中点。
+export function bubbleMenuOffset(bubble: Bounds, viewport: Bounds, pointerY?: number): number | undefined {
+  const height = viewport.bottom - viewport.top;
+  const start = Math.max(bubble.top, viewport.top);
+  const end = Math.min(bubble.bottom, viewport.bottom);
+  if (end <= start || bubble.bottom - bubble.top <= Math.min(280, height * 0.55)) return;
+  const y = pointerY ?? (start + end) / 2;
+  return Math.max(start, Math.min(end, y)) - bubble.top;
+}

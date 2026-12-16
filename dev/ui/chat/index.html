@@ -204,6 +204,12 @@
   /* 底部操作面板：是输入栏的一部分，撑高输入栏；不悬浮、不加遮罩、不压消息 */
   .bottom-panel { display:none; flex-direction:column; background:var(--panel2); }
   .bottom-panel.open { display:flex; }
+  .frame.compact .bubble { user-select:none; -webkit-touch-callout:none }
+  .image-frame img { cursor:zoom-in; -webkit-user-drag:none }
+  .picking .image-frame img { cursor:pointer }
+  #photo-view { padding:0; border:none; background:transparent; cursor:zoom-out }
+  #photo-view::backdrop { background:#000c }
+  #photo-view img { display:block; max-width:90vw; max-height:85dvh }
   .bottom-panel.message-pop { position:fixed; z-index:40; width:min(290px, 90vw); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 14px #0003; }
   .panel-view { display:none; }
   .panel-view.show { display:flex; }
@@ -497,6 +503,7 @@
             <div class="panel-actions">
               <button class="panel-cell" type="button" onclick="panelAction('reply')"><svg><use href="#icon-reply"/></svg><span>回复</span></button>
               <button class="panel-cell" type="button" onclick="panelAction('copy')"><svg><use href="#icon-copy"/></svg><span>复制</span></button>
+              <button class="panel-cell" type="button" onclick="panelAction('select')"><svg><use href="#icon-more"/></svg><span>选择消息</span></button>
               <button class="panel-cell danger" type="button" id="panel-recall" onclick="panelAction('recall')"><svg><use href="#icon-undo"/></svg><span>撤回</span></button>
             </div>
           </div>
@@ -591,12 +598,15 @@
   function startSelection(id) {
     const message = msgStore.get(id);
     if (!message || message.recalled || message.deleted || message.status === 'sending' || message.status === 'failed') return;
+    const top = document.querySelector('#msg-' + id + ' .bubble')?.getBoundingClientRect().top;
     selectionActive = true;
     selectedMessageIds.clear();
     selectedMessageIds.add(id);
     closeMenus();
     closePanel();
     render();
+    const bubble = document.querySelector('#msg-' + id + ' .bubble');
+    if (bubble && top !== undefined) document.getElementById('message-container').scrollTop += bubble.getBoundingClientRect().top - top;
   }
 
   function toggleSelected(id) {
@@ -735,8 +745,12 @@
     if (!bubble) return;
     const rect = bubble.getBoundingClientRect();
     panel.classList.add('message-pop');
-    panel.style.left = Math.max(6, Math.min(rect.left, innerWidth - panel.offsetWidth - 6)) + 'px';
-    panel.style.top = Math.max(6, Math.min(rect.bottom + 4, innerHeight - panel.offsetHeight - 6)) + 'px';
+    const tall = rect.height > Math.min(280, document.getElementById('message-container').clientHeight * 0.55);
+    const x = tall ? e.clientX - panel.offsetWidth / 2 : rect.left;
+    const y = tall ? e.clientY : rect.bottom;
+    const above = (tall ? y : rect.top) - panel.offsetHeight - 6;
+    panel.style.left = Math.max(6, Math.min(x, innerWidth - panel.offsetWidth - 6)) + 'px';
+    panel.style.top = Math.max(6, Math.min(y + panel.offsetHeight + 10 <= innerHeight ? y + 4 : above, innerHeight - panel.offsetHeight - 6)) + 'px';
   }
 
   function openPanel(view) {
@@ -769,7 +783,9 @@
   function panelAction(kind) {
     const msg = msgStore.get(activeMsgId);
     if (!msg) { closePanel(); return; }
-    if (kind === 'reply') {
+    if (kind === 'select') {
+      startSelection(msg.id);
+    } else if (kind === 'reply') {
       closePanel();
       startReply(msg.id, msg.name, previewText(msg));
     } else if (kind === 'copy') {
@@ -921,16 +937,48 @@
       event.stopPropagation();
       toggleSelected(row.id.slice(4));
     }, true);
+    let origin, releaseClick, releasePointerDown, releaseTimer = 0;
+    const clearPress = () => { window.clearTimeout(pressTimer); origin = null; };
+    const clearReleaseClickGuard = () => {
+      if (releaseClick) window.removeEventListener('click', releaseClick, true);
+      if (releasePointerDown) window.removeEventListener('pointerdown', releasePointerDown, true);
+      window.clearTimeout(releaseTimer);
+      releaseClick = undefined;
+      releasePointerDown = undefined;
+      releaseTimer = 0;
+    };
+    const guardReleaseClick = () => {
+      clearReleaseClickGuard();
+      releaseClick = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        longPressOpened = false;
+        clearReleaseClickGuard();
+      };
+      releasePointerDown = () => clearReleaseClickGuard();
+      window.addEventListener('click', releaseClick, true);
+      window.addEventListener('pointerdown', releasePointerDown, true);
+      releaseTimer = window.setTimeout(clearReleaseClickGuard, 1200);
+    };
     container.addEventListener('pointerdown', event => {
-      if (!frame.classList.contains('compact') || event.button !== 0) return;
-      const row = event.target.closest('.bubble-wrap[id^="msg-"]');
-      if (!row || event.target.closest('button')) return;
+      clearPress();
+      clearReleaseClickGuard();
       longPressOpened = false;
-      pressTimer = window.setTimeout(() => { longPressOpened = true; startSelection(row.id.slice(4)); }, 480);
+      if (!frame.classList.contains('compact') || selectionActive || event.button !== 0 || !event.isPrimary) return;
+      const row = event.target.closest('.bubble')?.closest('.bubble-wrap[id^="msg-"]');
+      if (!row || event.target.closest('.quoted-content,button')) return;
+      origin = event;
+      pressTimer = window.setTimeout(() => {
+        longPressOpened = true;
+        guardReleaseClick();
+        openMsgPanel(event, row.id.slice(4));
+      }, 480);
     });
-    const clearPress = () => { window.clearTimeout(pressTimer); pressTimer = 0; };
-    container.addEventListener('pointerup', clearPress);
-    container.addEventListener('pointercancel', clearPress);
+    container.addEventListener('pointermove', event => {
+      if (origin && Math.hypot(event.clientX - origin.clientX, event.clientY - origin.clientY) > 10) clearPress();
+    });
+    for (const type of ['pointerup', 'pointercancel', 'pointerleave', 'scroll']) container.addEventListener(type, clearPress);
     container.addEventListener('scroll', syncFloatTools);
     const clock=container.querySelector(".clock span");
     if(clock){
@@ -948,8 +996,20 @@
       container.addEventListener("scroll",syncClock,{passive:true});syncClock();
     }
     container.addEventListener('click', (e) => {
-      if (longPressOpened) { longPressOpened = false; e.preventDefault(); return; }
-      if (e.target.closest('.quoted-content')) return;
+      if (longPressOpened) { longPressOpened = false; e.preventDefault(); e.stopPropagation(); return; }
+      if (e.target.closest('.quoted-content,button')) return;
+      const image = e.target.closest('.image-frame img');
+      if (image?.src) {
+        const viewer = document.createElement('dialog');
+        viewer.id = 'photo-view';
+        viewer.setAttribute('aria-label', '聊天图片');
+        viewer.append(image.cloneNode());
+        viewer.onclick = () => viewer.close();
+        viewer.onclose = () => viewer.remove();
+        document.body.append(viewer);
+        viewer.showModal();
+        return;
+      }
       const bubble = e.target.closest('.bubble');
       if (!bubble) return;
       const row = bubble.closest('.bubble-wrap');

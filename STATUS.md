@@ -2,6 +2,20 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-16 多选保留图片、移动端长按菜单与选择位置锚定
+
+**现象。** 工作区里的多选与移动端菜单已基本实现，但还有三处缺陷：图片附件在选择态会被跳过挂载；桌面浏览器移动模拟下长按气泡弹出菜单后松手，菜单立即关闭，短按正常；长消息进入多选时顶部可保持，但退出多选恢复行宽后，同一消息相对选择前发生偏移。浏览器夹具中的位置断言曾间歇报 `selected bubble top moved 860 physical pixels`，后续一次报 `540 physical pixels`；这两次失败都是进入选择后的长消息重排尚未被稳定补偿。
+
+**根因。** 长按在 pointerdown 后 480ms 打开 Fluent 菜单，松手产生的 click 到达 document 捕获阶段时被 `useOnClickOutside` 当成外部点击关闭菜单；气泡自身的 `onClickCapture` 只能拦下命中气泡的 click，原型则是 document click 监听在释放时直接 `closePanel()`。多选位置方面，锚点此前只在进入选择时比较并马上清空，退出选择恢复行宽时没有再补偿；此外 `prefers-reduced-motion: reduce` 全局规则只设置了 `transition-duration: 0.01ms`，而 `transition-property` 的初始值是 `all`，选择态的行宽和 `margin` 也产生一帧过渡，布局提交时锚点仍读到旧高度，所以夹具会偶发在过渡中量到偏移。退出后若仍保留旧锚点却不跟踪滚动，还会把旧屏幕位置应用到用户随后滚动到的新位置。图片问题来自选择分支跳过 `ImageFrame` 挂载；应保留同一个组件继续走既有 `useImageUrl`、缓存与查看器链路。
+
+**修复。** [message-list.tsx](packages/frontend/src/pages/message-list.tsx) 在选择态继续挂载 `ImageFrame` 并传 `passive`，不新增图片加载器；长按成功时注册一次性 window 捕获 click/pointerdown 守卫，在 Fluent 的 document 外部点击监听之前吞掉释放 click，并在下一次指针按下或超时后清理。选择锚点保留贯穿退出过程：布局提交后同步比较 `[data-message-bubble]` 顶部并校正 `scrollTop`，用 `ResizeObserver` 观察 `[data-history-body]` 的尺寸变化继续补偿，退出后保留四帧吸收延迟重排；滚动时更新锚点当前屏幕位置，避免旧位置拉扯。原型 [dev/ui/chat/index.html](dev/ui/chat/index.html) 同步补了长按释放守卫与 `stopPropagation`。 [styles.css](packages/frontend/src/styles.css) 的 reduced-motion 规则现在显式设置 `transition-property: none`，阻止布局属性被一帧过渡延迟。相关细节写入 [MESSAGE-SELECTION.md](docs/ui/MESSAGE-SELECTION.md)。
+
+**验证。** `node scripts/test-local.mjs` 完整通过：离线与类型检查 **267 项通过**，隔离集成 **5 项通过**；正式浏览器夹具覆盖长按菜单释放后保持（合成触摸与真实鼠标各一轮）、选择态保留图片节点的对象 URL/解码尺寸、进入和退出选择的触发气泡顶部物理像素差不超过 1px。按夹具纪律另跑两次 `node scripts/test-local.mjs --skip-offline`，两次均 `[test:local] 全部通过`，最终代码连续三次完整集成通过（日志 `.local/final-gate.log`、`.local/repeat-1.log`、`.local/repeat-2.log`）。`node scripts/check-browser-fixture.mjs` 通过 **34 个契约**（Chromium 与 WebKit 各 17 个）。当前工作区未提交，HEAD 仍为 `ce1d63d`。
+
+**未验证。** 维护者本机以及真实手机上的 Edge F12 移动模拟和触控长按尚未手工复验；尚未执行远端 CI。
+
+**下一步。** 维护者在 Edge F12 移动模拟复验长按松手、图片点击和进入/退出选择后的位置，确认后提交工作区改动并 push 触发 CI。
+
 ## 2026-12-16 CI 回收站筛选夹具竞态修复
 
 **现象。** GitHub `test:integration` 第三次失败在浏览器夹具第 1562 行：回收站条目已出现，但其中 `[data-message-at][data-row-key]` 数量为 0（期望 1）；本地完整门禁通过。

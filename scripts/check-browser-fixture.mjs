@@ -293,6 +293,25 @@ check('search prototype opens recent peers and changes panes without overflow', 
   }
 });
 
+check('mobile image taps open the viewer and a held image offers the selection menu', async page => {
+  await page.goto(new URL('../dev/ui/chat/index.html', import.meta.url).href);
+  await page.locator('[data-width="320"]').click();
+  const image = page.locator('#msg-m5 .image-frame img.is-ready');
+  await image.click();
+  const viewer = page.getByRole('dialog', { name: '聊天图片' });
+  await viewer.waitFor();
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({ state: 'detached' });
+  await image.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true, button: 0 });
+  const choice = page.locator('#panel-msg').getByRole('button', { name: '选择消息' });
+  await choice.waitFor();
+  await image.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true, button: 0 });
+  await image.dispatchEvent('click');
+  assert(!await viewer.count() && !await page.locator('.selection-bar.show').count(), 'release triggered a second action');
+  await choice.click();
+  await page.locator('#msg-m5.selected img.is-ready').waitFor();
+});
+
 check('chat prototype multi-select, forward dialog and nested chat-record viewer work', async page => {
   await page.goto(new URL('../dev/ui/chat/index.html', import.meta.url).href);
   await page.locator('#message-container').waitFor();
