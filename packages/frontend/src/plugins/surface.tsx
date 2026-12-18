@@ -137,7 +137,7 @@ export function PluginSurface({ entry, surface, minHeight = 120 }: FrameProps) {
           const current = latest.current;
           if (method === 'command') {
             const name = typeof args.name === 'string' ? args.name : '';
-            if (!/^[a-z][a-z0-9-]{0,40}$/.test(name)) throw Error('plugin_invalid');
+            if (!/^[a-z][a-zA-Z0-9-]{0,40}$/.test(name)) throw Error('plugin_invalid');
             const payload = JSON.stringify(args.input ?? null);
             if (!payload || payload.length > 8192) throw Error('plugin_input');
             reply(true, await invokeClientHostCall(current.entry, { method: 'command', args: { name, input: args.input ?? null } }));

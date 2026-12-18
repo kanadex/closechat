@@ -100,9 +100,11 @@ async function makeDriver(target: DatabaseTarget, writing: boolean): Promise<Dri
 
 async function planWithPlugins(target: DatabaseTarget, driver: Driver, snapshot: Snapshot): Promise<SchemaPlan> {
   const base = planSchema(target.client, databaseSchema[target.role], snapshot);
-  if (target.role !== 'business' || target.client !== 'mysql' || !snapshot.has('plugin_registry') || !driver.query) return base;
+  if (target.role !== 'business' || target.client !== 'mysql' || !driver.query) return base;
   try {
-    const rows = await driver.query<{ catalog: Installation[] | string }>('SELECT catalog FROM plugin_registry WHERE slot=1', []);
+    const rows = snapshot.has('plugin_registry')
+      ? await driver.query<{ catalog: Installation[] | string }>('SELECT catalog FROM plugin_registry WHERE slot=1', [])
+      : [];
     const saved = rows[0]?.catalog;
     const items = !saved ? [] : typeof saved === 'string' ? JSON.parse(saved) as Installation[] : saved;
     const packages = new PluginPackageStore();

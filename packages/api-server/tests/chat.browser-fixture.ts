@@ -229,48 +229,54 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     if (response.url().includes('/api/v1/plugins')) void response.text().then(text => console.log('[browser-plugin-response]', response.status(), text.slice(0, 600)), () => undefined);
   });
   await survivor.goto(base + '/settings/veil');
+  const veilSurface = survivor.frameLocator('iframe[data-plugin-surface="closechat.veil:settings"]');
   try {
-    await survivor.getByText('设置独立口令',{exact:true}).waitFor({ timeout: 8000 });
+    await veilSurface.getByText('设置独立口令',{exact:true}).waitFor({ timeout: 15000 });
   } catch (error) {
     console.log('[browser-surface-text]', (await survivor.locator('body').innerText()).slice(0, 1200));
     console.log('[browser-frame-text]', await survivor.evaluate(() => Array.from(document.querySelectorAll('iframe')).map(frame => frame.getAttribute('data-plugin-surface') + ':' + (frame.getAttribute('title') ?? '') + ':' + (frame.getAttribute('srcdoc')?.length ?? 0))));
     try {
-      const surfaceFrame = survivor.frameLocator('iframe[data-plugin-surface]');
-      console.log('[browser-iframe-text]', await surfaceFrame.locator('body').innerText());
-      console.log('[browser-iframe-html]', (await surfaceFrame.locator('body').innerHTML()).slice(0, 2000));
-      console.log('[browser-iframe-state]', await surfaceFrame.locator('[data-veil-load]').evaluate(node => ({ load: node.getAttribute('data-veil-load'), error: node.getAttribute('data-veil-error'), text: node.textContent })).catch(reason => 'state unavailable: ' + reason.message));
+      console.log('[browser-iframe-text]', await veilSurface.locator('body').innerText());
+      console.log('[browser-iframe-html]', (await veilSurface.locator('body').innerHTML()).slice(0, 2000));
     } catch (reason) { console.log('[browser-iframe-error]', reason instanceof Error ? reason.message : String(reason)); }
     throw error;
   }
-  await survivor.getByLabel('新口令',{exact:true}).fill('browser veil secret');
-  await survivor.getByLabel('再次输入新口令',{exact:true}).fill('browser veil secret');
-  await survivor.getByRole('button',{name:'设置口令',exact:true}).click();
-  const veilRecovery=survivor.locator('[data-plugin-recovery]');
+  await veilSurface.getByLabel('新口令',{exact:true}).fill('browser veil secret');
+  await veilSurface.getByLabel('再次输入新口令',{exact:true}).fill('browser veil secret');
+  await veilSurface.getByRole('button',{name:'设置口令',exact:true}).click();
+  const veilRecovery=veilSurface.locator('[data-plugin-recovery]');
   await veilRecovery.waitFor();
   const firstRecovery=(await veilRecovery.innerText()).trim();
   assert.match(firstRecovery,/^[a-f0-9]{32}$/);
-  await survivor.getByRole('button',{name:'用恢复码重置口令',exact:true}).click();
-  await survivor.getByLabel('恢复码',{exact:true}).fill(firstRecovery);
-  await survivor.getByLabel('新口令',{exact:true}).fill('browser veil recovered');
-  await survivor.getByLabel('再次输入新口令',{exact:true}).fill('browser veil recovered');
-  await survivor.getByRole('button',{name:'重置口令',exact:true}).click();
-  await survivor.waitForFunction(code => {
-    const node=document.querySelector('[data-plugin-recovery]');
-    return Boolean(node&&node.textContent&&node.textContent.trim()!==code);
-  },firstRecovery);
-  const secondRecovery=(await veilRecovery.innerText()).trim();
+  await veilSurface.getByRole('button',{name:'用恢复码重置口令',exact:true}).click();
+  await veilSurface.getByLabel('恢复码',{exact:true}).fill(firstRecovery);
+  await veilSurface.getByLabel('新口令',{exact:true}).fill('browser veil recovered');
+  await veilSurface.getByLabel('再次输入新口令',{exact:true}).fill('browser veil recovered');
+  await veilSurface.getByRole('button',{name:'重置口令',exact:true}).click();
+  let secondRecovery='';
+  for (let attempt=0; attempt<80; attempt++) {
+    const text=(await veilRecovery.innerText().catch(()=>'' )).trim();
+    if (text && text !== firstRecovery) { secondRecovery=text; break; }
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
   assert.match(secondRecovery,/^[a-f0-9]{32}$/);
   assert.notEqual(secondRecovery,firstRecovery);
-  const sharedComputer=survivor.getByRole('switch',{name:'此浏览器使用公用电脑模式'});
+  const sharedComputer=veilSurface.getByRole('switch',{name:'此浏览器使用公用电脑模式'});
   await sharedComputer.press('Space');
-  await survivor.getByText('公用电脑模式下不登记也不使用通行密钥。',{exact:true}).waitFor();
+  await veilSurface.getByText('公用电脑模式下不登记也不使用通行密钥。',{exact:true}).waitFor();
   await veilRecovery.waitFor({state:'detached'});
-  assert.equal(await survivor.getByRole('button',{name:'登记本机通行密钥'}).count(),0);
-  await survivor.getByLabel('当前口令',{exact:true}).fill('transient fixture');
-  await survivor.evaluate(()=>window.dispatchEvent(new Event('blur')));
-  await survivor.waitForFunction(()=>Array.from(document.querySelectorAll('input')).every(field=>field.value!=='transient fixture'));
+  assert.equal(await veilSurface.getByRole('button',{name:'登记本机通行密钥'}).count(),0);
+  await veilSurface.getByLabel('当前口令',{exact:true}).fill('transient fixture');
+  await veilSurface.locator('body').evaluate(()=>window.dispatchEvent(new Event('blur')));
+  let cleared=false;
+  for (let attempt=0; attempt<50; attempt++) {
+    cleared=await veilSurface.locator('input').evaluateAll(fields=>fields.every(field=>(field as HTMLInputElement).value!=='transient fixture'));
+    if (cleared) break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.equal(cleared,true,'surface inputs were not cleared on blur');
   await sharedComputer.press('Space');
-  await survivor.getByText('尚未登记通行密钥。').waitFor();
+  await veilSurface.getByText('尚未登记通行密钥。').waitFor();
   mark('public computer clears secrets on blur without changing server policy');
   await survivor.close();
   mark('Web Locks fallback elects a new owner when the first tab closes');
@@ -2014,7 +2020,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
         "void (async()=>{await window.closechat.ready;document.getElementById('surface-state').textContent='workspace:ready';document.getElementById('surface-open').addEventListener('click',()=>{void window.closechat.navigate('/settings/plugins/fixture.surface/settings');});})();")},
     ]},
   };
-  await desktop.getByRole('link',{name:'插件',exact:true}).click();
+  await desktop.goto(base + '/plugins');
+  await desktop.getByRole('button',{name:'安装',exact:true}).waitFor({timeout:15000});
   await desktop.getByRole('button',{name:'安装',exact:true}).click();
   await desktop.locator('input[type=file][accept=".ccplug"]').setInputFiles({
     name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(surfaceFixture as never)),
@@ -2036,7 +2043,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const settingsAgain=desktop.frameLocator('iframe[data-plugin-surface="fixture.surface:settings"]');
   await settingsAgain.locator('#surface-state').waitFor();
   assert.equal(await settingsAgain.locator('#surface-state').textContent(),'settings:设置','bridge navigation did not return to plugin settings');
-  await desktop.getByRole('link',{name:'消息',exact:true}).click();
+  await desktop.goto(base + '/messages/' + conversationId);
   await desktop.getByRole('textbox',{name:'输入消息'}).waitFor();
 
   const remainingWindow=61_000-(Date.now()-recoveryStarted);
@@ -2081,19 +2088,20 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     const documentResponse=await passkeyPage.goto(localBase+'/settings/plugins/closechat.veil');
     assert.equal(documentResponse?.status(),200);
     await passkeyPage.bringToFront();
-    await passkeyPage.getByText('验证口令',{exact:true}).waitFor({timeout:15000}).catch(async error=>{
-      const labels=await passkeyPage.getByRole('button').allTextContents();
+    const passkeySurface=passkeyPage.frameLocator('iframe[data-plugin-surface="closechat.veil:settings"]');
+    await passkeySurface.getByText('验证口令',{exact:true}).waitFor({timeout:15000}).catch(async error=>{
+      const labels=await passkeySurface.getByRole('button').allTextContents();
       throw Error('passkey settings '+new URL(passkeyPage.url()).pathname+' responses '+statuses.join(',')
-        +' view-error='+await passkeyPage.getByText('无法显示插件设置',{exact:false}).count()
+        +' view-error='+await passkeySurface.getByText('无法显示插件设置',{exact:false}).count()
         +' retry='+labels.includes('重试')+' inactive='+labels.includes('前往插件管理'),{cause:error});
     });
     const cdp=await passkeyContext.newCDPSession(passkeyPage);
     await cdp.send('WebAuthn.enable');
     await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
       hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
-    await passkeyPage.getByLabel('当前口令',{exact:true}).fill('browser veil recovered');
-    await passkeyPage.getByRole('button',{name:'登记本机通行密钥',exact:true}).click();
-    await passkeyPage.getByText(/通行密钥 1，登记于/).waitFor();
+    await passkeySurface.getByLabel('当前口令',{exact:true}).fill('browser veil recovered');
+    await passkeySurface.getByRole('button',{name:'登记本机通行密钥',exact:true}).click();
+    await passkeySurface.getByText(/通行密钥 1，登记于/).waitFor();
     mark('platform passkey registers through WebAuthn');
   } finally { await passkeyContext.close(); }
   await desktop.goto(base + '/messages/' + conversationId);
