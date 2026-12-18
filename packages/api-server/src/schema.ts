@@ -252,6 +252,27 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       "PRIMARY KEY (account_id, conversation_id)",
       "CONSTRAINT conversation_reads_member_fk FOREIGN KEY (conversation_id, account_id) REFERENCES conversation_members (conversation_id, account_id)",
     ] },
+    { name: 'plugin_registry', columns: {
+      slot: 'TINYINT UNSIGNED NOT NULL', revision: 'INT UNSIGNED NOT NULL', catalog: 'JSON NOT NULL',
+    }, constraints: ['PRIMARY KEY (slot)'] },
+    { name: 'plugin_guards', columns: {
+      account_id: 'BINARY(16) NOT NULL', conversation_id: 'BINARY(16) NOT NULL', seq: 'BIGINT UNSIGNED NOT NULL',
+      plugin_id: 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+    }, constraints: ['PRIMARY KEY (account_id, conversation_id, seq, plugin_id)',
+      'CONSTRAINT plugin_guards_message_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)',
+      'CONSTRAINT plugin_guards_user_fk FOREIGN KEY (account_id) REFERENCES users (account_id)'] },
+    { name: 'plugin_logs', columns: {
+      id: 'BINARY(16) NOT NULL', occurred_at: 'BIGINT NOT NULL',
+      level: "ENUM('info', 'warning', 'error') NOT NULL", source: 'VARCHAR(80) NOT NULL', message: 'VARCHAR(300) NOT NULL',
+    }, constraints: ['PRIMARY KEY (id)', 'KEY plugin_logs_time (occurred_at)'] },
+    { name: 'plugin_storage', columns: {
+      plugin_id: 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL', account_id: 'BINARY(16) NOT NULL',
+      state: 'MEDIUMBLOB NOT NULL', bytes: 'INT UNSIGNED NOT NULL', revision: 'INT UNSIGNED NOT NULL', updated_at: 'BIGINT NOT NULL',
+    }, constraints: ['PRIMARY KEY (plugin_id, account_id)', 'CONSTRAINT plugin_storage_user_fk FOREIGN KEY (account_id) REFERENCES users (account_id)'] },
+    { name: 'plugin_migrations', columns: {
+      plugin_id: 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL', digest: 'CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+      applied_at: 'BIGINT NOT NULL', tables_count: 'INT UNSIGNED NOT NULL', columns_count: 'INT UNSIGNED NOT NULL',
+    }, constraints: ['PRIMARY KEY (plugin_id)'] },
     { name: 'admin_grants', columns: {
       grant_id: "BINARY(16) NOT NULL", account_id: "BINARY(16) NOT NULL",
       role: "ENUM('viewer', 'moderator', 'admin', 'superadmin') NOT NULL",

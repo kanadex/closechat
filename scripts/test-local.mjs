@@ -115,12 +115,14 @@ function newestSource() {
   const walk = dir => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
+      if (entry.name==='node_modules' || entry.name==='dist') continue;
       if (entry.isDirectory()) walk(path);
       else newest = Math.max(newest, statSync(path).mtimeMs);
     }
   };
   walk(join(root, 'packages', 'frontend', 'src'));
   walk(join(root, 'packages', 'shared', 'src'));
+  walk(join(root, 'packages', 'plugin-loader'));
   for (const file of ['index.html', 'vite.config.ts', 'package.json']) {
     newest = Math.max(newest, statSync(join(root, 'packages', 'frontend', file)).mtimeMs);
   }
@@ -147,6 +149,7 @@ async function main() {
   } else step('使用已提供的 CLOSECHAT_TEST_* 配置');
 
   ensureClient();
+  run(process.execPath,['scripts/build/plugins.mjs','--check']);
   if (!flag('--skip-offline')) {
     step('离线套件与类型检查');
     run(process.execPath, ['scripts/check-workspace.ts']);

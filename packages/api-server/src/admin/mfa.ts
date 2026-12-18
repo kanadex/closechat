@@ -117,22 +117,24 @@ export function otpauthUri(secret: string, accountName: string, issuer = 'CloseC
   return 'otpauth://totp/' + label + '?' + query.toString();
 }
 
-/** Credential envelope: iv | tag | ciphertext over { secret, lastStep }. */
-export function sealMfaCredential(kek: Buffer, secret: string, lastStep: number): Buffer {
+export type AdminPasskey=import('../plugins/webauthn.ts').StoredPasskey & {rpId:string;owner:string};
+export interface MfaCredential { secret:string; lastStep:number; passkey?:AdminPasskey }
+/** Existing TOTP envelopes have no optional administrator passkey. */
+export function sealMfaCredential(kek: Buffer, secret: string, lastStep: number, passkey?:AdminPasskey): Buffer {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', kek, iv);
   cipher.setAAD(credentialAad);
-  const body = Buffer.concat([cipher.update(JSON.stringify({ secret, lastStep }), 'utf8'), cipher.final()]);
+  const body = Buffer.concat([cipher.update(JSON.stringify({ secret, lastStep, passkey }), 'utf8'), cipher.final()]);
   return Buffer.concat([iv, cipher.getAuthTag(), body]);
 }
 
-export function openMfaCredential(kek: Buffer, sealed: Buffer): { secret: string; lastStep: number } {
+export function openMfaCredential(kek: Buffer, sealed: Buffer): MfaCredential {
   if (sealed.length <= 12 + gcmTag) throw new Error('invalid_mfa_credential');
   const decipher = createDecipheriv('aes-256-gcm', kek, sealed.subarray(0, 12));
   decipher.setAAD(credentialAad);
   decipher.setAuthTag(sealed.subarray(12, 12 + gcmTag));
   const body = Buffer.concat([decipher.update(sealed.subarray(12 + gcmTag)), decipher.final()]);
-  const parsed = JSON.parse(body.toString('utf8')) as { secret?: unknown; lastStep?: unknown };
+  const parsed = JSON.parse(body.toString('utf8')) as Partial<MfaCredential>;
   if (typeof parsed.secret !== 'string' || typeof parsed.lastStep !== 'number') throw new Error('invalid_mfa_credential');
-  return { secret: parsed.secret, lastStep: parsed.lastStep };
+  return { secret: parsed.secret, lastStep: parsed.lastStep, ...(parsed.passkey?{passkey:parsed.passkey}:{}) };
 }

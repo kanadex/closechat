@@ -15,6 +15,7 @@ import { parseSearchCommand } from './search/matching.ts';
 import { SearchRequestError } from './search/cloud-search.ts';
 import { sealValue } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
+import { pluginCommandEnvelope } from '@closechat/shared/plugins';
 
 export interface SocialEvents {
   toAccount(accountId: string, frame: ServerFrame): void;
@@ -24,7 +25,8 @@ export interface SocialEvents {
 
 export interface SocialDeps {
   pool: Pool;
-  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice'>>;
+  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice' | 'plugins'>>;
+  pluginLimit?: (address: string, account: string, packet: string) => Promise<boolean>;
   searchLimit?: (address: string, account: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   lookupLimit?: (remoteAddress: string, username: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   /** Daily rename budget; undefined disables renaming rather than allowing it unpoliced. */
@@ -144,10 +146,97 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
   const path = ctx.path as string;
   const method = ctx.method as string;
   const body = (ctx.request.body ?? {}) as Record<string, unknown>;
-  const write = (status: number, code: string, message: string, data: unknown = null) => {
+  const write = (status: number, code: string | number, message: string, data: unknown = null) => {
     ctx.status = status;
     ctx.body = { code, message, data, request_id: ctx.state.requestId };
   };
+
+  if (path === EP.plugins && (method === 'GET' || method === 'POST')) {
+    ctx.set('cache-control','no-store');
+    const host = deps.store.plugins;
+    if (!host) { write(503,'plugin_pending','Unavailable'); return true; }
+    if (method === 'GET') {
+      try { write(200,0,'ok',await host.publicCatalog()); }
+      catch (error) {
+        if (error instanceof Error && error.message.startsWith('plugin_store')) write(503,error.message,'Unavailable');
+        else throw error;
+      }
+      return true;
+    }
+    if (!host.ready || !deps.store.openFromDevice || !deps.pluginLimit) { write(503,'plugin_pending','Unavailable'); return true; }
+    let command;
+    let pluginId='';
+    let portable: { pluginId: string; command: string; input: unknown } | undefined;
+    const packet = body.ciphertext;
+    if (typeof packet !== 'string' || packet.length > 32768 || Object.keys(body).length !== 1
+      || Buffer.from(packet,'base64').toString('base64') !== packet) {
+      write(400,'plugin_invalid','Invalid request'); return true;
+    }
+    try {
+      if (!await deps.pluginLimit(ctx.request.ip,claims.sub,packet)) { write(429,'rate_limited','Try later'); return true; }
+    } catch {
+      write(503,'plugin_admission_unavailable','Plugin admission unavailable');
+      return true;
+    }
+    try {
+      const decoded = await deps.store.openFromDevice(claims.deviceId,Buffer.from(packet,'base64'));
+      const envelope = JSON.parse(decoded.payload.toString('utf8'));
+      if (Math.abs(Date.now()/1000-decoded.header.timestamp)>300) throw Error('plugin_invalid');
+      if (envelope.type === 'plugin.command.v1') {
+        const parsed = pluginCommandEnvelope.safeParse({ plugin_id: envelope.plugin_id, command: envelope.command, input: envelope.input });
+        if (!parsed.success) throw Error('plugin_invalid');
+        portable = { pluginId: parsed.data.plugin_id, command: parsed.data.command, input: parsed.data.input };
+      } else if (envelope.type === 'message.protect.v1') {
+        if (typeof envelope.plugin_id!=='string') throw Error('plugin_invalid');
+        pluginId=envelope.plugin_id;
+        command = envelope.command;
+      } else throw Error('plugin_invalid');
+    } catch (error) {
+      if (error instanceof Error && ('errno' in error || error.message === 'device_unknown')) throw error;
+      write(400,'plugin_invalid','Invalid request'); return true;
+    }
+    try {
+      let payload: unknown;
+      if (portable) {
+        payload = { output: await host.runCommand(claims.sub, claims.deviceId, portable.pluginId, portable.command, portable.input) };
+      } else {
+        const result = await host.command(claims.sub,claims.deviceId,command,ctx.get('origin') || ctx.origin,pluginId);
+        if (command.action === 'lock' || command.action === 'release' || command.action === 'passkeyRelease') {
+          deps.events.toAccount(claims.sub,{ type:'plugins.changed', conversation_id:command.conversation.toLowerCase(), seqs:command.seqs,
+            ...(pluginId ? { plugin_id: pluginId } : {}), locked: command.action === 'lock' });
+          const state = await deps.store.conversationFor(claims.sub,command.conversation);
+          if (state) await deps.events.toAccountDevices(claims.sub,async device => ({
+            type:'conversation.update',conversation:await deps.projectConversation(state,device),
+          }));
+        }
+        if (command.action === 'scan' && result.changes) {
+          for (const change of result.changes) {
+            deps.events.toAccount(claims.sub,{ type:'plugins.changed', conversation_id:change.conversation, seqs:change.seqs,
+              ...(pluginId ? { plugin_id: pluginId } : {}), locked: true });
+            const state = await deps.store.conversationFor(claims.sub,change.conversation);
+            if (state) await deps.events.toAccountDevices(claims.sub,async device => ({
+              type:'conversation.update',conversation:await deps.projectConversation(state,device),
+            }));
+          }
+        }
+        payload = result;
+      }
+      const data = await sealValue((id,bytes) => deps.sealForDevice(id,Buffer.from(bytes)),claims.deviceId,payload);
+      write(200,0,'ok',data);
+    } catch (error) {
+      const statuses: Record<string, number> = {
+    veil_denied: 403, veil_passkey: 403, veil_setup: 409, veil_unavailable: 409, plugin_disabled: 403, plugin_invalid: 400,
+        plugin_conflict: 409, plugin_stale: 409, plugin_input: 400, plugin_size: 400, plugin_pending: 503,
+    plugin_execution: 500, plugin_response: 500, plugin_suspended: 503, plugin_host_limit: 429, plugin_limit: 409,
+    plugin_storage_missing: 409, plugin_storage: 500, plugin_duplicate: 409, plugin_network: 502,
+    plugin_rpc_denied: 403, plugin_rpc_unavailable: 409, plugin_rpc_depth: 429,
+      };
+      const status = error instanceof Error ? statuses[error.message] : undefined;
+      if (!status) throw error;
+      write(status, error instanceof Error ? error.message : 'plugin_invalid', 'Request denied');
+    }
+    return true;
+  }
 
   if (path === EP.search && method === 'POST') {
     ctx.set('cache-control', 'no-store');

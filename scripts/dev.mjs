@@ -6,7 +6,7 @@
  * built trees instead.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { watch, existsSync, readdirSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,8 +31,8 @@ const chat = readListenerConfig('chat', true, environment);
 const admin = readListenerConfig('admin', true, environment);
 const adminPath = readRequiredEnv('CLOSECHAT_ADMIN_PATH', environment);
 const services = [
-  { name: 'chat', ...chat, path: '/', hostKey: 'CLOSECHAT_HOST', portKey: 'CLOSECHAT_DEV_HTTP_PORT', script: 'packages/api-server/src/server.ts', dirs: ['packages/api-server/src', 'packages/ws-server/src', 'packages/shared/src'] },
-  { name: 'admin', ...admin, path: adminPath + '/', hostKey: 'CLOSECHAT_ADMIN_HOST', portKey: 'CLOSECHAT_DEV_ADMIN_PORT', script: 'packages/api-server/src/admin/admin-server.ts', dirs: ['packages/api-server/src', 'packages/shared/src'] },
+  { name: 'chat', ...chat, path: '/', hostKey: 'CLOSECHAT_HOST', portKey: 'CLOSECHAT_DEV_HTTP_PORT', script: 'packages/api-server/src/server.ts', dirs: ['packages/plugin-loader', 'packages/api-server/src', 'packages/ws-server/src', 'packages/shared/src'] },
+  { name: 'admin', ...admin, path: adminPath + '/', hostKey: 'CLOSECHAT_ADMIN_HOST', portKey: 'CLOSECHAT_DEV_ADMIN_PORT', script: 'packages/api-server/src/admin/admin-server.ts', dirs: ['packages/plugin-loader', 'packages/api-server/src', 'packages/shared/src'] },
 ];
 const viteBin = join(frontend, 'node_modules', 'vite', 'bin', 'vite.js');
 const children = new Map();
@@ -90,7 +90,7 @@ async function checkPort(entry) {
 }
 
 function sourceSnapshot(dirs) {
-  const rows = [];
+  const rows = [String(statSync(join(root,'plugins/dist/index.json')).mtimeMs)];
   for (const dir of dirs.map(dir => join(root, dir))) {
     const walk = (current) => {
       for (const entry of readdirSync(current, { withFileTypes: true })) {
@@ -253,6 +253,21 @@ async function main() {
     printPlan(false);
     return;
   }
+  function compilePlugins() {
+    const task=spawnSync(process.execPath,[join(root,'scripts/build/plugins.mjs')],{cwd:root,stdio:'inherit'});
+    if (task.status!==0) throw Error('插件构建失败');
+  }
+  compilePlugins();
+  let pending;
+  const watcher=watch(join(root,'plugins'),{recursive:true},(_,file)=>{
+    if(!file || !/^(builtin|sdk)[\\/]/.test(file) || /[\\/](dist|node_modules)[\\/]/.test(file))return;
+    clearTimeout(pending);
+    pending=setTimeout(()=>{
+      try { compilePlugins(); }
+      catch { console.error('[dev] 插件构建失败，修正后保存源码重试'); }
+    },250);
+  });
+  watcher.unref();
   if (serveBuilt) build();
   for (const entry of services) startService(entry);
   await Promise.all(services.map(entry => waitForService(entry, 60_000)));

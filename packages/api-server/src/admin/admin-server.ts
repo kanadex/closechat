@@ -12,7 +12,8 @@ import { createServer } from 'node:http';
 import { mysqlPool, resolveDatabaseTargets } from '../database.ts';
 import { loadEnvironment, workspaceRoot } from '../config.ts';
 import { databaseSchema } from '../schema.ts';
-import { isPendingChatMessageExtension, planSchema } from '../schema-reconcile.ts';
+import { PluginRegistry } from '../plugins/loader.ts';
+import { isPendingPlugin, isPendingChatMessageExtension, isPluginDataAction, planSchema, pluginLogTable, pluginTableNames } from '../schema-reconcile.ts';
 import { readMySqlSchema } from '../schema-reconcile.ts';
 import { createAdmissionRedis, AdmissionLimiter } from '../rate-limit.ts';
 import { AdminStore } from './admin-store.ts';
@@ -48,6 +49,7 @@ async function main(): Promise<void> {
   const business = mysqlPool(targets[0]!, 8);
   const audit = mysqlPool(targets[1]!, 4);
 
+  const plugins = new PluginRegistry(business);
   const checked: string[] = [];
   let schemaVersion = '';
   for (const [role, target, pool] of [['business', targets[0]!, business], ['audit', targets[1]!, audit]] as const) {
@@ -58,7 +60,15 @@ async function main(): Promise<void> {
       const info = (rows as Array<{ name: string; version: string }>)[0];
       if (!info || info.name !== target.name) throw new Error('Unexpected database for ' + role);
       const plan = planSchema('mysql', databaseSchema[role], await readMySqlSchema(connection, target.name));
-      if (plan.actions.some(action => !isPendingChatMessageExtension(action)) || plan.blockers.length) {
+      if (role === 'business') {
+        const missing = plan.actions.filter(isPendingPlugin);
+        const missingCore = missing.filter(action => action.table !== pluginLogTable);
+        if (missingCore.length && missingCore.length !== pluginTableNames.length) throw Error('Incomplete plugin schema, run pnpm db:plan');
+        plugins.setReady(!missingCore.length);
+        await plugins.note('host', missingCore.length ? '插件管理等待结构升级'
+          : missing.length ? '管理插件目录已装载，日志表待同步' : '管理插件目录已装载');
+      }
+      if (plan.actions.some(action => !isPendingChatMessageExtension(action) && !isPluginDataAction(action)) || plan.blockers.length) {
         throw new Error('Database schema requires review: ' + role + ' · run pnpm db:plan');
       }
       checked.push(role + '=' + info.name + '@' + target.host + ':' + target.port);
@@ -85,11 +95,12 @@ async function main(): Promise<void> {
   const store = new AdminStore(business);
   const auditStore = new AuditStore(business, audit);
   const service = new AdminService({
-    store, audit: auditStore, adminSecret, kek,
+    plugins, store, audit: auditStore, adminSecret, kek,
     limiter: { adminLogin: (address, username) => limiter.adminLogin(address, username) },
     auditBacklogLimit: 500,
   });
 
+  await plugins.note('host', (plugins.ready ? '管理目录已载入，修订号 ' : '管理目录等待结构升级，修订号 ') + (await plugins.read()).revision);
   await store.ensureRootRow();
   const state = await store.readRootState();
   if (!state.initialized) {
@@ -132,6 +143,7 @@ async function main(): Promise<void> {
       workspaceRoot,
       frontendRoot: join(workspaceRoot, 'packages', 'frontend'),
       entry: 'admin.html',
+      mount: adminPath,
       configFile: join(workspaceRoot, 'packages', 'frontend', 'vite.admin.config.ts'),
       server,
       port: listenPort,

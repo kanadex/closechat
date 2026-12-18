@@ -11,6 +11,8 @@ export const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url
 export const localDirectory = resolve(repositoryRoot, '.local');
 export const secretsFile = resolve(localDirectory, 'secrets.env');
 export const bootstrapFile = resolve(localDirectory, 'admin-bootstrap.txt');
+export const preinstalledDirectory = resolve(repositoryRoot, 'plugins', 'dist');
+export const pluginStoreDirectory = resolve(localDirectory, 'plugins');
 
 export function mediaDataRoot(value?: string, root = repositoryRoot): string {
   return resolve(root, value?.trim() || '.local/data');

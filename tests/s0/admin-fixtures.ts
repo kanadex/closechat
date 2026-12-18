@@ -71,6 +71,12 @@ export class FakeAdminStore implements AdminStorePort {
       .map(grant => grant.role);
   }
 
+  async replaceMfa(accountId:string,previous:Buffer,next:Buffer){
+    if(!this.accounts.get(accountId)?.mfaCiphertext?.equals(previous))return false;
+    await this.saveMfa(accountId,next);
+    return true;
+  }
+
   async saveMfa(accountId: string, ciphertext: Buffer): Promise<void> {
     const account = this.accounts.get(accountId);
     if (account) account.mfaCiphertext = Buffer.from(ciphertext);

@@ -192,6 +192,7 @@ export async function readHistoryWindow(
 }
 
 export interface MessageStore {
+  projectedContent?(message: StoredMessage, device: string): Promise<MessageContent>;
   participants(conversationId: string): Promise<string[]>;
   devicesOf(accountId: string): Promise<string[]>;
   friendsOf(accountId: string): Promise<Array<{ account_id: string; username: string; nickname: string; avatar: string | null; shares_presence: boolean }>>;

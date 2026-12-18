@@ -138,6 +138,23 @@ export function isDeferredCloudAction(action: SchemaAction): boolean {
   return action.table === 'media_objects' && /^CREATE INDEX `media_(usage|location)` ON `media_objects` /.test(action.sql);
 }
 
+export const pluginTableNames = ['plugin_registry', 'plugin_guards', 'plugin_storage', 'plugin_migrations'] as const;
+export const pluginLogTable = 'plugin_logs';
+
+/** Tables created from a plugin's declared storage schema, never core schema tables. */
+export function isPluginDataTable(table: string): boolean {
+  return /^plugin_[a-z0-9_]+__[a-z][a-z0-9_]*$/.test(table);
+}
+
+export function isPluginDataAction(action: SchemaAction): boolean {
+  return isPluginDataTable(action.table) && /^(?:CREATE TABLE IF NOT EXISTS|CREATE (?:UNIQUE )?INDEX|ALTER TABLE )/.test(action.sql);
+}
+
+export function isPendingPlugin(action: SchemaAction): boolean {
+  return ([...pluginTableNames, pluginLogTable] as readonly string[]).includes(action.table)
+    && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ' + quote('mysql', action.table) + ' ');
+}
+
 export function isPendingSearch(action: SchemaAction): boolean {
   if (action.table === 'search_terms' || action.table === 'search_accounts') {
     return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ' + quote('mysql', action.table) + ' ');
@@ -147,7 +164,7 @@ export function isPendingSearch(action: SchemaAction): boolean {
 }
 
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
-  if (isPendingSearch(action) || isDeferredCloudAction(action)) return true;
+  if (isPendingPlugin(action) || isPendingSearch(action) || isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
   if (action.table !== 'messages') return false;
   const columns = Object.keys(chatMessageExtensionColumns);

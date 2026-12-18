@@ -77,6 +77,17 @@ for (const dir of ['shared', 'ws-server', 'api-server', 'frontend']) {
   if (dir === 'api-server') Object.assign(manifest, { scripts: deployScripts });
   writeFileSync(join(releaseRoot, 'packages', dir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 }
+// Copy only indexed versions. Development builds may have left older versions on disk.
+const pluginIndex = JSON.parse(readFileSync(join(root,'plugins/dist/index.json'),'utf8'));
+copy('plugins/dist/index.json','plugins/dist/index.json');
+for (const {id,version,sha256} of pluginIndex) {
+  const {PluginPackageStore}=await import('../../packages/api-server/src/plugins/store.ts');
+  const {digest}=await import('../../packages/plugin-loader/registry.ts');
+  const bundle=new PluginPackageStore(join(root,'plugins/dist')).read(id,version,true);
+  if (await digest(bundle)!==sha256) throw Error('Plugin digest mismatch');
+  const dir='plugins/dist/store/'+id+'/'+version;
+  for(const name of ['closechat.plugin.ccplug','README.md']) copy(dir+'/'+name,dir+'/'+name);
+}
 copy('packages/api-server/dist', 'packages/api-server/dist');
 copy('packages/frontend/index.html', 'packages/frontend/index.html');
 copy('packages/frontend/admin.html', 'packages/frontend/admin.html');

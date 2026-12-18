@@ -82,6 +82,10 @@ export class ChatGateway {
     for (const session of this.socketsOf(accountId)) this.send(session.socket, frame);
   }
 
+  notifyCatalogChange() {
+    for (const session of this.sessions.values()) this.send(session.socket,{type:'plugins.changed'});
+  }
+
   async close(): Promise<void> {
     clearInterval(this.heartbeat);
     // A peer may already be half-closed; terminate instead of waiting on a handshake.
@@ -293,8 +297,10 @@ export class ChatGateway {
   }
 
   private async seal(message: StoredMessage, deviceId: string): Promise<string | null> {
+    const store = this.options.store;
+    const content = store.projectedContent ? await store.projectedContent(message,deviceId) : messageContent(message);
     return this.options.keys
-      .sealForDevice(deviceId, Buffer.from(JSON.stringify(messageContent(message)), 'utf8'))
+      .sealForDevice(deviceId, Buffer.from(JSON.stringify(content), 'utf8'))
       .catch(() => null);
   }
 
@@ -335,7 +341,7 @@ export class ChatGateway {
         if (notice) await this.publishCommitted(notice, participants);
         return;
       }
-      if (code !== 'duplicate_conflict' && code !== 'quota_exceeded' && code !== 'invalid_attachment' && code !== 'invalid_reply' && code !== 'not_a_member' && code !== 'message_upgrade_pending') throw error;
+      if (code !== 'plugin_limit' && code !== 'duplicate_conflict' && code !== 'quota_exceeded' && code !== 'invalid_attachment' && code !== 'invalid_reply' && code !== 'not_a_member' && code !== 'message_upgrade_pending') throw error;
       this.fail(session.socket, code, frame.request_id, code);
       return;
     }
@@ -410,7 +416,7 @@ export class ChatGateway {
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       if (code !== 'not_a_member' && code !== 'not_friends' && code !== 'duplicate_conflict'
-        && code !== 'invalid_forward' && code !== 'invalid_selection' && code !== 'message_upgrade_pending'
+        && code !== 'plugin_limit' && code !== 'invalid_forward' && code !== 'invalid_selection' && code !== 'message_upgrade_pending'
         && code !== 'quota_exceeded') throw error;
       this.fail(session.socket, code as ErrorCode, frame.request_id, code);
       return;

@@ -3,11 +3,14 @@
 /* Runs the built chat page against the isolated MySQL, Redis and media fixture. */
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
 import type { Pool } from 'mysql2/promise';
 import { chromium, type Page } from 'playwright';
+import {loadDistribution} from '../src/plugins/store.ts';
+import { bundleToPackage } from '../../plugin-loader/package-file.ts';
 import { EP } from '@closechat/shared/endpoints';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { DeviceHandshake, loadServerKeys } from '../src/handshake.ts';
@@ -85,6 +88,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   } } });
   const social: SocialDeps = {
     pool, store, presence: async () => ({}),
+    pluginLimit: (ip,account,packet) => limiter.pluginCommand(ip,account,packet),
     searchLimit: (ip, account) => limiter.search(ip, account),
     lookupLimit: async () => ({ allowed: true }),
     events: {
@@ -214,6 +218,54 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await survivor.goto(desktop.url());
   await survivor.getByLabel('消息历史').getByText('同一连接上的第二个标签', { exact: true }).waitFor();
   assert.equal(socketStarts.get(sender.id), originalConnections, 'closing or joining a tab keeps the physical connection');
+  // Exercise recovery in this tab, then sign in on localhost much later with the
+  // recovered secret. Keep the real per-account eight-command Redis window.
+  const recoveryStarted=Date.now();
+  mark('veil password setup, recovery code and reset');
+  survivor.on('console', message => console.log('[browser-console]', message.type(), message.text()));
+  survivor.on('pageerror', error => console.log('[browser-pageerror]', error.message));
+  survivor.on('requestfailed', request => console.log('[browser-request-failed]', request.method(), request.url(), request.failure()?.errorText));
+  survivor.on('response', response => {
+    if (response.url().includes('/api/v1/plugins')) void response.text().then(text => console.log('[browser-plugin-response]', response.status(), text.slice(0, 600)), () => undefined);
+  });
+  await survivor.goto(base + '/settings/veil');
+  try {
+    await survivor.getByText('设置独立口令',{exact:true}).waitFor({ timeout: 8000 });
+  } catch (error) {
+    console.log('[browser-surface-text]', (await survivor.locator('body').innerText()).slice(0, 1200));
+    console.log('[browser-frame-text]', await survivor.evaluate(() => Array.from(document.querySelectorAll('iframe')).map(frame => frame.getAttribute('data-plugin-surface') + ':' + (frame.getAttribute('title') ?? '') + ':' + (frame.getAttribute('srcdoc')?.length ?? 0))));
+    throw error;
+  }
+  await survivor.getByLabel('新口令',{exact:true}).fill('browser veil secret');
+  await survivor.getByLabel('再次输入新口令',{exact:true}).fill('browser veil secret');
+  await survivor.getByRole('button',{name:'设置口令',exact:true}).click();
+  const veilRecovery=survivor.locator('[data-plugin-recovery]');
+  await veilRecovery.waitFor();
+  const firstRecovery=(await veilRecovery.innerText()).trim();
+  assert.match(firstRecovery,/^[a-f0-9]{32}$/);
+  await survivor.getByRole('button',{name:'用恢复码重置口令',exact:true}).click();
+  await survivor.getByLabel('恢复码',{exact:true}).fill(firstRecovery);
+  await survivor.getByLabel('新口令',{exact:true}).fill('browser veil recovered');
+  await survivor.getByLabel('再次输入新口令',{exact:true}).fill('browser veil recovered');
+  await survivor.getByRole('button',{name:'重置口令',exact:true}).click();
+  await survivor.waitForFunction(code => {
+    const node=document.querySelector('[data-plugin-recovery]');
+    return Boolean(node&&node.textContent&&node.textContent.trim()!==code);
+  },firstRecovery);
+  const secondRecovery=(await veilRecovery.innerText()).trim();
+  assert.match(secondRecovery,/^[a-f0-9]{32}$/);
+  assert.notEqual(secondRecovery,firstRecovery);
+  const sharedComputer=survivor.getByRole('switch',{name:'此浏览器使用公用电脑模式'});
+  await sharedComputer.press('Space');
+  await survivor.getByText('公用电脑模式下不登记也不使用通行密钥。',{exact:true}).waitFor();
+  await veilRecovery.waitFor({state:'detached'});
+  assert.equal(await survivor.getByRole('button',{name:'登记本机通行密钥'}).count(),0);
+  await survivor.getByLabel('当前口令',{exact:true}).fill('transient fixture');
+  await survivor.evaluate(()=>window.dispatchEvent(new Event('blur')));
+  await survivor.waitForFunction(()=>Array.from(document.querySelectorAll('input')).every(field=>field.value!=='transient fixture'));
+  await sharedComputer.press('Space');
+  await survivor.getByText('尚未登记通行密钥。').waitFor();
+  mark('public computer clears secrets on blur without changing server policy');
   await survivor.close();
   mark('Web Locks fallback elects a new owner when the first tab closes');
   const fallback = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });
@@ -259,7 +311,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     const font = parseFloat(getComputedStyle(link).fontSize);
     return [width / font, height / font];
   }));
-  assert.equal(scale.length, 3);
+  assert.equal(scale.length, 5);
   assert.ok(scale.every(size => size.length === 2 && size.every(value => Math.abs(value - 1.2) < 0.02)),
     `navigation icon ratios: ${JSON.stringify(scale)}`);
   assert.equal(await theme.isVisible(), false);
@@ -1392,7 +1444,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await singleForwardDialog.locator('[data-conversation-choice]').filter({ hasText: 'Peer' }).first().click();
   await singleForwardDialog.getByRole('button', { name: '转发', exact: true }).click();
   await desktop.getByText('已逐条转发', { exact: true }).last().waitFor();
-  assert.ok(await desktop.locator('[data-seq]').count() > messageRowsBeforeSingle, 'single-message forward sends through the default single path');
+  await waitForNumber(async () => await desktop.locator('[data-seq]').count(),
+    count => count > messageRowsBeforeSingle, 'single-message forward sends through the default single path');
   const [senderProfileRows] = await pool.query('SELECT nickname, username FROM users WHERE account_id = UUID_TO_BIN(?)', [sender.id]);
   const senderProfile = (senderProfileRows as Array<{ nickname: string; username: string }>)[0]!;
   const senderDisplayName = senderProfile.nickname || senderProfile.username;
@@ -1646,8 +1699,10 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await box.waitFor();
   async function enterSearch(word: string) {
     const open = box.getByRole('button', { name: '打开搜索' });
-    if (await open.isVisible()) await open.click();
     const input = searchPage.getByRole('textbox', { name: '搜索联系人和聊天记录' });
+    const alreadyOpen = await input.waitFor({ state: 'visible', timeout: 800 }).then(() => true, () => false);
+    if (!alreadyOpen) await open.click();
+    await input.waitFor({ state: 'visible' });
     await input.click();
     await input.fill(word);
   }
@@ -1846,6 +1901,197 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const blocked = desktop.getByRole('dialog');
   await blocked.getByText('请先添加对方为好友').waitFor();
   await blocked.getByRole('button', { name: '知道了' }).click();
+
+  mark('plugin consent, local switch, detail and log isolation');
+  await desktop.getByRole('link',{name:'插件',exact:true}).click();
+  await desktop.getByRole('button',{name:'我已了解，进入插件管理'}).click();
+  const palette = desktop.locator('[data-plugin="closechat.palette"]');
+  const toggle = palette.getByRole('switch');
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(),true);
+  await toggle.press('Space');
+  await palette.locator('input:not(:checked)').waitFor({state:'attached'});
+  await palette.getByRole('button',{name:'详情'}).click();
+  await desktop.getByText('README.md',{exact:true}).waitFor();
+  await desktop.getByText('本地偏好',{exact:true}).waitFor();
+  await desktop.getByRole('link',{name:'日志',exact:true}).click();
+  const pluginLog = desktop.getByRole('log',{name:'运行事件'});
+  await pluginLog.getByText(/closechat.palette.*已保存本机配置/).waitFor();
+  assert.ok(!(await pluginLog.innerText()).includes('plugin.access'));
+  await desktop.getByRole('link',{name:'插件',exact:true}).click();
+  await desktop.getByRole('link',{name:'插件管理',exact:true}).first().click();
+  assert.equal(await toggle.isChecked(),false);
+  await toggle.press('Space');
+  await palette.locator('input:checked').waitFor({state:'attached'});
+
+  mark('portable palette passes through package review and QuickJS');
+  await desktop.getByRole('button',{name:'安装',exact:true}).click();
+  const external={...loadDistribution().find(b=>b.id==='closechat.palette')!,id:'fixture.palette',name:'夹具色板'};
+  await desktop.locator('input[type=file][accept=".ccplug"]').setInputFiles({
+    name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(external)),
+  });
+  await desktop.getByText('本地偏好',{exact:true}).waitFor();
+  await desktop.getByRole('button',{name:'批准并安装，暂不启用'}).click();
+  const installed=desktop.locator('[data-plugin="fixture.palette"]');
+  await installed.getByRole('switch').press('Space');
+  await installed.locator('input:checked').waitFor({state:'attached'});
+  await installed.getByRole('button',{name:'详情'}).click();
+  await desktop.getByRole('button',{name:'卸载',exact:true}).click();
+  await desktop.locator('[role=dialog],[role=alertdialog]').getByRole('button',{name:/确认|确定|卸载/}).click();
+  await palette.waitFor();
+  assert.equal(await installed.count(),0);
+  await desktop.getByRole('link',{name:'消息',exact:true}).click();
+  await desktop.getByRole('textbox',{name:'输入消息'}).waitFor();
+
+  mark('client plugin shortcut opens the tool page with message text');
+  await desktop.getByRole('link',{name:'插件',exact:true}).click();
+  await desktop.getByRole('button',{name:'安装',exact:true}).click();
+  const shortcut={
+    id:'fixture.tool',name:'夹具工具',author:'Fixture',description:'从消息菜单打开工具页。',version:'1.0.0',apiVersion:1,
+    readme:'# 夹具工具\n\n把文字交给本机工具页处理。',engines:{client:'^1.0.0'},platforms:['web'],requires:[],optional:[],
+    permissions:['settings.page.v1','ui.shortcut.v1'],
+    client:{page:'把需要统计的文字放在这里。',slots:['settings.page','message.context','chat.toolbar','selection.toolbar'],
+      program:"var CloseChatExtension={activate:function(){return {page:'把需要统计的文字放在这里。'}},run:function(input){return '已处理 '+input.length+' 个字符'}};"},
+  };
+  await desktop.locator('input[type=file][accept=".ccplug"]').setInputFiles({
+    name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(shortcut as never)),
+  });
+  await desktop.getByRole('button',{name:'批准并安装，暂不启用'}).click();
+  const shortcutCard=desktop.locator('[data-plugin="fixture.tool"]');
+  await shortcutCard.getByRole('switch').press('Space');
+  await shortcutCard.locator('input:checked').waitFor({state:'attached'});
+  await desktop.getByRole('link',{name:'消息',exact:true}).click();
+  await desktop.getByRole('textbox',{name:'输入消息'}).waitFor();
+  await desktop.locator('[data-seq]').first().waitFor();
+  await desktop.locator('[aria-label="更多消息操作"]').first().waitFor();
+  const shortcutInfo = await desktop.evaluate(() => {
+    for (const stale of Array.from(document.querySelectorAll('[data-shortcut-fixture]'))) stale.removeAttribute('data-shortcut-fixture');
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-seq]')).reverse();
+    const info = { rows: rows.length, bubbles: document.querySelectorAll('[data-message-bubble]').length,
+      triggers: document.querySelectorAll('[aria-label="更多消息操作"]').length, marked: false };
+    for (const row of rows) {
+      const bubble = row.querySelector<HTMLElement>('[data-message-bubble]');
+      const trigger = row.querySelector('[aria-label="更多消息操作"]');
+      if (!bubble || !trigger) continue;
+      const copy = bubble.cloneNode(true) as HTMLElement;
+      for (const meta of Array.from(copy.querySelectorAll('time,button,[data-forward-source],.closechat-message-stamp'))) meta.remove();
+      if (!(copy.textContent ?? '').trim()) continue;
+      row.setAttribute('data-shortcut-fixture','1');
+      info.marked = true;
+      break;
+    }
+    return info;
+  });
+  assert.ok(shortcutInfo.marked, 'shortcut row: ' + JSON.stringify(shortcutInfo));
+  const shortcutRow=desktop.locator('[data-shortcut-fixture="1"]');
+  await shortcutRow.getByRole('button',{name:'更多消息操作'}).click();
+  await desktop.getByRole('menuitem',{name:'夹具工具'}).click();
+  const shortcutInput=desktop.getByLabel('本次输入');
+  await shortcutInput.waitFor();
+  assert.ok((await shortcutInput.inputValue()).length>0,'shortcut opens with the message text');
+  await desktop.getByRole('button',{name:'运行',exact:true}).click();
+  await desktop.getByText(/已处理 \d+ 个字符/).waitFor();
+  await desktop.getByRole('link',{name:'消息',exact:true}).click();
+  await desktop.getByRole('textbox',{name:'输入消息'}).waitFor();
+
+  mark('plugin surfaces open settings and primary navigation without losing the bridge');
+  const surfaceRuntime = readFileSync(new URL('../../../plugins/sdk/plugin-ui.js', import.meta.url), 'utf8').replace(/<\/script/gi, '<\\/script');
+  const surfaceDocument = (title: string, body: string, script: string) => '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + title + '</title></head><body><h2>' + title + '</h2>' + body + '<script>' + surfaceRuntime + '</script><script>' + script + '</script></body></html>';
+  const surfaceFixture = {
+    id:'fixture.surface',name:'界面夹具',author:'Fixture',description:'验证设置页、主导航与宿主桥。',version:'1.0.0',apiVersion:1,
+    readme:'# 界面夹具\n\n验证隔离界面。',engines:{client:'^1.0.0'},platforms:['web'],requires:[],optional:[],
+    permissions:['ui.surface.v1','settings.page.v1'],
+    client:{slots:['settings.page','primary.navigation'],surfaces:[
+      {id:'settings',title:'设置',slot:'settings.page',entry:'ui/settings/index.html',html:surfaceDocument('设置','<div id="surface-state">等待</div>',
+        "void (async()=>{const init=await window.closechat.ready;document.getElementById('surface-state').textContent='settings:'+init.surface.title;})();")},
+      {id:'workspace',title:'界面画布',slot:'primary.navigation',entry:'ui/workspace/index.html',html:surfaceDocument('界面画布','<button id="surface-open" type="button">打开设置</button><div id="surface-state">等待</div>',
+        "void (async()=>{await window.closechat.ready;document.getElementById('surface-state').textContent='workspace:ready';document.getElementById('surface-open').addEventListener('click',()=>{void window.closechat.navigate('/settings/plugins/fixture.surface/settings');});})();")},
+    ]},
+  };
+  await desktop.getByRole('link',{name:'插件',exact:true}).click();
+  await desktop.getByRole('button',{name:'安装',exact:true}).click();
+  await desktop.locator('input[type=file][accept=".ccplug"]').setInputFiles({
+    name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(surfaceFixture as never)),
+  });
+  await desktop.getByRole('button',{name:'批准并安装，暂不启用'}).click();
+  const surfaceCard=desktop.locator('[data-plugin="fixture.surface"]');
+  await surfaceCard.getByRole('switch').press('Space');
+  await surfaceCard.locator('input:checked').waitFor({state:'attached'});
+  await desktop.goto(base + '/settings/plugins/fixture.surface/settings');
+  const settingsSurface=desktop.frameLocator('iframe[data-plugin-surface="fixture.surface:settings"]');
+  await settingsSurface.locator('#surface-state').waitFor();
+  assert.equal(await settingsSurface.locator('#surface-state').textContent(),'settings:设置','settings surface did not receive init context');
+  await desktop.getByRole('link',{name:'界面画布',exact:true}).click();
+  const workspaceSurface=desktop.frameLocator('iframe[data-plugin-surface="fixture.surface:workspace"]');
+  await workspaceSurface.locator('#surface-state').waitFor();
+  assert.equal(await workspaceSurface.locator('#surface-state').textContent(),'workspace:ready','primary plugin page did not load');
+  await workspaceSurface.getByRole('button',{name:'打开设置'}).click();
+  await desktop.waitForURL(/\/settings\/plugins\/fixture\.surface\/settings$/);
+  const settingsAgain=desktop.frameLocator('iframe[data-plugin-surface="fixture.surface:settings"]');
+  await settingsAgain.locator('#surface-state').waitFor();
+  assert.equal(await settingsAgain.locator('#surface-state').textContent(),'settings:设置','bridge navigation did not return to plugin settings');
+  await desktop.getByRole('link',{name:'消息',exact:true}).click();
+  await desktop.getByRole('textbox',{name:'输入消息'}).waitFor();
+
+  const remainingWindow=61_000-(Date.now()-recoveryStarted);
+  if(remainingWindow>0)await new Promise(resolve=>setTimeout(resolve,remainingWindow));
+  mark('declarative plugin form loads and saves through the host');
+  await desktop.goto(base + '/plugins');
+  await desktop.waitForFunction(() => document.querySelectorAll('[data-plugin]').length > 0
+    || /无法同步服务器目录/.test(document.body.innerText), { timeout: 15_000 }).catch(() => undefined);
+  const formCards = await desktop.locator('[data-plugin]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-plugin')));
+  assert.ok(formCards.includes('fixture.formui'), 'plugin cards: ' + JSON.stringify(formCards)
+    + ' page: ' + (await desktop.locator('body').innerText()).slice(0, 600));
+  const formCard=desktop.locator('[data-plugin="fixture.formui"]');
+  await formCard.getByRole('button',{name:'设置'}).click();
+  const form=desktop.locator('[data-plugin-form="settings"]');
+  await form.waitFor();
+  const formText=form.getByLabel('文字');
+  await formText.click();
+  assert.equal(await formText.inputValue(),'预填文字');
+  assert.equal(await form.getByLabel('数量').inputValue(),'2');
+  assert.equal(await form.getByRole('switch',{name:'启用'}).isChecked(),true);
+  await formText.fill('表单保存内容');
+  await form.getByLabel('数量').fill('7');
+  await form.getByRole('button',{name:'模式'}).click();
+  await desktop.getByRole('menuitemradio',{name:'甲'}).click();
+  await form.getByRole('button',{name:'保存表单'}).click();
+  await form.getByText('已保存 表单保存内容 模式 a 启用 true 数量 7').waitFor();
+
+  const passkeyContext=await browser.newContext({viewport:{width:960,height:780},reducedMotion:'reduce'});
+  try {
+    const passkeyPage=await passkeyContext.newPage();
+    const localBase=base.replace('127.0.0.1','localhost');
+    await passkeyPage.goto(localBase+'/login');
+    const localForm=passkeyPage.locator('form');
+    await localForm.getByLabel(/^用户名\s*\*?$/u).fill(sender.name);
+    await localForm.getByLabel(/^密码\s*\*?$/u).fill(password);
+    await localForm.getByRole('button',{name:'登录',exact:true}).click();
+    const localLater=passkeyPage.getByRole('button',{name:'稍后再说，先进入聊天'});
+    await localLater.click();
+    await passkeyPage.waitForURL('**/messages');
+    const statuses:number[]=[];
+    passkeyPage.on('response',r=>{if(new URL(r.url()).pathname==='/api/v1/plugins')statuses.push(r.status());});
+    const documentResponse=await passkeyPage.goto(localBase+'/settings/plugins/closechat.veil');
+    assert.equal(documentResponse?.status(),200);
+    await passkeyPage.bringToFront();
+    await passkeyPage.getByText('验证口令',{exact:true}).waitFor({timeout:15000}).catch(async error=>{
+      const labels=await passkeyPage.getByRole('button').allTextContents();
+      throw Error('passkey settings '+new URL(passkeyPage.url()).pathname+' responses '+statuses.join(',')
+        +' view-error='+await passkeyPage.getByText('无法显示插件设置',{exact:false}).count()
+        +' retry='+labels.includes('重试')+' inactive='+labels.includes('前往插件管理'),{cause:error});
+    });
+    const cdp=await passkeyContext.newCDPSession(passkeyPage);
+    await cdp.send('WebAuthn.enable');
+    await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
+      hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
+    await passkeyPage.getByLabel('当前口令',{exact:true}).fill('browser veil recovered');
+    await passkeyPage.getByRole('button',{name:'登记本机通行密钥',exact:true}).click();
+    await passkeyPage.getByText(/通行密钥 1，登记于/).waitFor();
+    mark('platform passkey registers through WebAuthn');
+  } finally { await passkeyContext.close(); }
+  await desktop.goto(base + '/messages/' + conversationId);
+  await desktop.getByRole('textbox',{name:'输入消息'}).waitFor();
 
   mark('shared session across tabs and logout');
   const browserContext = desktop.context();

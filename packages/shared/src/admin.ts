@@ -25,6 +25,9 @@ export const ADMIN_EP = {
   invitationRevoke: (invitationId: string) => ADMIN_API_BASE + '/invitations/' + encodeURIComponent(invitationId) + '/revoke',
   grants: ADMIN_API_BASE + '/grants',
   grantRevoke: (grantId: string) => ADMIN_API_BASE + '/grants/' + encodeURIComponent(grantId) + '/revoke',
+  plugins: ADMIN_API_BASE + '/plugins',
+  pluginSchema: ADMIN_API_BASE + '/plugins/schema',
+  pluginLogs: ADMIN_API_BASE + '/plugins/logs',
   audit: ADMIN_API_BASE + '/audit',
   auditExport: ADMIN_API_BASE + '/audit/export',
   rootTransfer: ADMIN_API_BASE + '/root/transfer',
@@ -38,7 +41,7 @@ const roleRank: Record<AdminRole, number> = { viewer: 1, moderator: 2, admin: 3,
 export type AdminPermission =
   | 'users.read' | 'users.status'
   | 'invitations.read' | 'invitations.write'
-  | 'audit.read'
+  | 'audit.read' | 'plugins.write'
   | 'grants.read' | 'grants.write'
   | 'root.transfer';
 
@@ -48,6 +51,7 @@ export const permissionRoles: Record<AdminPermission, readonly AdminRole[]> = {
   'users.status': ['moderator', 'admin', 'superadmin'],
   'invitations.read': ['viewer', 'moderator', 'admin', 'superadmin'],
   'invitations.write': ['admin', 'superadmin'],
+  'plugins.write': ['superadmin'],
   'audit.read': ['viewer', 'moderator', 'admin', 'superadmin'],
   'grants.read': ['admin', 'superadmin'],
   'grants.write': ['superadmin'],
@@ -84,29 +88,43 @@ export interface AdminActor {
 /** Sensitive writes require a fresh, single-use action token bound to action and target. */
 export const sensitiveActions = [
   'user.status.change', 'user.profile.update', 'invitation.create', 'invitation.revoke',
-  'grant.create', 'grant.revoke', 'root.transfer',
+  'plugin.schema.apply', 'grant.create', 'grant.revoke', 'root.transfer',
 ] as const;
 export type SensitiveAction = (typeof sensitiveActions)[number];
+
+const sensitiveActionLabels: Record<SensitiveAction, string> = {
+  'user.status.change': '变更账号状态', 'user.profile.update': '修改账号资料',
+  'invitation.create': '创建邀请码', 'invitation.revoke': '撤销邀请码',
+  'plugin.schema.apply': '同步插件数据结构',
+  'grant.create': '授予管理权限', 'grant.revoke': '撤销管理权限', 'root.transfer': '转移根身份',
+};
+
+export function sensitiveActionLabel(action: SensitiveAction): string {
+  return sensitiveActionLabels[action];
+}
 
 /**
  * Actions that ask only for a fresh TOTP code. Creating an invitation is routine and
  * creates no privilege; re-typing the password on every invitation is friction without a
  * matching risk. Grant, revoke, status and root changes keep password plus code.
  */
-export const totpOnlyActions: readonly SensitiveAction[] = ['invitation.create'];
+export const totpOnlyActions: readonly SensitiveAction[] = ['invitation.create', 'plugin.schema.apply'];
 
 export function reauthNeedsPassword(action: SensitiveAction): boolean {
   return !totpOnlyActions.includes(action);
 }
 
 export const adminAuditActions = [
-  'root.bootstrap', 'admin.login', 'admin.login.denied', 'admin.logout', 'admin.mfa.enroll', 'admin.mfa.reset',
+  'plugin.change', 'plugin.schema', 'plugin.access', 'root.bootstrap', 'admin.login', 'admin.login.denied', 'admin.logout', 'admin.mfa.enroll', 'admin.mfa.reset',
   'admin.reauth', 'admin.reauth.denied', 'user.status.change', 'invitation.create', 'invitation.revoke',
   'user.profile.update', 'grant.create', 'grant.revoke', 'root.transfer', 'audit.export', 'admin.session.revoked',
 ] as const;
 export type AdminAuditAction = (typeof adminAuditActions)[number];
 
 const auditLabels: Record<AdminAuditAction, string> = {
+  'plugin.change': '变更插件',
+  'plugin.schema': '同步插件数据结构',
+  'plugin.access': '访问受保护消息',
   'root.bootstrap': '根管理员初始化',
   'admin.login': '管理员登录',
   'admin.login.denied': '管理员登录被拒',
@@ -138,6 +156,7 @@ export type AuditOutcome = 'success' | 'denied' | 'failure';
 
 /** Audit metadata is a closed vocabulary so a caller cannot smuggle message text into the audit store. */
 export const auditMetadataFields = [
+  'plugin','operation','revision','from','to','policy','enabled','device','count','digest','applied','tables','columns',
   'username', 'role', 'previous_role', 'status', 'previous_status', 'grant_id', 'invitation_id',
   'target_account_id', 'max_uses', 'expires_at', 'used_count', 'reason', 'ticket_action', 'client', 'nickname', 'avatar_changed',
 ] as const;

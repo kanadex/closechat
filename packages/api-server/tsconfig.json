@@ -16,6 +16,7 @@
     "rootDir": "../..",
     "baseUrl": "../..",
     "paths": {
+      "@closechat/plugin-sdk": ["plugins/sdk/index.d.ts"],
       "@closechat/shared/*": [
         "packages/shared/src/*"
       ]

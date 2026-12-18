@@ -1,5 +1,6 @@
 /* The committed media rows are the ledger. Lock the sender before taking a snapshot;
  * a failed append rolls back both eviction and attachment claims. Storage I/O stays outside SQL. */
+import { readableBy } from '../plugins/loader.ts';
 import type { Pool, PoolConnection, ResultSetHeader } from 'mysql2/promise';
 import type { CloudPage, ImageAttachment } from '@closechat/shared/protocol';
 import type { MediaStorage } from './storage.ts';
@@ -114,6 +115,8 @@ export async function cloudFiles(pool: Pool, owner: string, input: Record<string
   if (auto !== undefined && (typeof auto !== 'boolean' || remove !== undefined)) throw invalid();
   if (remove !== undefined && (typeof remove !== 'string' || !uuid.test(remove))) throw invalid();
   const filters = ['m.recalled_at IS NULL', '(m.audience_account_id IS NULL OR m.audience_account_id=u.account_id)'];
+  const guard = readableBy(pool,'u.account_id');
+  if (guard) filters.push(guard.slice(5));
   const args: (string | number)[] = [owner];
   if (scope === 'sent') filters.push('o.owner_id=u.account_id');
   else if (scope === 'received') filters.push('o.owner_id<>u.account_id');

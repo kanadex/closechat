@@ -6,7 +6,7 @@ import Koa from 'koa';
 import { bodyParser } from '@koa/bodyparser';
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'mysql2/promise';
-import { API_BASE_PATH, API_NAMESPACE, DEFAULT_ADMIN_PATH, DEFAULT_WS_PATH, EP, pathWithin, validateIngressPaths } from '@closechat/shared/endpoints';
+import { API_BASE_PATH, API_NAMESPACE, DEFAULT_ADMIN_PATH, DEFAULT_WS_PATH, EP, isPluginPage, pathWithin, validateIngressPaths } from '@closechat/shared/endpoints';
 import { registrationSchema } from '@closechat/shared/profile';
 import type { RegistrationInput } from '@closechat/shared/profile';
 import { createServer } from 'node:http';
@@ -35,6 +35,7 @@ export interface ChatApiDependencies {
   authenticate?: (ctx: Koa.Context) => AccessClaims | null | Promise<AccessClaims | null>;
   profileRead?: (ctx: Koa.Context, viewer: AccessClaims | null, username: string) => Promise<void>;
   social?: (ctx: Koa.Context, claims: AccessClaims) => Promise<boolean>;
+  pluginRoute?: (ctx: Koa.Context, claims: AccessClaims | null) => Promise<boolean>;
   media?: (ctx: Koa.Context, claims: AccessClaims, path: string) => Promise<boolean>;
   stickers?: (ctx: Koa.Context, claims: AccessClaims, path: string) => Promise<boolean>;
   adminPath?: string;
@@ -144,7 +145,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
       } else if (webRoot) {
         if (path === '/' || pathWithin(path, '/assets')) {
           if (await send(ctx, path === '/' ? 'index.html' : path.slice(1), { root: webRoot })) return;
-        } else if (!path.split('/').at(-1)?.includes('.') && ctx.get('accept').includes('text/html')) {
+        } else if ((!path.split('/').at(-1)?.includes('.') || isPluginPage(path)) && ctx.get('accept').includes('text/html')) {
           if (await send(ctx, 'index.html', { root: webRoot })) return;
         }
       }
@@ -158,7 +159,8 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
       return;
     }
     if (ctx.method === 'POST' || (ctx.method === 'PATCH' && path === EP.profile.self)
-      || (ctx.method === 'PUT' && path === EP.messageSettings)) {
+      || (ctx.method === 'PUT' && path === EP.messageSettings)
+      || (pathWithin(path, EP.pluginRoutes) && (ctx.method === 'PATCH' || ctx.method === 'PUT'))) {
       const requestBytes = Number(ctx.get('content-length') || 0);
       if (path === EP.auth.register && requestBytes > 16 * 1024) {
         writeError(ctx, 413, 'body_too_large', 'Registration body is too large');
@@ -170,6 +172,12 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
       }
       const parseBody = ctx.method === 'PATCH' ? parseProfileJson : parseJson;
       await parseBody(ctx, async () => {});
+    }
+    if (pathWithin(path, EP.pluginRoutes) && dependencies.pluginRoute) {
+      const claims = (await dependencies.authenticate?.(ctx)) ?? null;
+      if (await dependencies.pluginRoute(ctx, claims)) return;
+      writeError(ctx, 404, 'not_found', 'Not found');
+      return;
     }
     if (path === EP.auth.handshake && ctx.method === 'GET' && dependencies.handshake) {
       ctx.body = { code: 0, message: 'ok', data: {
@@ -198,7 +206,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
     }
     if ((pathWithin(path, API_BASE_PATH + '/friends') || pathWithin(path, API_BASE_PATH + '/conversations')
       || path === EP.profile.self || pathWithin(path, API_BASE_PATH + '/profiles')
-      || path === EP.search || path === EP.messageTrash || path === EP.messageSettings) && dependencies.social && dependencies.authenticate) {
+      || path === EP.plugins || path === EP.search || path === EP.messageTrash || path === EP.messageSettings) && dependencies.social && dependencies.authenticate) {
       const claims = await dependencies.authenticate(ctx);
       if (!claims) {
         writeError(ctx, 401, 'auth_required', 'Authentication required');

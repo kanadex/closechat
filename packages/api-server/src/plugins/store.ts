@@ -1,0 +1,110 @@
+/*
+ * Installed plugin packages live under the deployment's local plugin store.
+ * The registry database keeps installation state; the directory owns full package
+ * bytes, README and the previous version needed for rollback. Uninstall prunes
+ * unreferenced package directories but never touches plugin data tables.
+ */
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { canonical, resolveGraph, type Bundle, type Installation } from '../../../plugin-loader/registry.ts';
+import { PLUGIN_PACKAGE_FILE, bundleToPackage, packageToBundle } from '../../../plugin-loader/package-file.ts';
+import { pluginStoreDirectory, preinstalledDirectory } from '../local-paths.ts';
+
+const pluginId = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/;
+const version = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
+
+export class PluginPackageStore {
+  readonly root: string;
+
+  constructor(root = pluginStoreDirectory) { this.root = resolve(root); }
+
+  private directory(id: string, release: string) {
+    if (!pluginId.test(id) || !version.test(release)) throw Error('plugin_invalid');
+    return resolve(this.root, 'store', id, release);
+  }
+
+  private atomic(file: string, data: string | Uint8Array) {
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    try {
+      writeFileSync(temporary, data);
+      if (existsSync(file)) {
+        const current = readFileSync(file);
+        const next = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data);
+        if (current.equals(next)) { rmSync(temporary, { force: true }); return; }
+      }
+      renameSync(temporary, file);
+    } catch {
+      rmSync(temporary, { force: true });
+      throw Error('plugin_store');
+    }
+  }
+
+  /** Writes the complete installable package and its README atomically below the store root. */
+  write(bundle: Bundle) {
+    const directory = this.directory(bundle.id, bundle.version);
+    try { mkdirSync(directory, { recursive: true }); }
+    catch { throw Error('plugin_store'); }
+    this.atomic(join(directory, PLUGIN_PACKAGE_FILE), bundleToPackage(bundle));
+    this.atomic(join(directory, 'README.md'), bundle.readme + '\n');
+  }
+
+  /** Reads and re-validates one package; callers reconstruct executable programs only from this path. */
+  read(id: string, release: string, distribution = false): Bundle {
+    const directory = this.directory(id, release);
+    let bytes: Buffer;
+    try { bytes = readFileSync(join(directory, PLUGIN_PACKAGE_FILE)); }
+    catch { throw Error('plugin_store_missing'); }
+    try {
+      const bundle = packageToBundle(bytes, distribution);
+      if (bundle.id !== id || bundle.version !== release) throw Error('plugin_store');
+      return bundle;
+    } catch { throw Error('plugin_store'); }
+  }
+
+  /** Drops versions no longer referenced by the registry for one plugin id. */
+  prune(id: string, keep: readonly string[]) {
+    if (!pluginId.test(id)) throw Error('plugin_invalid');
+    const directory = resolve(this.root, 'store', id);
+    if (!existsSync(directory)) return;
+    const retained = new Set(keep.filter(release => version.test(release)));
+    try {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !version.test(entry.name) || retained.has(entry.name)) continue;
+        rmSync(join(directory, entry.name), { recursive: true, force: true });
+      }
+      if (!readdirSync(directory).length) rmSync(directory, { recursive: true, force: true });
+    } catch { throw Error('plugin_store'); }
+  }
+}
+
+export function packageDigest(bundle: Bundle) {
+  return createHash('sha256').update(canonical(bundle)).digest('hex');
+}
+
+// Approval covers the programs as well as the manifest. A database row is never executable.
+export function loadDistribution(root = preinstalledDirectory) {
+  const store = new PluginPackageStore(root);
+  try {
+    const index = JSON.parse(readFileSync(join(root, 'index.json'), 'utf8'));
+    if (!Array.isArray(index) || index.length > 64) throw Error('plugin_store');
+    return resolveGraph(index.map(({id, version, sha256}) => {
+      const bundle = store.read(id, version, true);
+      if (packageDigest(bundle) !== sha256) throw Error('plugin_digest');
+      return bundle;
+    }));
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('plugin_')) throw error;
+    throw Error('plugin_store_missing: pnpm run plugins:build');
+  }
+}
+
+export function loadInstalled(item: Installation, store: PluginPackageStore, previous = false) {
+  const manifest = previous ? item.previous! : item.bundle;
+  const expected = previous ? item.previousHash : item.packageHash;
+  const bundle = store.read(manifest.id, manifest.version);
+  if (expected && packageDigest(bundle) !== expected) throw Error('plugin_store');
+  if (previous && bundle.id !== item.bundle.id) throw Error('plugin_store');
+  return bundle;
+}

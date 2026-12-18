@@ -14,10 +14,12 @@ import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire, projectConversation } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
 import { readMySqlSchema } from './schema-reconcile.ts';
-import { isPendingSearch, isDeferredCloudAction, isDeferredMessageColumn, isPendingChatMessageExtension, planSchema } from './schema-reconcile.ts';
+import { isPendingPlugin, isPendingSearch, isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, isPendingChatMessageExtension, planSchema, pluginLogTable, pluginTableNames } from './schema-reconcile.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { AdmissionLimiter, createAdmissionRedis } from './rate-limit.ts';
 import { createChatIngress } from './http.ts';
+import { handlePluginRoute } from './plugins/http.ts';
+import { startPluginScheduler } from './plugins/scheduler.ts';
 import { ChatSessions } from './session.ts';
 import { MySqlChatStore } from './mysql-store.ts';
 import { DeviceHandshake, loadServerKeys } from './handshake.ts';
@@ -88,6 +90,7 @@ async function main(): Promise<void> {
   const social: SocialDeps = {
       pool: business,
       store,
+      pluginLimit: (address,account,packet) => limiter.pluginCommand(address,account,packet),
       searchLimit: (address, account) => limiter.search(address, account),
       lookupLimit: (address, username) => limiter.lookup(address, username),
       renameLimit: (accountId, consume) => limiter.usernameChange(accountId, consume),
@@ -110,6 +113,8 @@ async function main(): Promise<void> {
     ensureDevice: (accountId, deviceId, label) => store.ensureDevice(accountId, deviceId, label),
     handshake,
     social: (ctx, claims) => handleSocial(ctx, social, claims),
+    pluginRoute: (ctx, claims) => handlePluginRoute(store.plugins, ctx, claims,
+      (address, subject) => limiter.pluginRoute(address, subject)),
     media: (ctx, claims, path) => {
       if (mediaReady) return media.handle(ctx, claims, path);
       ctx.status = 503;
@@ -149,10 +154,14 @@ async function main(): Promise<void> {
     });
   }
 
+  let changes: ReturnType<typeof setInterval> | undefined;
+  let pluginScheduler: ReturnType<typeof startPluginScheduler> | undefined;
   let stopping: Promise<void> | undefined;
   function stop(): Promise<void> {
     stopping ??= (async () => {
       const listener = ingress.listening ? new Promise<void>(resolve => ingress.close(() => resolve())) : Promise.resolve();
+      clearInterval(changes);
+      pluginScheduler?.stop();
       redis.disconnect();
       await devPage.current?.close().catch(() => undefined);
       await gateway.close();
@@ -180,10 +189,17 @@ async function main(): Promise<void> {
         const plan = planSchema('mysql', databaseSchema[role], await readMySqlSchema(connection, target.name));
         // 独立功能的待补表不能关闭已有媒体或文本路径
         const pendingExtension = role === 'business' && plan.actions.length > 0
-          && plan.actions.every(action => isPendingChatMessageExtension(action) || isDeferredMessageColumn(action));
+          && plan.actions.every(action => isPendingChatMessageExtension(action) || isDeferredMessageColumn(action) || isPluginDataAction(action));
         if (plan.blockers.length || (plan.actions.length && !pendingExtension)) throw new Error('Database schema requires review: ' + role + ' · run pnpm db:plan');
         if (role === 'business') {
-          mediaReady = plan.actions.every(action => isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action));
+          const missing = plan.actions.filter(isPendingPlugin);
+          const missingCore = missing.filter(action => action.table !== pluginLogTable);
+          if (missingCore.length && missingCore.length !== pluginTableNames.length) throw Error('Incomplete plugin schema, run pnpm db:plan');
+          store.plugins.setReady(!missingCore.length);
+          await store.plugins.note('host', (missingCore.length ? '聊天插件等待结构升级，请审阅 pnpm run db:plan，修订号 '
+            : missing.length ? '聊天插件已载入，日志表待同步，修订号 ' : '聊天插件已载入，修订号 ')
+            + (await store.plugins.read(connection)).revision);
+          mediaReady = plan.actions.every(action => isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
           store.search.ready = mediaReady && !plan.actions.some(isPendingSearch);
           if (!store.search.ready) log('db', '搜索待升级，请审阅 pnpm run db:plan');
           anchorReady = mediaReady && !plan.actions.some(isDeferredMessageColumn);
@@ -215,6 +231,27 @@ async function main(): Promise<void> {
     }
     if (limiter.currentMode === 'redis') log('redis', '← 连接正常', { address: redisHost });
     if (stopping) return;
+    if (store.plugins.ready) {
+      let revision = (await store.plugins.read()).revision;
+      let running = false;
+      changes = setInterval(async () => {
+        if (running || stopping) return;
+        running = true;
+        try {
+          const [rows] = await store.plugins.db.query('SELECT revision FROM plugin_registry WHERE slot=1');
+          const next = Number((rows as {revision:number}[])[0]?.revision ?? 0);
+          if (next !== revision) {
+            revision = next;
+            gateway.notifyCatalogChange();
+            await store.plugins.note('host', '插件策略已刷新，修订号 ' + revision);
+          }
+        } catch { log('plugins','读取插件版本失败'); }
+        finally { running = false; }
+      },5000);
+      changes.unref();
+      pluginScheduler = startPluginScheduler(store.plugins);
+      pluginScheduler.start();
+    }
     await once(ingress.listen(listenPort, host), 'listening');
     log('boot', '聊天 ↑', {
       address: hostForUrl(host) + ':' + listenPort, pid: process.pid,

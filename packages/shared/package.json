@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./plugins": "./src/plugins.ts",
     "./profile": "./src/profile.ts",
     "./endpoints": "./src/endpoints.ts",
     "./crypto": "./src/crypto.ts",

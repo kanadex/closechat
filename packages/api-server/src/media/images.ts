@@ -2,6 +2,7 @@
  * Accepts bounded raster images, strips source metadata and stores authenticated variants.
  * Uploads are scoped to a conversation and become readable only after a message claims them.
  */
+import { readableBy } from '../plugins/loader.ts';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Context } from 'koa';
 import type { Pool, ResultSetHeader } from 'mysql2/promise';
@@ -541,7 +542,7 @@ export class ChatImages {
       'JOIN messages m ON m.conversation_id = o.conversation_id AND m.seq = o.message_seq ' +
       'JOIN conversation_members member ON member.conversation_id = o.conversation_id ' +
       'JOIN users viewer ON viewer.account_id = member.account_id ' +
-      "WHERE o.media_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id)",
+      "WHERE o.media_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id)" + readableBy(this.pool,'viewer.account_id'),
       [mediaId, accountId],
     );
     const row = (rows as Location[])[0];

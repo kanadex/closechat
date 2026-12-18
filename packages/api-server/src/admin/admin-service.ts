@@ -9,6 +9,11 @@ import {
   type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
 } from '@closechat/shared/admin';
 import { normalizeUsername, parseAvatarDataUrl } from '@closechat/shared/profile';
+import { changeSchema, type PluginSchemaStatus } from '@closechat/shared/plugins';
+import type { PluginRegistry } from '../plugins/loader.ts';
+import { packageDigest } from '../plugins/store.ts';
+import { applyPluginStorage, planPluginStorage, pluginStorageBlueprint } from '../plugins/schema.ts';
+import { pluginStorageStatus } from '../plugins/storage-status.ts';
 import sharp from 'sharp';
 import { hashPassword, verifyPassword } from '../password.ts';
 import { createDummyHash } from '../password.ts';
@@ -43,6 +48,7 @@ export interface LoginLimiter {
 }
 
 export interface AdminServiceDeps {
+  plugins?: PluginRegistry;
   store: AdminStorePort;
   audit: AuditStorePort;
   adminSecret: Buffer;
@@ -70,6 +76,7 @@ const sensitivePermission: Record<SensitiveAction, AdminPermission> = {
   'invitation.revoke': 'invitations.write',
   'grant.create': 'grants.write',
   'grant.revoke': 'grants.write',
+  'plugin.schema.apply': 'plugins.write',
   'root.transfer': 'root.transfer',
 };
 
@@ -202,7 +209,7 @@ export class AdminService {
       }
       throw new AdminError('invalid_credentials', 401, '登录被拒绝');
     }
-    await this.store.saveMfa(credential.accountId, sealMfaCredential(this.deps.kek, opened.secret, verdict.step));
+    await this.updateAdminMfa(credential.accountId,credential.mfaCiphertext,{...opened,lastStep:verdict.step});
     const issued = await this.issueSession(credential.accountId, credential.username, role, isRoot, true);
     await this.record({
       actorId: credential.accountId, action: 'admin.login', targetType: 'account',
@@ -265,10 +272,12 @@ export class AdminService {
   }
 
   async reauth(actor: AdminActor, input: { password: unknown; totp: unknown; action: unknown; target_id: unknown }): Promise<{ token: string; expires_at: number; action: string }> {
-    const action = typeof input.action === 'string' && input.action in sensitivePermission ? input.action as SensitiveAction : null;
+    const action = typeof input.action === 'string' && Object.hasOwn(sensitivePermission,input.action) ? input.action as SensitiveAction : null;
     if (!action) throw new AdminError('invalid_action', 400, '未知的敏感操作');
     const targetId = typeof input.target_id === 'string' && input.target_id.length > 0 ? input.target_id : null;
     this.requirePermission(actor, sensitivePermission[action]);
+    if(action==='plugin.schema.apply' && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(targetId??''))
+      throw new AdminError('plugin_stale',409,'请重新打开插件的数据结构计划');
     if (action === 'root.transfer' && !actor.is_root) throw new AdminError('forbidden', 403, '只有根管理员可以转移根身份');
     const credential = await this.store.findCredential(actor.username);
     // Routine actions ask only for the current code; the password stays on the ones that
@@ -285,7 +294,17 @@ export class AdminService {
       });
       throw new AdminError('invalid_credentials', 401, '再认证被拒绝');
     }
-    await this.store.saveMfa(actor.account_id, sealMfaCredential(this.deps.kek, opened.secret, verdict.step));
+    await this.updateAdminMfa(actor.account_id,credential!.mfaCiphertext!,{...opened,lastStep:verdict.step});
+    return this.issueVerifiedAction(actor,action,targetId);
+  }
+
+  private async updateAdminMfa(account:string,previous:Buffer,value:import('./mfa.ts').MfaCredential){
+    const sealed=sealMfaCredential(this.deps.kek,value.secret,value.lastStep,value.passkey);
+    if(sealed.length>2048)throw new AdminError('passkey_size',400,'认证器凭据超过存储上限，请换用其他设备');
+    if(!await this.store.replaceMfa(account,previous,sealed))throw new AdminError('mfa_changed',409,'验证信息已变化，请重新验证');
+  }
+
+  private async issueVerifiedAction(actor:AdminActor,action:SensitiveAction,targetId:string|null) {
     const token = randomBytes(32).toString('base64url');
     const expiresAt = this.now() + this.actionTtlMs;
     await this.store.issueActionToken({
@@ -293,9 +312,101 @@ export class AdminService {
     });
     await this.record({
       actorId: actor.account_id, action: 'admin.reauth', targetType: 'admin_action',
-      targetId: null, outcome: 'success', metadata: { ticket_action: action },
+      targetId: null, outcome: 'success', metadata: { ticket_action: action, method: 'totp' },
     });
     return { token, expires_at: expiresAt, action };
+  }
+
+  async plugins(actor: AdminActor, body?: Record<string,unknown>) {
+    const registry = this.deps.plugins;
+    if (!registry) throw new AdminError('plugin_pending',503,'插件服务尚未就绪');
+    if (!body) {
+      this.requirePermission(actor, 'audit.read');
+      return await this.describePlugins(registry);
+    }
+    try {
+      this.requirePermission(actor,'plugins.write');
+      const parsed = changeSchema.safeParse(body.change);
+      if (!parsed.success) throw new AdminError('plugin_invalid',400,'插件声明有误');
+      const change = parsed.data;
+      if (change.action === 'install' && change.bundle && !change.bundle.server) {
+        throw new AdminError('plugin_client_local', 400, '纯客户端插件由用户在聊天面板本机安装，服务端管理面板不代为分发。');
+      }
+      await registry.change(change, actor.account_id, this.audit);
+      return await this.describePlugins(registry);
+    } catch (error) {
+      await this.record({ actorId: actor.account_id, action: 'plugin.change', targetType: 'plugin', targetId: null,
+        outcome: error instanceof AdminError ? 'denied' : 'failure', metadata: {} });
+      if (error instanceof AdminError) throw error;
+      if (error instanceof Error && error.message.startsWith('plugin_')) throw new AdminError(error.message,409,'请检查插件版本与依赖后重试');
+      throw error;
+    }
+  }
+
+  private async describePlugins(registry: PluginRegistry) {
+    const current = await registry.read();
+    const status = await pluginStorageStatus(registry.db, current.items.map(item => item.bundle));
+    return { ...current, ready: registry.ready, items: current.items.map(item => {
+      const state = status.get(item.bundle.id);
+      const absent = state?.missingTables ?? [];
+      return { ...item, storageReady: state?.ready ?? true, missingTables: absent, pendingFields: state?.pendingFields ?? 0 };
+    }) };
+  }
+
+  async pluginLogs(actor: AdminActor) {
+    this.requirePermission(actor, 'audit.read');
+    const registry = this.deps.plugins;
+    if (!registry) return { ready: false, events: [] };
+    return { ready: registry.ready, events: await registry.recentLogs(200) };
+  }
+
+  private async reviewedPlan(pluginId:unknown) {
+    const registry=this.deps.plugins;
+    if(!registry?.ready)throw new AdminError('plugin_pending',409,'宿主插件基础表尚未就绪');
+    const current=await registry.read();
+    const bundle=current.items.find(i=>i.bundle.id===pluginId)?.bundle;
+    if(!bundle)throw new AdminError('plugin_missing',404,'未找到此插件，请刷新列表');
+    if(!bundle.storage?.tables?.length || !bundle.permissions.includes('storage.schema.v1'))
+      throw new AdminError('plugin_no_schema',409,'此插件没有声明独立数据表');
+    // A conflicting physical name must never turn a neighbour's table into this plugin's table.
+    pluginStorageBlueprint(current.items.map(item=>item.bundle));
+    const {plan,digest}=await planPluginStorage(registry.db,[bundle],current.revision);
+    const targetId=digest.slice(0,32).replace(/^(........)(....)(....)(....)(.*)$/, '$1-$2-$3-$4-$5');
+    const status:PluginSchemaStatus={...plan,ready:true,revision:current.revision,digest,targetId,
+      pluginId:bundle.id,version:bundle.version,packageHash:packageDigest(bundle)};
+    return {registry,bundle,status};
+  }
+
+  private checkPlan(plan:PluginSchemaStatus,digest:unknown){
+    if(plan.digest!==digest)throw new AdminError('plugin_stale',409,'插件版本、目录或结构计划已变化，请重新审阅');
+    if(plan.blockers.length)throw new AdminError('plugin_schema_blocked',409,'存在需要人工处理的差异');
+    if(!plan.actions.length)throw new AdminError('plugin_schema_current',409,'当前结构已经一致');
+  }
+
+  async pluginSchema(actor:AdminActor,id:unknown,body?:Record<string,unknown>):Promise<PluginSchemaStatus>{
+    this.requirePermission(actor,'plugins.write');
+    const {registry,bundle,status}=await this.reviewedPlan(id);
+    if(!body)return status;
+    const metadata={plugin:bundle.id,version:bundle.version,revision:status.revision,digest:status.digest,package_hash:status.packageHash};
+    try{
+      this.checkPlan(status,body.digest);
+      await this.requireActionToken(actor,'plugin.schema.apply',status.targetId,String(body.action_token??''));
+      const result=await applyPluginStorage(registry.db,[bundle],status.digest,{registry,revision:status.revision});
+      if(result.blockers.length)throw new AdminError('plugin_schema_blocked',409,'存在需要人工处理的差异');
+      await this.record({actorId:actor.account_id,action:'plugin.schema',targetType:'plugin',targetId:null,outcome:'success',
+        metadata:{...metadata,applied:result.applied}});
+      await registry.note(bundle.id,'数据结构已同步，应用 '+result.applied+' 条结构变更');
+      return {...status,actions:[],applied:result.applied};
+    }catch(error){
+      await this.record({actorId:actor.account_id,action:'plugin.schema',targetType:'plugin',targetId:null,
+        outcome:error instanceof AdminError?'denied':'failure',metadata});
+      if(error instanceof AdminError)throw error;
+      if(error instanceof Error&&error.message==='plugin_schema_busy')throw new AdminError('plugin_schema_busy',409,'另一个插件操作正在进行，请重新读取计划');
+      if(error instanceof Error&&error.message==='plugin_schema_stale')throw new AdminError('plugin_stale',409,'插件目录或结构计划已变化，请重新审阅');
+      if(['ER_TABLEACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_SPECIFIC_ACCESS_DENIED_ERROR'].includes(String((error as {code?:string})?.code)))
+        throw new AdminError('plugin_schema_permission',403,'管理服务缺少执行本次变更的数据库权限，请联系部署者核对授权');
+      throw new AdminError('plugin_schema_failed',409,'结构同步未完成，已完成的步骤会保留，请重新查看差异');
+    }
   }
 
   async listUsers(actor: AdminActor, input: { query: string; limit: number; offset: number }) {

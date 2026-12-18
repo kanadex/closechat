@@ -21,6 +21,7 @@ export type SystemMessage =
   | { kind: 'not_friends' };
 
 export interface MessageContent {
+  protected_by?: string;
   text: string;
   attachment?: ImageAttachment;
   inline_media?: Array<{ offset: number; attachment: ImageAttachment }>;
@@ -307,6 +308,7 @@ export type ServerFrame =
   | { type: 'message.delete.ack'; request_id: string; conversation_id: string; seqs: number[] }
   | { type: 'message.restore.ack'; request_id: string; conversation_id: string; seqs: number[] }
   /** 删除/恢复只属于执行账号自己的可见性变化，仅同步给同账号其他设备，绝不通知会话另一方。 */
+  | { type: 'plugins.changed'; conversation_id?: string; seqs?: number[]; plugin_id?: string; locked?: boolean }
   | { type: 'message.deleted'; conversation_id: string; seqs: number[] }
   | { type: 'message.restored'; conversation_id: string; seqs: number[] }
   | { type: 'message.new'; message: DeliveredMessage }
@@ -322,7 +324,7 @@ export type ServerFrame =
 export type ErrorCode =
   | 'auth_required' | 'auth_failed' | 'protocol_mismatch' | 'invalid_frame'
   | 'not_a_member' | 'not_friends' | 'secret_unsupported' | 'duplicate_conflict' | 'rate_limited'
-  | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal'
+  | 'plugin_limit' | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal'
   | 'invalid_forward' | 'forward_too_deep' | 'invalid_selection' | 'delete_forbidden';
 
 export interface DeletedMessageMark {

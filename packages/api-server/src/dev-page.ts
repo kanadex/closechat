@@ -4,6 +4,7 @@
  * same HTTP server as /api and /ws. Vite is resolved from the frontend workspace package
  * only on this path; a production build never imports it.
  */
+import { isPluginPage } from '@closechat/shared/endpoints';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -27,6 +28,7 @@ export interface DevPageOptions {
   frontendRoot: string;
   /** Entry HTML served for every HTML request; the client router owns the rest. */
   entry: string;
+  mount?: string;
   server: Server;
   configFile: string;
   /** Public port of the listener that hosts the page; the hot reload client dials it. */
@@ -44,6 +46,18 @@ function resolveViteEntry(frontendRoot: string): string {
     if (!existsSync(fallback)) throw new Error('找不到 Vite 运行时：请先在 packages/frontend 安装依赖');
     return fallback;
   }
+}
+
+export function devRequestUrl(request: Pick<IncomingMessage, 'url' | 'method' | 'headers'>, options: Pick<DevPageOptions, 'entry' | 'mount'>): string {
+  const url = request.url ?? '/';
+  const path = url.split('?', 1)[0] ?? '/';
+  const destination = request.headers['sec-fetch-dest'];
+  if (request.method !== 'GET' && request.method !== 'HEAD') return url;
+  if (destination && !['document', 'iframe', 'frame'].includes(String(destination))) return url;
+  if (path.startsWith('/@') || path.startsWith('/node_modules/') || path.startsWith('/src/')) return url;
+  if (path.split('/').at(-1)?.includes('.') &&
+      (!request.headers.accept?.includes('text/html') || !isPluginPage(path, options.mount))) return url;
+  return '/' + options.entry;
 }
 
 export async function startDevPage(options: DevPageOptions): Promise<DevPage> {
@@ -69,13 +83,7 @@ export async function startDevPage(options: DevPageOptions): Promise<DevPage> {
   });
 
   const handler = (request: IncomingMessage, response: ServerResponse, next: ConnectNext): void => {
-    const path = (request.url ?? '/').split('?', 1)[0] ?? '/';
-    const isInternal = path.startsWith('/@') || path.startsWith('/node_modules/');
-    const looksLikeFile = path.split('/').at(-1)?.includes('.') ?? false;
-    if ((request.method === 'GET' || request.method === 'HEAD') && !isInternal && !looksLikeFile) {
-      // Client-router paths are not files; serve the entry document and let the app route.
-      request.url = '/' + options.entry;
-    }
+    request.url = devRequestUrl(request, options);
     try {
       vite.middlewares(request, response, next);
     } catch (error) {

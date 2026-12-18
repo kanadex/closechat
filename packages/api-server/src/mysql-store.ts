@@ -6,6 +6,8 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
+import { PluginHost } from './plugins/host.ts';
+import { readableBy } from './plugins/loader.ts';
 import { CloudSearch } from './search/cloud-search.ts';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
 import { forwardCardPreview, messageSummary, placedImages, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
@@ -77,6 +79,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   private readonly keys: Pool;
 
+  readonly plugins: PluginHost;
+
   readonly search: CloudSearch;
 
   private extensionReady = true;
@@ -96,12 +100,15 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return messageColumns + ', ' + extensionColumns + (this.anchorReady ? ', m.anchor_seq' : '');
   }
 
-  constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string) {
+  constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string, packageStore?: import('./plugins/store.ts').PluginPackageStore) {
     this.business = business;
     this.keys = keys;
     this.bodyKey = Buffer.from(messageKey, 'base64url');
     this.mediaKey = deriveMediaKey(messageKey);
     this.kek = Buffer.from(kekKey, 'base64url');
+    this.plugins = new PluginHost(business, {
+      seal: data => seal(this.bodyKey,data), open: data => open(this.bodyKey,data), content: row => this.readContent(row),
+    },packageStore);
     this.search = new CloudSearch(business, this.bodyKey, {
       seal: data => seal(this.bodyKey, data), open: data => open(this.bodyKey, data),
       content: row => this.readContent(row),
@@ -180,7 +187,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       const content: MessageContent = { text: input.body };
       if (input.replySeq !== undefined) {
         const target = await this.findBySequence(connection, input.conversationId, input.replySeq);
-        if (!target || target.system_kind || target.recalled_at) throw new Error('invalid_reply');
+        if (!target || target.system_kind || target.recalled_at || await this.plugins.blocked(connection,input.senderAccountId,input.conversationId,[input.replySeq])) throw new Error('invalid_reply');
         const original = this.readContent(target);
         content.reply_to = {
           reply_to_msg_id: input.replySeq, quote_text: original.text.slice(0, 240), sender_account_id: target.sender_account_id,
@@ -298,7 +305,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const depth = parsed.path.length + 1;
     if (depth > MAX_FORWARD_DEPTH) return null;
     const [rows] = await this.business.execute(
-      "SELECT fg.body_ciphertext FROM forward_groups fg JOIN messages m ON m.conversation_id = fg.conversation_id AND m.seq = fg.seq JOIN conversation_members member ON member.conversation_id = fg.conversation_id JOIN users viewer ON viewer.account_id = member.account_id WHERE fg.group_id = UUID_TO_BIN(?) AND fg.conversation_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id) AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = member.account_id AND mv.conversation_id = fg.conversation_id AND mv.seq = fg.seq AND mv.deleted_at IS NOT NULL) LIMIT 1",
+      "SELECT fg.body_ciphertext FROM forward_groups fg JOIN messages m ON m.conversation_id = fg.conversation_id AND m.seq = fg.seq JOIN conversation_members member ON member.conversation_id = fg.conversation_id JOIN users viewer ON viewer.account_id = member.account_id WHERE fg.group_id = UUID_TO_BIN(?) AND fg.conversation_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id) AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = member.account_id AND mv.conversation_id = fg.conversation_id AND mv.seq = fg.seq AND mv.deleted_at IS NOT NULL)" + readableBy(this.business,'member.account_id') + " LIMIT 1",
       [parsed.root, conversationId, accountId],
     );
     const row = (rows as Array<{ body_ciphertext: Buffer }>)[0];
@@ -548,6 +555,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         await connection.commit();
         return { messages: previous, duplicate: true };
       }
+      if (await this.plugins.blocked(connection,input.senderAccountId,input.sourceConversationId,input.seqs)) throw Error('invalid_forward');
       const [sourceRows] = await connection.execute(
         'SELECT ' + this.selectedMessageColumns + ' FROM messages m WHERE m.conversation_id = UUID_TO_BIN(?) AND m.seq IN ('
         + input.seqs.map(() => '?').join(',') + ')',
@@ -719,6 +727,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const [nextRows] = await connection.query('SELECT LAST_INSERT_ID() AS next_seq');
     const seq = Number((nextRows as Array<{ next_seq: number }>)[0]!.next_seq);
     const messageId = randomUUID();
+    if (!content.system && input.chatType === 'cloud') {
+      content = await this.plugins.beforeSend(connection, input.conversationId, input.senderAccountId, content);
+    }
     const rich = Boolean(placedImages(content).length || content.reply_to || content.system || content.forward_group || content.forward_source);
     const body = seal(this.bodyKey, Buffer.from(rich ? JSON.stringify(content) : content.text, 'utf8'));
     // 锚点列可以晚于其他扩展列补齐：缺列时只让系统消息退回自己的序号，不让整条发送失败。
@@ -752,6 +763,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       [input.conversationId, seq, messageId, input.senderAccountId, input.senderDeviceId, input.clientMsgId, input.chatType,
         body, input.now, ...extraParams],
     );
+    await this.plugins.onInsert(connection,input.conversationId,seq,input.senderAccountId,content);
     if (!content.system && !content.forward_group && input.chatType === 'cloud') {
       await this.search.index(connection, input.conversationId, seq, content.text);
     }
@@ -848,10 +860,11 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const row = (rows as Record<string, any>[])[0];
     if (!row?.peer_id) return null;
     let preview = null as StoredConversationState['last_message'];
+    const protectedLast = await this.plugins.blocked(this.business,accountId,conversationId,[Number(row.seq)]);
     if (row.last_body) {
       try {
         const text = row.last_recalled ? messageSummary({ text: '', is_recalled: true })
-          : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
+          : protectedLast ? '消息已上锁' : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
         preview = {
           seq: Number(row.seq), text: text.length > PREVIEW_LIMIT ? text.slice(0, PREVIEW_LIMIT) + '…' : text,
           at: Number(row.last_at ?? 0), sender_account_id: row.last_sender,
@@ -946,14 +959,19 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     finally { key.fill(0); }
   }
 
+  async projectedContent(message: StoredMessage, device: string) {
+    return (await this.plugins.project([message],device))[0]!;
+  }
+
   async sealHistoryForDevice(messages: readonly StoredMessage[], deviceId: string) {
     if (!messages.length) return [];
     const key = await this.deviceKey(deviceId);
     try {
-      return messages.map(message => ({
+      const values = await this.plugins.project(messages,deviceId);
+      return messages.map((message,index) => ({
         seq: message.seq, sender: message.sender_account_id, at: message.created_at,
         ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),
-        ciphertext: this.sealWithDeviceKey(key, Buffer.from(JSON.stringify(messageContent(message)), 'utf8')),
+        ciphertext: this.sealWithDeviceKey(key, Buffer.from(JSON.stringify(values[index]), 'utf8')),
       }));
     } finally { key.fill(0); }
   }
