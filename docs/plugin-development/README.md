@@ -21,7 +21,7 @@ pnpm run plugin:export workbench my-extension
 pnpm run plugin:export palette my-colors
 ```
 
-输出位于 `.local/plugin-projects/`。导出器复制工程内的 TS、TSX、JavaScript、CSS、HTML、JSON、Markdown 源文件和 SDK，将 SDK 依赖改为 `file:./sdk`，写入独立工作区配置。预装项目在主仓库中通过 `file:../../sdk` 使用相同 SDK。SDK 尚未发布到公共包仓库。
+输出位于 `.local/plugin-projects/`。导出器复制工程内的 TS、TSX、JavaScript、CSS、HTML、JSON、Markdown 源文件和 SDK，将 SDK 依赖改为 `file:./sdk`，写入独立工作区配置。预装项目在主仓库中通过 `file:../../sdk` 使用相同 SDK，独立插件工程使用自己复制出的 `sdk/`；两边共用同一份作者 SDK。SDK 尚未发布到公共包仓库。
 
 导出的目录同时带 `.github/workflows/ci.yml`、`.npmrc`、`.gitignore` 与 `pnpm-workspace.yaml`，可以直接作为一个独立版本库推送。仓库 CI 在干净运行器执行 `pnpm install --ignore-scripts`、`pnpm run check`，并验证 `dist/closechat.plugin.ccplug` 存在。插件工程不需要 CloseChat 主仓库源码；需要宿主新增能力时，先在主仓库定义带权限、限额、拒绝路径与负例的协议，再从新版本 SDK 使用。
 
@@ -91,6 +91,10 @@ plugin-name/
 ## 独立仓库与内置身份
 
 预装插件与外部插件使用同一份清单、同一个编译器与同一个安装校验。作者应在自己的仓库维护版本、README、测试与发布包；内置只表示主仓库按审查流程预装并在启动时可用，不改变插件接口。
+
+**仓库边界：** 本仓库的 `plugins/` 只保存随宿主发布的内置插件工程（`plugins/builtin/`）、仓库内示例（`plugins/examples/`）和共享 SDK（`plugins/sdk/`）。第三方/社区插件作者在自己的独立仓库开发、测试与发布，**不需要也不应被要求向主仓库提交插件目录或发起 PR**；独立工程通过 `pnpm run plugin:export` 得到自带 `sdk/` 的可发布目录，构建 `.ccplug` 后由管理员安装或通过 GitHub 固定提交地址安装。只有维护者决定把独立插件纳入内置时，才会把它移植到 `plugins/builtin/`。
+
+**SDK 共享范围：** `plugins/sdk/` 不只服务内置插件。内置工程用 `file:../../sdk`，独立工程复制或导出得到自己的 `sdk/` 后使用 `@closechat/plugin-sdk` 与 `@closechat/plugin-sdk/ui`；SDK 提供类型、编译器、隔离界面运行时和 React/Fluent 组件，宿主源码不作为插件依赖导入。
 
 发布独立插件时推荐把导出的目录作为仓库根，保持 `manifest.json` 与 `package.json` 版本一致，用 GitHub 固定提交地址在管理端或聊天面板安装。预装工程独立发布时应先分配外部 ID，规划原账号与保护标记迁移，再从 `plugins/builtin/` 移出并停止预装构建；外部插件不能覆盖 `closechat.` 标识。
 

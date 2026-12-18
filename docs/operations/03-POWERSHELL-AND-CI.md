@@ -118,7 +118,7 @@ WS 来源策略（本来源 101、外来来源 403）、聊天页与管理页真
 
 ## 构建与发布包
 
-CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。归档只由 `package.yml` 负责，`release.yml` 负责打标签发布，同一职责不在两个 workflow 里重复。
+CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。归档只由 `package.yml` 负责，`release.yml` 负责打标签发布，同一职责不在两个 workflow 里重复。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
 
 本地构建：
 

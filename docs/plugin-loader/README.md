@@ -1,6 +1,6 @@
 # 插件装载器
 
-CloseChat 用一个版本化插件包表达客户端、服务端或双端扩展。作者工程可独立构建。预装目录决定随哪个宿主版本发布，权限由接口和审查决定。编译插件不要求启动 Web、MySQL、Redis 或聊天服务。开发入口见[插件开发](../plugin-development/README.md)，运行时协议见[接口与策略](PROTOCOL.md)，数据库和消息保护见[可见性与运维](PROTECTION.md)。
+CloseChat 用一个版本化插件包表达客户端、服务端或双端扩展。作者工程可独立构建。预装目录决定随哪个宿主版本发布，权限由接口和审查决定。编译插件不要求启动 Web、MySQL、Redis 或聊天服务。本仓库 `plugins/` 只放内置插件、仓库内示例和共享 SDK；第三方插件在独立仓库开发并构建 `.ccplug`，无需向主仓库发起 PR。开发入口见[插件开发](../plugin-development/README.md)，运行时协议见[接口与策略](PROTOCOL.md)，数据库和消息保护见[可见性与运维](PROTECTION.md)。
 
 从零跟踪一个包的编译、安装、审批、隔离执行与故障恢复，见[独立文件与运行原理](PACKAGE-RUNTIME.md)。
 
@@ -8,7 +8,7 @@ CloseChat 用一个版本化插件包表达客户端、服务端或双端扩展�
 
 | 实现 | 输入与输出 | 不变量 |
 | --- | --- | --- |
-| [SDK](../../plugins/sdk/cli.mjs) | 工程清单、README 和 TypeScript 生成分端程序、安装包及文件校验值 | 作者工程只能引入自身模块和 SDK 类型 |
+| [SDK](../../plugins/sdk/README.md) | 内置插件与独立插件共用的作者 SDK：类型声明、编译器、隔离界面运行时和 Fluent 风格组件 | 作者工程只引入自身模块和 SDK，不从宿主源码导入运行时模块 |
 | [预装构建](../../scripts/build/plugins.mjs) | 编译、检查依赖、写入独立包与摘要索引 | 两端构建均不引入插件源码 |
 | [共享协议](../../packages/shared/src/plugins.ts) | 对外来对象作严格解析，限定字段、枚举和上限 | 不在 shared 启动虚拟机或访问数据库 |
 | [注册表](../../packages/plugin-loader/registry.ts) | 检查权限、槽位、平台、版本和依赖图，生成下个修订版 | 预览与正式安装读取同一包，安装前重验 |

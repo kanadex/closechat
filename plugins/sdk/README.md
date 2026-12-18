@@ -1,6 +1,6 @@
 # CloseChat Plugin SDK
 
-本目录可以单独分发。包提供 TypeScript 类型和 closechat-plugin 命令，不需要聊天服务、数据库、React 或仓库源码。使用 Node 22.18 以上、pnpm 10。把目录放到扩展工程内的 sdk/，开发依赖使用 file:./sdk。执行 pnpm install，然后运行 pnpm run check、pnpm run dev 或 pnpm run debug。
+本目录可以单独分发，是内置插件和第三方独立插件共用的作者 SDK，不是宿主运行时代码。包提供 TypeScript 类型、`@closechat/plugin-sdk/ui` 界面组件、隔离界面运行时和 closechat-plugin 编译器，不需要聊天服务、数据库或宿主源码。使用 Node 22.18 以上、pnpm 10。主仓库内置工程以 `file:../../sdk` 导入；独立插件在导出时把本目录复制到工程自己的 `sdk/`，并以 `file:./sdk` 作为开发依赖。外部插件不需要向 CloseChat 主仓库提交代码或 PR，直接在自己的仓库构建 `.ccplug` 发布。执行 pnpm install，然后运行 pnpm run check、pnpm run dev 或 pnpm run debug。
 
 ## 开发契约
 
