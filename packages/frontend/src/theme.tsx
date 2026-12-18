@@ -7,22 +7,16 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { MotionBehaviourProvider } from '@fluentui/react-motion';
 import { prefersReducedMotion } from './motion.tsx';
 import { installSurfaceOrigin } from './surface-motion.tsx';
-import { createDarkTheme, createLightTheme, FluentProvider, webDarkTheme, webLightTheme, type BrandVariants, type Theme } from '@fluentui/react-components';
-import { brandRamp } from './theme-ramp.ts';
+import { FluentProvider, type Theme } from '@fluentui/react-components';
+import { useContribution, clientBindings } from './plugins/runtime.ts';
+import { themeFor } from './theme-ramp.ts';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
-export type AccentId = 'ocean' | 'teal' | 'violet' | 'rose' | 'amber' | 'forest';
+export type AccentId = string;
 
 const storageKey = 'closechat.theme';
 const accentStorageKey = 'closechat.accent';
-export const accentOptions: Array<{ id: AccentId; label: string; color: string }> = [
-  { id: 'ocean', label: '海洋蓝', color: '#0f6cbd' },
-  { id: 'teal', label: '松石青', color: '#038387' },
-  { id: 'violet', label: '紫罗兰', color: '#8764b8' },
-  { id: 'rose', label: '莓果红', color: '#c2397d' },
-  { id: 'amber', label: '琥珀橙', color: '#bc4b09' },
-  { id: 'forest', label: '森林绿', color: '#2e8b57' },
-];
+type Accent = import('../../plugin-loader/registry.ts').AccentChoice;
 
 function prefersDark(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -40,25 +34,13 @@ function readMode(): ThemeMode {
 function readAccent(): AccentId {
   try {
     const stored = localStorage.getItem(accentStorageKey);
-    if (accentOptions.some(option => option.id === stored)) return stored as AccentId;
+    if (stored) return stored;
   } catch { /* Storage can be unavailable in private mode; the default accent still applies. */ }
   return 'ocean';
 }
 
-const brandRamps = new Map<AccentId, BrandVariants>();
-
-function themeFor(accent: AccentId, isDark: boolean): Theme {
-  // 默认主题沿用原来的 Fluent 主题对象，气泡等所有既有配色保持不变；只有用户主动选择其他强调色时才派生品牌色阶。
-  if (accent === 'ocean') return isDark ? webDarkTheme : webLightTheme;
-  let brand = brandRamps.get(accent);
-  if (!brand) {
-    brand = brandRamp(accentOptions.find(option => option.id === accent)?.color ?? '#0f6cbd');
-    brandRamps.set(accent, brand);
-  }
-  return isDark ? createDarkTheme(brand) : createLightTheme(brand);
-}
-
 interface ThemeContextValue {
+  accentOptions: Accent[];
   mode: ThemeMode;
   accent: AccentId;
   isDark: boolean;
@@ -66,12 +48,12 @@ interface ThemeContextValue {
   setAccent: (accent: AccentId) => void;
 }
 
-const ThemeContext = createContext<ThemeContextValue>({ mode: 'system', accent: 'ocean', isDark: false,
+const ThemeContext = createContext<ThemeContextValue>({ accentOptions: [], mode: 'system', accent: 'ocean', isDark: false,
   setMode: () => undefined, setAccent: () => undefined });
 
 export function AppThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setModeState] = useState<ThemeMode>(readMode);
-  const [accent, setAccentState] = useState<AccentId>(readAccent);
+  const [preferred, setAccentState] = useState<AccentId>(readAccent);
   const [systemDark, setSystemDark] = useState(prefersDark);
   const [reduceMotion, setReduceMotion] = useState(prefersReducedMotion);
 
@@ -108,9 +90,17 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
     try { localStorage.setItem(accentStorageKey, next); } catch { /* A blocked storage keeps the choice for this session only. */ }
   }, []);
 
-  const value = useMemo(() => ({ mode, accent, isDark, setMode, setAccent }),
-    [mode, accent, isDark, setMode, setAccent]);
-  const theme = useMemo(() => themeFor(accent, isDark), [accent, isDark]);
+  const palettes = useContribution('appearance.accent');
+  const rendered = palettes.map(e => clientBindings(e.bundle).appearance);
+  const accentOptions = palettes.flatMap((e,i) => rendered[i]?.choices ??
+    (e.bundle.client?.colors ?? []).map(([id,label,color]) => ({ id:e.bundle.id+'/'+id,label,color })));
+  const legacy = !preferred.includes('/') && accentOptions.find(option=>option.id.endsWith('/'+preferred));
+  const active = rendered.find(r=>r?.choices.some(c=>c.id===preferred));
+  const accent = active?.select ? active.select(preferred) : accentOptions.some(o => o.id === preferred) ? preferred :
+    (legacy && legacy.id) || rendered.find(r=>r)?.initial || 'ocean';
+  const value = useMemo(() => ({ mode, accentOptions, accent, isDark, setMode, setAccent }),
+    [mode, accentOptions, accent, isDark, setMode, setAccent]);
+  const theme = useMemo(() => themeFor(accent, isDark, accentOptions), [accent, isDark, accentOptions]);
   return (
     <ThemeContext.Provider value={value}>
       <FluentProvider theme={theme}>
@@ -127,6 +117,6 @@ export function useThemeMode(): ThemeContextValue {
 }
 
 export function useFluentTheme(): Theme {
-  const { accent, isDark } = useThemeMode();
-  return themeFor(accent, isDark);
+  const { accent, isDark, accentOptions } = useThemeMode();
+  return themeFor(accent, isDark, accentOptions);
 }

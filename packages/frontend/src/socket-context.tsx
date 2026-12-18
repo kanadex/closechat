@@ -7,6 +7,7 @@ import { createContext, useContext, useEffect, useRef, type ReactNode } from 're
 import type { ServerFrame } from '@closechat/shared/protocol';
 import { socketStore } from './socket.ts';
 import { sessionStore } from './stores.ts';
+import { record } from './plugins/runtime.ts';
 import { sharedChat } from './session-channel.ts';
 import {
   applyPresence, conversationsStore, friendsStore, removeFriend, setConversations, upsertConversation, upsertFriend,
@@ -32,7 +33,16 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     async function deliver(frame: ServerFrame): Promise<void> {
       const authKey = sessionStore.get().device?.authKey;
       if (!authKey) return;
+      if (frame.type === 'plugins.changed') {
+        if (!frame.conversation_id) window.dispatchEvent(new Event('closechat:plugins'));
+        else window.dispatchEvent(new Event('closechat:invalidate'));
+        return;
+      }
+      if (frame.type === 'error') record('连接','请求未完成，错误码 '+frame.code,'warning');
       if (frame.type === 'sync.response') {
+        record('连接','会话同步成功');
+        window.dispatchEvent(new Event('closechat:invalidate'));
+        window.dispatchEvent(new Event('closechat:plugins'));
         const [conversations, friends, requests] = await Promise.all([
           openConversations(authKey, frame.conversations),
           Promise.all(frame.friends.map(friend => openFriend(authKey, friend))),

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { sessionStore, useStore, conversationsStore, friendsStore, totalUnread } from './stores.ts';
+import { api } from './api.ts';
 import { bootSession, signOut } from './session.ts';
 import { SocketProvider } from './socket-context.tsx';
 import { AppShell, ConfirmDialog, type Section } from './ui.tsx';
@@ -16,6 +17,10 @@ import { OnboardingPage, hasFinishedOnboarding } from './pages/onboarding.tsx';
 import { searchRoute } from './route-path.ts';
 import { MessagesPage } from './pages/messages.tsx';
 import { FriendsPage } from './pages/friends.tsx';
+import { invalidateImageReads } from './pages/chat-images.tsx';
+import { attachPlugins } from './plugins/runtime.ts';
+import { PluginCenter, LogPanel } from './plugins/center.tsx';
+import { PluginPrimaryPage } from './plugins/surface.tsx';
 import { SettingsPage } from './pages/settings.tsx';
 import { QueuePage } from './pages/queue.tsx';
 import { FilesPage } from './pages/files.tsx';
@@ -48,9 +53,21 @@ function queryValue(search: string, key: string): string {
 export function App() {
   const path = usePath();
   const session = useStore(sessionStore);
+  useEffect(() => {
+    if (session.phase === 'authenticated' && session.identity) return attachPlugins(session.identity.account_id, api.plugins);
+  },[session.phase, session.identity?.account_id]);
   useEffect(() => tabResume.visit(session.phase === 'authenticated' ? session.identity?.session_id : undefined, path), [session.phase, session.identity, path]);
   const conversations = useStore(conversationsStore);
   const friends = useStore(friendsStore);
+  const [projectionRevision, refreshProjection] = useState(0);
+  useEffect(() => {
+    const invalidate = () => {
+      invalidateImageReads();
+      refreshProjection(n => n + 1);
+    };
+    window.addEventListener('closechat:invalidate', invalidate);
+    return () => window.removeEventListener('closechat:invalidate', invalidate);
+  }, []);
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [signOutBusy, setSignOutBusy] = useState(false);
   const [sessionDialogOpen, setSessionDialogOpen] = useState(false);
@@ -116,7 +133,8 @@ export function App() {
     }
 
     const related = matchRoute('/files/related/:id', path)?.id;
-    const section: Section = path.startsWith('/queue') ? 'queue'
+    const pluginPage = matchRoute('/plugins/:id/view/:surface', path);
+    const section: Section = pluginPage ? `plugin:${pluginPage.id}:${pluginPage.surface}` : /^\/plugins(?:\/|$)/.test(path) ? 'plugins' : path === '/logs' ? 'logs' : path.startsWith('/queue') ? 'queue'
       : (related || matchRoute('/files', path)) ? 'files'
       : path.startsWith('/friends') ? 'friends' : path.startsWith('/settings') ? 'settings' : 'messages';
     const search = searchRoute(path);
@@ -124,12 +142,15 @@ export function App() {
     const forwardRecordMatch = matchRoute('/messages/:id/forward/:groupId', origin);
     const conversationMatch = matchRoute('/messages/:id', origin);
     const page = username ? <ProfilePage key={username} username={username} authenticated />
+      : pluginPage ? <PluginPrimaryPage key={path} pluginId={pluginPage.id!} surfaceId={pluginPage.surface!} />
+      : section === 'plugins' ? <PluginCenter base="/plugins" path={path} />
+      : section === 'logs' ? <LogPanel />
       : section === 'queue' ? <QueuePage />
-      : section === 'files' ? (related ? <FilesPage key={related} related={related} /> : <FilesPage key="files" />)
+      : section === 'files' ? (related ? <FilesPage key={related+projectionRevision} related={related} /> : <FilesPage key={'files'+projectionRevision} />)
       : section === 'friends' ? <FriendsPage add={path === '/friends/add'} />
-      : section === 'settings' ? <SettingsPage />
-        : search ? <MessagesPage search={search} {...(conversationMatch?.id ? { conversationId: conversationMatch.id } : {})} />
-        : forwardRecordMatch ? <MessagesPage conversationId={forwardRecordMatch.id!} forwardGroupId={forwardRecordMatch.groupId!} />
+      : section === 'settings' ? <SettingsPage key={path.startsWith('/settings/data/cache-content') ? projectionRevision : 'settings'} />
+        : search ? <MessagesPage key={'search'+projectionRevision} search={search} {...(conversationMatch?.id ? { conversationId: conversationMatch.id } : {})} />
+        : forwardRecordMatch ? <MessagesPage key={'record'+projectionRevision} conversationId={forwardRecordMatch.id!} forwardGroupId={forwardRecordMatch.groupId!} />
           : conversationMatch ? <MessagesPage conversationId={conversationMatch.id!} /> : <MessagesPage />;
 
     return (
@@ -141,7 +162,7 @@ export function App() {
           account={{ username: session.profile.username, nickname: session.profile.nickname, avatar: session.profile.avatar }}
           onSignOut={() => setSignOutOpen(true)}
         >
-          <PageTransition path={path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
+          <PageTransition path={pluginPage ? path : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
         </AppShell>
         <ConfirmDialog
           open={signOutOpen}

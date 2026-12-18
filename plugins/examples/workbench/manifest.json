@@ -1,0 +1,94 @@
+{
+  "id": "example.workbench",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "name": "字数助手",
+  "author": "Example",
+  "description": "本机统计字符与行数，服务端限制超长消息，并可在服务端累加统计。",
+  "platforms": [
+    "web"
+  ],
+  "permissions": [
+    "settings.page.v1",
+    "message.validate.v1",
+    "ui.action.v1",
+    "server.command.v1",
+    "storage.kv.v1",
+    "storage.schema.v1",
+    "storage.data.v1"
+  ],
+  "engines": {
+    "client": "^1.0.0",
+    "server": "^1.0.0"
+  },
+  "requires": [],
+  "optional": [],
+  "icon": "note",
+  "category": "productivity",
+  "client": {
+    "slots": [
+      "settings.page",
+      "message.context"
+    ],
+    "page": "将需要统计的文字粘贴到下方。",
+    "forms": [
+      {
+        "id": "record",
+        "title": "保存统计记录",
+        "description": "把本次统计写入当前账号的记录表，并保留在插件日志中。",
+        "fields": [
+          {
+            "name": "text",
+            "label": "要统计的文字",
+            "type": "textarea",
+            "required": true,
+            "maxLength": 2000,
+            "placeholder": "粘贴或输入文字"
+          }
+        ],
+        "action": "archive",
+        "submitLabel": "保存记录"
+      }
+    ],
+    "actions": [
+      {
+        "command": "remember",
+        "label": "记录字数",
+        "slot": "message.context"
+      }
+    ]
+  },
+  "server": {
+    "commands": [
+      {
+        "name": "remember",
+        "label": "记录本次统计",
+        "description": "把本次字符数累加到服务端保存的统计中。",
+        "mutates": true
+      },
+      {
+        "name": "archive",
+        "label": "保存统计记录",
+        "description": "在插件自己的数据表中追加一条统计记录。",
+        "mutates": true
+      }
+    ]
+  },
+  "storage": {
+    "kv": true,
+    "data": true,
+    "tables": [
+      {
+        "name": "records",
+        "scope": "account",
+        "columns": [
+          { "name": "id", "type": "string", "nullable": false },
+          { "name": "chars", "type": "integer", "nullable": false },
+          { "name": "total", "type": "integer", "nullable": false },
+          { "name": "recorded_at", "type": "timestamp", "nullable": false }
+        ],
+        "primary": ["id"]
+      }
+    ]
+  }
+}

@@ -60,6 +60,9 @@ pnpm run db:plan              # 生成只读数据库结构计划
 pnpm run db:check             # 只读结构校验
 pnpm run db:sync -- --digest=<sha256> # 应用与本次审阅摘要一致的数据库计划
 
+pnpm run plugins:check        # 重算预装插件清单并运行插件工程测试
+pnpm run plugin:export <名称> # 把内置或示例插件导出为带 CI 的独立工程（输出到 .local/plugin-projects）
+
 pnpm run env:init             # 创建 .env，或补齐缺失的环境变量键
 pnpm run secrets:init         # 补齐本机密钥材料
 pnpm run dev                   # 开发服务器（聊天 17880、管理 17883）
@@ -80,6 +83,8 @@ CI 的 integration job 使用隔离 MySQL、Redis、MinIO 和 Chromium，执行�
 - [PowerShell 与 CI](docs/operations/03-POWERSHELL-AND-CI.md)：命令、隔离夹具、构建和发布。
 - [数据库结构与运维](docs/operations/05-DATABASE-OPERATIONS.md)：schema 真源、计划和摘要同步。
 - [管理面板](docs/operations/06-ADMIN-CONSOLE.md)：进程隔离、授权与审计。
+- [插件装载器](docs/plugin-loader/README.md)：包协议、通用命令、声明式存储与分发边界。
+- [插件开发](docs/plugin-development/README.md)：独立工程、清单、宿主接口、调试和发布。
 - [UI 原型索引](dev/ui/README.md)：原型场景和正式页面映射。
 
 当前代码状态与已验证、未验证项目见 [STATUS.md](STATUS.md)。

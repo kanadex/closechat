@@ -2,6 +2,327 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-18 插件包改为 ccplug 归档案
+
+**现象。** SDK 之前把清单、README、程序字符串和界面 HTML 全部塞进 `closechat.plugin.json`，安装器也只接收这个单文件。它更像开发期中间产物，无法作为真正可归档、可分发、可核对内容的插件包；界面资源也没有作为包内文件出现。
+
+**根因。** 包文件层没有独立格式，`PluginPackageStore` 和浏览器安装器都直接读写单个 JSON；发布脚本、CI 与测试夹具因此把 JSON 当成插件包。
+
+**修复与变更。**
+
+1. 新增 [package-file.ts](packages/plugin-loader/package-file.ts)：定义存储模式 ZIP 格式 `.ccplug`，包含 `closechat.package.json` 格式标识、`manifest.json`、`README.md`、按需的 `client.js` / `server.js` 与每个界面入口 HTML。读写校验 ZIP 签名、CRC32、UTF-8 文件名、路径逃逸、加密/压缩方法、条目数量、单文件与总大小，拒绝未知文件；解包后还原完整 `Bundle` 再走原 `parseBundle`。
+2. [SDK](plugins/sdk/cli.mjs) 输出 `dist/closechat.plugin.ccplug` 与覆盖归档字节的 `dist/sha256.json`，不再生成单 JSON 安装包；`.ccplug` 归档保持确定性条目顺序，安装包体积上限 384 KiB，归一化 Bundle 上限 262144 字节。
+3. [服务端包存储](packages/api-server/src/plugins/store.ts)改为落盘 `.ccplug` 并从归档还原执行程序；[浏览器安装器](packages/frontend/src/plugins/center.tsx)与 [GitHub 固定提交下载](packages/frontend/src/plugins/runtime.ts)改为读取并解包 `.ccplug`，管理请求体上限提高到 400 KiB；公开目录接口仍传归一化公开 `Bundle`，不改变运行时协议。
+4. 构建脚本、发行归档检查、CI、集成测试、浏览器夹具、插件文档与 `.local/ui-lab`、`.local/data-lab` 全部改用 `.ccplug`；预装目录只保留 `.ccplug` 与 README，旧的 `closechat.plugin.json` 已清理。
+
+**验证。**
+
+- `packages/api-server` 与 `packages/frontend` 的 `tsc --noEmit` 通过。
+- `node --test --test-isolation=none tests/s0/plugins.test.ts tests/s0/plugin-loader-contract.test.ts plugins/builtin/palette/test/client.test.mjs`：35 项通过；新增归档条目、归档与 Bundle 往返、篡改拒绝、路径逃逸拒绝和未知旧文件不存在断言。
+- `node scripts/build/plugins.mjs` 通过并生成 `plugins/dist/store/<id>/<version>/closechat.plugin.ccplug`；两个 `.local` 测试工程已重建为 `.ccplug`，宿主解包后得到预期 ID、版本与文件列表。
+
+**未验证。**
+
+- 未在本轮重新运行 `pnpm run check`、`node scripts/check-browser-fixture.mjs` 或 `node scripts/test-local.mjs`；未在真实浏览器里通过管理端/聊天端上传新的 `.ccplug` 完成安装与启用，也未运行 GitHub 下载分支和发行归档工作流。
+- 还未实现包内逐文件 SHA-256 清单或作者签名；ZIP 外层完整性由 CRC32 与安装界面的规范化摘要保证，供应链真实性仍依赖 HTTPS/Git 提交与人工审阅。
+
+**下一步。** 在现有开发实例分别用管理端和聊天端安装 `.local/plugin-projects/{ui-lab,data-lab}/dist/closechat.plugin.ccplug`，核对上传、审阅、启用、设置页和主导航工作正常；把旧的本地 store 或数据库中指向 JSON 包的安装记录按需清理后重新安装。
+
+## 2026-12-18 隔离插件界面、主导航路由与宿主桥
+
+**现象。** 插件装载器虽然已有清单、QuickJS 命令、声明式槽位与保护服务，但客户端插件不能提供真正的自有页面；调色板的外观设置仍由宿主绘制色块，任意 HTML/CSS/JS（包括 React 构建产物）无法安装，插件也不能增加独立页面或主导航入口。界面测试没有进入浏览器契约，SDK 只打包两端程序。
+
+**根因。** 清单与编译器只理解 `client.program`、声明式控件和静态槽位，没有界面产物与路由模型；浏览器缺少与隔离环境配套的窄桥；旧打包限制 64 KiB、管理请求 72 KiB，无法容纳自包含界面文档。
+
+**修复与变更。**
+
+1. [共享清单](packages/shared/src/plugins.ts)新增 `client.surfaces`、`ui.surface.v1` 与 `primary.navigation` 槽位；[注册表](packages/plugin-loader/registry.ts)校验界面标识、槽位、权限、构建产物与公开清单，拒绝重复、缺产物、越权槽位和缺权限。
+2. [隔离文档封装](packages/plugin-loader/ui-surface.ts)新增不透明来源 iframe 的 CSP 注入与协议常量；[宿主界面框架](packages/frontend/src/plugins/surface.tsx)只接受来源窗口匹配的 JSON 请求，开放已声明命令、主题令牌、本插件强调色、站内跳转、Toast、本地插件偏好与受限高度上报。
+3. [SDK 构建器](plugins/sdk/cli.mjs)支持把 `ui/` 下的 HTML、CSS、TypeScript/React 脚本和本地图片内联成自包含文档，注入 `window.closechat` 运行时，拒绝远程资源、自声明 CSP 与路径逃逸；安装包上限提高到 262144 字节。纯界面插件可以没有 `src/client.ts`；[界面运行时](plugins/sdk/plugin-ui.js)与[类型声明](plugins/sdk/index.d.ts)随 SDK 分发。
+4. [聊天应用](packages/frontend/src/app.tsx)、[应用外壳](packages/frontend/src/ui.tsx)、[设置页](packages/frontend/src/pages/settings.tsx)与[路由解析](packages/frontend/src/route-path.ts)接入设置子路由 `/settings/plugins/<标识>/<界面>`、主导航路由 `/plugins/<标识>/view/<界面>` 与个性化强调色位置；主导航项排在“日志”之后，详情、插件卡片和构建导出识别界面。
+5. [调色板插件](plugins/builtin/palette/manifest.json)现在提供自己的 `ui/accent/index.html`、CSS 与脚本，通过主题桥选择色板；宿主仍保留没有界面文档时的原生色块降级。README 与[设置文档](docs/settings/SETTINGS-AND-PERSONALIZATION.md)同步说明。
+6. 新增[隔离插件界面设计文档](docs/plugin-loader/UI-SURFACES.md)，并更新[插件装载器](docs/plugin-loader/README.md)、[协议](docs/plugin-loader/PROTOCOL.md)、[插件清单](docs/plugin-development/MANIFEST.md)、[宿主接口](docs/plugin-development/HOST-API.md)、[开发指南](docs/plugin-development/README.md)、[前置纪律](_audit/18-插件系统与独立工程红线.md)与 SDK 文档。离线导入、导出与构建脚本同步复制 `ui/` 资源和 SDK 运行时。
+7. 不随仓库发布的人工测试工程放在 `.local/plugin-projects/ui-lab`（纯客户端界面、设置页与主导航）与 `.local/plugin-projects/data-lab`（双端、声明账号表与客户端同步）；两者已生成独立安装包，清单可被宿主解析。
+
+**验证。**
+
+- 前后端 `tsc --noEmit` 通过。
+- `node --test --test-isolation=none tests/s0/plugins.test.ts tests/s0/plugin-loader-contract.test.ts plugins/builtin/palette/test/client.test.mjs`：35 项通过；新增界面编译、内联资源、远程资源拒绝、CSP 顺序、清单正反例与公开清单验证。
+- `node scripts/check-browser-fixture.mjs`：Chromium（本机 Edge 通道）与 WebKit 各 19 项契约通过；新增真实 iframe 测试验证作者脚本、主题令牌与 CSS 变量、本地存储、Toast、导航、强调色和高度消息，并确认无法读取父页面文档。Windows 上 Playwright 启动的 Edge 在创建不透明来源 iframe 时会因站点实例断言退出，契约脚本仅对该测试进程加入 `--disable-site-isolation-trials`；普通浏览器未在本轮手工验收。
+- `pnpm run check`：插件检查、环境、工作区、三包类型检查均通过；离线测试 301/302 通过，唯一失败为 `tests/s0/auth.test.ts:101` 的 Argon2 `Memory allocation error`，随后单文件重跑 6/6 通过，判为并行内存瞬时压力，不把整次门禁写成绿。浏览器契约由上面的独立运行覆盖。
+- `node scripts/build/plugins.mjs` 通过，调色板预装包包含内联界面，插件工程测试与独立构建入口已接入既有 CI 命令。修正调色板界面类型后再次重建预装包；未再次运行完整门禁。
+
+**未验证。**
+
+- 未运行 `node scripts/test-local.mjs` 或真实 MySQL/Redis 集成；未在维护者浏览器里安装 `.local` 两个测试插件，也未在真实双端安装流程中验证表同步后的客户端自动同步；调色板独立工程的远端 CI 安装类型检查未在本机执行。
+- 界面文档目前随公开目录内嵌下发，未做按需资源端点、压缩下载或大包性能验收；React 页面只在构建器层面支持，没有仓库内 React 示例工程。
+- 尚未开放对象存储后端、作者签名/撤销与自动更新；消息菜单、气泡标记、工具栏仍通过宿主保护槽位承载，未迁成通用插件协议；藏墨仍缺延迟上锁、逐条独立加密信封、附件与合并记录临时查看，平台通行密钥与公用电脑模式仍是宿主桥接的专用页面流程。
+- PowerShell/Edge 上的沙箱 iframe 普通界面仍未做 320/600/960 三档人工检查与滚动恢复验收。
+
+**下一步。** 由维护者在现有开发实例中安装 `.local/plugin-projects/ui-lab/dist/closechat.plugin.json` 和 `.local/plugin-projects/data-lab/dist/closechat.plugin.json`，验证设置页、主导航、主题切换、数据表同步与客户端自动同步；确认可用后再推进插件自有 `README`/依赖详情页与管理端策略页的重构。
+
+
+## 2026-12-18 保护存储插件自声明、数据库子路由与再认证收敛
+
+**现象。** 管理端每个插件详情用一段“宿主提供的账号保护存储，无需单独建表”文案跳过数据库结构，藏墨的加密设置仍存在宿主 `plugin_accounts` 表；插件列表顶部出现全局数据库面板，数据库未同步时不能准确统计缺失字段；插件启用/停用/策略切换和数据库同步都要多层再认证；纯客户端插件被服务端管理面板当作可分发插件；`127.0.0.1` 上通行密钥被前端判定阻断。
+
+**根因。** 保护提供者的账号设置由宿主 schema 预先声明，没有走插件清单 `storage.tables`；目录只检查表是否存在，不检查列、索引和阻塞项，也没有待同步字段数量；管理端把插件目录配置当成需要动作票据的敏感写，还把只属于客户端的插件装进了服务端分发目录。
+
+**修复与变更。**
+
+1. 藏墨清单新增 `storage.schema.v1` 与 `settings` 表声明（`slot`、`settings`、`revision`，账号作用域，主键 `slot`），[保护服务](packages/api-server/src/plugins/protection.ts)改读写该声明表；`schema.ts` 删除宿主 `plugin_accounts`，schema 契约要求保护提供者声明完整 `settings` 表。新增通用 `blob` 列类型（MEDIUMBLOB，宿主桥以 Base64 文本读写）。
+2. [存储状态](packages/api-server/src/plugins/storage-status.ts)基于实际数据库快照计算每个插件的待同步字段/索引/阻塞项数量与就绪状态；[目录](packages/api-server/src/plugins/loader.ts)、[管理端](packages/api-server/src/admin/admin-service.ts)返回 `storageReady`、`missingTables`、`pendingFields`；[宿主](packages/api-server/src/plugins/host.ts)在保护命令、发送钩子、校验、任务和路由前统一检查，未同步即不加载。
+3. [插件中心](packages/frontend/src/plugins/center.tsx)保持原有“数据库”按钮样式，未同步时显示未读式角标与字段数量；新增独立数据库子路由 `plugins/<id>/database`，由[数据库子页](packages/frontend/src/admin/plugin-storage.tsx)列出声明表、字段、类型、可空、主键、索引、待应用 SQL 与 blocker，SQL 保留展示。
+4. 插件启用/停用、策略和版本切换不再要求动作票据或再认证，只校验管理会话与 `plugins.write`；数据库结构同步与创建邀请码共用同一再认证路径（仅当前验证器动态码换一次性票据）。插件专用管理员通行密钥接口与界面已删除，相关原则写入[管理面板红线](_audit/10-管理面板与授权边界.md)。
+5. 管理端拒绝安装只有客户端部分的外部包；双端插件归入“客户端自动安装”分栏，纯客户端插件由聊天面板本机安装；内置插件仍默认预装且加载路径相同。移除插件列表顶部全局数据库面板。
+6. 修复通行密钥来源判定：[passkeys.ts](packages/frontend/src/plugins/passkeys.ts)不再按主机名/IP 预拒绝，[webauthn.ts](packages/api-server/src/plugins/webauthn.ts)接受回环 IPv4 与 localhost；相关说明同步到[插件装载器](docs/plugin-loader/README.md)、[藏墨保护](docs/plugin-loader/PROTECTION.md)、[管理端说明](docs/operations/06-ADMIN-CONSOLE.md)与[清单](docs/plugin-development/MANIFEST.md)。
+7. 新增版本化跨插件 RPC：清单 `server.provides`/`server.uses` 与 `server.rpc.provide.v1`/`server.rpc.v1` 权限，宿主 `host.rpc.call` 在调用方事务内嵌套执行提供方命令，校验依赖声明、服务名、版本范围、启用状态与表就绪，输入 8 KiB、输出 16 KiB、最多 3 层，错误映射为 `plugin_rpc_denied`/`plugin_rpc_unavailable`/`plugin_rpc_depth`；协议与接口说明写入[宿主要求](docs/plugin-development/HOST-API.md)、[清单](docs/plugin-development/MANIFEST.md)、[协议](docs/plugin-loader/PROTOCOL.md)与[红线](_audit/18-插件系统与独立工程红线.md)。
+
+**验证。** 以下命令退出码为 0。
+
+- API 与前端 `tsc --noEmit` 通过。
+- `node --test --test-isolation=none tests/s0/plugins.test.ts tests/s0/plugin-loader-contract.test.ts`：33 项通过，覆盖保护提供者必须声明 `settings` 表、RPC 清单校验与隔离桥重放。藏墨插件单测另含 6 项页面与保护流程测试通过。
+- `node --test --test-isolation=none tests/s0/http.test.ts tests/s0/social.test.ts tests/s0/mfa.test.ts`：此前已通过，RPC 之后仅重跑插件与契约套件。
+- `node scripts/build/plugins.mjs --check` 通过并重建 `plugins/dist`。
+
+**未验证。** 完整 `pnpm run check`、浏览器夹具与 `node scripts/test-local.mjs` 未运行；数据库子路由、角标、纯客户端拒绝与再认证收敛未做真实浏览器验收；已有部署的旧 `plugin_accounts` 数据没有自动迁移脚本；藏墨设置表需要管理员在数据库子页同步后插件才会加载；消息菜单/气泡仍由宿主保护插槽承载，延迟上锁、逐条加密信封、附件/合并记录临时查看仍未实现；对象存储后端、作者签名与自动更新、桌面与移动客户端宿主仍未开放；跨插件 RPC 缺少真实数据库集成与真实插件验收。
+
+**下一步。** 在隔离 MySQL、Redis 与浏览器环境运行 `node scripts/test-local.mjs`，确认藏墨 `settings` 表同步、未同步角标、数据库子页和插件加载阻断，再处理旧表数据迁移说明。
+
+## 2026-12-18 插件页面协议、数据库就绪与管理员同步入口
+
+**现象。** 藏墨设置页进入后提示“请检查插件设置”；声明了数据表但尚未同步的插件仍会出现在界面里、加载设置页或参与消息处理，直到第一次使用才失败；管理端插件页顶部出现一个不属于具体插件的“插件存储与管理员验证”面板，要求登记独立的插件通行密钥，且通行密钥按钮在 `127.0.0.1` 上被前端判定为不可用；设置页加载失败使用自定义内嵌提示，与重试通知不一致。
+
+**根因。** 浏览器拿到的是剥离 `server` 段的公开清单，页面宿主用 `bundle.server.guard` 判断是否走保护命令桥，导致藏墨设置页 `status` 被误发成普通 `plugin.command.v1` 并返回 `plugin_invalid`。目录只给出全局就绪状态，没有按插件报告声明表是否已同步，浏览器与服务端都照常加载；管理端把数据库同步放在列表页全局面板并另建了插件通行密钥；前端 `passkeysSupported` 与 `rpIdForOrigin` 把 IPv4 回环地址错误排除。
+
+**修复与变更。**
+
+1. [插件页面宿主](packages/frontend/src/plugin-web.tsx)改为通用 `render`/`event` 协议：宿主只渲染校验后的声明式控件、维护表单与清理，页面逻辑、口令流程、规则编辑、扫描和通行密钥步骤由[藏墨页面程序](plugins/builtin/veil/src/client/page.ts)拥有；[隔离执行](packages/plugin-loader/isolate.ts)新增受限页面事件桥（命令、通行密钥、最多 16 次宿主调用）与共享 [preferences](packages/frontend/src/plugins/preferences.ts) 跨标签偏好。藏墨客户端与服务端拆为 [client.ts](plugins/builtin/veil/src/client.ts)、client/page.ts、client/selection.ts、[server.ts](plugins/builtin/veil/src/server.ts)、server/state.ts、server/rules.ts、server/adapter.ts，移除旧 `src/web.ts` 与 `src/host.ts`；[清单](plugins/builtin/veil/manifest.json)申请 `client.conversations.v1` 与 `client.context`。
+2. [目录](packages/api-server/src/plugins/loader.ts)、[管理服务](packages/api-server/src/admin/admin-service.ts)与[表检查](packages/api-server/src/plugins/storage-status.ts)按插件返回 `storageReady`/`missingTables`。[浏览器运行时](packages/frontend/src/plugins/runtime.ts)在该值为假时完全不激活插件，因此页面、主题、快捷入口和消息插槽都不出现；[插件宿主](packages/api-server/src/plugins/host.ts)与[调度器](packages/api-server/src/plugins/scheduler.ts)在表缺失时跳过发送钩子、校验、命令、周期任务与 HTTP 路由；插件卡片显示缺少的表和同步入口。管理端移除列表顶部全局数据库面板，插件详情提供“插件数据库”计划与“同步数据库结构”按钮。
+3. 删除与插件绑定的管理员通行密钥接口、动作和登记界面，数据库同步沿用管理端已有的密码与验证器动态码再认证（与邀请码等敏感操作一致）。修复 [passkeys.ts](packages/frontend/src/plugins/passkeys.ts)、[webauthn.ts](packages/api-server/src/plugins/webauthn.ts)：不再按主机名/IP 预拒绝，`http://127.0.0.1`、`localhost`、`[::1]` 回环地址均可作为源站，浏览器真正不支持时才提示不可用。
+4. 设置页初始读取失败改为一次 Toast 加共享 `ErrorState` 重试；使用 `initRef` 合并严格模式下的重复初始化请求，避免刚进入页面就触发重复命令。插件详情与卡片统一使用“数据库/数据库尚未同步”文案，不再出现“插件存储/管理员验证”的混合面板。
+5. 同步更新[宿主接口](docs/plugin-development/HOST-API.md)、[页面与保护](docs/plugin-development/VIEW-AND-PROTECTION.md)、[清单](docs/plugin-development/MANIFEST.md)、[开发指南](docs/plugin-development/README.md)、[装载器说明](docs/plugin-loader/README.md)、[协议](docs/plugin-loader/PROTOCOL.md)、[保护说明](docs/plugin-loader/PROTECTION.md)与[管理面板](docs/operations/06-ADMIN-CONSOLE.md)。
+
+**验证。** 以下命令退出码为 0。
+
+- API 与前端 `tsc --noEmit` 通过。
+- `node --test --test-isolation=none tests/s0/plugin-loader-contract.test.ts tests/s0/http.test.ts tests/s0/social.test.ts tests/s0/mfa.test.ts`：26 项通过。
+- `node --test --test-isolation=none tests/s0/plugins.test.ts plugins/builtin/veil/test/protection.test.mjs`：22 项通过，新增页面程序流程、缺表报告与回环地址通行密钥源站断言。
+- `node scripts/build/plugins.mjs --check` 在本轮重建藏墨分发文件后通过。
+
+**未验证。** 未运行完整 `pnpm run check`、浏览器夹具和 `node scripts/test-local.mjs`；真实浏览器里通过 `127.0.0.1` 的系统认证器登记通行密钥未实测；管理端新的插件数据库面板与权限不足状态未做浏览器验收；数据库未同步时停止加载的集成场景尚未在隔离 MySQL 上执行；插件消息菜单与气泡本身仍由宿主保护协议插槽承载，藏墨设置页之外的界面重构尚未完成。
+
+**下一步。** 在隔离 MySQL、Redis 与浏览器环境运行 `node scripts/test-local.mjs`，并先确认刷新后的开发实例能打开藏墨设置页。
+
+## 2026-12-18 插件服务端扩展点与版本依赖
+
+**现象。** 服务端插件只能声明命令与发送钩子，不能提供 HTTP 路由、周期任务或受控出网；依赖只按插件标识解析，没有版本范围；关闭纯客户端调色板后外观设置出现宿主硬编码的“管理调色板插件”入口；插件设置页按钮被网格拉满整行，藏墨通行密钥列表用间隔号拼接。
+
+**根因。** 清单和权限枚举没有路由、任务与网络声明；宿主命令入口只服务于客户端封包命令；依赖图只比较标识；外观页把插件缺失解释成管理入口；动态视图容器默认拉伸网格子项。
+
+**修复与变更。**
+
+1. [共享清单](packages/shared/src/plugins.ts)、[端点](packages/shared/src/endpoints.ts)与[注册表](packages/plugin-loader/registry.ts)新增 `server.routes`、`server.tasks`、`server.network` 及 `http.route.v1`、`http.public.v1`、`server.task.v1`、`network.fetch.v1` 权限；路由、任务与命令引用、公开路由权限、源站 HTTPS 归一化、重复项和边界逐项校验。依赖条目支持 `{ id, version }`，版本范围与必需/可选提供者的存在性在解析和启用时检查，版本不满足返回 `plugin_incompatible`。
+2. [隔离执行](packages/plugin-loader/isolate.ts)为服务端命令增加可重放的 `host.network.fetch` 桥；带出网权限的命令总预算为 10 秒，仍受 8 次宿主调用与单轮 CPU 预算限制。新 [出网模块](packages/api-server/src/plugins/network.ts) 只访问声明的 HTTPS 源站，拒绝凭据、Cookie、Host、代理与来源头，不跟随重定向，请求体最多 4096 字节，响应正文最多 32 KiB，超时 5 秒。
+3. [插件宿主](packages/api-server/src/plugins/host.ts)抽出统一命令执行入口，支持无账号上下文的公开路由与周期任务；[数据表桥](packages/api-server/src/plugins/tables.ts)在无账号时只允许 `scope: "global"` 的表；`mutates` 命令仍写 `plugin.access` 审计，公开路由与任务的操作者为空。
+4. 新 [HTTP 路由分发](packages/api-server/src/plugins/http.ts) 把 `/api/v1/plugin/<标识>/<路径>` 精确映射到声明路由，账号路由复用聊天令牌，未登录返回 401，公开路由不需要登录但需要公开路由权限，两类路由共享每分钟 2400/360/180 的全局、来源与主体限流预算（[限流器](packages/api-server/src/rate-limit.ts)）。路由命令输入为 `{ method, path, query, body }`，输出受 `{ status, body?, contentType? }` 契约约束，错误只返回稳定码。 [聊天入口](packages/api-server/src/http.ts)与[进程启动](packages/api-server/src/server.ts)接入分发。
+5. 新 [周期任务调度](packages/api-server/src/plugins/scheduler.ts) 随聊天进程启动，每 5 秒读取目录，按任务间隔执行已声明命令，同一任务不重叠、不补跑失败轮次，失败只写固定警告日志；[服务端](packages/api-server/src/server.ts)在停机时清理定时器。
+6. [浏览器运行时](packages/frontend/src/plugins/runtime.ts)按提供者版本判断依赖阻塞；[插件中心](packages/frontend/src/plugins/center.tsx)展示新权限与路由、任务、出网声明；[设置页](packages/frontend/src/pages/settings.tsx)移除禁用调色板后的硬编码管理按钮；[动态视图](packages/frontend/src/plugin-web.tsx)按钮不再拉满整行；[藏墨视图](plugins/builtin/veil/src/web.ts)去掉间隔号拼接并重新生成插件分发文件。
+7. 文档同步更新：[装载器原理](docs/plugin-loader/README.md)、[协议](docs/plugin-loader/PROTOCOL.md)、[运行原理](docs/plugin-loader/PACKAGE-RUNTIME.md)、[清单](docs/plugin-development/MANIFEST.md)、[宿主接口](docs/plugin-development/HOST-API.md)、[开发指南](docs/plugin-development/README.md)、[保护与视图](docs/plugin-development/VIEW-AND-PROTECTION.md)与[插件红线](_audit/18-插件系统与独立工程红线.md)。
+
+**验证。** 以下命令退出码为 0。
+
+- `tsc --noEmit -p packages/api-server/tsconfig.json` 与 `tsc --noEmit -p packages/frontend/tsconfig.json` 通过。
+- `node --test --test-isolation=none tests/s0/plugin-loader-contract.test.ts tests/s0/http.test.ts tests/s0/social.test.ts`：20 项通过，新增 7 项覆盖路由/任务/出网清单边界、路由分发错误映射、版本依赖、出网源站与头部过滤、隔离桥重放、任务间隔与失败处理。
+- `node scripts/build/plugins.mjs --check` 通过并重新生成 `plugins/dist` 的调色板、藏墨与示例包。
+- `node --test --test-isolation=none tests/s0/plugins.test.ts`：15 项通过（在 `.local` 之外的本机工作区运行；沙箱内首次运行因 esbuild 子进程 `spawn EPERM` 失败，放开该次命令权限后通过）。
+- 新增数据库集成用例已写入 [集成测试](packages/api-server/tests/identity.mysql.integration.test.ts)，覆盖公开路由、账号路由的未登录拒绝、限流回调、周期任务写入全局表与无操作者审计；本轮没有在 MySQL、Redis、浏览器环境执行它。
+
+**未验证。** 未运行完整 `pnpm run check`、浏览器夹具和 `node scripts/test-local.mjs`；运行中的聊天服务器上的真实 HTTP 路由与调度器未实测；真实外部 HTTPS 源站未实测，出网测试使用替换的 `fetch`；集成用例尚未取得隔离数据库通过结论；管理端与聊天端插件详情页的新字段未做真实浏览器验收。仍未开放：任意 React 组件与插件自有页面协议、跨插件 RPC、对象存储后端、作者签名与自动更新、桌面和移动客户端宿主；藏墨仍缺公用电脑跨标签持久化、延迟上锁、逐条独立加密信封与附件临时查看。
+
+**下一步。** 在具备隔离 MySQL、Redis 与浏览器的环境执行 `node scripts/test-local.mjs`，确认新增路由、任务集成用例并记录首个失败点。
+
+## 2026-12-18 独立插件包、统一保护服务与动态视图
+
+**现象。** 调色板和藏墨虽有作者工程，旧版仍把插件程序或专用模块编入宿主，导出时缺少关键文件。外部包无法用相同的保护能力。卡片也没把宿主服务和插件依赖分开。
+
+**根因。** 构建期注册表同时负责身份、能力与代码装载。专用特权入口绕过外部包的隔离接口。预装身份本应只决定分发、保留命名和固定版本的管理方式。
+
+**修复与变更。**
+
+- [构建](scripts/build/plugins.mjs)、[包文件](packages/api-server/src/plugins/store.ts)、[注册表](packages/api-server/src/plugins/loader.ts)及[发行组装](scripts/build/package.mjs)改用索引和独立文件。去掉生成的程序表及两端原生模块注册，开发监听和 CI 跟进。持久注册数据剥离程序，读取不回退数据库旧代码。
+- [权限与依赖](packages/plugin-loader/registry.ts)、[隔离调用](packages/plugin-loader/isolate.ts)、[保护服务](packages/api-server/src/plugins/protection.ts)和[宿主投影](packages/api-server/src/plugins/host.ts)分工。验证前不给查看正文，变更受限于本次选取或扫描。最终遮蔽由宿主按持久标记强制执行。
+- [调色板](plugins/builtin/palette/README.md)走纯客户端入口。[藏墨](plugins/builtin/veil/README.md)保留规则、状态转移、凭据流程、选择与动态视图，清单声明 14 项权限、6 项宿主服务，必需和可选插件均为 0。普通外部 ID 可用相同契约。保护接口仍有固定命令族和控件集合。旧 `/settings/veil` 仅做路由兼容。
+- [浏览器](packages/frontend/src/plugins/runtime.ts)按账号保存目录与本机安装，启用时隔离执行。[会话插槽](packages/frontend/src/plugins/web-slots.tsx)保持输入框挂载。[设置](packages/frontend/src/plugin-web.tsx)处理凭据、失焦、计时与系统提示。[原理](docs/plugin-loader/PACKAGE-RUNTIME.md)和[开发实作](docs/plugin-development/VIEW-AND-PROTECTION.md)补齐文件、审批、协议、失败与恢复。
+- [离线专项](tests/s0/plugins.test.ts)增加文件替换、缺失、外部身份同程序、越权视图和实际宿主投影断言。[集成](packages/api-server/tests/identity.mysql.integration.test.ts)在独立包目录运行外部保护程序，[浏览器](packages/api-server/tests/chat.browser-fixture.ts)在不同标签页和另一设备验证口令恢复、公用电脑与虚拟认证器。
+
+**首个失败与定位。** 初次组装后端报 `Cannot access 'checkOnly' before initialization`（`.local/plugin-package.log`），已修正初始化顺序。浏览器首次在发送前丢失草稿（`.local/plugin-fixture.log`），因异步目录替换输入框父节点。第二处为通行密钥设置页超时，诊断显示 HTTP 429（`.local/plugin-final-fixture.log`），保留真实限流，将恢复操作移至前面的同账号标签页。另修正含点号设置页的 HTML 入口。首次门禁的历史夹具为保护查询返回了占位对象（`.local/plugin-check.log`），已按查询区分空标记和设备存在。移除重复遮蔽函数后将引用、附件及空正文断言迁至实际宿主。未回滚用户改动。
+
+**运行与验证。** 下列最终命令退出码均为 0。
+
+- `pnpm run check` 通过。10 项工程测试、环境与工作区契约、三包类型检查、290 项离线测试和 36 项浏览器契约，见 `.local/plugin-gate-final.log`。
+- `node scripts/test-local.mjs --skip-offline` 通过。仅本机隔离三库及 Redis 15，9 项通过、0 跳过，浏览器记录至第 68 步，见 `.local/plugin-window.log`。未启动或重启维护者开发服务，未执行 `db:sync`。
+- 三个工程分别导出到 `.local/plugin-projects/verified-{palette,veil,workbench}`，执行 `pnpm install --ignore-scripts --prefer-offline` 和各自 `pnpm run check`，见 `.local/plugin-verified.log`。开发文档里的计数示例经 SDK、公开包校验、QuickJS 命令与视图返回“共 2 个码点”。
+- `pnpm run build:server`、管理端构建与聊天前端夹具构建通过。最后仅修订藏墨 README 的计数和历史范围说明，重新核对两端程序字节未变。`node scripts/build/plugins.mjs --check` 和 `node scripts/build/package.mjs --skip-build --platform linux` 通过。`release/closechat-0.0.0-linux.tar.gz` 共 2861367 字节，SHA-256 为 `39d3d1f33243269426786c1413c1058e1635d5dbce2671b0daefcaeb8758f22e`。归档含索引、两份独立包和说明，发行包规范化摘要与独立工程一致。宿主 JS 中未命中 `CloseChatExtension=`。相对链接按本地路径检查。
+
+**未验证。** 远端 CI、其他平台归档、生产升级、真实设备通行密钥及维护者浏览器验收。未实现作者签名、自动更新、任意原生组件或网络代理、延迟上锁、逐条独立信封、附件与合并记录的限时查看。历史扫描没有跨次游标。旧部署若只有内联程序须找回对应安装包。服务器可解密云聊内容。
+
+**下一步。** 维护者在现有开发实例的浏览器验收插件管理和消息保护全链路。
+
+## 2026-12-18 装载器 fixture 契约测试
+
+**现象。** 插件装载器只有示例工程与少量失败用例，缺少按失败模式组织的 fixture 契约套件；版本范围四态、清单越权、公开目录、依赖环、策略绑定、隔离崩溃/循环/内存和钩子非法输出没有统一回归入口。
+
+**修复。** 新增[插件装载器契约测试](tests/s0/plugin-loader-contract.test.ts)，以合成 fixture 替代真实业务插件，覆盖：版本范围 compatible/incompatible/undeclared/invalid-range、畸形清单与权限不匹配、客户端动作与公开目录命令/槽位校验、依赖缺失/循环/重复与可选依赖、四种策略矩阵与修订号/审批绑定/回滚/固定包拒绝、客户端崩溃/死循环/内存占用/越界输出、服务端钩子非法返回与重复失败熔断。加入根 `test`、`test:server`、`check:api` 脚本；`scripts/test-local.mjs` 的离线自动发现也会运行它。
+
+**验证。** `node --test --test-isolation=none tests/s0/plugin-loader-contract.test.ts` **7 项通过**；本轮未重跑完整 `pnpm run check`、浏览器夹具或隔离集成。
+
+**未完成的硬约束。** 当前预装插件仍通过构建期 `trusted-server.ts` / `trusted-web.ts` 获得外部安装包没有的宿主模块能力，编译产物也仍进入宿主构建；这与“内置插件和其他插件加载方式、能力不能有区别”的要求冲突，不能视为已修复。下一步必须把受信能力改造成所有插件可申请的统一能力契约，并把预装插件的编译产物作为独立插件包文件由同一装载器读取，而不是继续在宿主里按内置身份分流。
+
+## 2026-12-18 插件边界重建：藏墨宿主模块、浏览器界面与构建注册表
+
+**现象。** 藏墨的规则、口令状态与大部分界面仍位于宿主：`plugins/builtin/veil/src/host.ts` 同时承担通用插件运行时与藏墨保护、WebAuthn 挑战和 SQL，`plugins/builtin/veil/src/web.tsx` 承担全部藏墨界面；插件工程虽然有清单和纯逻辑入口，却无法独立提供自己的宿主适配与设置页/消息菜单，宿主页面还直接导入藏墨组件并硬编码 `protected_by: 'closechat.veil'`。
+
+**根因。** 之前只有隔离 QuickJS 命令桥和声明式槽位，没有给受信预装插件提供“随宿主编译的模块 + 通用宿主能力”的加载层。结果每遇到新业务就只能把逻辑继续写进宿主，或者把界面硬编码在 `pages/` 中。
+
+**修复。**
+
+1. 新增受信服务端扩展契约（旧路径 `packages/plugin-loader/trusted.ts`，已移除），宿主只提供数据库连接、加解密、口令散列与校验、匹配函数、WebAuthn 签名验证、启停查询、审计与日志；新增[通用聊天插件宿主](packages/api-server/src/plugins/host.ts)，保留隔离命令、发送钩子、守卫查询与通用投影，并删除宿主内的 `plugins/veil.ts`。藏墨的 SQL、规则命中、口令/恢复码/通行密钥状态和协议处理现在全部位于[插件宿主适配](plugins/builtin/veil/src/host.ts)。
+2. 构建脚本按 `src/host.ts`、`src/web.tsx` 是否存在生成 `packages/api-server/src/plugins/trusted-server.ts` 与 `packages/frontend/src/plugins/trusted-web.ts`，并移除按 `closechat.veil` 选择浏览器/服务端程序的硬编码；导出插件工程时跳过这两个受信文件。
+3. 新增[浏览器插件 SDK](packages/frontend/src/plugin-web.tsx)与[通用界面插槽](packages/frontend/src/plugins/web-slots.tsx)；把原宿主 `plugins/veil.tsx` 的功能全部移入插件 Web 模块（原 `src/web.tsx`，现为 [视图程序](plugins/builtin/veil/src/web.ts)），宿主 `chat-pane`、`message-list`、`settings`、`center` 改为消费通用槽位/注册表，不再导入藏墨组件或判断藏墨 ID。
+4. `plugins.changed` 帧新增 `plugin_id` 与 `locked`，聊天时间线不再硬编码 `protected_by:'closechat.veil'`；`parseBundle`、初始启用逻辑、公开目录和构建脚本不再按藏墨 ID 特判，改为受信权限/模块存在性判断。
+5. 同时补齐平台通行密钥：宿主提供通用 [WebAuthn 验证](packages/api-server/src/plugins/webauthn.ts)，挑战状态、登记与解锁状态机在插件 `host.ts`/`server.ts`，浏览器适配在 [passkeys.ts](packages/frontend/src/plugins/passkeys.ts)，设置页与解锁弹窗在插件 `web.tsx`。
+
+**验证。** `tsc --noEmit` 对 API 与前端均退出 0；`node scripts/build/build-server.mjs --check` 退出 0（聊天进程包含插件宿主与受信扩展，管理端不包含）；`vite build` 聊天与管理端产物均通过；快速测试 `tests/s0/plugins.test.ts`、`tests/s0/dev-frontend.test.ts`、`plugins/builtin/veil/test/protection.test.mjs` 共 **24 项通过**。本轮未启动完整隔离集成（MySQL/Redis/Edge 夹具），因为它耗时较长且用户要求不要在非交付阶段反复跑；因此 **界面插槽迁移后的真实浏览器链路尚未验证**。此前同一轮通行密钥的数据库集成（无浏览器虚拟认证器步骤）曾通过；浏览器虚拟认证器步骤在加入后未再次取得通过结果。
+
+**未验证与下一步。** 必须先跑一次完整 `scripts/test-local.mjs`，确认迁移后的表单、恢复码、通行密钥和插件管理浏览器步骤；再补受信模块的隔离测试；之后定义可供外部插件使用的通用声明式保护能力，避免外部作者只能做纯命令/表单而无法实现等价于藏墨的插件。受信 `host.ts`/`web.tsx` 目前只属于随主仓库发布的预装模块，不会进入导出包，这是有意保留的信任分级，不是简化。
+
+## 2026-12-18 藏墨恢复码与浏览器恢复流程
+
+**现象。** 藏墨只有独立口令，忘记后没有自助恢复入口；更换口令也没有轮换恢复通道。共享电脑场景只有口令一道保护，没有可安全保存的一次性恢复凭据。
+
+**根因。** 插件命令从新没有恢复码状态或重置命令，宿主也没有向可信插件提供随机凭据的入口；设置页只有口令和规则表单，没有恢复码展示、复制与忘记口令分支。
+
+**修复。**
+
+1. [藏墨协议](packages/shared/src/plugins.ts)与[SDK 类型](plugins/sdk/index.d.ts)新增 `recover`、`newRecovery`、`recoveryCode` 与 `recoveryAvailable`；[服务端状态机](plugins/builtin/veil/src/server.ts)成为恢复码生命周期的唯一实现：设置、更换口令与显式重置生成新恢复码，恢复成功后旧口令和旧恢复码同时失效，只保存 Argon2 散列。
+2. [宿主适配](plugins/builtin/veil/src/host.ts)提供 `random()` 生成 32 位十六进制恢复码；恢复命令继续复用限速、设备封包与审计。
+3. 设置界面（原 `src/web.tsx`，现为 [视图程序](plugins/builtin/veil/src/web.ts)）增加一次性恢复码区块、复制按钮、忘记口令分支、生成/重置恢复码入口与状态提示；恢复码与口令字段进入既有的一分钟、页面隐藏、导航和手动清空路径，不写浏览器存储。
+4. 插件状态机测试、数据库隔离集成与真实浏览器夹具覆盖恢复码生成、恢复口令、旧口令/旧恢复码失效、新恢复码展示。
+
+**验证。** `pnpm run check` 退出 0：插件工程测试 **9 项**、离线套件 **279 项通过**、浏览器夹具契约 **36 项通过**。`node --test --test-isolation=none plugins/builtin/veil/test/protection.test.mjs` **4 项通过**。`node scripts/test-local.mjs --skip-offline` 通过 **8 项集成**与 **66 个浏览器步骤**，新增藏墨设置口令、恢复码展示/复制、用恢复码重置口令与换发新恢复码步骤。
+
+**未验证。** 恢复码界面未单独做 320/600/960 像素几何验收；没有真实通行密钥、公用电脑模式、可信设备撤销、延迟上锁、逐消息独立加密信封、附件与合并记录临时查看；藏墨设置页与消息菜单仍由宿主组件承载。
+
+**下一步。** 实现藏墨的平台通行密钥与公开/私人设备模式，再处理延迟上锁的服务端触发边界。
+
+## 2026-12-18 插件表单、消息钩子与服务端包目录
+
+**现象。** 插件只能打开文本框工具页或执行声明式动作，不能声明图形设置页；服务端插件只在消息写入后收到数量校验，不能在发送前拒绝或改写，也收不到写入后的序号；外部安装包的可执行程序仍保存在注册表 JSON，服务器没有按包与版本归档的插件目录。
+
+**根因。** 客户端清单只有 page、slots 与 actions，没有结构化表单与命令引用校验；浏览器对公开目录仍复用完整安装清单校验，会误拒带服务端命令的双端插件。服务端消息路径只有 `validateMessage` 与保护标记，没有可安全调用宿主桥的钩子入口和失败边界。注册表数据库同时承担安装状态与包体存储，缺少文件系统的原子写入、读取还原与版本清理。
+
+**修复。**
+
+1. 服务端包目录：新增[PluginPackageStore](packages/api-server/src/plugins/store.ts)，把完整安装包与 README 原子写入 `.local/plugins/store/<插件 ID>/<版本>/`；[PluginRegistry](packages/api-server/src/plugins/loader.ts) 在注册表保存去可执行程序的清单，读取时从包目录还原并重新校验；[schema-cli](packages/api-server/src/schema-cli.ts) 同样从包目录还原；更新保留当前与上一版，卸载清理未引用版本，缺失或损坏返回 `plugin_store_missing` 或 `plugin_store`，[公开目录](packages/api-server/src/social.ts) 返回 503 而不静默降级。管理进程与聊天进程需要共享该目录。
+2. 声明式设置表单：清单新增 `client.forms`，支持文本、多行文本、数字、布尔、选择和口令字段；宿主在[插件中心](packages/frontend/src/plugins/center.tsx) 按 Fluent 规范渲染读取、校验、保存、字段错误与口令清空；[注册表](packages/plugin-loader/registry.ts) 校验字段、选项与命令引用。新增 `parsePublicBundle`，浏览器按公开命令列表验证客户端表单与动作，不再误拒服务端程序已剥离的双端插件。
+3. 消息钩子：清单新增 `server.hooks` 与 `message.before_send.v1`、`message.after_send.v1`；SDK 编译器导出 `beforeSend`/`afterSend`。`beforeSend` 在封包与写入前接收正文、图片数、转发标记、会话与发送者，可拒绝或改写正文，失败回滚发送；`afterSend` 在写入后接收序号，在每插件保存点内运行，失败只回滚自己的写入并记警告。钩子复用[宿主桥](packages/plugin-loader/isolate.ts) 与 `host.tables` 只读查询、`host.log`，数据表写入仍只属于 `mutates` 命令。
+4. 字数助手新增 `client.forms` 的统计记录表单与表单输入解析；新增集成夹具插件，真实浏览器安装服务端插件后读取预填值、选择、开关、修改、保存并校验服务端日志；数据库集成覆盖包目录、钩子改写、拦截回滚与后置钩子失败不丢消息。
+5. 文档同步到[插件清单](docs/plugin-development/MANIFEST.md)、[宿主接口](docs/plugin-development/HOST-API.md)、[装载器](docs/plugin-loader/README.md)、[协议](docs/plugin-loader/PROTOCOL.md)、[数据库](docs/operations/05-DATABASE-OPERATIONS.md)、[发布验收](docs/plugin-development/RELEASE.md) 与[开发者指南](docs/plugin-development/README.md)；前置纪律新增表单、钩子、包目录与公开目录校验红线。
+
+**验证。** `pnpm run check` 退出 0：插件工程测试 **9 项**、离线套件 **279 项通过**、浏览器夹具契约 **36 项通过**。`node --test --test-isolation=none tests/s0/plugins.test.ts` **11 项通过**，覆盖表单清单、公开目录校验、钩子隔离与编译、包目录写入清理。`node scripts/test-local.mjs --skip-offline` 通过 **8 项集成**，浏览器夹具 **65 个步骤**通过，新增服务端插件设置表单（预填读取、字段修改、选择与保存结果）以及包目录、钩子数据库断言。
+
+**未验证。** 现有开发实例未执行 `db:plan`/`db:sync`，新包目录未在分机部署验证共享卷、备份恢复与只读目录失败；声明式表单未单独做 320/600/960 像素几何验收；消息钩子只通过存储层集成验证，没有单独的 HTTP/WS 浏览器发送步骤。藏墨仍缺平台通行密钥、公用电脑模式、延迟上锁、逐条独立加密信封、附件与合并记录临时查看、忘记口令恢复，设置页与消息菜单仍由宿主组件承载。
+
+**下一步。** 推进藏墨的平台通行密钥、恢复口令与公用电脑模式，再处理延迟上锁与服务端历史读取触发边界。
+
+## 2026-12-18 插件数据表宿主桥与业务日志
+
+**现象。** 服务端插件命令只能读写一份账号状态文档，清单里的 `storage.tables` 虽然能被规划与同步，命令运行时仍无法读写这些表；账号表没有宿主管理的归属列；插件不能写自己的业务日志，共享日志只有宿主生命周期事件。
+
+**根因。** QuickJS 命令同步执行，不能直接等待宿主数据库；原命令协议只接收 JSON 输入与状态，没有受控的数据调用通道。表结构只生成作者列，账号隔离只能靠插件自觉。日志路径也只有宿主调用，guest 没有受控的日志入口。
+
+**修复。**
+
+1. [清单与权限](packages/shared/src/plugins.ts)新增 `storage.data`、`storage.data.v1` 与表 `scope`，默认账号范围；[注册表](packages/plugin-loader/registry.ts)校验数据权限必须有表、权限与声明精确对应，并保留 `plugin_account_id` 列名；[结构规划](packages/api-server/src/plugins/schema.ts)为账号表追加 `plugin_account_id`，主键与索引以该列开头，全局表不追加。
+2. [隔离执行](packages/plugin-loader/isolate.ts)新增 `invokeHostedCommand`：guest 通过 `host.tables.query/insert/update/delete` 发出命名请求，宿主在同一事务内执行并把结果重放回 guest。每次命令最多 8 次调用、最多进入 9 次、总预算 500 毫秒；参数或方法在重放中变化按 `plugin_execution` 拒绝。`host.log` 收集固定级别日志，`host.now` 提供调用内固定的时间。
+3. 新增[插件表数据宿主](packages/api-server/src/plugins/tables.ts)：只接受清单声明的表与列，按列类型校验值，账号表自动注入并校验归属条件，支持带行数、结果与参数上限的查询、插入、更新、删除；更新删除必须给条件，写入只允许在 `mutates: true` 的命令中，表缺失返回 `plugin_storage_missing`，主键冲突返回 `plugin_duplicate`。
+4. [聊天插件宿主](plugins/builtin/veil/src/host.ts)的通用命令改走受控重放；数据操作与状态保存共用事务，提交后把 `host.log` 写入 `plugin_logs`；[错误映射](packages/api-server/src/social.ts)、[前端错误文案](packages/frontend/src/api.ts)与[权限说明](packages/frontend/src/plugins/center.tsx)补齐新错误码和数据权限。
+5. [字数助手](plugins/examples/workbench/manifest.json)新增账号范围的 `records` 表、`archive` 命令与日志演示；[SDK 类型](plugins/sdk/index.d.ts)与[宿主接口文档](docs/plugin-development/HOST-API.md)、[清单](docs/plugin-development/MANIFEST.md)、[装载器](docs/plugin-loader/README.md)、[协议](docs/plugin-loader/PROTOCOL.md)、数据库与管理端文档同步。
+
+**验证。** `pnpm run check` 退出 0：插件工程测试 9 项、离线套件 **276 项通过**、浏览器夹具契约 **36 项通过**（Chromium 与 WebKit 各 18）。`node --test --test-isolation=none tests/s0/plugins.test.ts` **8 项通过**，`node --test --test-isolation=none plugins/builtin/*/test/*.mjs plugins/examples/*/test/*.mjs` **9 项通过**，API 与前端 `tsc --noEmit` 通过。`node scripts/test-local.mjs --skip-offline` 的插件隔离集成段通过，覆盖未同步表拒绝、账号隔离的增删改查、主键冲突、越权读写拒绝、插件日志与管理审计；同次运行在后续浏览器步骤导航 `/settings/about` 时以 `ERR_INSUFFICIENT_RESOURCES` 失败，整次命令退出 1。本轮没有改动该页面或浏览器夹具，浏览器步骤没有取得通过结论。
+
+**未验证。** 新权限与账号表结构尚未在现有开发实例执行 `db:plan`/`db:sync`；浏览器中插件数据表的人工操作未验证；新增的错误码没有单独浏览器夹具；服务端消息钩子、声明式设置表单、任意页面组件、服务端出网与定时任务、作者签名/自动更新仍未实现；藏墨仍缺平台通行密钥、公用电脑模式、延迟上锁、逐条独立加密信封、附件与合并记录临时查看、口令恢复，界面仍由宿主组件承载。
+
+**下一步。** 实现插件声明的设置表单与宿主渲染，接入工具页与浏览器夹具，再考虑服务端消息钩子与藏墨安全能力。
+
+## 2026-12-18 通用命令、声明式存储、界面动作与插件工程归位
+
+**现象。** 插件装载器只有清单、注册表和同步隔离执行；服务端入口只理解藏墨保护命令，外部插件不能声明命令、不能保存按账号状态，也不能声明自己的数据表。客户端只能在聊天顶栏、消息菜单和多选栏打开工具页，不能直接执行服务端命令。插件工程文件散在根目录，测试和产物缺少统一结构；藏墨的命令状态机仍在宿主。内嵌插件卡片只有 2 项权限，界面贡献与保护能力混在同一权限里。客户端目录同步没有整体状态，只有装载失败提示。
+
+**根因。** 命令协议、状态存储、数据表规划和界面动作没有进入共享清单契约；`POST /api/v1/plugins` 的分派被固定为 `message.protect.v1`。宿主把藏墨的 `setup/configure/scan/lock/reveal/release` 转移逻辑直接写在自己的类里。插件作者工程的入口和测试约定停留在单层文件，SDK 只认根目录入口。权限模型把受信插件的会话顶栏、消息菜单、气泡标记和多选栏都并入 `message.protect.v1`，没有独立的界面权限声明。
+
+**修复。**
+
+1. [共享清单与协议](packages/shared/src/plugins.ts)新增 `server.commands`、`storage.kv`、`storage.tables`、`client.actions` 与对应权限；新增来源、主页、许可证、图标和类别元数据，权限上限同步调整。客户端插件可以在 `client.actions` 声明直接执行服务端命令的聊天顶栏、消息菜单、多选栏动作；服务端命令只在清单声明后由宿主隔离调用。
+2. [装载器](packages/plugin-loader/registry.ts)严格校验命令名、命令与权限、动作槽位、数据表、主键、索引和权限集合；新增 `pluginTableName` 生成 `plugin_<命名空间>__<表名>`。`ui.chat.toolbar.v1`、`ui.message.menu.v1`、`ui.selection.menu.v1` 从 `message.protect.v1` 拆出并只授予受信预装藏墨；藏墨清单现在是 5 项权限、0 项插件依赖。
+3. [隔离执行](packages/plugin-loader/isolate.ts)新增 `command(name, input, state)`：输入 8 KiB、状态 64 KiB、输出 16 KiB、执行 100 毫秒，每次新建 QuickJS 上下文，状态只在宿主事务中保存。客户端工具页和菜单动作通过[加密命令通道](packages/frontend/src/secure-projection.ts)调用，不直连服务端或携带令牌。
+4. [聊天宿主](plugins/builtin/veil/src/host.ts)新增通用命令执行与 `plugin_storage` 行锁读写；[聊天入口](packages/api-server/src/social.ts)接受 `plugin.command.v1` 与原有 `message.protect.v1`，按稳定错误码返回。声明 `mutates` 的命令写 `plugin.access` 审计；[藏墨命令状态机](plugins/builtin/veil/src/server.ts)已移入插件，宿主适配器只提供事务、加密设置、口令散列、消息查询、保护标记读写、审计与广播；藏墨插件测试覆盖 setup、口令拒绝、规则过期、扫描、临时查看、移除保护与轮换。
+5. [声明式结构](packages/api-server/src/plugins/schema.ts)把清单数据表展开为只增不改的 MySQL 计划，拒绝核心表、外键、`DROP`、类型变更和需要回填的列；[管理接口](packages/api-server/src/admin/admin-service.ts)新增 `GET/POST /admin/api/v1/plugins/schema` 与 `plugin.schema.apply` 敏感动作，再认证票据绑定计划摘要，成功后写 `plugin_migrations` 与 `plugin.schema` 审计。管理页增加只读计划和“同步插件结构”按钮，存在 blocker 时只显示原因。[db:plan](packages/api-server/src/schema-cli.ts) 读取已保存目录，把插件声明表纳入同一份计划和摘要。
+6. [数据真源](packages/api-server/src/schema.ts)新增 `plugin_storage` 与 `plugin_migrations`，`pluginTableNames` 同步到五张宿主底座表；聊天与管理启动允许插件数据表待同步但不关闭聊天。旧的四表部署必须先审阅并应用新的底座表。
+7. [客户端运行时](packages/frontend/src/plugins/runtime.ts)增加整体同步状态与上次同步时间，记录目录发现、同步完成和失败事件；[插件中心](packages/frontend/src/plugins/center.tsx)显示“正在同步服务器插件目录…”和同步修订号，详情显示图标、类别、主页、许可证和新增权限说明。[快捷入口](packages/frontend/src/plugins/shortcuts.tsx)支持直接动作并用统一 Toast 显示结果。
+8. [插件工程](plugins)统一为 `manifest.json`、`package.json`、`tsconfig.json`、`README.md`、`src/`、`test/` 和生成的 `dist/`；SDK 支持 `src/client.ts` 与 `src/server.ts`。字数助手新增 `remember` 命令、`storage.kv` 和消息菜单直接动作。[导出器](scripts/build/plugins.mjs)为独立工程生成 `.github/workflows/ci.yml`。[插件作者文档](docs/plugin-development/README.md)补充规范目录、命令、存储、直接动作、调试和发布说明；[装载器文档](docs/plugin-loader/README.md)补充协议、隔离边界与缺口；前置纪律新增[插件系统与独立工程红线](_audit/18-插件系统与独立工程红线.md)。
+
+**验证。** 最终代码上 `pnpm run check` 退出 0：插件预装产物重算、插件工程测试 8 项、离线套件 **275 项通过**、浏览器契约 **36 项通过**（Chromium 与 WebKit 各 18）。`node packages/api-server/node_modules/typescript/bin/tsc --noEmit -p packages/api-server/tsconfig.json` 与前端同口径检查退出 0，`node --test tests/s0/plugins.test.ts` **7 项通过**。在最终权限拆分之前启动的 `node scripts/test-local.mjs --skip-offline` 通过 **8 项集成**、浏览器夹具 **64 个阶段**，覆盖注册、收发、媒体、搜索、多选转发、设置、插件命令状态、审计、声明式结构计划应用与清理、藏墨保护、快捷入口；日志 `.local/integration-run-2.log`。该次集成失败过一处夹具竞态：新页面搜索框 `isVisible()` 在异步渲染稳定前返回 false，导致 `打开搜索` 未点击；已改为短等待后按不可见分支点击，产品代码未改，重跑通过。最终权限拆分后只运行了离线门禁、插件测试和类型检查，没有再次跑集成。
+
+**未验证。** 维护者尚未在真机浏览器验收本轮新增的客户端同步状态、服务端命令按钮、消息菜单直接动作和管理端“同步插件结构”面板；管理端再认证加结构同步的真实 HTTP 流程没有浏览器夹具；`client.actions` 没有浏览器夹具；独立导出的插件工程还没有在干净运行器执行新增 CI（`pnpm run check` 只运行主仓库插件构建与测试）；没有真实内置插件使用声明式数据表，结构同步只由集成夹具验证；远端 GitHub CI 未运行；部署库未执行 `db:plan`/`db:sync`。藏墨仍缺平台通行密钥、公用电脑模式、延迟上锁、逐条消息独立加密信封、附件和合并记录临时查看、口令恢复路径，旧消息一次最多扫描 1000 条；设置页和消息菜单等界面仍由宿主组件承载。
+
+**下一步。** 维护者先只读执行 `pnpm run db:plan`，确认新增的 `plugin_storage`、`plugin_migrations` 与既有四张插件表，再在现有开发实例验收“插件 → 同步状态/直接动作”和“管理端 → 插件 → 同步插件结构”；不要把本轮通过写成已部署。
+
+## 2026-12-18 插件日志、声明式快捷入口与藏墨历史扫描
+
+**现象。** 上一轮之后插件装载器仍缺少可观测性：聊天的 插件 日志只保存在终端，管理面板日志页看不到服务端插件启动、目录变更和校验失败。客户端插件只能提供色板或静态工具页，不能在聊天顶栏、消息菜单或多选栏添加入口。藏墨没有把旧消息按规则批量上锁的入口，插件 README 只写了几行。集成夹具在上一轮未运行的改动后仍假定主导航只有三个入口，并且短视口会把侧栏账户条推出可视区。
+
+**根因。** 装载器日志只走 `log()` 标准输出，没有共享存储和管理端读取接口。插件清单的权限映射只覆盖色板与设置页，没有声明式菜单入口。藏墨只有写入时的即时规则匹配，没有按规则扫描历史消息的协议与事务。角色入口数量、侧栏高度和消息行挂载时序的旧夹具假设没有随上一轮界面一起更新。客户端隔离预算从上下文创建前开始计时，并行全量测试时偶发把模块加载算成执行超时。
+
+**修复。**
+
+1. 新增 [plugin_logs](packages/api-server/src/schema.ts)（UUID 主键、时间、级别、来源、说明）与有上限的 [PluginLogStore](packages/api-server/src/plugins/loader.ts)，聊天启动与刷新、管理目录变更、校验入口故障、历史扫描完成都写固定说明。管理端新增 `GET /admin/api/v1/plugins/logs`，[日志页](packages/frontend/src/plugins/center.tsx) 合并服务端插件日志、本页记录与管理审计；聊天日志页仍只读当前浏览器事件。结构就绪检查仍以三张核心表为准，`plugin_logs` 可单独缺失，此时插件照常工作，只失去共享日志投影。
+2. 藏墨新增 `scan` 命令与设置页“历史消息”区域：确认范围（全部会话或当前会话）后按当前规则扫描最近 1000 条尚未保护的消息，超过上限可再次扫描；只插入当前账号的保护标记，返回扫描数、上锁数和变更会话，写审计并广播 `plugins.changed`。规则匹配与展示标签移动到[插件服务端入口](plugins/builtin/veil/src/server.ts)，宿主只保留事务、加密、口令、审计与存储。扩展[藏墨 README](plugins/builtin/veil/README.md)、测试与模块说明。
+3. 新增 `ui.shortcut.v1`：客户端插件在具备工具页时可声明聊天顶栏、消息菜单和多选栏入口；[快捷入口组件](packages/frontend/src/plugins/shortcuts.tsx) 只打开插件自己的工具页，消息文本或所选文本只在内存中作为初始输入，用户点击运行后才进入隔离程序。清单校验、插件中心权限说明、SDK 类型与 [宿主接口文档](docs/plugin-development/HOST-API.md) 同步更新。
+4. [服务端构建检查](scripts/build/build-server.mjs) 断言 QuickJS 隔离运行时只进入聊天服务包；[隔离执行](packages/plugin-loader/isolate.ts) 在上下文创建后才开始 50 ms 执行预算，避免把模块加载计入插件执行时间。
+5. 侧栏主导航可收缩滚动，保留底部账户条；集成夹具更新导航数量、等待消息行与动作按钮挂载、等待转发消息行增长，并新增客户端插件快捷入口打开工具页并运行的浏览器断言。数据库与管理员文档补充四表、日志页与扫描协议；测试坑表补入本轮四类夹具形状。
+
+**验证。** 最终代码上 `pnpm run check` 通过：插件预装目录重算、`plugin:test`、环境模板与工作区检查、三个包 `tsc` 全部通过，离线套件 **274 项通过**，浏览器契约 **36 项通过**（Chromium 与 WebKit 各 18）。`node scripts/build/build-server.mjs --check` 通过四个入口并确认隔离运行时只进入聊天包。`node scripts/test-local.mjs --skip-offline` 在 WSL 隔离 MySQL/Redis 与 Edge 上通过 **7 项集成**，浏览器夹具 **64 个阶段**通过，覆盖目录提交与公开投影、共享日志写入、历史扫描与重复扫描、搜索与投影、调色板 QuickJS、客户端插件快捷入口与工具页运行、嵌套聊天记录与多选转发、设置页脚与 320 像素导航对齐。测试使用独立测试库与 Redis 库 15，前端产物由脚本重建。
+
+**未验证。** 维护者尚未在现有开发实例人工验收本轮新增的扫描对话框、快捷入口和日志页显示；远端 GitHub CI 未运行；部署库没有执行 `db:plan` 或 `db:sync`；管理端日志页与 `plugin_logs` 的真实浏览器显示未单独验收；无代码改动的登录阶段夹具在本轮多次运行中偶发超时（错误口令 Toast 或首次引导按钮），同代码重跑通过，原因未定位，需要在 CI 观察；尚未实现平台通行密钥、延迟上锁、逐条消息独立加密信封、插件通用私有存储、服务端命令和定时任务、任意 React 组件贡献。未改 `.env`，未起停维护者开发服务，未执行 Git 写操作。
+
+**下一步。** 维护者只读执行 `pnpm run db:plan`，确认新增的 `plugin_logs` 与既有插件三表，再在现有开发实例做一次浏览器人工验收（设置 → 藏墨 → 历史消息、聊天顶栏/消息菜单/多选入口、两端日志页），将结果记录在本节。
+
+
+
+## 2026-12-18 插件工程、装载与开发路由
+
+**现象。** 调色板原先只有描述和说明，第三方作者无法脱离宿主开发。管理目录的数据库提示没有指出受影响的插件。开发页面加载失败，Vite 在 index.html 标题处报告无法解析 JavaScript。
+
+**根因。** 色阶逻辑留在宿主，插件没有独立程序入口和交付物。数据库就绪状态使用了整页提示。带点号的详情路由使用尾部匹配，误将 `/src/plugins/runtime.ts` 等模块请求改写成 HTML。两端现有监听的该模块在修复前返回 404。
+
+**修复。** [装载器](docs/plugin-loader/README.md)统一包校验、依赖和生命周期。新增[独立工程、SDK 与示例](docs/plugin-development/README.md)，在[预装构建](scripts/build/plugins.mjs)分离客户端和服务端产物。两端插件中心提供使用提示、分组筛选、README 详情、安装预审、策略及日志。调色板承担色阶计算。藏墨按查看者保护新消息和手工选择，读取前检查可见性。浏览器临时查看仅驻留于当前界面。主机适配和权限限制见[保护路径](docs/plugin-loader/PROTECTION.md)。开发回退现在检查真实挂载点、请求目标和 HTML 接受类型，保留模块与 HMR 查询。未关闭错误浮层，未撤销原有改动。
+
+**验证。** `node scripts/check-workspace.ts`、`node scripts/build-env-example.mjs --check`、`node scripts/build/plugins.mjs --check` 通过。三个 workspace 分别以 `tsc -p … --noEmit` 通过。`node scripts/build/build-server.mjs --check` 在内存核对过四个入口。分批运行 `node --test`，插件工程、插件宿主、协议、路由、搜索、主题、结构共 34 项，开发入口 6 项，HTTP、工作区、转发、传输、WS、媒体与社交 61 项通过。测试分阶段运行，未在最终改动后重跑全套。开发服务器 17880、17883 的 runtime.ts、center.tsx、veil.tsx 返回 200 和 JavaScript，聊天详情和工具页返回 200 和 HTML。离线原型曾在三个宽度检查 24 个条目。测试结论不覆盖正式 UI。
+
+早期导出的字数助手已执行独立依赖安装与 `pnpm run check`，编译结果通过真实隔离调用。最终导出工程复核源码及归档内容，并用本机 TypeScript 显式指向各自 SDK 通过无输出检查。下列源码归档位于忽略目录 `.local`，仅本机存在，未上传。
+
+| 源码归档 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| CloseChat-workbench.zip | 10310 | e2553d2fe73674440d73fdefa22c2c9b44ee1c3594bb2d585ac9a1875a4d0801 |
+| CloseChat-palette.zip | 11104 | 717b9332c00b463f133029a21bbd6179bda033a3d35dd233109cc63f1e9e3023 |
+| CloseChat-veil.zip | 11282 | bd0841fd310fbbdfa424471c9661b9fde81b7fa038e1e268b23e6f677b905477 |
+
+**未验证。** 独立调色板安装和根 `pnpm run check` 的自动审批在发送请求时断流，命令未执行。后续离线浏览器门禁被中断。新增 MySQL、Redis 和正式浏览器夹具、全量 CI、最终压缩包在仓库外干净安装、实际升级和跨设备体验尚未验证。未改本机配置、未执行数据库同步、未另起开发服务或提交。没有实现自动更新与签名、系统通行密钥、延迟锁、全历史扫描或附件临时解锁。隔离执行当前用进程内 QuickJS，第三方 UI 仅开放工具页和色板。保护路径通过真实多设备负例前不应依赖它存放敏感内容。
+
+**下一步。** 在现有开发机的聊天页面刷新一次并进入“插件 → 调色板 → 详情”，核对模块加载、README 和数据库提示归属，将结果记录在本节。
+
 ## 2026-12-16 多选保留图片、移动端长按菜单与选择位置锚定
 
 **现象。** 工作区里的多选与移动端菜单已基本实现，但还有三处缺陷：图片附件在选择态会被跳过挂载；桌面浏览器移动模拟下长按气泡弹出菜单后松手，菜单立即关闭，短按正常；长消息进入多选时顶部可保持，但退出多选恢复行宽后，同一消息相对选择前发生偏移。浏览器夹具中的位置断言曾间歇报 `selected bubble top moved 860 physical pixels`，后续一次报 `540 physical pixels`；这两次失败都是进入选择后的长消息重排尚未被稳定补偿。
@@ -214,567 +535,3 @@
 **现象与根因。** 上轮只有共享卡片协议、原型与设计与文档，尚无消息转发真实落库或投递。现有图片媒体行以单个消息绑定、按发送者计量配额；转发必须为转发者建立逻辑引用行并重封文件密钥，才能既不复制对象字节又不误扣原作者配额。
 
 **本轮实现。** [共享协议](packages/shared/src/protocol.ts)和[消息卡片设计](docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)沿用上轮基线；[网关](packages/ws-server/src/gateway.ts)接入 `message.forward`：验密封动作与客户端帧一致、调用仓储、`message.forward.ack` 返回新序号与 `duplicate`、按原 `publishCommitted` 逐设备封包投递。[内存仓储](packages/ws-server/src/memory-store.ts)支持逐条与合并转发、重试幂等及根层合集读取。[MySQL 仓储](packages/api-server/src/mysql-store.ts)新增 `forward` 事务：锁发送者与两个会话、校验成员/好友/来源可见/撤回与系统行、按转发者创建共享物理位置的媒体逻辑引用并重封文件密钥、调用既有 `enforceCapacity` 结算转发者配额、写入带 `forward_source`/`forward_group` 的密文消息，并在新表 `forward_groups` 保存加密快照树；超过 `MAX_FORWARD_DEPTH` 的嵌套只保留可见摘要。结构真源新增 `forward_groups` 表与 `messages.forward_batch_id` 列。
-
-**合集详情读取。** 新增共享端点 `EP.conversations.forwardGroup` 与 HTTP 路由 `GET /conversations/:id/forward-groups/:groupId`：服务端按当前账号验证会话成员、账号状态、消息未撤回与受众后，从 `forward_groups` 读取并只返回当前一层正文；响应正文以 `sealForDevice` 设备封包发出，不在明文包含正文或图片元数据。嵌套 `groupId` 使用 `root:index...` 路径，最多三层；超过深度返回不可读。该接口已在 [协议文档](docs/architecture/PROTOCOL.md)登记。
-
-**消息删除与恢复。** [网关](packages/ws-server/src/gateway.ts)接入 `message.delete` 与 `message.restore`：解密封动作并匹配帧字段，调用仓储后在提交后返回 ack；双删向双方设备广播 `message.deleted`，单删只向本人设备广播，恢复只向执行恢复的本人设备广播 `message.restored`。[内存仓储与 MySQL 仓储](packages/api-server/src/mysql-store.ts)实现 `deleteMessages`、`restoreMessages`、`trash`；结构真源新增 `message_visibility` 表按账号记录 `deleted_at`、`deleted_by`，不修改消息内容、不释放媒体引用与配额。MySQL 历史查询、会话摘要、未读和合集详情读取都加入当前账号删除过滤；单方与双方删除、独立恢复以及回收站留存已通过内存仓储网关测试，MySQL 事务尚未连接真实数据库实跑。
-
-**验证。** `node packages/ws-server/node_modules/typescript/bin/tsc -p packages/ws-server/tsconfig.json` 与 API 同法类型检查均退出 0；`node --test --test-isolation=none tests/s0/forward.test.ts packages/ws-server/tests/gateway.test.ts` **24 项全部通过**，覆盖逐条/合并转发、重试幂等、合集详情设备封包与越权拒绝、双方删除、回收站留存、单方恢复不覆盖另一方、回收站设备封包游标分页、离线同步删除快照；`node --test --test-isolation=none packages/api-server/tests/schema.test.ts` **8 项通过**。未运行构建、真实 MySQL/Redis/S3/浏览器集成或远程 CI；`pnpm` 包装器在沙箱内 spawn EPERM，未将其算作验证。
-
-**回收站列表接口。** 新增共享端点 `EP.messageTrash` 与 HTTP 路由 `GET /message-trash?before=&limit=`：只返回当前账号的删除消息，正文经 `sealForDevice` 设备封包，响应外层只含会话、序号、时间与删除时间；`before` 使用 `deleted_at:conversation_id:seq` 稳定游标，多取一行准确判断下一页，非法游标返回 400。
-
-**离线删除同步。** `sync.response` 新增可选 `deleted_messages` 快照，由两套仓储的 `deletedVisibility(accountId)` 提供当前账号所有非空删除标记；设备重连后据此隐藏旧消息或解除已被本人恢复的标记，恢复后不再出现在下一次快照。网关测试验证离线设备重连拿到标记，且本人恢复后同步快照为空。
-
-**正式前端删除与回收站。** [socket.ts](packages/frontend/src/socket.ts)、[session-owner.ts](packages/frontend/src/session-owner.ts) 与 [session-channel.ts](packages/frontend/src/session-channel.ts) 接入删除/恢复封包请求，并让新标签页 bootstrap 同步更新 `deleted_messages`；[chat-timeline.ts](packages/frontend/src/pages/chat-timeline.ts) 消费实时 `message.deleted` / `message.restored` 与同步删除快照，移除或重读时间线；[message-list.tsx](packages/frontend/src/pages/message-list.tsx) 在消息菜单加入删除并通过统一确认对话框选择仅为我删除或同时为对方删除；[ui.tsx](packages/frontend/src/ui.tsx) 的确认对话框增加可选第二动作；[settings.tsx](packages/frontend/src/pages/settings.tsx) 与新增 [message-settings.tsx](packages/frontend/src/pages/message-settings.tsx) 接入设置“消息”页与 `/settings/messages/trash` 回收站页，正文经设备解包显示，条目可恢复并复用共享 `ImageFrame`。[route-path.ts](packages/frontend/src/route-path.ts) 增加两个设置路由。
-
-**验证（新增）。** 前端 `tsc -p packages/frontend/tsconfig.json` 退出 0；`node --test --test-isolation=none tests/s0/route-path.test.ts` **5 项通过**。未进行真实浏览器操作，未构建前端产物，也未运行浏览器夹具。
-
-**正式前端多选与转发。** [chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx) 增加多选模式、选择集合收缩、Escape 取消、逐条/合并转发目标会话对话框与全屏只读合集查看器；查看器复用设备封包按层读取 `GET /conversations/:id/forward-groups/:groupId`，支持返回与三层深度的不可打开卡片。 [message-list.tsx](packages/frontend/src/pages/message-list.tsx) 在消息菜单加入“选择消息”、桌面选择态点按切换与移动端长按进入多选，并渲染聊天记录卡片的单行摘要和“聊天记录”标识。 [socket.ts](packages/frontend/src/socket.ts)、[session-owner.ts](packages/frontend/src/session-owner.ts)、[session-channel.ts](packages/frontend/src/session-channel.ts) 接入 `message.forward` 封包请求；[api.ts](packages/frontend/src/api.ts) 与 [secure-projection.ts](packages/frontend/src/secure-projection.ts) 增加合集详情 HTTP 读取和唯一设备解包入口。
-
-**验证（多选转发）。** 前端 `tsc -p packages/frontend/tsconfig.json` 通过；上述统一前端类型检查与 `tests/s0/route-path.test.ts` 5 项通过。本轮未运行真实浏览器、前端构建或真实集成。
-
-**转发隐私设置。** [schema.ts](packages/api-server/src/schema.ts) 为用户增加 `forward_privacy` 布尔列；[social.ts](packages/api-server/src/social.ts) 新增 `GET/PUT /api/v1/settings/messages`，只接受布尔值并返回保存结果；[mysql-store.ts](packages/api-server/src/mysql-store.ts) 的转发事务在锁内读取该设置，开启后逐条转发只写不可链接的名称快照。[message-settings.tsx](packages/frontend/src/pages/message-settings.tsx) 增加真实开关，保存失败回滚并显示 Toast。离线测试 `message settings store and validate the forward source privacy flag` 验证读取、保存与非法值拒绝。`forward.test.ts` 9 项通过；WS/API/前端三包 `tsc -p` 通过。
-
-**CI 与夹具推进。** [check-browser-fixture.mjs](scripts/check-browser-fixture.mjs) 的 `check:browser` 契约已新增聊天原型多选/合并转发/嵌套查看器与设置原型消息页/回收站恢复/空态检查；[identity.mysql.integration.test.ts](packages/api-server/tests/identity.mysql.integration.test.ts) 已新增隔离 MySQL 子用例，覆盖转发者配额不翻倍、媒体位置复用、跨账号合集读取拒绝、删除源消息后快照仍可读且配额不释放、账号独立回收站恢复。[chat.browser-fixture.ts](packages/api-server/tests/chat.browser-fixture.ts) 在好友关系可用阶段新增正式页面步骤：发送两条消息、通过消息菜单进入多选、点选第二条、打开合并转发目标对话框并选择 Peer、确认后等待聊天记录卡片、打开只读合集查看器并关闭；随后再发送删除测试消息、通过消息菜单选择“仅为我删除”、等待时间线移除、打开 `/settings/messages/trash` 恢复该消息、在设置消息页确认转发隐私开关存在，并验证恢复后的消息重新出现在聊天时间线。为避免类名依赖，消息列表与面板增加 `data-forward-card`、`data-selection-bar`、`data-group-viewer` 稳定标记。**实际验证（WSL Ubuntu-a10）。** `node scripts/test-local.mjs` 全套退出 0：离线套件与三包类型检查 **260 项通过**；隔离 MySQL/Redis/Edge 集成 **4 项通过**，含新增转发媒体/转发者配额/删除回收站子用例与正式浏览器夹具 **55 个阶段全部通过**。`node scripts/check-browser-fixture.mjs` **30 项契约通过**（Chromium 与 WebKit 各 15 项）。实际运行暴露并修复：HTTP 路由未把 `/api/v1/message-trash` 与 `/api/v1/settings/messages` 交给社交路由导致 404；回收站页在新标签页设备密钥就绪前提前请求并永久进入错误态；聊天时间线重连时可能把离线队列中的已删除消息重新合并回窗口（`apply`/`flushLive` 现按账号删除快照过滤）；正式夹具标题与原型契约文案/真实点击匹配。前端产物已由 `test:local` 重新构建。
-
-**未实现/未验证。** 远程 GitHub CI 实跑与维护者人工浏览器验收尚未完成。`forward_groups`、`message_visibility`、`users.forward_privacy` 与 `messages.forward_batch_id` 尚未在部署库执行 `db:plan`/`db:sync`。内存仓储只保存根层合集正文，嵌套详情路径未用内存仓储验证，但 MySQL 路径与隔离集成已覆盖。没有启动或重启开发服务器、未改 `.env`、未执行数据库命令或 Git 写操作。
-
-**下一步（单一动作）。** 维护者审阅 `pnpm run db:plan` 的摘要后执行 `pnpm run db:sync "--digest=<sha256>"`，再在现有开发页面完成人工浏览器验收并核对远程 CI。
-
-## 2026-12-15 PR #8 集成夹具选择器修复
-
-**同步与数据库。** 本地 main 快进到 PR #8 的 0fc13d2（领先 origin/main 3 个提交），包含服务器表情支持与单图无气泡展示。只读执行 pnpm run db:plan 得到 stickers 新表的计划摘要 096ca4763d1e3d97f9a35fa5db19cd32ae4bbb5da348eab19487404f54ec4a70；未执行 db:sync。表情对象走现有 MediaStorage 的 stickers/ 前缀，但前端表情面板尚未接入媒体缓存。
-
-**CI 失败原因。** 远程集成测试在 lone image bubble 用例失败：bareRow.locator('[aria-haspopup="menu"]') 与 ordered.locator('[aria-haspopup="menu"]') 同时匹配消息气泡 div 和内部“更多消息操作”按钮，Playwright strict mode 报错；这不是消息气泡渲染逻辑回归。
-
-**修复。** packages/api-server/tests/chat.browser-fixture.ts 中两处选择器收窄为 div[aria-haspopup="menu"]，只检查气泡容器。
-
-**验证。** 在 WSL Ubuntu-a10 运行 pnpm run test:local，退出码 0：离线套件 248 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 51.24 秒）；夹具第 35 步 lone image bubble 通过。尚未在远程 CI 重跑该修复。
-
-## 2026-12-15 表情库服务端
-
-**需求。** 每个账号拥有服务端同步的静态 WebP 表情库（最多 100 张，不占聊天 5 GiB 配额）：支持从可见消息图片收藏、从相册上传添加、列表/下载/删除，并在发送时物化为普通图片消息媒体。表情库只存自己的 `sticker_id` 与独立对象，消息内容不出现 `sticker_id`。
-
-**实现。** [schema.ts](packages/api-server/src/schema.ts) 新增独立 `stickers` 表（`owner_id`、独立 `stickers/` 对象前缀、`ready`/`expires_at` 暂存生命周期）；新增 [stickers.ts](packages/api-server/src/media/stickers.ts) 的 `ChatStickers`，由 `server.ts` 与 `http.ts` 接入 `/api/v1/stickers` 路由；共享 [endpoints.ts](packages/shared/src/endpoints.ts) 与 [protocol.ts](packages/shared/src/protocol.ts) 增加端点与 `StickerDownloadTicket` / `StickerUploadTicket` / `MAX_STICKERS_PER_ACCOUNT`。接口包括列表（设备封包）、消息图片收藏（复用消息查看授权并复制重加密）、相册上传 init/本地变体/complete（WebP 与尺寸复验、按账号+digest/proof 去重、101 张上限，账号行锁串行）、设备封包下载票据/密文中转、物化为 `media_objects` 暂存行（按 digest/proof 复用已有媒体位置并重封密钥，否则复制两个变体）、删除；文件密钥按 `closechat/stickers/v1` 独立派生，存储层键格式允许 `stickers/`。文档见 [STICKERS.md](docs/media/STICKERS.md)、协议表与数据库运维说明。本轮只完成服务端，浏览器表情面板、收藏/相册入口与发送端调用尚未接入。
-
-**验证。** `pnpm run typecheck` 三包通过；`pnpm run test` 245 项全部通过（含 schema 测试断言 `stickers` 表、存储层 `stickers/` 键前缀测试，以及表情路由需登录且只分发已知子路径的 HTTP 测试）；`pnpm run check:workspace` 与 `git diff --check` 通过。
-
-**未验证。** 真实 MySQL/Redis 隔离集成测试、S3 实际读写、HTTP 级表情接口与并发/上限/清理的实跑均未执行；新增 `stickers` 表必须在部署前按 `pnpm db:plan` → `pnpm db:sync` 审阅并应用，未同步时聊天进程会拒绝启动；客户端尚未接入，浏览器夹具无表情用例。
-
-**下一步（单一动作，人工闸门）。** 在隔离测试库审阅并应用 `stickers` 表结构计划（`db:plan` 后 `db:sync`），据此补跑服务端表情接口集成验证。
-
-## 2026-12-15 合并后 CI 触摸按下态断言时序问题
-
-刚刚把工作区对齐 origin/main（26b48d4）后复现远程 CI 失败为：
-主题菜单打开态背景断言实际和期望都是 rgba(0,0,0,0)。
-嗯原因是 Fluent 按钮背景有 CSS transition，测试在菜单刚可见就读取 backgroundColor，抓到了过渡首帧
-于是我把夹具改成等背景过渡完成后再读取，并把打开态按下背景规则移出 hover 媒体查询喵
-
-## 2026-12-15 CI 触摸菜单按下态：无悬浮环境补显式背景
-
-**现象。** GitHub Actions 的浏览器夹具在 `theme menu trigger shows its pressed background while open` 失败：`getComputedStyle` 背景在打开前后都是 `rgba(0, 0, 0, 0)`；本机 Windows Edge 触摸模拟能通过。
-
-**根因。** 原样式只在 `aria-expanded="true"` 时“不覆盖” Fluent 的 subtle 变量，打开态背景仍依赖浏览器在 tap 后保留 `:hover`。headless Chromium/触摸模拟不保留时没有规则绘制打开态，夹具断言失败；本机 Edge 会保留，所以只在 CI 暴露。
-
-**修复。** `styles.css` 在 `@media (hover: none)` 下给带 `data-subtle-menu-trigger` 且 `aria-expanded="true"` 的 subtle 菜单触发器显式设置 `var(--colorSubtleBackgroundPressed)` 背景；主题切换、账户菜单、文件操作、更多消息操作、管理端账号菜单等 subtle 菜单触发器加上 `data-subtle-menu-trigger`。
-
-**验证。** 用本机 Edge（触摸上下文，`hasTouch`/`isMobile`）与 Chrome DevTools 触摸模拟验证：无 `:hover` 时程序化打开菜单，背景由透明变为按下色，关闭后恢复透明；`pnpm --filter @closechat/frontend run typecheck`、api-server 类型检查、`pnpm run test:frontend`、`git diff --check` 通过。
-
-**未验证。** GitHub Actions Linux Chromium 的集成夹具（需推送后看 CI）。
-
-## 2026-12-15 单张图片消息不渲染气泡
-
-**需求。** 表情与相册单图消息按 QQ/微信习惯：消息只有一张图片、没有文字也没有引用时不画气泡；多图、带文字或带引用的单图仍保留气泡。
-
-**实现。** 抽出纯函数 `isBareImageMessage()`（按 `text`、`attachment`/`inline_media`、`reply_to` 判定）供离线测试；`message-list.tsx` 对满足条件的 `bubble` 叠加透明无内边距样式（窄屏保留 6px 透明触区，避免窄屏点按消息菜单失去入口），气泡 DOM、菜单与操作按钮结构不变。表情库服务端与表情面板尚未开始。
-
-**验证。** 新增 `packages/frontend/test/message-presentation.test.ts` 通过；前端类型检查、`test:frontend`、`git diff --check` 通过；浏览器夹具新增「单图无气泡专项」断言。维护者于 2026-12-15 经 `dev:frontend` 代理在 Windows Edge 手测通过单图无气泡与多图/引用单图保留气泡。
-
-**未验证。** 浏览器夹具断言未在本机运行（待集成/CI）；窄屏与移动端未单独手测。下一步：进入表情库的服务端设计。
-
-## 2026-12-15 移动端触摸菜单按压状态残留
-
-**现象与根因。** Edge 移动设备模拟下点击主题切换或账户菜单，弹层打开时图标出现按下效果；弹层打开期间直接点其他 Tab，弹层关闭但按压背景仍粘在触发器上，连续操作后看起来会累计。根因是触摸浏览器会保留菜单触发按钮的 `:hover` / 按下样式，Fluent subtle 按钮的 hover/pressed token 在弹层关闭后仍生效；之前的夹具只使用窄视口和鼠标/点击，没有真正触摸上下文，没有覆盖这一路径。
-
-**修复。** 保留弹层打开期间的按下效果：只有 `@media (hover: none)` 且菜单触发器没有 `aria-expanded="true"`（弹层已关闭）时，才把 Fluent 的 subtle hover/pressed/selected 背景变量清零；弹层打开时不覆盖。主导航链接的悬停背景改为只在 `@media (hover: hover)` 生效。浏览器夹具新增 390px、`hasTouch`、`isMobile` 的触摸上下文回归：验证主题和账户菜单打开时按钮确实显示按下背景、上一个弹层关闭后背景清除、点其他 Tab 关闭弹层后两个触发器都恢复普通背景。规范写入设置文档和前端纪律。
-
-**验证。** 在 WSL `Ubuntu-a10` 运行 `pnpm run test:local`，最终退出码 0：离线套件 242 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 50.16 秒），夹具第 38 步执行真实触摸上下文断言；此前后端构建成功。文档链接与 `git diff --check` 通过。
-
-**未验证。** 尚未由维护者在 Edge F12 移动设备模拟或真机上手动复测按压效果与弹层关闭后的清理；未运行远程 CI。没有提交 Git、重启开发服务器或修改 .env / 数据库。
-
-**下一步（单一动作，人工闸门）。** 在 Edge F12 移动设备模式下打开主题切换或右上角账户菜单，确认弹层打开时按下效果仍在；保持弹层打开直接点其他 Tab，确认弹层关闭后旧图标的高亮立即消失且再次打开不叠加。
-
-## 2026-12-15 移动端设置过渡与右上角账户菜单
-
-**现象与根因。** 移动端从设置根页进入子页时先看到桌面端设置总览再淡入新页，返回时退场动画消失；根因是设置页按目标 section 立即隐藏移动端设置列表，同时右侧内容容器从隐藏改为显示，内部 `PageTransition` 在离场阶段仍渲染旧的桌面总览。移动端顶部的账户头像昵称行位于标签栏和页面顶栏之间，挤占了纵向空间。
-
-**修复。** [settings.tsx](packages/frontend/src/pages/settings.tsx) 把设置导航内容抽成共享组件：桌面侧栏常驻，移动端根页把同一份列表放进右侧内容区的 `PageTransition`，桌面总览仅在桌面渲染；内容容器在移动端始终可见，根页与子页在同一容器内完成旧内容淡出和新内容淡入。移动端不再显示标签栏与页面顶栏之间的账户行；[ui.tsx](packages/frontend/src/ui.tsx) 把带头像和昵称的账户菜单移到顶部右上角，桌面端仍保留左侧底部账户区，点击账户菜单仍显示退出登录。设置文档和前端纪律新增移动端过渡与账户菜单位置约束。
-
-**验证。** 在 WSL `Ubuntu-a10` 运行 `pnpm run test:local`，最终退出码 0：前端构建成功（约 8.58 秒），离线套件 242 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 45.82 秒）。浏览器夹具第 37 步在 390px 移动视口新增断言：根页不显示桌面总览、点击子页等待 60ms 过渡期间不闪桌面总览、返回根页重新出现设置列表、账户菜单位于右上角且可打开退出登录菜单。文档链接与 `git diff --check` 通过。
-
-**未验证。** 尚未由维护者在真实手机或真实浏览器人工核对移动端设置过渡的视觉节奏和顶部右上角账户菜单的触控手感；未运行远程 CI。没有提交 Git、重启开发服务器或修改 .env / 数据库。
-
-**下一步（单一动作，人工闸门）。** 在手机或窄屏上打开设置页，点击任意设置项再返回，确认没有桌面总览闪现、离场与入场都平滑，并确认右上角头像昵称菜单可以退出登录。
-
-## 2026-12-15 换设备登录失败：设备上限与错误码误显示
-
-**现象。** 账号 kanadex 在现有电脑可登录，换新手机登录失败并显示“用户名或密码不正确”；其他账号正常。只读查询业务库确认：账号状态 active、凭据记录存在，但 devices 表已有 10 台未撤销设备（最早创建于 2026-12-06，最新 2026-12-09），刚好达到上限；同时有 16 个未过期活跃刷新会话。
-
-**根因。** `ensureDevice` 在已满 10 台时直接返回 false，登录接口把未绑定设备和凭据错误都返回 401 `invalid_credentials`，前端 `auth.tsx` 又把所有 401 强制替换成“用户名或密码不正确”。退出登录只撤销当前刷新会话，不减少 devices 中的未撤销设备，所以长期使用后旧设备会占满 10 个名额。
-
-**修复。** [mysql-store.ts](packages/api-server/src/mysql-store.ts) 的 `ensureDevice` 改为事务内先锁账号行：已有设备直接复用；新设备满额时优先淘汰没有未过期刷新会话的最旧设备，全部活跃时淘汰创建时间最早的设备，撤销其刷新会话并提交后停用设备密钥；被淘汰设备可重新登录并替换下一台最旧设备。`handleLogin` 区分 `invalid_credentials`（401）、`device_limit_reached`（409）、`device_unavailable`（409）和 `login_unavailable`（503）。前端登录页不再覆盖 401 错误码，`describeError` 为设备上限和设备绑定失败提供明确文案。同步更新设置文档与架构安全文档。
-
-**验证。** 会话 HTTP 测试新增 case：设备上限、设备绑定失败与服务不可用分别返回 409/409/503，密码错误仍为 401；前端错误映射新增三条文案断言。隔离 MySQL 集成新增真实事务用例：连续创建 10 台设备后第 11 台登录成功并淘汰最旧设备，活跃设备数保持 10，被淘汰设备可再次登录。完整本地门禁 `pnpm run test:local` 在 WSL Ubuntu-a10 退出码 0：前端构建成功（约 8.61 秒），离线套件 242 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 45.23 秒）。文档链接与 `git diff --check` 通过。
-
-**未验证。** 尚未在真实部署服务上重新部署并实际用手机登录 kanadex；未在真实浏览器人工核对新错误文案；未运行远程 CI。只读查询没有修改生产库，没有提交 Git，没有重启开发服务器。
-
-**下一步（单一动作，人工闸门）。** 将聊天服务更新到本轮代码并重新加载后，用 kanadex 的正确密码在手机重新登录，确认可以进入而不是显示密码错误。
-
-## 2026-12-15 关于页仓库入口
-
-**改动。** 在关于页版本号下方、技术栈上方新增居中的仓库入口：左侧是 GitHub Octocat 矢量图标和完整地址 https://github.com/kanadex/closechat，点击在新标签页打开仓库；右侧是“复制地址”按钮，优先通过 Clipboard API 复制，不可用时回退到临时文本框并使用统一 Toast 提示成功或失败。同步更新离线原型、设置文档与原型索引。
-
-**验证。** 在本机 WSL `Ubuntu-a10` 运行 `pnpm run test:local`，最终退出码 0：前端构建成功（约 8.87 秒），离线套件 241 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 45.00 秒）；浏览器夹具在关于页断言仓库链接 href、target 和复制地址按钮存在。文档链接与 `git diff --check` 通过。
-
-**未验证。** 尚未在真实浏览器手动点击复制地址并粘贴核对，也未核对窄屏下仓库地址换行；未运行远程 CI。没有提交 Git、重启开发服务器或修改 .env / 数据库。
-
-**下一步（单一动作，人工闸门）。** 刷新现有页面打开 /settings/about，确认仓库入口位于版本号与技术栈之间，点击地址能跳转到仓库，点击“复制地址”后粘贴得到 https://github.com/kanadex/closechat。
-
-## 2026-12-15 关于页彩蛋、开发者图标与归位按钮时序
-
-**改动。** 个性化页移除浅色/深色的描述文案和外观模式本机保存提示，保留跟随系统说明。关于页删除说明文字和操作提示文字；开发者顺序改为 xfy2412、ddddqe2、kanadex，xfy2412 与 ddddqe2 使用简洁的 GitHub Octocat 内联 SVG 并链接各自 GitHub 主页，kanadex 链接改为 https://kanadex.github.io/、副标题为个人主页并使用简洁音乐音符矢量图标。3D 标志舞台与名称间距调整为舒服的距离，归位按钮默认不可见但保留占位；逻辑改为拖动中隐藏，松手后惯性旋转停止时淡入，已经出现后再次拖动先隐藏并在停止后重新淡入，点击重置立即复位并淡出；方向键调整后显示，Home 复位隐藏。相关实现、原型和文档同步更新。
-
-**验证。** 在本机 WSL `Ubuntu-a10` 运行 `pnpm run test:local` 最终退出码 0：前端构建成功（约 8.61 秒），离线套件 241 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 44.75 秒）。浏览器夹具第 37 步新增关于页断言：默认隐藏占位、拖动期间保持隐藏、惯性停止后淡入、点击复位复位角度并淡出、再次拖动重新隐藏并在停止后出现。文档链接和 `git diff --check` 通过。
-
-**未验证。** 尚未由维护者在真实浏览器人工核对关于页在浅色/深色下的最终间距与彩蛋观感、开发者图标和 kanadex 主页跳转，以及实际拖动手感；未运行远程 CI。没有提交 Git、重启开发服务器或修改 .env / 数据库。
-
-**下一步（单一动作，人工闸门）。** 刷新现有页面打开 /settings/about，拖动标志后松手观察惯性停止时归位按钮淡入，点击重置后淡出，再拖动一次确认按钮再次隐藏并重新出现。
-
-## 2026-12-15 非默认强调色色阶方向与标志外层包裹
-
-**现象与根因。** 除默认海洋蓝外，其他强调色下自己发送的消息气泡在浅色模式变深、深色模式变浅，文字颜色却正常。根因是自造品牌色阶把低编号槽位做成浅色、高编号槽位做成深色，与 Fluent `brandWeb` 方向相反；Fluent 浅色主题的 `colorBrandBackground2` 取 brand[160]、深色主题取 brand[20]，于是气泡背景反色。关于页标志仍有明显的透明外层包裹，根因是 SVG 画布四边自带 6.25% 透明留白，而厚度切片铺满整个画布，比可见圆角标志大一圈；阴影使用固定深蓝色，在深色背景上几乎不可见。
-
-**修复。** 新增强调色阶生成模块 [theme-ramp.ts](packages/frontend/src/theme-ramp.ts)，按 Fluent 方向生成：低槽深、高槽浅，基准色位于 80 槽位；[theme.tsx](packages/frontend/src/theme.tsx) 默认海洋蓝继续直接使用 `webLightTheme` / `webDarkTheme`。新增 [theme-ramp.test.ts](packages/frontend/test/theme-ramp.test.ts) 用亮度断言锁定 10 < 80 < 160 的方向，并检查浅色背景足够浅、深色背景足够深。关于页标志的 24 层厚度切片内缩 6.25% 并与可见圆角轮廓使用相同圆角，移除背板和内部核心层；玻璃高光留在原标志表面，投影改用绑定品牌色的渐变，在浅深主题都可见。同步更新离线原型与文档约束。
-
-**验证。** `node --test --test-isolation=none packages/frontend/test/theme-ramp.test.ts packages/frontend/test/scroll-resume.test.ts` 5 项通过；在 WSL `Ubuntu-a10` 运行 `pnpm run test:local` 最终退出码 0，前端构建成功（约 8.36 秒），离线套件 241 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 43.25 秒）。用本机 Edge 查看离线原型关于页浅色与深色截图，确认标志无外层玻璃壳、表面有高光、深色模式下投影可见；浏览器夹具第 37 步验证标志 24 层切片、舞台边缘拖动仍可旋转。
-
-**未验证。** 尚未在真实登录页面手动切换紫色、青色、莓果红等非默认强调色并核对浅深模式下自己发送气泡的对比度；关于页在真实应用中的最终观感仍需维护者确认；未运行远程 CI。没有提交 Git、重启开发服务器或修改 .env / 数据库。
-
-**下一步（单一动作，人工闸门）。** 刷新已运行页面，在个性化里切换一个非默认强调色，分别查看浅色和深色模式下的自己消息气泡，再打开关于页切换深浅模式确认玻璃标志没有外层包裹且高光与阴影可见。
-
-## 2026-12-15 设置缓存续航、侧栏对齐、默认主题与玻璃标志
-
-**现象与根因。** 切换顶层 Tab 再回设置缓存页时列表回到顶部，因为缓存内容页没有接入 `tabResume`；设置侧栏拖拽用 5px 网格列和 `col-resize`，与消息列表的 1px 边框加 9px 覆盖热区不一致；退出区高度被弹性布局压缩且未与外壳账户区共用高度，上边框错开 20px；设置页用户名多出 `@` 前缀；默认主题走了自造品牌色阶，导致自己发送的消息气泡配色变化；3D 标志增加边框、焦点外框和不够干净的侧面。
-
-**修复。** 新增共用 [scroll-resume.ts](packages/frontend/src/scroll-resume.ts)，文件页和设置缓存页共用同一套锚点快照；缓存内容页保存页码、清理范围和首条可见缓存卡片并在返回后恢复。设置侧栏拖拽改为与消息列表相同的覆盖式 9px 热区、`ew-resize`，底栏与外壳账户区共用 `accountBarHeight` 并禁止被压缩。设置页用户名改为普通小字且去掉 `@`。默认强调色直接使用 `webLightTheme` / `webDarkTheme`，只有其他强调色才从选中色派生 Fluent 品牌色阶。关于页标志重新用 30 层 1px 切片表达厚度，正面保留原标志并叠加玻璃高光，移除边框、描边和拖动/焦点外框，整个舞台可拖动旋转。相关规则写入设置文档、缓存文档、原型说明和本地前端纪律。
-
-**验证。** 在 WSL `Ubuntu-a10` 运行 `pnpm run test:local` 最终退出码 0：前端构建成功，离线套件 240 项通过（含新增 scroll-resume 测试），隔离 MySQL、Redis、Edge 集成 3 项通过（约 44.86 秒）。浏览器夹具第 37 步验证设置缓存滚动恢复、用户名无 `@`、底栏与账户区对齐、拖拽指针为 `ew-resize`、玻璃标志 30 层切片以及从舞台边缘拖动改变旋转角。曾出现两个失败并修复：设置底栏 `flexShrink` 压缩 20px、夹具点击“本地缓存”命中设置导航与页面层级两个同名链接，均已修正后复跑通过。文档相对链接与 `git diff --check` 通过。
-
-**未验证。** 仍需维护者在真实浏览器人工确认默认消息气泡配色、其他强调色下的气泡对比度、关于页整体观感和玻璃高光；未运行远程 CI。没有重启开发服务器，没有提交 Git，也没有修改 .env 或数据库结构。
-
-**下一步（单一动作，人工闸门）。** 刷新现有页面，打开 /settings/data/cache-content 滚动后切到文件页再切回，再打开 /settings/about 拖动标志，核对位置恢复、侧栏线对齐、默认气泡颜色和玻璃观感。
-
-## 2026-12-15 设置子页过渡、缓存预览与布局修正
-
-**现象与根因。** 设置子页切换时整页（含左侧导航）参与淡入淡出，并出现新子页先渲染再播动画；根因是应用级 `PageTransition` 使用完整 `/settings/...` 路径，设置页内部没有独立的内容区过渡。安全概述页与指纹详情页重复展示当前设备卡片；关于页说明和开发者顺序未按维护者最终要求；设置正文缩在左侧未居中；缓存内容页只列元数据、没有解密缩略图和内存 Blob 复用，清理范围 Field 与按钮基线错位。
-
-**修复。** 应用外壳对 `/settings` 使用稳定过渡路径，设置页内部用 `PageTransition` 只包裹右侧内容区，左侧导航和外壳保持挂载。设置正文改为 960 px 最大宽度并水平居中。指纹详情页只保留服务器公钥指纹与清除入口。关于页说明改为「CloseChat 是面向开发者的自部署私聊服务」，开发者顺序改为 kanadex、xfy2412、ddddqe2。缓存内容页复用文件页的 `ImageFrame` / `ImageViewer`，先重新申请服务器票据，再经共享 `MediaScheduler` 内存 Blob 缓存解密预览，按最近使用时间分页（每页 24 项），切换页面不会为设置页另建解密路径。清理工具栏改用 `align-items: flex-end` 的弹性工具栏，移除 Field 基线错位。相关约束写入 [设置文档](docs/settings/SETTINGS-AND-PERSONALIZATION.md)、[缓存文档](docs/media/ENCRYPTED-MEDIA-CACHE.md)、[原型说明](dev/ui/README.md) 和本地前端纪律。
-
-**验证。** 在 WSL `Ubuntu-a10` 上运行 `pnpm run test:local`（最终一次完整门禁）退出码 0：前端生产构建成功，离线套件 236 项通过，隔离 MySQL、Redis、Edge 集成 3 项通过（约 43.33 秒）；浏览器夹具第 36 步确认整页刷新后重新申请票据但密文对象请求为零。首次门禁只发现旧夹具布局期望缺少新增的 `settingsPaneWidth`，已补为 252 后复跑通过。前端与 API/WS 类型检查通过；文档相对链接与 `git diff --check` 通过。
-
-**未验证。** 尚未由维护者在真实浏览器人工核对设置子页渐变是否只作用于右侧内容区、960 px 居中、缓存缩略图分页与内存复用、清理工具栏对齐、关于页顺序和文案，以及 320/600/960 宽度和减弱动效；未运行远程 CI。本轮没有启动或重启开发服务器，没有修改 .env 或数据库结构，没有提交 Git。
-
-**下一步（单一动作，人工闸门）。** 刷新已运行的开发页面，打开 /settings，切换到缓存内容与关于页面，核对子页过渡、居中、缩略图分页、清理按钮对齐和开发者顺序。
-
-## 2026-12-14 加密持久缓存、设置分层与关于页面
-
-**现象与需求。** 整页刷新后图片只能重新下载，内存缓存没有持久层；设置页只有一屏资料与隐私，缺少账户概览、独立编辑与指纹详情、本地缓存管理、可视个性化与关于页面。要求保持内存缓存职责不变，新增跨刷新加密缓存，并让设置、个性化、关于和 CI 夹具都能交付。
-
-**实现。** 新增 [media-cache.ts](packages/frontend/src/media-cache.ts)：IndexedDB 分为密钥、元数据和密文仓库，按 accountId:deviceId 作用域使用不可导出 AES-GCM 密钥保存 WebP 密文；256 MiB / 4096 项有界 LRU，摘要变化、损坏、篡改、退出或账号切换会清理对应条目。api.image 在服务器票据校验后先查持久缓存，命中时不下载密文，未命中下载并解密后加密落盘；内存调度器仍负责并发与票据限流。设置页重构为桌面可拖拽左栏、移动分层标题导航，新增资料概要/编辑、隐私、安全与指纹、本地缓存内容与按 7/30 天清理、个性化主题卡片与六种强调色；关于页使用本地版本、技术栈、固定顺序的三位开发者本地头像与可拖动 3D 标志。新增设置原型与文档：[加密媒体持久缓存](docs/media/ENCRYPTED-MEDIA-CACHE.md)、[设置、个性化与关于页面](docs/settings/SETTINGS-AND-PERSONALIZATION.md)。
-
-**验证。** 前端 tsc 退出码 0；API 与 WS tsc 退出码 0；相关离线批次（媒体、前端、路由、队列等）72 项通过；缓存配额重试改动后复跑路由、缓存与布局偏好 15 项通过，其中缓存专项 7 项、路由 5 项、布局偏好 3 项。文档相对链接全部解析，git diff --check 通过。既有对象存储到本地降级路径经只读核对，现有媒体测试覆盖本地回退、旧位置读取和分片规划。
-
-**未验证。** 未运行完整 pnpm check 或隔离 test:integration（当前沙箱禁止 pnpm/Node 子进程）；新增浏览器夹具断言（刷新后重新取票但零密文重下载）已插入但未在真实隔离服务执行。未在真实浏览器手动核对设置桌面与 320/600/960 布局、浅深主题、减弱动效、键盘焦点、缓存确认清理和 3D 拖动；未运行远程 CI。没有启动或重启维护者开发服务器，没有修改 .env、数据库结构或执行 DB 命令，没有提交 Git。
-
-**下一步（单一动作，人工闸门）。** 刷新已运行的开发页面，打开 /settings，在桌面和 320 宽度核对设置列表、资料编辑、个性化切换与关于页 3D 拖动，并记录第一处问题或确认通过。
-
-## 2026-12-14 全屏大图缓存与刷新边界
-
-大图查看器 closes 后重新打开同一媒体此前会再次申请 original 票据。调度器现在把 preview（512 张 / 64 MiB）与 original（16 张 / 64 MiB）分桶缓存，大图命中后直接在页面内存复用，互不挤占；仍按设备密钥挂载，整页刷新、退出登录或额度淘汰后重新授权下载。
-
-文档补充了页面刷新、持久化与失效边界，以及若未来引入加密持久化缓存时的测试要求；当前不将解密图片写入 localStorage、IndexedDB 或 Cache Storage。验证：媒体专项 18 项通过，前端门禁 47 项通过；隔离 MySQL、Redis、Edge 的 `pnpm run test:integration` 3 项通过（42.40 秒）；尚未验证真机全屏查看、整页刷新后重新授权和多账号浏览器切换。
-
-## 2026-12-14 多页预览缓存扩容
-
-列表加载多页后往回滚动，前一段能命中本地缓存，但更早页面的预览会重新申请票据。原因是设备密钥下的预览 Blob 缓存上限为 64 张、16 MiB，而文件列表每页最多 40 项，多页后较早预览会被 LRU 淘汰；离屏图片框又只保留 32 张、8 MiB，DOM 淘汰后只能重新取票。
-
-本轮把调度器预览缓存上限提高到 512 张、64 MiB，保留有界 LRU 回收和离屏 DOM 回收机制；已加载页面在缓存额度内滚回直接复用 Blob，不重新请求票据。新增超过旧 64 张上限的回归测试，验证第 1 张预览在加载 100 张后仍不会重新下载。
-
-验证：`node --test tests/s0/media.test.ts` 17 项通过；`pnpm run check:frontend` 42 项通过。隔离 MySQL、Redis、Edge 的 `pnpm run test:integration` 3 项通过（41.44 秒），覆盖浏览器集成回归；尚未真机核对多页滚动及超过 512 张/64 MiB 时的淘汰表现。
-
-## 2026-12-14 桌面点击发送按钮上方空白聚焦输入区
-
-**现象。** 桌面端底栏是「编辑区 | 右侧按钮列」的网格，发送按钮贴在右列底部，上方是空白网格区域；点那里命中的是底栏容器而不是编辑区，焦点不进去，容易被当成输入区的一部分。
-
-**修复。** `ChatComposer` 在底栏 `onClick` 上兜底：桌面端且点击目标不是编辑区、按钮/链接/输入框/菜单项/分栏拖柄时，聚焦编辑区并恢复之前的选区（`savedRange`）。移动端不改变。
-
-**验证。** 前端类型检查与离线测试通过；浏览器夹具在「发送方式下拉专项」后新增「输入区空白点击专项」——先让编辑区失焦，再点击发送按钮上方空白，断言焦点回到编辑区。维护者于 2026-12-15 在 Windows Edge 经 `dev:frontend` 代理手测通过：点击发送按钮上方空白，焦点回到输入区。
-
-**未验证。** 浏览器夹具断言本身未在本机运行（待集成/CI）；移动端未改未测。
-
-## 2026-12-14 桌面发送方式下拉
-
-**新增。** 发送按钮右侧的箭头与发送按钮拼成一组（同 Fluent SplitButton：主按钮发送，右侧箭头打开菜单），可选「按 Enter 发送」（默认，Shift+Enter 换行）或「按 Ctrl+Enter 发送」（Enter 换行；Ctrl+Enter 发送，Mac 上 ⌘+Enter 等效）。选择存本机 `localStorage` 的 `closechat.ui-send.v1`；窄屏不显示入口，移动端保持原 Enter 发送。选中后把焦点还给编辑区（复用引用聚焦时记下的选区）。
-
-**验证。** `packages/frontend/test/send-preferences.test.ts` 3 项离线用例通过（默认值、持久化、坏存储回退与订阅、快捷键矩阵）；前端类型检查通过；浏览器夹具在「引用消息焦点专项」后新增「发送方式下拉专项」断言。维护者于 2026-12-14 在 Windows Edge 经 `dev:frontend` 代理手测通过：发送方式菜单切换与 Enter / Ctrl+Enter 行为正常。
-
-**未验证。** 浏览器夹具断言本身未在本机运行（待集成/CI）；移动端未改未测。
-
-## 2026-12-14 媒体读取预算 360、预览缓存与冷却放行
-
-这一轮把 `mediaDownload`/`mediaRelay` 的服务端预算统一调整为每分钟全局 6000、来源 600、地址与账号组合 360；前端最近 60 秒启动上限相应为原图 350、可见预览 330、预取 240。
-
-已加载预览此前在离屏图片框淘汰后重新取票：淘汰释放了对象 URL，但没有独立保存已完成预览。现在调度器在设备密钥下增加有界预览 Blob 缓存（最多 64 张、16 MiB），离屏 DOM 回收后返回同一文件页、同页切换顶层 Tab 或重新进入关联页时直接复用，不重新取票；缓存不包含大图，不写入持久存储，整页刷新、退出登录或额度淘汰后重新授权加载。文件卡片使用 `preview` 变体，打开查看器才读取 `original`。
-
-限流冷却只阻止新的票据任务启动；已经拿到票据并完成字节预留的任务不再被全局冷却挡住，修复撞线后连已经开始的下载也停住的问题。
-
-验证：`pnpm run check:frontend` 42 项通过；`node --test tests/s0/media.test.ts` 16 项通过，覆盖预览缓存复用、冷却时已预留任务继续、360 预算常量；隔离 MySQL、Redis、Edge 集成 3 项通过（40.54 秒），覆盖跨顶层 Tab 缓存零新增取票、新页 429 冷却恢复和至少 5 张预览并行。未验证真机弱网、多浏览器标签协调、首屏 P95/限流率指标及整页刷新后的内存缓存（有意不持久化）。
-
-## 2026-12-14 按密文预算重做图片下载调度
-
-上一轮把持续加载变慢解释为“票据和本机中转两个请求被本地重复扣额度”，这个结论不准确：旧 ImageReads 在任务启动时扣一次，360 ms 是任务启动间隔。真正的问题是固定间隔、preview 与 original 没有独立的在途字节窗口，以及预取和可见预览同优先级。
-
-现在按 [media-scheduler.ts](packages/frontend/src/media-scheduler.ts) 调度：preview 最多 8 个任务、4 MiB 在途密文；original 最多 2 个任务、20 MiB 在途密文。票据校验后用返回的密文 `size` 预留预算，完成、失败、取消或重试都会释放并立即补位；主动查看的大图优先于视口预览，视口预览优先于离屏预取。启动次数用最近 60 秒滑动窗口约束，429/503/408 会减半对应队列并发并按 `Retry-After` 冷却，之后逐步恢复。保留图片离屏预览复用和相同任务合并；当轮没有提高服务端限流阈值，下载不增加 HEAD 请求，也不做密文长期 HTTP 缓存。
-
-验证：`pnpm run check:frontend` 42 项通过；`node --test tests/s0/media.test.ts` 13 项通过，新增 4 MiB 预览字节窗口和完成后立即补位断言；隔离 MySQL、Redis、Edge 的 `pnpm run test:integration` 3 项通过（41.66 秒），覆盖至少 5 张预览并行、离屏返回零新增取票和 429 自动恢复。尚未采集首屏 P95、空白时长和限流率指标，也未验证真机弱网及多浏览器标签并发。
-
-
-## 2026-12-14 预览离屏复用和首批并发
-
-之前图片离屏即卸载，重新进入时再次取票，每张还要等固定间隔。聊天和文件共用的图片框现在保留已完成的离屏预览，按数量及字节淘汰；首批用突发预算并发，持续浏览仍限速。详见[媒体设计](docs/media/CLOUD-FILES.md)。
-
-`pnpm run check:frontend` 42 项通过。并发夹具首次在释放拦截时遇到 Route is already handled，改为等待处理器结束，复用构建后 `pnpm run test:integration` 3 项通过（40.70 秒），覆盖文件页首批并发、离屏返回零新增取票和 429 恢复。未验证真机长聊天及超过保留上限的往返。下一步：在聊天中滚过已加载图片再返回，核对是否仍闪现加载状态。
-
-## 2026-12-14 预览限流恢复
-
-切回文件页时图片重复请求，限流后手动重试仍可能在同一窗口被拒。前端统一排队与取消，保留媒体响应的 Retry-After，未提高服务端阈值。首次回归捕获 ERR_ABORTED，改为确认浏览器收到 429 后才测量等待。
-
-隔离 MySQL、Redis 15 和 Edge 集成 3 项通过，耗时 42.63 秒；包含限流后的自动重试和同图解码。未验证真实第二页多次往返、跨浏览器标签并发和远程 CI。下一步：在第二页切至队列再返回，不手动重试，确认可见缩略图自动恢复。
-
-## 2026-12-14 恢复文件页居中限宽与横排卡片
-
-前版移除桌面限宽，操作分散在卡片上下两处。恢复普通桌面 960 px 居中内容区，超宽时放宽并自动加列。缩略图在左，定位和菜单在右，按卡片中心线对齐。层级标题使用同款文字并保留返回能力。
-
-前端 42 项、双引擎 26 项通过。原型覆盖六档宽度、左右留白、控件中心线和日期推顶；最终样式未重跑真实服务集成。下一步：在正式文件页核对横排卡片与层级标题。
-
-## 2026-12-14 文件卡片自适应列数与缩略图反馈
-
-原网格以 280 px 为最小列宽且内容区限制在 960 px，常规桌面过密、超宽屏利用不足。改为按面板宽度自动分列，不设两列上限。缩略图仅显示居中转圈，失败时居中显示重新加载。
-
-`pnpm run check:frontend` 42 项通过，`pnpm run check:browser` 26 项通过。Chromium 和 WebKit 离线原型在 320、600、960、1600、1920、2560 px 下分别为 1、1、2、2、3、4 列，检查转圈与重试居中及日期推顶。未重跑正式服务集成。下一步：在正式文件页调整窗口宽度核对卡片密度。
-
-## 2026-12-14 页签续航与文件层级导航
-
-文件关联查询原先覆盖当前筛选，切换页签卸载时丢失视口。新增[页签续航](docs/ui/CHAT-LIST-RENDERING.md)，将关联记录改为独立路由，固定层级标题栏，更新卡片、居中加载、次要按钮和图标菜单。
-
-首次前端检查暴露 Node 测试无法加载 TSX，已把纯路由状态放到 TypeScript 模块。`pnpm run check:frontend` 复测通过，双引擎 26 项契约通过。隔离 MySQL、Redis 和 Edge 集成 3 项通过（40.56 秒），包含关联页切换至队列再返回、祖先链接、父页筛选与位置以及移除权限。未验证真机 Safari、远程 CI 和完整发布门禁。
-
-下一步：人工核对在旧消息处切换页签和主动换会话的恢复差异。
-
-## 2026-12-14 引用消息后光标落在输入区末尾
-
-**现象。** 引用消息自动聚焦后光标在输入区开头，直接打字会插到已有草稿前面；这里应在末尾续写。
-
-**修复。** 聚焦 effect 在 `focus({ preventScroll: true })` 后把选区折叠到编辑区内容末尾并同步 `savedRange`；触发条件不变（仅 `reply` 出现或变化时）。
-
-**验证。** 前端类型检查、离线测试通过；浏览器夹具在「引用消息焦点专项」补了断言：草稿「草」的光标先按 Home，再点回复后直接输入得到「草尾」。维护者于 2026-12-14 在 Windows Edge 经 `dev:frontend` 代理手测通过：引用后光标在末尾，继续输入追加在草稿后。
-
-**未验证。** 浏览器夹具断言本身未在本机运行（待集成/CI）；移动端与真机未测。
-
-## 2026-12-14 引用时在输入区最开头退格取消引用
-
-**现象/需求。** 对齐 QQ：引用着消息时，在输入区最开头按退格应取消引用，而不是什么都不发生；正文不能丢。
-
-**修复。** `ChatComposer` 判断折叠选区之前是否没有任何内容（文字、草稿图片或换行）：是则阻止退格删除并调用 `onClearReply()`；光标不在开头时保持原有行为（桌面端先删前一张图片，否则删字）。除 `keydown` 外监听 `beforeinput` 的 `deleteContentBackward`，兜底移动端软键盘在 keydown 里拿不到 Backspace（keyCode 229）的情况。
-
-**验证。** 前端与 api-server 类型检查、离线测试通过；浏览器夹具在「引用消息焦点专项」补充了断言：开头退格取消引用且焦点留在输入区，非开头退格不取消引用，移到开头再退格取消引用且保留正文。维护者于 2026-12-14 在 Windows Edge 经 `dev:frontend` 代理手测通过：开头退格取消引用且不删正文，非开头退格只删字。
-
-**未验证。** 浏览器夹具断言本身未在本机运行（待集成/CI）；移动端软键盘的 beforeinput 路径与真机未测。
-
-## 2026-12-14 仅前端改动：代理到已有服务器
-
-**背景。** 只改前端时 `pnpm run dev` 仍要本机 MySQL/Redis 与密钥材料，没装数据库的机器开不了页面。
-
-**新增。** `pnpm run dev:frontend -- --target=<origin>` 启动独立 Vite：页面与热更新在本地，`/api` 与 WS 路径经代理转发到已有服务器。代理把发往目标的 `Origin`/`Host`/`Referer` 改写成目标 origin，并去掉响应 `Set-Cookie` 的 `Secure`；`--port`、`--ws-path`、`--origin`、`--insecure` 可调。只用于前端改动，后端仍走 `pnpm run dev`。
-
-**验证。** `tests/s0/dev-frontend.test.ts` 5 项通过（参数、URL、保留路径、`--` 分隔符、Origin/Host 改写、Cookie 去 Secure）；另用模拟目标实测（非浏览器）：`/` 返回 Vite 页面，`/api/v1/echo` 到达目标时 `host`/`origin`/`referer` 均为目标地址且响应 Cookie 无 `Secure`，WS `/ws` 握手带改写后的 Origin 并收到消息。经真实目标 `https://closechat.geometryos.cn` 实测：`/` 返回 200，`/api/v1/auth/handshake` 经代理返回 200。维护者于 2026-12-14 在 Windows Edge 上经该代理登录并完成聊天操作，登录、会话、WS 与引用/退格改动均验证通过。
-
-**未验证。** 媒体上传下载链路未单独核对；移动端未测。
-
-## 2026-12-14 引用消息后自动聚焦输入区
-
-**现象。** 在消息上选择「回复」后，引用条出现了，但输入区没有焦点，还要再点一次才能打字。
-
-**修复。** `ChatComposer` 监听 `reply` 出现，调用 `editor.focus({ preventScroll: true })`。与既有焦点契约分开看：进入会话的首次聚焦仍只在桌面端，发送后仍然不调用 `focus()`；「回复」是用户点出来的显式意图，桌面按钮与移动端菜单项都走这条路径。
-
-**验证。** 前端类型检查通过；浏览器夹具新增「引用消息焦点专项」——先让编辑区失焦，再点某条消息的「回复」，断言 `document.activeElement` 回到编辑区。维护者于 2026-12-14 在 Windows Edge 经 `dev:frontend` 代理手测通过：点「回复」后焦点回到输入区。
-
-**未验证。** 浏览器夹具断言本身未在本机运行（待集成/CI）；iOS 上从菜单选择回复后系统键盘是否随聚焦弹出（聚焦发生在 React 状态提交后的 effect，不在点击手势的同步栈里）。下一步：在维护者机器上跑一次集成与移动端实机确认。
-
-## 2026-12-14 聊天列表滚动：跳底与回弹被吃掉
-
-**现象。** 安卓上手指快速滚到接近最新时，列表会突然硬跳到底部；iOS 在列表两端越界时，惯性回弹被立刻“归位”。
-
-**根因。** 两处叠加。其一，`chat-timeline.scroll()` 在距底部 48 px 内就把 `following` 置为真，而 `MessageListView` 的钉底 effect 依赖了 `timeline.following`，状态一翻转就无条件写 `scrollTop = scrollHeight`，于是一次手势中途被整个吞掉。其二，越界时仍会触发 `load(older|newer)`，新行插入后的补偿写或钉底写都发生在回弹进行中，直接把原生回弹终止。
-
-**修复。** 钉底改为显式意图：只有“内容确实增长 + 视口已在底部（≤2 px）+ 距上次滚动超过 160 ms + 没有按住手指”才写；发送消息用新的 `pinTick` 信号钉底，首屏渲染同样钉底一次，“回到最新消息”按钮直接写并显式 `follow(true)`。上翻补偿在手指按住时先记账，抬手 220 ms 后一次性补上，避免在回弹中途写 `scrollTop`。`timeline.following` 不再参与钉底判定，但它仍决定按钮是否出现。
-
-**验证。** 新增回归断言：停在距底部 40 px（旧阈值内）两帧后距离必须仍在 36 px 以上，即不得被吸到底部。`pnpm run check:frontend` 41 项通过，`pnpm run check:browser` 26 项契约通过，隔离 MySQL/Redis/Edge 集成 3 项通过（含分页、引用定位、前插锚点、发送钉底、重载、回到最新）。三包类型检查与 `git diff --check` 通过。
-
-**未验证。** 真机 Android Chrome 与 iOS Safari 的手感（惯性、回弹、多指）；自动化只覆盖 Chromium/Edge 的程序化滚动与指针事件。下一步：在真机上用一条长会话核对“临近底部不跳”和“两端回弹完整”。
-
-## 2026-12-14 CI 第 28 步限流：本地绿、CI 红的真正原因
-
-**现象。** CI 在 `desktop paste` 之后等待消息“图后”超时；同一时刻日志出现 `stage=init`、`stage=relay` 的 `rate_limited`。
-
-**根因。** `mediaUpload` 预算是每 `(来源 IP, 账号)` 每分钟 12 次。媒体夹具与浏览器夹具用的是同两个账号（`owner` / `peer`），媒体阶段在浏览器阶段之前已经消耗掉一部分：本机实测浏览器阶段启动前 `pair` 计数为 8、`source` 为 10。CI 配置了 MinIO，会额外执行整段 S3 上传用例，把 `owner` 的计数推过 12；于是粘贴图片的那次 init 被限流，回退 relay 同样被限流，图片没上传，消息永远不出现。本机没配 S3，这一段整体跳过，计数停在 12 以下，所以一直绿。这不是“CI 环境玄学”，是夹具自身流量触发了产品限流。
-
-**复现。** 把 `mediaUpload.pair` 临时改为 9，本机立刻在同一个第 28 步出现相同的 `rate_limited` 与相同超时。
-
-**修复。** 浏览器阶段开始前清空本次运行命名空间内的 `mediaUpload` 计数（前缀含 `randomUUID`，不会影响其他运行）。产品预算保持 12 不变，断言一条未放宽；有没有 S3 都走同一条路径。给 `verifyChatBrowser` 传新 `limiter` 无效，因为媒体上传用的是 `ChatImages` 构造时捕获的限流器，这一点已写进注释，避免下次再走弯路。
-
-**验证。** `pair=9` 与恢复默认 `pair=12` 两次隔离集成各 3 项通过、退出码 0；第 28 步恢复，29–39 全部走到；`git diff --check` 与 api-server 类型检查通过。
-
-**未验证。** 远端 Linux Chromium + MinIO 的 CI 结果。
-
-## 2026-12-14 CI 第 28 步限流：本地绿、CI 红的真正原因
-
-**现象。** CI 在 `desktop paste` 之后等待消息“图后”超时；同一时刻日志出现 `stage=init`、`stage=relay` 的 `rate_limited`。
-
-**根因。** `mediaUpload` 预算是每 `(来源 IP, 账号)` 每分钟 12 次。媒体夹具与浏览器夹具用的是同两个账号（`owner` / `peer`），媒体阶段在浏览器阶段之前已经消耗掉一部分：本机实测浏览器阶段启动前 `pair` 计数为 8、`source` 为 10。CI 配置了 MinIO，会额外执行整段 S3 上传用例，把 `owner` 的计数推过 12；于是粘贴图片的那次 init 被限流，回退 relay 同样被限流，图片没上传，消息永远不出现。本机没配 S3，这一段整体跳过，计数停在 12 以下，所以一直绿。这不是“CI 环境玄学”，是夹具自身流量触发了产品限流。
-
-**复现。** 把 `mediaUpload.pair` 临时改为 9，本机立刻在同一个第 28 步出现相同的 `rate_limited` 与相同超时。
-
-**修复。** 浏览器阶段开始前清空本次运行命名空间内的 `mediaUpload` 计数（前缀含 `randomUUID`，不会影响其他运行）。产品预算保持 12 不变，断言一条未放宽；有没有 S3 都走同一条路径。给 `verifyChatBrowser` 传新 `limiter` 无效，因为媒体上传用的是 `ChatImages` 构造时捕获的限流器，这一点已写进注释，避免下次再走弯路。
-
-**验证。** `pair=9` 与恢复默认 `pair=12` 两次隔离集成各 3 项通过、退出码 0；第 28 步恢复，29–39 全部走到；`git diff --check` 与 api-server 类型检查通过。
-
-**未验证。** 远端 Linux Chromium + MinIO 的 CI 结果。
-
-## 2026-12-14 失败提示 DOM 竞态的真实原因
-
-**现象。** CI 等待“图片发送失败”提示可见超时；本机同样失败。
-
-**根因。** 页面探针记录：`fui-toast-show` 在 256 ms 派发，`fui-Toaster` 子树在 308 ms 被移除，期间没有任何 `fui-toast-dismiss` 事件。提示实际只存在约 50 ms，DOM 轮询必然与之竞速；此前改用 `.fui-ToastTitle` 选择器并没有改变竞态，所以 CI 仍然失败。图片上传本身没有坏：初始化和同源回退都被夹具主动拦截，失败气泡与重试入口都在。
-
-**修复。** 夹具在点击前注册 `fui-toast-show` 监听，事件后在 2 秒内逐帧读取标题文本并记录；断言该文本等于“图片发送失败”，同时保留失败气泡、重试、重试后真实上传与接收端显示。断言不再依赖提示在 DOM 中停留多久，也没有放宽文案要求。
-
-**验证。** 本机隔离 MySQL、Redis 15、Edge 下 `pnpm run test:integration` 3 项通过，退出码 0，37.96 秒；失败段 13–16 与重试 17 全部走到。`git diff --check` 与 api-server 类型检查通过。
-
-**未验证。** 远端 Linux Chromium + MinIO 的 CI 结果。
-
-**未解决。** 提示被挂载后约 50 ms 即随 toaster 子树移除，属产品侧反馈闪烁；本轮只让测试不再与之竞速，未修该行为。下一步：定位 toaster 子树被替换的触发点。
-
-## 2026-12-14 图片上传失败提示定位
-
-CI 等待“图片发送失败”超时。本机复现时初始化和同源回退都已被拦截，失败气泡可重试，Fluent 标题文字匹配、宽 242 px 且可见，全页文本定位仍超时。夹具改用可见的 Fluent 标题精确匹配，同步检查失败气泡，限定本会话上传 POST，断言初始化及回退均被拦截，并在 finally 解除拦截。
-
-本机隔离 MySQL、Redis 15 与 Edge 执行 `pnpm run test:integration`，3 项通过，退出码 0，耗时 38.50 秒。未在 Linux Chromium 与 MinIO 上验证。下一步：提交修正后核对新提交的 CI integration 结果。
-
-## 2026-12-14 消息时间胶囊
-
-时间分隔滚出视口后无法判断当前阅读位置。聊天列表保留原分段，单独悬浮首条可见普通消息的时间，系统行不固定。原型首测发现顶距叠加到 24 px，修正后 Chromium 和 WebKit 共 26 项契约通过。`pnpm run check:frontend` 类型检查及 41 项测试通过，隔离 MySQL、Redis 与 Edge 集成 3 项通过（38.08 秒），覆盖快速滚动、历史前插和引用定位。
-
-本次 UI 无 DDL。此前云空间声明新增 `cloud_policy` 表和两个媒体索引，未检查或同步部署库。本轮未跑全量发布门禁。人工验收：维护者确认聊天页顶距、换时和推顶符合预期。下一步：部署整套云空间功能前，审阅 `pnpm run db:plan` 的只读计划。
-
-## 2026-12-14 关联附件与退出验证
-
-重复发送原先只显示释放量，无法检查引用范围。文件页增加本人次数、关联筛选、定位和带版本检查的整组移除。浏览器夹具将上传失败拦截提前，精确区分两个移除按钮，细分退出阶段并先关闭浏览器再回收服务端。
-
-三包类型检查通过。隔离 MySQL、Redis 15 和 Edge 下 `pnpm run test:integration` 3 项通过，退出码 0，耗时 37.94 秒。已验证跨账号引用保留、旧版本拒绝、整组计量、本地大图与预览回收。第 30 到 38 步约 7.3 秒，期间之前的媒体请求仍出现 ECONNRESET，未证实上次中断原因。真实桶删除和远程 CI 尚未验收。
-
-人工验收：维护者确认从关联记录跳转至多图消息时，能正确定位到指定图片。
-
-下一步：在隔离 MinIO 中核实最后引用解除后，大图和预览均被回收。
-
-## 2026-12-14 云空间与文件页
-
-**现象与根因。** 原上传只识别独立媒体 ID，随机密文无法用于内容去重，过期任务也没有共享位置保护。
-
-**改动。** [媒体设计](docs/media/CLOUD-FILES.md)记录压缩字节摘要、发送事务内的 5 GiB 账本、历史回填、延迟回收、双端文件页及迁移边界。结构新增策略表与两个非唯一索引，未同步部署库。
-
-**验证。** `pnpm run typecheck` 的 API、WS 通过；前端首次报 files.tsx:117 TS2375，修正空属性后 `pnpm --filter @closechat/frontend run typecheck` 通过。媒体、路由、队列、结构和前端错误专项 31 项通过。`pnpm run check:browser` 双引擎 24 项通过。`git diff --check` 通过。
-
-**未验证。** 未运行全量门禁、真实 MySQL、MinIO、正式浏览器集成或部署；旧库兼容分支与后补的跨账号夹具未复跑类型检查。并发首次上传依赖后台合并，未提供全局物理限额。
-
-**位置复核。** 仅查摘要可能命中故障桶。秒传和合并改为事务外校验登记位置的两份密文、事务内复核位置；本地重试只查本地，避免按新增占用重复预检。`node --test tests/s0/media.test.ts` 12 项通过，API 类型复查通过。临时目录与存储替身验证缺少变体、摘要不符、其他位置可读的情形，不代替真实 MinIO 故障演练。
-
-**配额专项补测。** `node --test --test-name-pattern="cloud quota" tests/s0/media.test.ts` 通过 3 项，其中 2,112 组输入验证新增去重、受保护组、最短淘汰前缀与容量不足拒绝。MySQL 夹具补充物理位置相同、回收两条别名及唯一存活引用断言。WSL Ubuntu-a10 处于停止状态，未运行会重建测试库的本地脚本，真实回收结果待验证。
-
-**人工只读验收。** 维护者确认文件页入口、5 GiB 总量及历史收发图片显示符合预期。未验证移除、满额拒绝及自动清理。
-
-**下一步。** 在隔离夹具中验证满额拒绝和开启清理后的重试，核对另一账号的共享引用仍可读取。
-
-## 2026-12-12 支持多个生产入口
-
-`CLOSECHAT_PUBLIC_URL` / `CLOSECHAT_ADMIN_URL` 仍是唯一主入口；新增可选的 `CLOSECHAT_PUBLIC_ORIGINS` / `CLOSECHAT_ADMIN_ORIGINS`（逗号分隔的规范 origin）作为额外允许来源。主入口恒定被允许，列表项只放行、不对外宣称。
-
-- 校验：`readOriginList` 与 `check:workspace` 拒绝非 HTTPS、带路径/查询/凭据的项，并要求列表包含主入口；缺失或留空回退到只允许主入口。
-- 运行时：聊天 ingress 按集合比对 WebSocket 的 `Origin`；管理端写请求只认集合，去掉了生产下隐式放行请求 Host 的兜底（开发页仍保留，因为绑定地址不是浏览器地址）。
-- 启动日志新增 `origins` 一行，运维可直接看到放行集合。
-
-验证：`pnpm run check` 通过，173 项离线测试（新增来源列表用例）、三包类型检查、22 项夹具契约（双引擎）；`check:workspace` 与 `check:local` 均通过。
-
-未验证：真实多域名部署下的 WS 与登录行为，以及 CI 运行记录。
-
-P.S.历史轮次里的本机路径与 `_audit/` 引用是当时工作环境的记录；`_audit/` 刻意不入库，克隆仓库后它不存在属正常状态
-
-## 2026-12-13 时间轴分段与相对时间标签
-
-**现象。** 消息流只按天切分，昨天以前的行只显示裸时刻；会话列表与气泡各有一套时间规则，且都用宿主时区的 `startOfDay` 做 24 小时算术。
-
-**改动。**
-
-- 新增 `packages/shared/src/time-format.ts`：一个日历阶梯（今天 → 昨天 → 最近七个日历日走星期 → 同年月日 → 跨年带年份）提供三种投影（完整标签、日期标签、紧凑标签），并给出时间轴分段判定。日期差用目标时区的日历日索引比较，不做 24 小时相减。
-- 时间轴分段：跨天与同日沉默（≥5 分钟）都会让分隔元素出现，出现时标签与气泡共用同一条阶梯（今天裸时刻，昨天/星期X/日期带前缀）；不为每天固定加日期卡片。非法时刻不移动游标。系统行与普通行同一条投影。
-- 气泡的精确时间改为桌面端悬浮显示（与回复菜单同一显隐机制）；移动端只隐藏文字、保留盒子，行高不变。
-- 会话列表、好友请求改用同一个紧凑投影；管理端保留绝对时间，审计需要完整日期。
-
-验证：`pnpm run check` 209 项离线测试、22 项夹具契约（双引擎）。新增 `tests/s0/time-format.test.ts` 11 项，第一个用例把三个时区 × 八个时段的分段结果打进日志（`[time]` 前缀），可直接核对星期、月日与年份三级标签；`tests/s0/timeline.test.ts` 补日界卡片、时刻卡片、系统行同轴与非法时刻用例。
-
-未验证：真实浏览器里的悬浮显隐与 320 宽下占位保留，需维护者人工验收（夹具已加断言，尚未跑通集成）。
-
-## 2026-12-12 管理端列表、详情与头像编辑
-
-**改动。**
-
-- 新增 `admin-data-table.tsx`：>959px 使用 Fluent `DataGrid` 并给每列最小宽度，≤959px 用同一份列定义渲染卡片；用户、邀请码、授权、审计四页全部接入，页面不再自己包裹横向滚动。
-- 用户列表新增头像列；`admin-store.searchUsers` 返回 `avatar`，类型两侧同步。
-- `user-detail.tsx` 从只读改为可编辑：资料页支持更换/移除头像（本地先校验 512 KiB 与 MIME）与昵称，保存走 `PATCH /admin/api/v1/users/:id/profile`，需要 `user.profile.update` 动作票据；服务端用 `sharp` 解码、限制 200 万像素、统一转为 WebP 512 后入库，并写审计 `user.profile.update`。
-- 用户资料更新改为事务内 `SELECT ... FOR UPDATE` 再 `UPDATE`，避免 MySQL「影响行数为 0」被误判为账号不存在，同时补 `updated_at`。
-- 审计页增加起止日期筛选与「筛选」按钮，导出改用 XHR 显示真实进度并延迟释放下载 URL。
-
-验证：`pnpm run check` 196 项离线测试、22 项夹具契约（双引擎）；`tests/s0/service.test.ts` 新增资料编辑正反例，覆盖缺票据、空昵称、无效头像、票据绑定与审计动作。
-
-未验证：管理端真实浏览器交互与 320/600/960 三档视觉；`AdminStateView`、`AdminStatusTag`、关闭弹窗焦点回收仍未做。
-
-## 2026-12-12 管理端对照清单成文
-
-通读参考管理端（`geo-adminweb`）后新增 [管理端界面对照与改进清单](docs/operations/ADMIN-CONSOLE-IMPROVEMENTS.md)，把它的列表抽象、移动端卡片退化、分页、状态标签、三态容器、用户详情 Tab、头像、文件选择与上传进度等已验证做法逐项对照到 CloseChat。
-
-当前差距按优先级列为 17 项：P0 五项（用户详情缺失、头像不可见、列表无分页、列宽未约束、邀请码创建体验），P1 六项（三个共享组件、页面骨架、审计筛选、授权冲突提示），P2 六项（危险操作确认、空态文案、时间格式、长文本、键盘焦点、320 宽验收）。
-
-未验证：本轮只产出文档，未改动管理端代码，也没有浏览器验收。
-
-## 2026-12-12 上传队列卡死、排序与取消的三处缺陷
-
-**现象。** 真实页面发送图片后进度不动、新任务排在列表末尾、取消按钮点不动。
-
-**根因（三条独立）。**
-
-1. `outbox-uploader.ts` 里兜底扫描的 `setInterval` 被编码损坏并进了 `//` 注释，上传池只在上传快照变化时扫描一次；claim 或请求失败后不再重试。
-2. `outbox.ts` 的 `kick()` 在 `!socket.hasSynced` 时直接 return，不安排下一次唤醒，已传完的条目永远停在“发送中”。
-3. `queue-model.ts` 按 `at` 升序排序；`queue.tsx` 在 `status === 'sending'` 时禁用取消。
-
-**修复。** 重写上传池（UTF-8、周期扫描保留、取消即 abort 并释放 claim）；`kick()` 在未同步或离线时 2 秒后重试；排序改为最新在上、同毫秒按 id 稳定；取消始终可用，取消发送中的条目在文档里写明“服务端可能已提交”；恢复被写成 `闄勪欢` 的文案。
-
-验证：`pnpm run typecheck`；`pnpm run test:queue` 8/8；`pnpm run check` 195 项离线测试、22 项夹具契约（双引擎）。维护者在真实页面按“发大图、上传中取消、断媒体失败重试、多标签只传一次”五步确认通过。
-
-未验证：队列页面的浏览器级断言仍未进夹具。
-
-## 2026-12-12 队列从对话框改为独立页面
-
-**改动。** 队列不再是弹窗，改为 `/queue` 路由，与消息、好友、设置同级；桌面入口成为可高亮的导航项（仍在账户行上方），移动端入口仍在顶栏主题按钮左侧，两者都显示活动附件数角标。
-
-- 分组规则抽成 `queue-model.ts` 的纯函数：一条消息一组、同会话不合并、附件保留名称与各自进度、整体进度取平均。
-- 页面 `pages/queue.tsx`：可折叠分组、逐附件行（文件名、大小、进度）、失败组可重试、取消只到消息级；折叠用 200 ms 网格行高过渡，`prefers-reduced-motion` 关闭。
-- 发件箱视图新增 `files[]`（名称、大小、进度、是否已传），进度按索引记录，避免同名文件互相覆盖。
-- `discard` 现在对上传中的条目同样生效，并释放该会话的在飞标记。
-
-验证：`pnpm run check` 通过，171 项离线测试（新增 6 项队列规则用例）、三包类型检查、22 项浏览器夹具契约（双引擎）；`pnpm run test:queue` 单独跑队列规则。
-
-未验证：队列页面的浏览器级交互（折叠、取消、失败重试的端到端断言）尚未写进夹具；真实浏览器只做过原型页冒烟。
-
-## 2026-12-12 Windows 归档校验不再依赖 unzip
-
-**现象。** `package.yml` 的 Windows 任务停在 `unzip: command not found`（exit 127），位置是“归档只带编译产物”这一步。
-
-**根因。** 该步骤用 `shell: bash`，在 windows runner 上是 Git Bash：既没有 `unzip`，其 `tar` 也是 GNU tar，读不了 zip。PR #3 只改了四个 md 文件，与这次失败无关；失败来自工作流自身对 `unzip` 的依赖，只是要等 Windows 任务走到这一步才暴露。
-
-**修复。** zip 改用 Python 标准库 `zipfile` 解压（三平台 hosted runner 均自带），tar.gz 仍用 `tar -xzf`。四条断言一条未删：`dist/server.js`、`dist/admin-server.js`、`start.sh`、`node --check`。
-
-**验证。** 本机确认 `unzip` 不存在；用与 `package.mjs` 相同的 `tar -a` 生成 zip，再在 Git Bash 执行同一段脚本，输出 `SIM_OK`。期间发现 `Compress-Archive` 生成的条目带反斜杠，不能作为模拟来源，已用 bsdtar。
-
-## 2026-12-12 协作入口重写与本机路径清理
-
-**现象。** 克隆仓库后 `AGENTS.md` 第一步就指向 `_audit/README.md`，而该目录在 `.gitignore` 里：站内 85 条 Markdown 链接有 6 条断在这里，其中一条是开工必读。另有 5 处文档写了维护者本机的绝对路径。
-
-**根因。** 协作入口把"维护者本机纪律"当成了唯一入口，项目自身的约定反而没有落点。`_audit` 只在本机维护这件事，`scripts/check-workspace.ts` 的注释里写着，入口文档没写。
-
-**修复。**
-
-- `AGENTS.md` 重写为项目约定：三条不可违反的前提（服务端可解密故不是端到端加密、线上只发设备封包、聊天进程与管理进程隔离）、发布门禁、Git 危险操作边界、交接格式。
-- `_audit/` 改为条件性阅读：目录存在则以其中纪律优先，不存在则跳过，不再要求贡献者索取一个刻意不入库的目录。
-- 原"禁止 Git 写操作"改为"未经人类核查并批准，不得自主提交、回滚等危险操作"：约束的是自主性，对任何 agent 都成立，不随使用者习惯变化。
-- 本机绝对路径 5 处（`STATUS.md` 2 处、`docs/operations/03` 3 处）改为仓库根相对写法；`_bin/verify-dev.mjs` 一节注明该目录不入库。
-- `docs/operations/03` 末尾一段悬空的 `test:integration` 代码块删除：端口 3308/3307，与上文 3306 是同一段命令的矛盾版本。
-- `STATUS.md` 4 处与 `docs/chat/MESSAGE-TRANSPORT-SECRECY.md` 1 处指向 `_audit/` 的链接降级为文字引用。
-
-验证：`git diff --check` 干净；站内 85 条 Markdown 链接逐条解析，断链 0（改前 6）；盘符绝对路径命中 0（`tests/s0/local-paths.test.ts` 的故意夹具与一条正则字面量除外）。
-
-未验证：类型检查、离线套件、夹具契约与真实集成。本机未安装依赖，`pnpm run check` 没有运行。
-
-下一步（单一动作，人工闸门）：维护者确认 `AGENTS.md` 的三条前提与 Git 边界是否为对外口径；确认后补上 `_audit` 十条纪律里对 PR 有效的部分——外部贡献者读不到那批内容，却仍要满足它们。
-
-## 2026-12-09 发送行重复与原地升级（根因）
-
-**现象。** 新增的“发送行原地升级专项”断言同一节点为 false，同一会话发送后列表里出现两条同内容消息。
-
-**根因。** `mergeTimeline` 曾按 `clientMsgId` 认行；历史响应里的消息没有该字段（`decode()` 只用 `seq`），于是一条消息同时拥有 `client:…` 与 `seq:…` 两个身份，各占一行。发送期间只要触发一次 `load` 取最新页，历史副本就会和本地副本并存，表现为“发送成功后又多出一条”，也让该行看上去被卸载重建。
-
-**修复。** 身份只认服务端序号：`seq` 为真实值时用 `seq:<n>`，只有发送中（`seq` 是 `MAX_SAFE_INTEGER`）才退回 `client:<id>`；同时保留“幂等键到 React 行键”的映射，使 ACK 与 `message.new` 复用同一行键。
-
-验证：`tests/s0/timeline.test.ts` 6 项通过（含“已提交行不会被后续历史再次插入”）；`pnpm run test:local -- --skip-offline` 3/3 通过，浏览器步骤 29 项，三条中文专项全绿；`pnpm run check` 165 项离线测试与 22 项夹具契约（Chromium 与 WebKit 各 11）通过。
-
-未验证：iOS 真机键盘动画。
-## 2026-12-09 发送交互三项专项进入集成门禁
-
-**新增到真实聊天页面夹具的三条断言**（日志为中文，随 `pnpm run test:integration` 与 `pnpm run test:local` 执行）：
-
-| 日志 | 判据 |
-| --- | --- |
-| 桌面输入焦点专项 / 通过 | 点击发送后 `document.activeElement` 仍是编辑区 |
-| 发送行原地升级专项 / 通过 | 取发送中的 DOM 节点，ACK 后仍为同一节点且状态变为 `sent`，该消息在列表中只有一行 |
-| 发送后滚动到底部专项 / 通过 | 新消息确认后列表距底部不超过 2px |
-
-**支撑改动。** `mergeTimeline` 改为按 `seq` 合并，已提交行继承待发行的 React key，避免“发送中→已发送”换 key 导致卸载再插入；`data-send-state` 暴露行状态供夹具读取；补充一条纯逻辑测试锁定稳定行键。
-
-**桌面焦点契约。** 进入会话时桌面端自动聚焦编辑区一次；发送后不再调用 `focus()`；发送按钮与右下角三个浮层按钮都在 `pointerdown` 阻止抢焦点。移动端不自动聚焦，夹具用真实点击唤起输入。
-
-验证：`pnpm run test:local -- --skip-offline` 通过，3/3 集成用例，浏览器步骤 29 项（含三条新专项）；`pnpm run check` 通过，165 项离线测试与 11 项夹具契约。全量门禁第一次跑出 1 条失败，是我新增的行身份用例抓到合并规则只按 `seq` 认行、漏了 `clientMsgId`；改为幂等键优先后转绿。移动端 320px 的键盘行为没有写成断言：桌面 Chromium 无法代表 iOS 系统输入法，写了也是自欺。
-
-另核对：`ci.yml` 调用的 `build:chat`/`build:admin` 在 `packages/frontend/package.json` 中都存在；`media.upload-progress` 已在协议与网关中彻底移除，无残留。`check:browser` 的汇总行改为按实际执行数输出，现在是 `22 fixture contracts hold (11 per engine)`，不再把两个引擎的结果报成一个。
-
-未验证：iOS 真机键盘动画。
-
-## 2026-12-09 iOS 发送故障：根因、修复与验证边界
-
-**三条报错的来源不同，不是同一处。**
-
-| 报错 | 根因 | 修复 |
-| --- | --- | --- |
-| `the object cannot be cloned` | `enqueue` 把 `File` 直接放进 `postMessage`；Safari 对部分 Blob 源的结构化克隆不保证 | 端口只传 `ArrayBuffer`，页面先读字节再入队 |
-| `连接尚未就绪，请重试` | 页面刚打开就发送时宿主还没建好队列，直接抛错 | 队列操作等待宿主就绪（≤10 秒） |
-| `会话操作超时` | iOS 挂起后台标签，被选为主标签的宿主不再应答，前台永远等不到 | 可见标签探活，确有请求挂起且宿主 8 秒无应答时夺取锁 |
-
-**关于 CryptoKey 的假设被证伪。** 原先怀疑“不可导出密钥写入 IndexedDB 抛 DataCloneError”，用 WebKit 实测桌面 WebKit 可以正常存取。真正的跨端口对象是 `File`。降级分支保留，但它不是这条报错的原因。
-
-**输入区。** 发送后不再调用 `focus()`，只清空内容：桌面端焦点本来就在输入框里，移动端强行聚焦会反复唤起输入法。切页时的首次聚焦只在桌面端执行。
-
-**键盘让位。** 代码里没有 `visualViewport` 监听，移动端靠 `dvh` 与浏览器自身滚动。这一轮没有删除任何键盘相关逻辑；被观察到的“列表不让位”由发送后强制聚焦造成。
-
-**多设备断连。** 网关只在 `device_id` 相同时以 4402 替换旧连接（`gateway.ts` 的 `authenticate`），不同设备互不驱逐。这一轮没有改动鉴权、心跳、在线租约与投递路径，因此该现象不是本轮引入；需要按服务端关闭码与 presence 租约定位。
-
-验证：`pnpm run check` 通过——164 项离线测试、三包类型检查；浏览器夹具契约在同一份断言下于 Chromium 与 WebKit 各跑 11 项（共 22 项）；`pnpm run test:local -- --skip-offline` 集成 3/3。
-
-未验证：真实 iOS 设备上的端到端发送与输入法行为。CI 已安装 WebKit 并在缺失时失败，但那仍是桌面内核。

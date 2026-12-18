@@ -233,7 +233,24 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   useEffect(() => {
     let disposed = false;
     let receiving = Promise.resolve();
-    const unsubscribe = socket.subscribe((frame: ServerFrame) => {
+    let epoch = 0;
+    const receive = (frame: ServerFrame) => {
+      if (frame.type === 'plugins.changed' && frame.conversation_id === conversationId) {
+        epoch++;
+        const changed = new Set(frame.seqs);
+        live.current.clear();
+        setRows(rows => rows.map(row => {
+          if (changed.has(row.seq) && frame.locked !== false) {
+            const { key, seq, own, from, at, status } = row;
+            return { key, seq, own, from, at, status, protected_by: frame.plugin_id ?? row.protected_by ?? 'plugin', text:'消息已上锁' };
+          }
+          if (!row.reply_to || !changed.has(row.reply_to.reply_to_msg_id)) return row;
+          const { reply_to, ...rest } = row;
+          return rest;
+        }));
+        if (frame.seqs?.length) void load('around', frame.seqs[0]);
+        return;
+      }
       if (frame.type === 'message.deleted' && frame.conversation_id === conversationId) {
         for (const seq of frame.seqs) deletedSeqs.current.add(seq);
         removeRows(frame.seqs);
@@ -250,18 +267,26 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           .filter(mark => mark.conversation_id === conversationId).map(mark => mark.seq));
         removeRows([...deletedSeqs.current]);
         const restored = [...previous].filter(seq => !deletedSeqs.current.has(seq));
-        if (restored.length) void load('latest');
+        if (bounds.current.loaded) {
+          // A reconnect can miss protection changes for rows older than the sync window.
+          epoch++;
+          live.current.clear();
+          setRows([]);
+          if (bounds.current.newer) void load('around', bounds.current.first);
+          else void load('latest');
+        } else if (restored.length) void load('latest');
       }
       if (frame.type === 'message.new' || frame.type === 'sync.response') {
         const incoming = (frame.type === 'message.new' ? [frame.message] : frame.messages)
           .filter(message => message.conversation_id === conversationId);
+        const before = epoch;
         receiving = receiving.then(async () => {
           if (disposed) return;
           for (const message of incoming) {
             try {
               const row = await decode({ seq: message.seq, sender: message.sender_account_id, at: message.created_at,
                 ciphertext: message.ciphertext, ...(message.anchor_seq === undefined ? {} : { anchor_seq: message.anchor_seq }) });
-              if (disposed) return;
+              if (disposed || epoch !== before) return;
               if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
               if (row.is_recalled) recalled.current.add(row.seq);
               let committed = row;
@@ -325,9 +350,16 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         else setNotice('已移入消息回收站');
         return;
       }
-    });
+    };
+    const unsubscribe = socket.subscribe(receive);
+    const local = (event: Event) => {
+      const {conversation,seqs,pluginId,locked} = (event as CustomEvent).detail;
+      receive({ type:'plugins.changed',conversation_id:conversation,seqs,plugin_id:pluginId,locked });
+    };
+    window.addEventListener('closechat:protection',local);
     return () => {
       disposed = true;
+      window.removeEventListener('closechat:protection',local);
       unsubscribe();
       window.clearTimeout(recallAction.current?.timer);
       window.clearTimeout(recallBatch.current?.timer);

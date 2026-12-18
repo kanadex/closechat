@@ -1,5 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { devRequestUrl } from '../../packages/api-server/src/dev-page.ts';
+
+test('plugin routes only rewrite HTML documents at their own mount, preserving Vite modules and HMR queries', () => {
+  const chat = { entry:'index.html' };
+  const admin = { entry:'admin.html', mount:'/custom/panel' };
+  const document = { accept:'text/html,application/xhtml+xml', 'sec-fetch-dest':'document' };
+  const script = { accept:'*/*', 'sec-fetch-dest':'script' };
+  const route = (url:string, options: typeof chat, headers: Record<string,string>) =>
+    devRequestUrl({method:'GET', url, headers}, options);
+  for (const options of [chat,admin]) {
+    for (const url of ['/src/plugins/runtime.ts','/src/plugins/center.tsx?t=123','/src/plugin-web.tsx?import',
+  '/@fs/D:/project/plugins/builtin/palette/src/client.ts','/node_modules/.vite/deps/react.js','/src/plugins/no-extension']) {
+      assert.equal(route(url,options,script),url);
+      assert.equal(route(url,options,document),url);
+    }
+  }
+  assert.equal(route('/settings/plugins/community.guard',chat,document),'/index.html');
+  assert.equal(route('/settings/plugins/community.guard',chat,script),'/settings/plugins/community.guard');
+  assert.equal(route('/settings/plugins/community.guard',admin,document),'/settings/plugins/community.guard');
+  assert.equal(route('/plugins/closechat.palette',chat,document),'/index.html');
+  assert.equal(route('/plugins/example.workbench/page',chat,document),'/index.html');
+  assert.equal(route('/plugins/runtime.ts',chat,script),'/plugins/runtime.ts');
+  assert.equal(route('/plugins/runtime.ts',chat,{accept:'*/*'}),'/plugins/runtime.ts');
+  assert.equal(route('/custom/panel/plugins/policy/closechat.veil',admin,document),'/admin.html');
+  assert.equal(route('/custom/panel/plugins/example.test',admin,document),'/admin.html');
+  assert.equal(route('/custom/panel/plugins/example.test',chat,document),'/custom/panel/plugins/example.test');
+  assert.equal(route('/settings/appearance',chat,document),'/index.html');
+});
 import { parseDevFrontendArgs, proxyOptions, type ProxyEventSource } from '../../scripts/dev-frontend.ts';
 
 test('defaults to port 17880, /ws and the target origin', () => {

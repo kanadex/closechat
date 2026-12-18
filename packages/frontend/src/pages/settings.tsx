@@ -22,7 +22,10 @@ import { AvatarField, BioField, NicknameField, PrivacyFields, draftFrom, type Pr
 import { ChoiceMenu } from '../surface-motion.tsx';
 import { SettingsBody, SettingsGroup, SettingRow, AvatarView, ConfirmDialog, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
 import { accountBarHeight, desktopLayout, settingsPaneWidthBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
-import { useThemeMode, accentOptions, type AccentId, type ThemeMode } from '../theme.tsx';
+import { PuzzlePieceRegular } from '@fluentui/react-icons';
+import { useContribution, clientBindings } from '../plugins/runtime.ts';
+import { PluginSurface, PluginSettingsEntry } from '../plugins/surface.tsx';
+import { useThemeMode, type ThemeMode } from '../theme.tsx';
 import { mediaCache } from '../media-cache.ts';
 import { AboutPage } from './about.tsx';
 import { PageTransition } from '../motion.tsx';
@@ -465,13 +468,16 @@ function ThemePreview({ kind }: { kind: ThemeMode }) {
 
 function AppearancePage() {
   const styles = useStyles();
-  const { mode, accent, setMode, setAccent } = useThemeMode();
+  const appearance = useContribution('appearance.accent').map(e=>clientBindings(e.bundle).appearance).find(Boolean);
+  const surfaces = useContribution('appearance.accent').flatMap(entry =>
+    (entry.bundle.client?.surfaces ?? []).filter(surface => surface.slot === 'appearance.accent')
+      .map(surface => ({ entry, surface })));
+  const { mode, accent, accentOptions, setMode, setAccent } = useThemeMode();
   const themes: Array<{ id: ThemeMode; label: string }> = [
     { id: 'light', label: '浅色' },
     { id: 'dark', label: '深色' },
     { id: 'system', label: '跟随系统' },
   ];
-  const accentStyles = useAccentStyles();
   return <>
     <PageHeader title="个性化" ancestors={[{ label: '设置', to: '/settings' }]} />
     <SettingsBody>
@@ -484,25 +490,21 @@ function AppearancePage() {
           </button>)}
         </div>
       </SettingsGroup>
-      <SettingsGroup title="强调色">
-        <div className={styles.swatches} role="group" aria-label="强调色">
+      {accentOptions.length ? <SettingsGroup title={appearance?.title ?? '强调色'}>
+        {surfaces.length ? surfaces.map(({ entry, surface }) => <PluginSurface key={entry.bundle.id + ':' + surface.id}
+          entry={entry} surface={surface} minHeight={104} />) : <div className={styles.swatches} role="group" aria-label="强调色">
           {accentOptions.map(option => <button key={option.id} type="button" aria-pressed={accent === option.id}
             aria-label={option.label + (accent === option.id ? '（已选择）' : '')}
-            className={mergeClasses(styles.swatch, accent === option.id && styles.swatchSelected)} onClick={() => setAccent(option.id as AccentId)}>
-            <span className={mergeClasses(styles.swatchDot, accentStyles[option.id as AccentId])} />
+            className={mergeClasses(styles.swatch, accent === option.id && styles.swatchSelected)} onClick={() => setAccent(option.id)}>
+            <svg className={styles.swatchDot} viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill={option.color} /></svg>
             <Text size={200}>{option.label}</Text>
           </button>)}
-        </div>
-        <Text size={200} className={styles.muted}>强调色会应用于按钮、开关、链接和选中状态，与浅色或深色模式一起即时生效。所有选择只写入本机浏览器。</Text>
-      </SettingsGroup>
+        </div>}
+        <Text size={200} className={styles.muted}>{appearance?.hint ?? '此选择仅在本机浏览器生效。'}</Text>
+      </SettingsGroup> : null}
     </SettingsBody>
   </>;
 }
-
-const useAccentStyles = makeStyles({
-  ocean: { backgroundColor: '#0f6cbd' }, teal: { backgroundColor: '#038387' }, violet: { backgroundColor: '#8764b8' },
-  rose: { backgroundColor: '#c2397d' }, amber: { backgroundColor: '#bc4b09' }, forest: { backgroundColor: '#2e8b57' },
-});
 
 function RootOverview() {
   const styles = useStyles();
@@ -530,6 +532,11 @@ function RootOverview() {
 function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; onSignOut: () => void }) {
   const styles = useStyles();
   const profile = useStore(sessionStore).profile!;
+  const pluginEntries = useContribution('settings.page').filter(e=>e.bundle.client?.view);
+  const surfacePages = useContribution('settings.page').flatMap(entry =>
+    (entry.bundle.client?.surfaces ?? []).filter(surface => surface.slot === 'settings.page')
+      .map(surface => ({ entry, surface })));
+  const pages = useContribution('settings.page').filter(e => e.bundle.client?.page || e.bundle.client?.forms?.length);
   return <>
     <PageHeader title="设置" />
     <div className={styles.navScroll}>
@@ -548,6 +555,13 @@ function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; 
             <span className={styles.navIcon}>{item.icon}</span><span className={styles.navLabel}>{item.label}</span>
           </Link>;
         })}
+        {pluginEntries.map(({bundle}) => <Link key={bundle.id} to={'/settings/plugins/'+bundle.id}
+          className={mergeClasses(styles.navItem,section==='plugins/'+bundle.id && styles.navItemActive)}>
+          <PuzzlePieceRegular/>{bundle.name}</Link>)}
+        {surfacePages.map(({entry,surface}) => { const to='/settings/plugins/'+entry.bundle.id+'/'+surface.id;
+          return <Link key={to} to={to} className={mergeClasses(styles.navItem,section==='plugins/'+entry.bundle.id+'/'+surface.id && styles.navItemActive)}>
+            <PuzzlePieceRegular/>{entry.bundle.name === surface.title ? surface.title : entry.bundle.name+' · '+surface.title}</Link>; })}
+        {pages.map(e => <Link key={e.bundle.id} to={'/plugins/'+e.bundle.id+'/page'} className={styles.navItem}><PuzzlePieceRegular />{e.bundle.name}</Link>)}
       </nav>
     </div>
     <div className={styles.navFooter} data-settings-footer="">
@@ -603,6 +617,7 @@ export function SettingsPage() {
                         : section === 'data/cache-content' ? <CacheContentPage />
                           : section === 'messages' ? <MessageSettingsPage />
                             : section === 'messages/trash' ? <MessageTrashPage />
+                              : section.startsWith('plugins/') ? <PluginSettingsEntry key={section} section={section} />
                               : section === 'appearance' ? <AppearancePage />
                             : <AboutPage />}
         </PageTransition>

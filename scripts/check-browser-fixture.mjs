@@ -5,8 +5,12 @@
  * evaluation mistakes fail here instead of in CI. Run: node _bin/check-browser-fixture.mjs
  */
 import { chromium, webkit } from '../packages/api-server/node_modules/playwright/index.mjs';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compile } from '../plugins/sdk/cli.mjs';
+import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 
 const page_html = `<!doctype html><meta charset="utf-8">
 <style>
@@ -360,6 +364,90 @@ check('settings prototype message page opens the trash and restores synthetic me
   assert(await page.locator('#trashEmpty').isVisible(), 'empty trash state did not appear');
 });
 
+check('plugin prototype filters cards and opens details and logs at narrow widths', async page => {
+  await page.goto(new URL('../dev/ui/plugins/index.html?state=intro', import.meta.url).href);
+  await page.getByRole('button',{name:'我已了解'}).click();
+  for (const width of [320,600,960]) {
+    await page.setViewportSize({width,height:720});
+    assert(await page.locator('.grid article').count() === 24,'plugin list contract');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'plugin layout overflow');
+    await page.getByPlaceholder('搜索插件').fill('调色板');
+    await page.getByRole('button',{name:'详情'}).click();
+    await page.getByText('权限与依赖',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'插件',exact:true}).click();
+    assert(await page.getByPlaceholder('搜索插件').inputValue()==='调色板','plugin filter lost');
+    await page.getByPlaceholder('搜索插件').fill('');
+  }
+  await page.getByRole('button',{name:'日志',exact:true}).click();
+  assert((await page.locator('pre').innerText()).includes('INFO'),'plugin log');
+});
+
+check('sandboxed plugin surface runs its own HTML, theme tokens and message bridge', async page => {
+  const root = mkdtempSync(join(tmpdir(), 'closechat-surface-browser-'));
+  try {
+    mkdirSync(join(root, 'ui', 'panel'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'surface-browser', version: '1.0.0', private: true }));
+    writeFileSync(join(root, 'README.md'), '# Surface browser fixture\n');
+    writeFileSync(join(root, 'manifest.json'), JSON.stringify({
+      id: 'fixture.browser-surface', name: '界面浏览器夹具', author: 'Fixture', description: '浏览器隔离界面夹具', version: '1.0.0', apiVersion: 1,
+      engines: { client: '^1.0.0' }, platforms: ['web'], requires: [], optional: [],
+      permissions: ['ui.surface.v1', 'settings.page.v1'],
+      client: { slots: ['settings.page'], surfaces: [{ id: 'settings', title: '设置', slot: 'settings.page', entry: 'ui/panel/index.html' }] },
+    }));
+    writeFileSync(join(root, 'ui', 'panel', 'index.html'), [
+      '<!doctype html><html lang="zh-CN"><head><link rel="stylesheet" href="./panel.css"></head><body>',
+      '<div id="out">waiting</div><script type="module" src="./panel.ts"></script></body></html>',
+    ].join('\n'));
+    writeFileSync(join(root, 'ui', 'panel', 'panel.css'), 'body{color:var(--cc-colorNeutralForeground1,#000)}');
+    writeFileSync(join(root, 'ui', 'panel', 'panel.ts'), [
+      'const host=window.closechat;',
+      '(async()=>{const init=await host.ready;const out=document.getElementById("out");if(out)out.textContent=init.theme.tokens.colorBrandBackground;',
+      'await host.storage.set("seed","ok");await host.storage.get("seed");await host.local.set("publicComputer",true);await host.local.get("publicComputer");',
+      'await host.passkey.create({});await host.copy("ok");await host.toast("success","已保存");',
+      'await host.navigate("/settings");await host.theme.setAccent("fixture.browser-surface/ocean");host.resize(180);})();',
+    ].join(''));
+    const { bundle } = await compile(root, false);
+    const document = sealSurfaceDocument(bundle.client.surfaces[0].html);
+    await page.setContent('<main></main>');
+    await page.evaluate((html) => {
+      const frame = document.createElement('iframe');
+      frame.id = 'plugin-frame';
+      frame.sandbox = 'allow-scripts';
+      frame.srcdoc = html;
+      const bridge = [];
+      window.__surfaceBridge = bridge;
+      window.addEventListener('message', event => {
+        if (event.source !== frame.contentWindow) return;
+        const message = event.data;
+        if (!message || message.source !== 'closechat.plugin') return;
+        if (message.type === 'ready') {
+          frame.contentWindow.postMessage({ source: 'closechat.host', type: 'event', event: 'init', data: {
+            plugin: { id: 'fixture.browser-surface', name: '界面浏览器夹具', version: '1.0.0' },
+            surface: { id: 'settings', title: '设置' },
+            theme: { mode: 'dark', preference: 'dark', accent: 'fixture.browser-surface/ocean', options: [],
+              tokens: { colorBrandBackground: '#123456', colorNeutralForeground1: '#fefefe' } },
+          } }, '*');
+          return;
+        }
+        if (message.type !== 'request') return;
+        bridge.push({ method: message.method, args: message.args });
+        const value = message.method === 'storage.get' ? 'ok' : message.method === 'theme.get' ? {} : true;
+        frame.contentWindow.postMessage({ source: 'closechat.host', type: 'response', id: message.id, ok: true, value }, '*');
+      });
+      document.querySelector('main').append(frame);
+    }, document);
+    const frame = page.frameLocator('#plugin-frame');
+    await frame.locator('#out').waitFor();
+    assert((await frame.locator('#out').textContent()) === '#123456', 'theme token was not delivered to the frame');
+    assert((await frame.locator('body').evaluate(node => getComputedStyle(node).color)) === 'rgb(254, 254, 254)', 'host theme CSS variables were not applied');
+    await page.waitForFunction(() => (window.__surfaceBridge ?? []).some(item => item.method === 'resize' && item.args.height === 180));
+    const methods = await page.evaluate(() => (window.__surfaceBridge ?? []).map(item => item.method));
+    for (const method of ['storage.set', 'storage.get', 'local.set', 'local.get', 'passkey.create', 'copy', 'toast', 'navigate', 'theme.setAccent', 'resize']) assert(methods.includes(method), 'bridge method missing: ' + method);
+    const blocked = await frame.locator('body').evaluate(() => { try { return typeof window.parent.document; } catch { return 'blocked'; } });
+    assert(blocked === 'blocked', 'sandbox exposed the parent document');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 const fixtureSource = readFileSync(fileURLToPath(new URL('../packages/api-server/tests/chat.browser-fixture.ts', import.meta.url)), 'utf8');
 const secrecy = fixtureSource.split("mark('transport secrecy');")[1]?.split("mark('history');")[0] ?? '';
 const responsePromise = secrecy.indexOf('const listResponse = desktop.waitForResponse(');
@@ -397,7 +485,9 @@ async function runEngine(engine, browser) {
 }
 
 const channel = process.env.CLOSECHAT_BROWSER_CHANNEL ?? (process.platform === 'win32' ? 'msedge' : undefined);
-await runEngine('chromium', await chromium.launch(channel ? { channel } : {}));
+// Playwright's Windows Edge channel crashes creating an opaque-origin sandbox iframe when site isolation trials are active.
+const edgeArgs = process.platform === 'win32' && channel ? ['--disable-site-isolation-trials'] : [];
+await runEngine('chromium', await chromium.launch({ ...(channel ? { channel } : {}), ...(edgeArgs.length ? { args: edgeArgs } : {}) }));
 
 // 同一组契约在 WebKit 上再跑一遍：Safari/iOS 的克隆、选择区与 DPI 行为与 Chromium 不同。
 const requireWebkit = process.env.CLOSECHAT_BROWSER_REQUIRE_WEBKIT === '1';

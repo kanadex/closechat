@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>插件与日志　离线合成场景</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.55 system-ui;--panel:light-dark(#fff,#282828);--line:light-dark(#ddd,#454545);--accent:light-dark(#14599b,#9ed0ff)}
+*{box-sizing:border-box}body{margin:0;background:light-dark(#f5f5f5,#1f1f1f);color:CanvasText}header,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line);background:var(--panel);padding:10px 16px;min-height:56px}
+main{padding:0 16px 36px;max-width:1040px;margin:auto}button,input,select{border:1px solid var(--line);background:var(--panel);color:inherit;border-radius:6px;padding:7px 12px;max-width:100%;font:inherit}
+button{cursor:pointer}button:hover{color:var(--accent)}input{flex:auto;min-width:0}h2{position:sticky;top:60px;background:Canvas;padding:10px 0;font-size:16px;z-index:1}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(350px,100%),1fr))}
+article{display:flex;flex-direction:column;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;overflow-wrap:anywhere}
+strong{font-size:17px;flex:1;min-width:0}.mark{font-size:22px;color:var(--accent);border:1px solid var(--line);border-radius:8px;padding:5px 10px}
+small{color:var(--accent)}footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 monospace;color:var(--accent)}
+main{animation:enter .2s ease-in}@keyframes enter{from{opacity:0}}@media(prefers-reduced-motion:reduce){main{animation:none}}
+</style>
+<header><button onclick="show('list')">插件</button><button onclick="show('logs')">日志</button><strong id="title"></strong></header>
+<main></main>
+<script>
+const p=new URLSearchParams(location.search),root=document.querySelector('main'),title=document.querySelector('#title');
+document.documentElement.style.colorScheme=p.get('theme')==='dark'?'dark':'light';
+const data=Array.from({length:24},(_,i)=>({name:['调色板','藏墨'][i]||'合成插件 '+i,desc:i===0?'将六种强调色添加到个性化设置。':i===1?'在聊天中保护选中的消息，并为新消息设置关键词规则。':'这是离线合成数据。'.repeat(i===2?10:1),on:i%3!==2}));
+let query='',position=0;
+function show(page,index){
+ if(root.querySelector('.grid'))position=scrollY;
+ title.textContent=page==='list'?'插件管理':page==='logs'?'运行日志':page==='detail'?data[index].name:'首次使用';
+ root.innerHTML='';
+ if(page==='list'){
+ root.innerHTML='<div class="bar" style="padding-top:16px"><input placeholder="搜索插件"><button onclick="show(\'intro\')">使用说明</button><span role="status">服务器插件目录已同步 · 离线合成</span></div><div id="groups"></div>';
+ const input=root.querySelector('input');input.value=query;input.oninput=()=>{query=input.value;render()};render();scrollTo(0,position);return
+ }
+ if(page==='logs')root.innerHTML='<h2>客户端　合成日志</h2><article><label><input type="checkbox" checked> 自动滚动</label><pre>'+data.map((d,i)=>'10:04:'+String(i).padStart(2,'0')+'  INFO  '+d.name+'  '+(d.on?'已启用':'已停用')).join('\n')+'</pre></article>';
+ if(page==='intro')root.innerHTML='<h2>使用插件前</h2><article>安装前核对来源、权限和版本。服务器托管的插件跟随管理员更新。<button onclick="show(\'list\')">我已了解</button></article>';
+ if(page==='detail')root.innerHTML='<h2>插件信息</h2><article><strong>'+data[index].name+'</strong>'+data[index].desc+'<small>v1.0.0　Web　兼容</small></article><h2>权限与依赖</h2><article><strong>宿主服务</strong>加密设置、口令验证、消息选择与历史扫描<strong>插件依赖</strong>无必需插件，无可选插件</article><h2>扩展位置与命令</h2><article>会话顶栏　消息菜单　多选操作栏<br>服务端命令 remember：记录字数</article><h2>使用说明</h2><article>合成手册。点击顶栏插件返回。</article>';
+ scrollTo(0,0)
+}
+function render(){
+ const out=document.querySelector('#groups');out.innerHTML='';
+ const state=p.get('state');
+ if(['empty','loading','failed','offline'].includes(state)){out.textContent=({empty:'没有已安装的插件',loading:'正在读取插件',failed:'读取失败',offline:'服务端目录暂不可用'})[state];return}
+ for(const [n,label] of ['内置','服务器托管','本机安装'].entries()){
+ const group=document.createElement('section');group.innerHTML='<h2>'+label+'</h2><div class="grid"></div>';
+ data.forEach((d,i)=>{if(!d.name.includes(query)|| (i<2?0:i<12?1:2)!==n)return;
+ const card=document.createElement('article');card.innerHTML='<div class="bar"><span class="mark">◇</span><strong>'+d.name+'</strong><label><input type="checkbox" '+(d.on?'checked':'')+'>启用</label></div><small>v1.0.0　Web　兼容　双端</small>'+d.desc+'<small>'+(i===1?14:i%3+1)+' 项权限　'+(i===1?6:0)+' 项宿主服务　'+(i>1?i%2:0)+' 项插件依赖</small><footer>CloseChat<button>详情</button></footer>';
+ card.querySelector('button').onclick=()=>show('detail',i);card.querySelector('input').onchange=e=>d.on=e.target.checked;group.lastChild.append(card)});
+ if(group.lastChild.children.length)out.append(group)
+ }
+ if(!out.children.length)out.textContent='没有匹配的插件'
+}
+show(p.get('state')==='intro'?'intro':'list')
+</script></html>

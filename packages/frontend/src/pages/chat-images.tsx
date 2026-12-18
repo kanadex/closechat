@@ -38,6 +38,12 @@ export function previewSize(width: number, height: number, scale = 1) {
 type Variant = 'preview' | 'original';
 const imageReads = new WeakMap<Uint8Array, MediaScheduler>();
 
+// Reopen encrypted cache entries through a fresh server ticket after visibility changes.
+export function invalidateImageReads() {
+  const key = sessionStore.get().device?.authKey;
+  if (key) imageReads.delete(key);
+}
+
 function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => void, visible = true) {
   const authKey = useStore(sessionStore).device?.authKey;
   const [url, setUrl] = useState('');

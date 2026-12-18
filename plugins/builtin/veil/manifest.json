@@ -1,0 +1,96 @@
+{
+  "id": "closechat.veil",
+  "name": "消息锁",
+  "description": "按账号保护云聊消息。手动选择消息，或让新消息按关键词自动上锁。",
+  "icon": "lock",
+  "category": "privacy",
+  "client": {
+    "slots": [
+      "settings.page",
+      "chat.toolbar",
+      "message.context",
+      "selection.toolbar",
+      "message.badge"
+    ],
+    "surfaces": [
+      {
+        "id": "settings",
+        "title": "消息锁",
+        "slot": "settings.page",
+        "entry": "ui/settings/index.html"
+      }
+    ],
+    "context": [
+      "conversations"
+    ]
+  },
+  "server": {
+    "guard": true
+  },
+  "permissions": [
+    "message.protect.v1",
+    "settings.page.v1",
+    "ui.chat.toolbar.v1",
+    "ui.message.menu.v1",
+    "ui.selection.menu.v1",
+    "storage.sealed.v1",
+    "auth.password.v1",
+    "auth.passkey.v1",
+    "message.selection.v1",
+    "message.scan.v1",
+    "message.observe.v1",
+    "events.protection.v1",
+    "ui.message.badge.v1",
+    "ui.surface.v1",
+    "client.conversations.v1",
+    "storage.schema.v1"
+  ],
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "CloseChat",
+  "engines": {
+    "client": "^1.0.0",
+    "server": "^1.0.0"
+  },
+  "platforms": [
+    "web"
+  ],
+  "requires": [],
+  "optional": [],
+  "services": [
+    "account.sealed.v1",
+    "credentials.argon2.v1",
+    "credentials.webauthn.v1",
+    "messages.selection.v1",
+    "messages.history.v1",
+    "events.protection.v1"
+  ],
+  "storage": {
+    "tables": [
+      {
+        "name": "settings",
+        "scope": "account",
+        "columns": [
+          {
+            "name": "slot",
+            "type": "string",
+            "nullable": false
+          },
+          {
+            "name": "settings",
+            "type": "blob",
+            "nullable": false
+          },
+          {
+            "name": "revision",
+            "type": "integer",
+            "nullable": false
+          }
+        ],
+        "primary": [
+          "slot"
+        ]
+      }
+    ]
+  }
+}

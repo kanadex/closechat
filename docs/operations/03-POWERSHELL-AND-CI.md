@@ -263,3 +263,11 @@ node scripts/check-browser-fixture.mjs
 ## CI
 
 [CI 工作流](../../.github/workflows/ci.yml) 运行工作区检查、无输出类型检查、聊天与管理双入口构建，以及隔离集成。集成任务下载同一次 workflow 的前端产物，启动三个 MySQL 实例、Redis 和两个 S3 夹具桶，并在 Chromium 验证远距引用、图片占位和实时撤回。下载夹具要求大图直接命中隔离 S3 GET，不能由中转掩盖失败；缩略图直连主动阻断后必须走密文中转，并由浏览器解密。HTTP 集成检查非成员、封禁与撤回拒绝下载，离线夹具检查密文损坏不出图。
+
+## 独立插件与开发入口
+
+`pnpm run check` 先独立编译插件，回读目录中的包校验摘要并执行插件工程测试。工作流还单独导出三个工程到运行器临时目录，逐个安装、类型检查、编译和执行测试，防止工作区依赖遮住发布缺项。独立源码制品和编译后的安装包用途见[发版与验收](../plugin-development/RELEASE.md)。
+
+插件专项测试还覆盖 `ui.shortcut.v1` 的清单约束、`scan` 命令字段、消息锁规则匹配与历史扫描逻辑、插件日志表计划和 SQLite 结构计划。`build:server` 检查 QuickJS 隔离运行时只进入聊天服务打包，管理端与 CLI 包不得携带，避免生产 `--prod` 安装缺少动态依赖或扩大管理面。隔离集成在真实 MySQL 上验证目录变更、共享日志、历史扫描、搜索与投影；浏览器夹具在独立实例上验证插件安装、调色板 QuickJS 执行、消息菜单快捷入口打开工具页并运行，以及聊天日志隔离。
+
+当 Vite 指向 `index.html` 的 title 并报告无效 JavaScript 时，先检查失败请求的原始 URL、请求目的和响应类型。`/src/plugins/runtime.ts` 等脚本必须直接进入 Vite，包含点号的插件详情及 `/settings/plugins/<id>` 只在应用挂载点按文档请求处理。`node --test tests/s0/dev-frontend.test.ts` 覆盖聊天、管理自定义路径和带时间戳的热更新。将 HTML 注册成资源或关闭错误浮层都不能恢复错误的模块响应。

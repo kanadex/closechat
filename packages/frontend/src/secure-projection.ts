@@ -15,6 +15,33 @@ export async function openDeviceValue<T>(authKey: Uint8Array, sealed: DeviceCiph
   return JSON.parse(new TextDecoder().decode(plaintext)) as T;
 }
 
+export async function protectMessages(pluginId:string,command: import('@closechat/shared/plugins').VeilCommand) {
+  const key = currentDeviceKey();
+  if (!key) throw Error('device_unknown');
+  const payload = new TextEncoder().encode(JSON.stringify({ type: 'message.protect.v1', plugin_id:pluginId, command }));
+  try {
+    const ciphertext = bytesToBase64(await sealMessage(key,payload,'client-to-server'));
+    const response = await api.pluginCommand({ ciphertext });
+    const result = await openDeviceValue<import('@closechat/shared/plugins').VeilResult>(key,response);
+    if (currentDeviceKey() !== key) throw Error('device_unknown');
+    return result;
+  } finally { payload.fill(0); }
+}
+
+/** Runs a declared server command for the active device; state stays on the server. */
+export async function runPluginCommand(pluginId: string, command: string, input: unknown) {
+  const key = currentDeviceKey();
+  if (!key) throw Error('device_unknown');
+  const payload = new TextEncoder().encode(JSON.stringify({ type: 'plugin.command.v1', plugin_id: pluginId, command, input }));
+  try {
+    const ciphertext = bytesToBase64(await sealMessage(key, payload, 'client-to-server'));
+    const response = await api.pluginCommand({ ciphertext });
+    const result = await openDeviceValue<{ output: unknown }>(key, response);
+    if (currentDeviceKey() !== key) throw Error('device_unknown');
+    return result.output;
+  } finally { payload.fill(0); }
+}
+
 export async function searchCloud(command: SearchCommand, signal?: AbortSignal): Promise<SearchResult> {
   const key = currentDeviceKey();
   if (!key) throw new Error('设备密钥尚未就绪，请稍后重试');

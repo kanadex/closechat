@@ -198,6 +198,10 @@ const send = <T>(path: string, body: unknown, method = 'POST') => call<T>(path, 
 let refreshInFlight: Promise<SessionIdentity> | null = null;
 
 export const api = {
+  plugins: () => call<import('@closechat/shared/plugins').Catalog>(EP.plugins, { cache: 'no-store' }),
+  pluginCommand: (packet: DeviceCiphertext) => call<DeviceCiphertext>(EP.plugins, {
+    method: 'POST', body: JSON.stringify(packet), cache: 'no-store',
+  }),
   search: (packet: DeviceCiphertext, signal?: AbortSignal) =>
     call<DeviceCiphertext>(EP.search, { method: 'POST', body: JSON.stringify(packet), cache: 'no-store', signal: signal ?? null }),
   cloudFiles: (body: { scope?: 'all' | 'sent' | 'received'; conversationId?: string; since?: number; until?: number;
@@ -406,6 +410,35 @@ export const api = {
 export function describeError(error: unknown, fallback = '操作未能完成，请重试'): string {
   if (error instanceof ApiError) {
     const copy: Record<string, string> = {
+      plugin_pending: '服务器的插件存储尚未就绪，请联系管理员完成基础表升级。',
+      plugin_admission_unavailable: '插件请求保护服务不可用，请联系管理员检查 Redis 连接。',
+      plugin_limit: '服务器插件未允许发送该消息',
+      plugin_invalid: '请检查插件设置',
+      plugin_input: '提交给插件的内容过长或格式不正确',
+      plugin_size: '插件包超过大小限制',
+      plugin_response: '插件返回了无效结果',
+      plugin_execution: '插件运行失败，已停止本次操作',
+      plugin_suspended: '插件连续失败，已暂停使用',
+      plugin_host_limit: '插件本次调用超过上限',
+      plugin_storage_missing: '插件数据表尚未同步，请联系管理员',
+      plugin_storage: '插件数据读写失败，已停止本次操作',
+      plugin_duplicate: '已存在相同的记录',
+      plugin_network: '插件访问外部服务失败',
+    plugin_rpc_denied: '插件没有声明调用该插件服务的权限',
+    plugin_rpc_unavailable: '目标插件服务当前不可用',
+    plugin_rpc_depth: '插件调用层级超过上限',
+    plugin_store_missing: '插件包文件缺失，请检查服务器的插件目录',
+      plugin_store: '插件包目录读取或写入失败，请检查服务器存储',
+      plugin_schema_blocked: '插件数据结构存在需要人工处理的差异',
+      plugin_schema_busy: '另一个插件结构同步正在进行',
+      plugin_schema_failed: '插件数据结构同步未完成，请重新读取计划',
+      plugin_conflict: '配置已存在，请重新打开',
+      plugin_disabled: '管理员已暂停此功能',
+      plugin_stale: '配置有变化，请重新读取',
+      veil_setup: '请先在个人设备上设置消息锁口令',
+      veil_denied: '解锁口令不正确',
+      veil_passkey: '通行密钥不可用或验证未通过，请改用口令',
+      veil_unavailable: '消息已变化，请重新选择',
       invalid_search: '搜索条件已失效，请重新输入',
       search_upgrade_pending: '搜索暂不可用，请在服务升级后重试',
       network: '网络不可用，请检查连接后重试',
@@ -460,6 +493,7 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
     if (error.status === 429) return '操作太频繁，请稍后再试';
     if (error.status >= 500) return '服务暂时不可用，请稍后再试';
   }
+  if(error instanceof Error&&error.message==='device_unknown')return '当前设备会话已变化，请刷新后重试。';
   const message = error instanceof Error ? error.message.trim() : '';
   // 服务端内部错误、SQL 与栈信息不能进入用户界面。
   if (!message || /\b(?:SQL|schema|table|column|constraint|MySQL|ER_|ECONN|ENOENT|stack|undefined|null|internal|media_[a-z_]+|invalid_[a-z_]+|duplicate_[a-z_]+)\b/i.test(message)) {

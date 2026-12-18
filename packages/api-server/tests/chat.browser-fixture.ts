@@ -234,6 +234,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   } catch (error) {
     console.log('[browser-surface-text]', (await survivor.locator('body').innerText()).slice(0, 1200));
     console.log('[browser-frame-text]', await survivor.evaluate(() => Array.from(document.querySelectorAll('iframe')).map(frame => frame.getAttribute('data-plugin-surface') + ':' + (frame.getAttribute('title') ?? '') + ':' + (frame.getAttribute('srcdoc')?.length ?? 0))));
+    try {
+      const surfaceFrame = survivor.frameLocator('iframe[data-plugin-surface]');
+      console.log('[browser-iframe-text]', await surfaceFrame.locator('body').innerText());
+      console.log('[browser-iframe-html]', (await surfaceFrame.locator('body').innerHTML()).slice(0, 2000));
+      console.log('[browser-iframe-state]', await surfaceFrame.locator('[data-veil-load]').evaluate(node => ({ load: node.getAttribute('data-veil-load'), error: node.getAttribute('data-veil-error'), text: node.textContent })).catch(reason => 'state unavailable: ' + reason.message));
+    } catch (reason) { console.log('[browser-iframe-error]', reason instanceof Error ? reason.message : String(reason)); }
     throw error;
   }
   await survivor.getByLabel('新口令',{exact:true}).fill('browser veil secret');

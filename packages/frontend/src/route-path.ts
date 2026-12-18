@@ -2,7 +2,7 @@
  * Route precedence for top-level paths. Anything not reserved is read as a username, so a new
  * page must be listed here; the check runs on the raw path and does not depend on React.
  */
-export const reservedPaths = ['login', 'register', 'welcome', 'messages', 'friends', 'settings', 'queue',
+export const reservedPaths = ['login', 'register', 'welcome', 'messages', 'friends', 'settings', 'plugins', 'logs', 'queue',
   'files', 'api', 'admin', 'ws', 'health', 'assets', 'profiles'];
 
 const validName = (value: string): value is string =>
@@ -42,7 +42,7 @@ export const tabResume = {
     if (!owner) return;
     const route = path.split('?')[0]!;
     const root = '/' + route.split('/')[1];
-    if (['/files', '/messages', '/queue', '/friends', '/settings'].includes(root)) destinations.set(root, route);
+    if (['/files', '/messages', '/queue', '/friends', '/settings', '/plugins', '/logs'].includes(root)) destinations.set(root, route);
   },
   destination(root: string) { return destinations.get(root) ?? root; },
   read<T>(key: string) { return snapshots.get(key) as T | undefined; },
@@ -64,17 +64,19 @@ export function searchRoute(path: string): SearchRoute | undefined {
 }
 
 export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'privacy' | 'security' | 'security/fingerprint'
-  | 'data' | 'data/cache-content' | 'messages' | 'messages/trash' | 'appearance' | 'about';
+  | `plugins/${string}` | 'data' | 'data/cache-content' | 'messages' | 'messages/trash' | 'appearance' | 'about';
 
 export function settingsSection(path: string): SettingsSection {
   const raw = path.split('?')[0]!.replace(/\/+$/, '');
   const suffix = raw.startsWith('/settings') ? raw.slice('/settings'.length).replace(/^\/+/, '') : '';
+  if (/^plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+(?:\/[a-z][a-z0-9_]{0,32})?$/.test(suffix)) return suffix as SettingsSection;
   switch (suffix) {
     case 'profile': return 'profile';
     case 'profile/edit': return 'profile/edit';
     case 'privacy': return 'privacy';
     case 'security': return 'security';
     case 'security/fingerprint': return 'security/fingerprint';
+    case 'veil': return 'plugins/closechat.veil';
     case 'data': return 'data';
     case 'data/cache-content': return 'data/cache-content';
     case 'messages': return 'messages';

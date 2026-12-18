@@ -13,6 +13,8 @@ import {
   DeleteRegular, DismissRegular,
 } from '@fluentui/react-icons';
 import { MAX_FORWARD_MESSAGES, placedImages, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { ChatScopeSlot, ChatToolbarSlot, SelectionToolbarSlot } from '../plugins/web-slots.tsx';
+import { ShortcutToolbar, ShortcutSelectionActions } from '../plugins/shortcuts.tsx';
 import { api, type Conversation } from '../api.ts';
 import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
@@ -224,7 +226,8 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const showNewer = timeline.hasNewer;
   const showBottom = !timeline.following || timeline.hasNewer;
   const selectedMessages = timeline.messages.filter(message => selectedSeqs.has(message.seq));
-  const selectedCopyable = selectedMessages.some(message => Boolean(message.text));
+  const protectedSelection = selectedMessages.some(m => m.protected_by);
+  const selectedCopyable = !protectedSelection && selectedMessages.some(message => Boolean(message.text));
   const canRecallSelected = selectedSeqs.size > 0 && selectedMessages.length === selectedSeqs.size
     && selectedMessages.every(message => message.own && message.status === 'sent' && !message.is_recalled && !message.system);
   const selectedForwardSeqs = [...selectedSeqs].sort((left, right) => left - right);
@@ -235,8 +238,11 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
   };
 
-  return <>
-    <PageHeader
+  useEffect(() => {
+    if (reply && timeline.messages.some(m => m.seq === reply.reply_to_msg_id && m.protected_by)) setReply(undefined);
+  }, [reply, timeline.messages]);
+  return <ChatScopeSlot key={conversationId} conversation={conversationId} messages={timeline.messages}>
+    <PageHeader actions={<><ShortcutToolbar /><ChatToolbarSlot /></>}
       title={<span className={styles.headerTitle}>
         <Button className={styles.onlyNarrow} appearance="secondary" size="small"
           style={{ color: tokens.colorNeutralForeground1, textDecoration: 'none' }}
@@ -296,10 +302,12 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       selection={selecting ? <div className={styles.selectionBar} role="toolbar" aria-label="已选消息操作" data-selection-bar>
       <Text aria-live="polite" className={styles.selectionCount} weight="semibold">已选择 {selectedSeqs.size} 条消息</Text>
       <div className={styles.selectionActions}>
+        <SelectionToolbarSlot selection={selectedMessages} />
+        <ShortcutSelectionActions rows={selectedMessages} />
         <AppMenu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" shape="circular" icon={<ArrowForwardRegular />} aria-label="转发"
-              title="转发" disabled={!canDelete || selectedSeqs.size === 0} />
+              title="转发" disabled={protectedSelection || !canDelete || selectedSeqs.size === 0} />
           </MenuTrigger>
           <MenuPopover>
             <MenuList>
@@ -328,7 +336,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     {forwardRequest ? <ForwardTargetDialog mode={forwardRequest.mode} sourceConversationId={conversationId}
       seqs={forwardRequest.seqs} onClose={() => setForwardRequest(null)}
       onDone={() => { setForwardRequest(null); if (selecting) exitSelection(); }} /> : null}
-  </>;
+  </ChatScopeSlot>;
 });
 function ForwardTargetDialog({ mode, sourceConversationId, seqs, onClose, onDone }: {
   mode: 'single' | 'group'; sourceConversationId: string; seqs: number[]; onClose: () => void; onDone: () => void;

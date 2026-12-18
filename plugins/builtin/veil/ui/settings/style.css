@@ -1,0 +1,10 @@
+:root { font-family: var(--cc-fontFamilyBase, 'Segoe UI', system-ui, sans-serif); }
+* { box-sizing: border-box; }
+body { margin: 0; background: transparent; color: var(--cc-colorNeutralForeground1, #242424); }
+.stack { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.passkey-list { display: flex; flex-direction: column; gap: 6px; }
+.passkey-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.passkey-row span { color: var(--cc-colorNeutralForeground2, #424242); font-size: 13px; line-height: 20px; }
+.rule-grid { display: grid; grid-template-columns: minmax(140px, 1.5fr) 96px minmax(120px, 1fr) minmax(120px, 1fr) auto; gap: 8px; align-items: end; padding-top: 12px; border-top: 1px solid var(--cc-colorNeutralStroke2, #d1d1d1); }
+.rule-grid:first-child { padding-top: 0; border-top: 0; }
+@media (max-width: 640px) { .rule-grid { grid-template-columns: 1fr 1fr; } .rule-keyword { grid-column: 1 / -1; } }

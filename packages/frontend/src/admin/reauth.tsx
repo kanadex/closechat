@@ -8,7 +8,7 @@ import { useState, type ReactNode } from 'react';
 import {
   Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Spinner, Text, tokens,
 } from '@fluentui/react-components';
-import { auditActionLabel, reauthNeedsPassword, type SensitiveAction } from '@closechat/shared/admin';
+import { reauthNeedsPassword, sensitiveActionLabel, type SensitiveAction } from '@closechat/shared/admin';
 import { AdminError, adminApi } from './admin-api.ts';
 import { CredentialInput } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
@@ -33,7 +33,7 @@ export function useActionToken(): ActionTokenControl {
 
   const close = (token: string) => {
     request?.resolve(token);
-    setRequest(null);
+    setPassword(''); setTotp(''); setRequest(null);
     setBusy(false);
   };
 
@@ -41,7 +41,7 @@ export function useActionToken(): ActionTokenControl {
     <AppDialog open={request !== null} onOpenChange={(_, data) => { if (!data.open && request) close(''); }}>
       <DialogSurface>
         <DialogBody>
-          <DialogTitle>再认证：{request ? auditActionLabel(request.action) : ''}</DialogTitle>
+          <DialogTitle>再认证：{request ? sensitiveActionLabel(request.action) : ''}</DialogTitle>
           <DialogContent>
             <form onSubmit={(event) => {
               event.preventDefault();
@@ -50,8 +50,8 @@ export function useActionToken(): ActionTokenControl {
               void adminApi.reauth({ password: reauthNeedsPassword(request.action) ? password : '', totp, action: request.action, target_id: request.targetId })
                 .then(result => close(result.token))
                 .catch((error: unknown) => {
-                  toast.error('再认证失败', error instanceof AdminError && error.status === 401
-                    ? '口令或动态码不正确' : error);
+                  if(error instanceof AdminError && error.status===401)toast.notify('error','再认证失败','请检查口令，使用尚未用过的新动态码。');
+                  else toast.error('再认证失败',error);
                   setBusy(false);
                 });
             }}>
@@ -81,5 +81,4 @@ export function useActionToken(): ActionTokenControl {
 
   return { ask, dialog };
 }
-
 

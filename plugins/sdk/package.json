@@ -1,0 +1,27 @@
+{
+  "name": "@closechat/plugin-sdk",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "types": "./index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts" },
+    "./ui": { "types": "./ui.d.ts", "default": "./ui.mjs" }
+  },
+  "bin": {
+    "closechat-plugin": "cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "plugin-ui.js",
+    "ui.mjs",
+    "ui.d.ts",
+    "index.d.ts",
+    "README.md"
+  ],
+  "dependencies": {
+    "esbuild": "0.25.12"
+  }
+}

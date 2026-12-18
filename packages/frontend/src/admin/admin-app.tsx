@@ -9,14 +9,16 @@ import {
   adminAuditActions, adminPasswordIssues, hasPasswordUsernameOverlap, adminRolesForDisplay, auditActionLabel,
   type AdminActor, type AdminRole, type SensitiveAction,
 } from '@closechat/shared/admin';
-import { PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
+import { PluginCenter, LogPanel } from '../plugins/center.tsx';
+import { PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
 import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
 import { ServerClock, TotpSetup } from './totp-setup.tsx';
 import { AuthLayout, ThemeToggle, CredentialInput } from '../ui.tsx';
+import { PluginDatabasePage } from './plugin-storage.tsx';
 import { useActionToken } from './reauth.tsx';
-import { navigate, useDocumentTitle, usePath } from '../router.tsx';
+import { navigate, tabResume, useDocumentTitle, usePath } from '../router.tsx';
 import { UsersPage, InvitationsPage, GrantsPage, AuditPage } from './console-pages.tsx';
 import { AdminShell, adminBasePath, tabFromPath, tabHref, type AdminNavItem, type AdminTab } from './admin-shell.tsx';
 import { useAppToast } from '../feedback.tsx';
@@ -31,6 +33,8 @@ const NAV_ITEMS: AdminNavItem[] = [
   { key: 'invitations', label: '邀请码', title: '邀请码管理', icon: <TicketDiagonalRegular /> },
   { key: 'grants', label: '授权', title: '授权管理', icon: <ShieldCheckmarkRegular /> },
   { key: 'audit', label: '审计', title: '审计查看', icon: <DocumentSearchRegular /> },
+  { key: 'plugins', label:'插件', title:'插件管理', icon:<PuzzlePieceRegular /> },
+  { key: 'logs', label:'日志', title:'运行日志', icon:<TextBulletListSquareRegular /> },
 ];
 
 type Phase = 'loading' | 'bootstrap' | 'login' | 'console';
@@ -47,6 +51,8 @@ export function AdminApp() {
   // is normalized to the first section instead of silently showing it under a bare path.
   const path = usePath();
   const pathname = path.split('?')[0] ?? '/';
+  const approval = useActionToken();
+  useEffect(() => tabResume.visit(actor?.account_id,path),[actor,path]);
   const tab: AdminTab = tabFromPath(pathname) ?? 'users';
   useEffect(() => {
     if (phase === 'console' && tabFromPath(pathname) === null) {
@@ -98,11 +104,16 @@ export function AdminApp() {
     return (
       <AdminShell actor={actor} items={NAV_ITEMS} tab={tab} onSignOut={() => void signOut()}>
         <PageTransition path={tab}>
+          {tab === 'plugins' ? <PluginCenter path={pathname} base={tabHref(adminBasePath(pathname),'plugins')}
+            admin={{ actor, api:adminApi, ask:approval.ask, storage:(ready,bundle)=>
+              <PluginDatabasePage key={bundle.id} actor={actor} ask={approval.ask} ready={ready} bundle={bundle}/> }} /> : null}
+          {tab === 'logs' ? <LogPanel admin={adminApi} /> : null}
           {tab === 'users' ? <UsersPage actor={actor} /> : null}
           {tab === 'invitations' ? <InvitationsPage actor={actor} /> : null}
           {tab === 'grants' ? <GrantsPage actor={actor} /> : null}
           {tab === 'audit' ? <AuditPage actor={actor} /> : null}
         </PageTransition>
+        {approval.dialog}
       </AdminShell>
     );
   }

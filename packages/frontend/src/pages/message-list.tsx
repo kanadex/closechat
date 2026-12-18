@@ -2,6 +2,8 @@
  * 时间线使用真实行高和浏览器原生滚动。翻页、显式定位与多选重排按消息身份
  * 一次性校正位置，滚动过程中不逐帧改写 scrollTop。
  */
+import { MessageMenuSlot, MessageTextSlot, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
+import { ShortcutMessageItems } from '../plugins/shortcuts.tsx';
 import {
   Fragment, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
 } from 'react';
@@ -323,6 +325,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     releaseClickGuard.current = { swallow, down, timer };
   }, [clearReleaseClickGuard]);
   const [menuTarget, setMenuTarget] = useState<MenuAnchor>();
+  const hasPluginMessageMenu = useHasPluginMessageMenu();
   const sent = message.status === 'sent';
   const selecting = Boolean(props.selecting);
   const selectable = selecting && sent && !message.is_recalled && !!props.onToggleSelect;
@@ -333,7 +336,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const hasMenuActions = Boolean(sent && !selecting && (
     props.onReply || (props.onCopy && message.text) || props.onForward
     || (images.length > 0 && props.onOpenImage) || (own && props.onRecall)
-    || props.onStartSelect || props.onDelete || (message.forward_group?.group_id && props.onOpenGroup)
+    || props.onStartSelect || props.onDelete || hasPluginMessageMenu || (message.forward_group?.group_id && props.onOpenGroup)
   ));
   function openFromBubble(bubble: HTMLElement, point?: { x: number; y: number }) {
     if (!hasMenuActions) return;
@@ -440,7 +443,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               <span className={styles.forwardSourceLabel}>转发自 {forwardSourceName}</span>
             </span>
           )) : null}
-          {message.forward_group ? (
+          {message.protected_by ? <MessageTextSlot seq={message.seq} protectedBy={message.protected_by} /> : message.forward_group ? (
             <button type="button" className={styles.forwardCard} tabIndex={selecting ? -1 : undefined}
               data-forward-card={message.forward_group.group_id || 'closed'}
               disabled={(!message.forward_group.group_id && !props.selecting) || Boolean(props.readOnly && !props.onOpenGroup)}
@@ -491,7 +494,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             {props.onDiscard ? <button type="button" className={styles.retry} onClick={() => props.onDiscard!(message)}>删除</button> : null}
           </> : null}
           {sent && !selecting && (props.onReply || hasMenuActions) ? <span className={mergeClasses(styles.messageActions, 'closechat-message-actions')}>
-            {props.onReply ? <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
+            {!message.protected_by && props.onReply ? <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
               disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)} /> : null}
             {hasMenuActions ? <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" data-subtle-menu-trigger="true" size="small" icon={<MoreHorizontalRegular />} aria-label="更多消息操作"
@@ -502,9 +505,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       </div>
     </div>
     <MenuPopover className={styles.menu} data-bubble-menu={menuTarget ? menuTarget instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}><MenuList>
-      {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)}>回复</MenuItem> : null}
-      {props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
-      {props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
+      {!message.protected_by && props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)}>回复</MenuItem> : null}
+      {sent && !props.readOnly ? <MessageMenuSlot message={message} /> : null}
+      {sent && !props.readOnly && !message.protected_by ? <ShortcutMessageItems text={message.text} /> : null}
+      {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
+      {!message.protected_by && props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
       {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
         {images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
       </MenuItem> : null)}
@@ -998,7 +1003,11 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   }
 
   useEffect(() => {
-    if (viewer && timeline.messages.some(message => message.seq === viewer.seq && message.is_recalled)) setViewer(undefined);
+    if (!viewer) return;
+    const close = () => setViewer(undefined);
+    window.addEventListener('closechat:invalidate', close);
+    if (timeline.messages.some(message => message.seq === viewer.seq && (message.is_recalled || message.protected_by))) close();
+    return () => window.removeEventListener('closechat:invalidate', close);
   }, [timeline.messages, viewer]);
 
   const empty = timeline.phase === 'ready' && timeline.messages.length === 0;
