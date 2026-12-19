@@ -230,6 +230,7 @@ export const PROTOCOL_VERSION = 1;
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 export interface ImageDownloadTicket {
+  source?: {conversation:string;seq:number};
   media_id: string;
   variant: 'preview' | 'original';
   key: string;

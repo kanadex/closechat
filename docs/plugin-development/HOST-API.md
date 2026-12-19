@@ -16,7 +16,8 @@
 | --- | --- | --- |
 | 工具页说明 | `settings.page.v1` | `page`：1 至 4096 字符的非空字符串 |
 | 色板 | `theme.palette.v1` | `appearance`：标题、说明、初始值与按清单顺序排列的色板；初始选项可沿用默认主题，其他选项带 16 级十六进制色阶，键为 `10` 到 `160` |
-| 消息保护 | `message.protect.v1` | `protection` 提供标签、规则初值、说明和查看期限 |
+| 聊天交互 | `ui.interaction.v1` | `interactions` 声明入口与展示时长，`interact` 返回[受限交互](CHAT-INTERACTIONS.md) |
+| 气泡 | `ui.message.bubble.v1` | `bubble` 声明样式、文案与动作引用 |
 
 程序返回其他键、Promise、函数、数组或超出长度的字符串都会被拒绝，受影响的插件在当前浏览器中暂停。宿主会补全色板键前缀，并在清单声明了色板时检查 `choices` 的顺序、键名、名称与颜色。
 
@@ -28,7 +29,7 @@
 
 声明 `client.view: true`（同时需要 `settings.page.v1` 与 `ui.view.v1`）后，客户端程序必须导出 `render` 和 `event`，宿主不再携带插件专属控件。`render({ state, form, context })` 只根据传入的 JSON 生成视图，不能访问宿主或网络；`event(input, host)` 处理 `init`、`action` 与 `reset`，可异步调用宿主桥并返回 `{ state?, form?, notice? }`。宿主在保存表单后重新调用 `render`，状态最多 64 KiB、表单最多 32 KiB、提示文字最多 200 字符。
 
-宿主桥只提供两种方法：`host.command(name, input)` 把声明过的服务端命令经设备封包发送（保护提供者走已有的 `message.protect.v1` 接合，普通插件走 `plugin.command.v1`），以及声明 `auth.passkey.v1` 时的 `host.passkey.create(options)`、`host.passkey.get(options)`。桥调用最多 16 次，客户端客体所有轮次合计 500 毫秒 CPU，等待用户确认或服务端响应的墙上时间不计入 CPU 预算。宿主错误原样落为稳定错误码并显示通知，不回显异常文本。
+宿主桥只提供两种方法：`host.command(name, input)` 把声明过的服务端命令经设备封包发送（保护动作走 `message.protect.v1`，同包普通命令走 `plugin.command.v1`），以及声明 `auth.passkey.v1` 时的 `host.passkey.create(options)`、`host.passkey.get(options)`。桥调用最多 16 次，客户端客体所有轮次合计 500 毫秒 CPU，等待用户确认或服务端响应的墙上时间不计入 CPU 预算。宿主错误原样落为稳定错误码并显示通知，不回显异常文本。
 
 视图是 `{ sections: [{ title, description?, controls }] }`，最多 16 个分组、每组 48 个控件，控件为以下字段之一：
 
@@ -92,19 +93,25 @@ window.closechat.resize(document.body.scrollHeight);
 | 成员 | 输入 | 结果与边界 |
 | --- | --- | --- |
 | `ready` | 无 | 宿主发送初始主题与插件、界面身份后完成的 Promise |
-| `command(name, input)` | 已声明服务端命令名与 JSON 输入 | 输入序列化不超过 8192 字符；保护提供者走设备封包保护命令族；未声明命令拒绝 |
+| `command(name, input)` | 已声明服务端命令名与 JSON 输入 | 输入序列化不超过 8192 字符；仅清单中的保护操作走保护命令族，普通命令仍走通用桥；未声明命令拒绝 |
 | `theme.get()` | 无 | 当前 `{ mode, preference, accent, options, tokens }`；`options` 只含标签、颜色与插件前缀标识 |
 | `theme.setAccent(id)` | `<插件标识>/<色板键>` | 需要 `theme.palette.v1`，只接受本插件色板，写回本机主题偏好 |
 | `theme.onChange(listener)` | 回调 | 浅深主题或强调色变化时推送，返回取消监听函数 |
+| `openPage(page,scope)` / `back()` | 清单声明的子页或 null，可选会话 ID | 请求进入子页或返回，保留原设置或会话上下文 |
+| `onContext(listener)` | 回调 | 路由、会话列表或本机偏好变化时收到新上下文，返回解除订阅函数 |
+| `menu.set(items)` / `menu.onAction(listener)` | 最多 8 个动作及选择回调 | 设置或主导航页面的右上角菜单，回传选中的动作 ID。空数组撤下按钮 |
+| `pickConversation()` | 无 | 需要会话权限及上下文声明。使用宿主搜索和单选列表，取消返回 null |
+| `settings.unlock(secret)` / `settings.unlockPasskey()` / `settings.run(name,input)` | 口令、系统验证或设置命令 | 只允许保护提供者的设置界面。宿主保管单次票据，命令结果不含票据。授权范围见[设置会话](../../plugins/builtin/veil/docs/interface/01-SETTINGS-AND-SHARED-COMPUTER.md) |
+| `settings.lock()` / `settings.onLock(listener)` | 无或回调 | 丢弃授权并通知插件清空敏感界面。超时、离开页面及隐藏时自动失效 |
 | `navigate(to)` | 站内路径 | 只接受以单个 `/` 开头的非认证路径，拒绝协议相对路径与控制字符 |
 | `toast(tone, message)` | `success`、`info`、`warning`、`error` 与消息 | 走统一右上角通知，消息最长 300 字符 |
 | `resize(height)` | 像素高度 | 夹在 60 至 4000，宿主据此调整 iframe；数值非有限时拒绝 |
 | `storage.get(key)` / `storage.set(key, value)` | 标识键与 JSON 值 | 按插件隔离保存在当前浏览器，值序列化不超过 4096 字符；仓库写入失败时回退本页内存 |
 | `passkey.create(options)` / `passkey.get(options)` | 注册或断言选项 | 需要 `auth.passkey.v1`，经宿主顶层页面的系统认证器完成并返回 JSON 凭据 |
-| `local.get(key)` / `local.set(key, value)` | 标识键与布尔值 | 只保存本机插件偏好，与宿主保护对话框共享同一份 `publicComputer` 等状态；键最长 31 字符 |
+| `local.get(key)` / `local.set(key, value)` | 标识键与布尔值 | 只保存本机插件偏好，与本插件回调共享，`client.blurPreference` 指定失焦清理键；键最长 31 字符 |
 | `copy(text)` | 文本 | 需要用户明确触发，最长 2048 字符，经宿主写入剪贴板；公用电脑模式不得复制恢复码 |
 
-主题令牌由宿主从当前 Fluent 主题提取，运行时同时写入 `--cc-<令牌名>` 与同名 CSS 变量，例如 `--cc-colorNeutralBackground1`、`--cc-colorBrandBackground`、`--cc-colorNeutralForeground1`、`--cc-fontFamilyBase`、`--cc-borderRadiusMedium`。页面不能用主题桥读取用户资料或会话内容；也要避免把口令、密钥、临时解锁明文写进本地偏好。宿主在 iframe 内容前注入关闭网络的 CSP，`fetch`、`XMLHttpRequest`、外部图片、表单提交与子框架都不能越过页面边界。服务端命令的权限、限流、事务和审计仍在服务端检查，页面与宿主桥都不能绕过。完整协议见[隔离插件界面](../../plugin-loader/UI-SURFACES.md)。
+主题令牌由宿主从当前 Fluent 主题提取，运行时同时写入 `--cc-<令牌名>` 与同名 CSS 变量，例如 `--cc-colorNeutralBackground1`、`--cc-colorBrandBackground`、`--cc-colorNeutralForeground1`、`--cc-fontFamilyBase`、`--cc-borderRadiusMedium`。页面不能用主题桥读取用户资料或会话内容；也要避免把口令、密钥、临时解锁明文写进本地偏好。宿主在 iframe 内容前注入关闭网络的 CSP，`fetch`、`XMLHttpRequest`、外部图片、表单提交与子框架都不能越过页面边界。服务端命令的权限、限流、事务和审计仍在服务端检查，页面与宿主桥都不能绕过。完整协议见[隔离插件界面](../plugin-loader/UI-SURFACES.md)。
 
 `ready` 解析出的初始上下文还包含 `scope`、按 `client.conversations.v1` 授权才会出现的会话列表 `conversations`、本机布尔偏好 `local` 和 `passkeysSupported`。设置界面使用这套上下文时必须把口令与恢复码只留在页面内存，在一分钟、切到后台、离开页面或公用电脑切窗时清除；本地偏好只保存布尔开关，不保存认证材料。
 
@@ -189,7 +196,7 @@ guest 是同步执行的。宿主用重放方式实现等待数据调用：程�
 
 `server.routes` 声明的路由命中后，宿主调用清单中声明的命令，输入固定为 `{ method, path, query, body }`。`method` 是大写方法名，`path` 是相对插件前缀的路径，`query` 是查询参数对象，`body` 是已解析的 JSON 请求体或 `null`。命令返回的对象被当作 HTTP 响应校验：`{ status, body?, contentType? }`，状态 200 至 599，媒体类型只允许 `application/json` 与 `text/plain`，正文序列化后不超过 16 KiB。账号路由按当前账号执行，公开路由没有账号上下文，只能访问 `scope: "global"` 的表与日志。
 
-`server.tasks` 声明的任务到期时，宿主调用对应命令，输入为 `{ task, scheduledAt }`，`scheduledAt` 是本次计划执行的毫秒时间。任务没有账号状态，不能使用 `storage.kv`，只能用全局表与日志；同一任务运行期间不会再次启动，失败只记一条固定警告日志。声明 `mutates: true` 的命令由宿主写 `plugin.access` 审计，公开路由和任务的审计操作者为空。
+`server.tasks` 声明的任务到期时，宿主调用对应命令，输入为 `{ task, scheduledAt }`，`scheduledAt` 是本次计划执行的毫秒时间。任务没有账号状态，不能使用 `storage.kv`，只能用全局表与日志；同一任务运行期间不会再次启动，失败记录阶段与调度警告。声明 `mutates: true` 的命令由宿主写 `plugin.access` 审计，公开路由和任务的审计操作者为空。
 
 ### 出网请求 host.network.fetch
 
@@ -237,7 +244,7 @@ export interface NetworkResponse { status: number; contentType: string; body: st
 | `server.rpc.provide.v1` | `server.provides` | 向其他插件提供版本化服务 |
 | `message.protect.v1` | 已审批的保护程序 | 还需核对相应服务、观察与 UI 权限 |
 
-权限与槽位必须和清单声明严格对应，多报、漏报与重复都会在安装或装载前失败。安装包上限 65536 字节、README 与单端程序的大小限制见[清单与版本判断](MANIFEST.md)。
+权限与槽位必须和清单声明严格对应，多报、漏报与重复都会在安装或装载前失败。归档上限 2 MiB、README 与单端程序的大小限制见[清单与版本判断](MANIFEST.md)。
 
 ## 失败与降级
 
@@ -263,4 +270,56 @@ export interface NetworkResponse { status: number; contentType: string; body: st
 
 ## 尚未开放的接口
 
-客户端插件没有直接网络请求，也不能把 React 组件挂进宿主树；需要自定义界面时使用隔离 iframe 与宿主桥。服务端插件已能声明 HTTP 路由、周期任务、受限出网与跨插件 RPC，但仍没有插件常驻进程、对象存储后端、作者签名或自动更新。消息发送前后的受控钩子只存在于服务端程序，客户端不能注册或改写。声明式设置表单、隔离界面、服务端命令、消息钩子、按账号状态、声明表的受限读写、插件日志、HTTP 路由、定时任务与受限出网已经开放；结构化数据只能通过声明式表结构由管理员同步，不能执行任意 SQL、访问未声明表或获取数据库连接。浏览器端只使用宿主提供的 IndexedDB 记录安装与偏好，以及按插件的本地界面设置，服务端持有插件注册表、命令状态、声明表与消息锁保护标记。扩展这些接口前先在同目录补充协议、拒绝路径、负例测试与用户可见降级，不能以“先能跑”的方式直接注入宿主对象。
+客户端插件没有直接网络请求，也不能把 React 组件挂进宿主树；需要自定义界面时使用隔离 iframe 与宿主桥。服务端插件已能声明 HTTP 路由、周期任务、受限出网与跨插件 RPC，但仍没有插件常驻进程、全站媒体存储驱动替换或自动更新。消息发送前后的受控钩子只存在于服务端程序，客户端不能注册或改写。声明式设置表单、隔离界面、服务端命令、消息钩子、按账号状态、声明表的受限读写、插件日志、HTTP 路由、定时任务与受限出网已经开放；结构化数据只能通过声明式表结构由管理员同步，不能执行任意 SQL、访问未声明表或获取数据库连接。浏览器使用 IndexedDB 记录安装与偏好、本地界面设置，并按[资源协议](../plugin-loader/PROTOCOL.md#能力协商与资源下载)缓存程序，服务端持有插件注册表、命令状态、声明表与消息锁保护标记。扩展这些接口前先在同目录补充协议、拒绝路径、负例测试与用户可见降级，不能以“先能跑”的方式直接注入宿主对象。
+
+### 进入设置的两条路径
+
+调用 `await window.closechat.settings.unlockPasskey()` 时无需传凭据或操作名。保护清单要同时提供 openChallenge、openKey 两个用途和 WebAuthn 服务。普通命令不能替代此桥。页面只在用户明确选择时调用，失败后允许重试或改用口令，取消和离开时清空输入。成功后使用与口令入口相同的 settings.run。参考[用途和提交约束](CHAT-INTERACTIONS.md)。
+
+## 气泡、反馈和对象桶
+
+客户端通过 [message.bubble](../plugin-loader/UI-SURFACES.md#消息气泡与操作反馈) 在激活时返回样式、徽标与按键声明。服务端命令可使用 [host.objects.request](OBJECTS.md) 分段读写，或用版本化 RPC 暴露对象服务。两者都在清单申请独立权限，不需要给界面传递 DOM 或存储凭据。
+
+## 分端事件日志
+
+在各自的 client 或 server 中声明 journal。下例是客户端片段，服务端只接受 loaded 和 success。
+
+```json
+{
+  "journal": {
+    "loaded": "标注工具已就绪",
+    "success": { "save": "已保存标注" },
+    "events": {
+      "editorReady": { "level": "info", "message": "编辑器已加载" },
+      "previewUnavailable": { "level": "warning", "message": "预览暂不可用" }
+    }
+  }
+}
+```
+
+- loaded 由宿主在该端加载成功后写入。无需作者手动打印插件名和版本。服务端声明随 server 一起从客户端目录剥离。
+- success 最多 48 个键。服务端按已提交的保护动作或普通命令名匹配，客户端按已完成的保护交互 ID、cleared 或设置桥动作匹配。普通命令也可使用已有的服务端 host.log。相同事件只选择一种记录方式。
+- 页面需要主动记录时调用 `await window.closechat.log("editorReady")`。仅提交事件名，来源、级别和文字由宿主从当前活动包确定。events 最多 32 个，级别为 info、warning 或 error。每个活动包每 60 秒最多接受 24 条主动事件。未知事件、附加参数和失效页面均应拒绝。日志失败不应导致业务重试。
+- 每条声明文本 1 至 80 个字符，禁止控制字符。禁止将用户输入、会话标识、消息、附件链接、个人规则、密钥、令牌或网络错误原文拼入日志。审计独立于日志，不以客户端成功提示作为授权凭证。
+
+宿主的[事件对照表](../plugin-loader/README.md#事件对照)列出各端自动记录的字段与时机。插件无需重复写加载成功或桥调用成功。自有事件应只补充宿主看不到的事实，例如界面拿到有效配置后完成初始化。拒绝事件、网络错误和关闭回执不应触发成功日志。服务端普通命令日志与 RPC 子记录一起跟随事务，查询时以请求号前缀联系管理审计，回滚后只查根调用故障。自动检查命中显示 message.inspect 和数量，禁止写入关键词。
+
+## 当前会话临时投影
+
+插件接口 1.1。保护提供者同时申请 `message.active.v1` 和 `access.activeView: true`，声明缺失、多余权限、缺少导出、非法时长分别在清单、入口或调用时拒绝。客户端要启用聊天交互槽位。纯服务端、旧客户端或未启用的页面没有临时投影。普通命令、设置页、RPC 和交互回调均无此票据。
+
+```ts
+import type { ActiveView } from '@closechat/plugin-sdk'
+export const activeView: ActiveView<{ allowed: string[] }> =
+  ({settings, deviceRef}) => settings.allowed.includes(deviceRef) ? 120 : false
+```
+
+这个同步入口只在前台进入会话且有已配置账号时运行，使用与 inspect 同级的隔离和输入预算。参数还包含 conversation。返回 false 表示不授权，0 表示持续在场，30 至 3600 的整数表示最长闲置秒数。页面的键盘、指针、滚轮和触摸输入可以续闲置时间，服务端独立限制每次连接续期不超过 30 秒。客户端活动是登录设备报告的事实，无法证明真人在看。高敏感场景应维持立即遮蔽。
+
+宿主协议见[在场授权](../plugin-loader/PROTOCOL.md#在场授权)。自定义审批仍须组合已批准的验证原语，不能通过扩充 JSON 字段自授新的凭据种类。
+
+## 发现服务与任务撤销
+
+普通命令在声明 server.rpc.v1 后调用 `host.rpc.discover()`。返回项为 `{plugin,service,version}`，范围受 server.uses、服务提供方启用状态及版本限制。实际调用 host.rpc.call 时复核。插件不得根据一次发现结果长期假定授权仍在。保护事务与发送判断不因增加发现接口获得普通命令桥。
+
+任务在插件禁用、策略禁止和调度器停止时撤销，命令、周期或版本变化后重新排期。数据库咨询锁避免同一任务在并发连接上重叠。调用方应令外部写入幂等，已送达的网络请求无法撤回，崩溃和多进程重试仍可能重复。命令 Worker 容量耗尽或异常退出时，本次调用失败并清理工作线程。后续调用重新获取线程并新建来宾上下文。

@@ -9,6 +9,7 @@ export const DEFAULT_ADMIN_PATH = '/admin';
 
 // Only mounted document routes may contain a dotted plugin ID. Vite source files can have the same basename.
 export function isPluginPage(path: string, mount = ''): boolean {
+  if (!mount && /^\/messages\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+\/?$/.test(path)) return true;
   if (!mount && /^\/settings\/plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+\/?$/.test(path)) return true;
   if (!path.startsWith(mount + '/plugins/')) return false;
   const relative = path.slice(mount.length);

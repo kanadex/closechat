@@ -4,7 +4,7 @@
  * installers unpack the archive into the exact bundle shape the registry approves.
  */
 import type { Bundle } from './registry.ts';
-import { parseBundle } from './registry.ts';
+import { compatibilityReport, parseBundle } from './registry.ts';
 
 export const PLUGIN_PACKAGE_FILE = 'closechat.plugin.ccplug';
 export const PLUGIN_PACKAGE_EXTENSION = '.ccplug';
@@ -149,6 +149,16 @@ export function bundleToPackage(bundle: Bundle): Uint8Array {
 }
 
 export function packageToBundle(bytes: Uint8Array, shipped = false): Bundle {
+  return readPackage(bytes,manifest=>parseBundle(manifest,shipped));
+}
+
+// A future-only package can still receive a rejection report. The install
+// entry point never accepts a caller-provided host version.
+export function packageCompatibility(bytes:Uint8Array){
+  return readPackage(bytes,manifest=>compatibilityReport(manifest));
+}
+
+function readPackage<T>(bytes:Uint8Array,check:(manifest:Bundle)=>T):T {
   try {
     const files = unpackZip(bytes);
     const descriptor = JSON.parse(text(files, 'closechat.package.json')) as { format?: unknown; formatVersion?: unknown; id?: unknown; version?: unknown };
@@ -168,7 +178,7 @@ export function packageToBundle(bytes: Uint8Array, shipped = false): Bundle {
     if (manifest.server && files.has('server.js')) { manifest.server.program = text(files, 'server.js'); used.add('server.js'); }
     if ([...files.keys()].some(name => !used.has(name))) throw Error('plugin_store');
     if (encoder.encode(JSON.stringify(manifest)).byteLength > PLUGIN_BUNDLE_LIMIT) throw Error('plugin_size');
-    return parseBundle(manifest, shipped);
+    return check(manifest);
   } catch (error) {
     if (error instanceof Error && (error.message === 'plugin_incompatible' || error.message === 'plugin_platform' || error.message === 'plugin_invalid')) throw error;
     throw Error('plugin_store');

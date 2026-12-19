@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash,createPublicKey,verify } from 'node:crypto';
 import { canonical, resolveGraph, type Bundle, type Installation } from '../../../plugin-loader/registry.ts';
 import { PLUGIN_PACKAGE_FILE, bundleToPackage, packageToBundle } from '../../../plugin-loader/package-file.ts';
 import { pluginStoreDirectory, preinstalledDirectory } from '../local-paths.ts';
@@ -19,6 +19,29 @@ export class PluginPackageStore {
   readonly root: string;
 
   constructor(root = pluginStoreDirectory) { this.root = resolve(root); }
+
+  /** Trust comes from deployment, never from a public key supplied by a package. */
+  verifyRelease(bundle:Bundle) {
+    const file=join(this.root,'trust.json');
+    const {release,...unsigned}=bundle;
+    if(!existsSync(file)){
+      if(release)throw Error('plugin_untrusted');
+      return;
+    }
+    try{
+      const trust=JSON.parse(readFileSync(file,'utf8'));
+      if(!trust.pins||!Array.isArray(trust.revoked))throw Error();
+      const pin=trust.pins[bundle.id];
+      if(!pin&&!release)return;
+      if(!release||!pin||pin.source!==release.source||trust.revoked.includes(release.key))throw Error();
+      const publicKey=createPublicKey(pin.publicKey);
+      if(publicKey.asymmetricKeyType!=='ed25519')throw Error();
+      const key=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
+      const payload=canonical(['closechat.release.v1',release.source,key,unsigned]);
+      const bytes=Buffer.from(release.signature,'base64url');
+      if(key!==release.key||bytes.toString('base64url')!==release.signature||!verify(null,Buffer.from(payload),publicKey,bytes))throw Error();
+    }catch{throw Error('plugin_untrusted');}
+  }
 
   private directory(id: string, release: string) {
     if (!pluginId.test(id) || !version.test(release)) throw Error('plugin_invalid');

@@ -32,7 +32,7 @@ ID 最长 64 字符，至少两段，每段用小写字母开头，可继续使�
 | --- | --- |
 | `version` | 包自身的稳定三段版本，独立更新必须大于已装版本。每段最多六位，不允许多余前导零 |
 | `apiVersion` | 清单格式，目前固定为数字 1 |
-| `engines.client` 和 `engines.server` | 宿主插件接口版本范围，当前比较基准为 1.0.0，与应用版本分开 |
+| `engines.client` 和 `engines.server` | 宿主插件接口版本范围，当前比较基准为 1.1.0，与应用版本分开 |
 | 权限名的 `v1` | 接口数据形状，新增不兼容参数时应另建版本，不复用旧字段 |
 
 允许完整版本、`=1.0.0`、`^1.0.0`、`>=1.0.0`、`<2.0.0` 和 `>=1.0.0 <2.0.0`。不支持通配符、预发布、并集或缺省小版本。范围包含当前版本时显示兼容，超出范围时拒绝，未声明的端显示未验证，格式错误拒绝。`platforms` 可以列出 web、desktop、android 和 ios。当前存在客户端入口时必须包含 web。其他平台尚未实现装载器。
@@ -48,14 +48,20 @@ ID 最长 64 字符，至少两段，每段用小写字母开头，可继续使�
 | `message.validate.v1` | `server` 及编译后的 `server.program` | 处理消息统计字段并给出布尔决策 |
 | `message.before_send.v1` | `server.hooks` 含 `message.beforeSend` 及编译后的 `beforeSend` | 在消息写入前检查、拦截或改写正文 |
 | `message.after_send.v1` | `server.hooks` 含 `message.afterSend` 及编译后的 `afterSend` | 在消息写入后接收发送事件，用于观察与日志 |
-| `message.limit.v1` | `server.maxLength` | 1 至 4096 的整数，宿主按字符串长度限制。若同时带程序需同时声明校验权限 |
-| `message.protect.v1` | `server.guard` | 使用受控的消息保护命令族 |
+| `message.limit.v1` | `server.maxLength` | 1 至 4096 的整数，宿主按字符串长度限制。普通服务端程序同时声明校验权限，保护程序用 `server.validateSend` 显式增加校验入口 |
+| `ui.interaction.v1` | `client.interactions` 和聊天槽位 | [结构化操作和回调](CHAT-INTERACTIONS.md) |
+| `message.text.v1` | `client.text` 和交互权限 | 点击时读取有限的未保护正文 |
+| `message.protect.v1` | `server.guard` 和 `access` | 使用受控的消息保护命令族 |
+| `message.active.v1` | `access.activeView: true` 和同名服务端入口 | 仅对已在场的页面提供命中后临时展示，见[调用约束](HOST-API.md#当前会话临时投影) |
 | `message.observe.v1` | `inspect` | 按已配置账号检查新消息 |
 | `ui.view.v1` | `client.view` | 插件页面程序，需同时声明 `settings.page.v1` 与 `settings.page` 槽位，客户端程序导出 `render` 与 `event` |
 | `ui.surface.v1` | `client.surfaces` | 在隔离 iframe 中运行构建后的 HTML/CSS/JS；设置页、主导航与个性化位置按 `slot` 声明 |
-| `ui.chat.toolbar.v1` | `chat.toolbar` | 保护操作入口 |
+| `ui.chat.toolbar.v1` | `chat.toolbar` | 聊天交互入口 |
 | `ui.message.menu.v1` | `message.context` | 单条操作 |
-| `ui.message.badge.v1` | `message.badge` | 遮蔽与限时查看 |
+| `ui.message.badge.v1` | `message.badge` | 保护提供者的受保护行徽标 |
+| `ui.message.bubble.v1` | `message.bubble` | [气泡样式与操作](../plugin-loader/UI-SURFACES.md#消息气泡与操作反馈)，纯客户端也可使用 |
+| `ui.feedback.v1` | `client.feedback: true` | 保护操作的短时反馈，需要气泡权限。可增选 `client.motion: true` 与 `motion(clip)`，见[图形场景](../plugin-loader/UI-SURFACES.md#声明图形场景) |
+| `storage.objects.v1` | `storage.buckets` | [私有对象桶](OBJECTS.md)，另需结构权限和服务端命令 |
 | `ui.selection.menu.v1` | `selection.toolbar` | 多选操作 |
 | `server.command.v1` | `server.commands` 与编译后的服务端 `command` 入口 | 只调用清单声明的命令；入参、状态、输出与执行时间都有上限 |
 | `storage.kv.v1` | `storage.kv: true` | 允许服务端命令返回状态文档，由宿主按插件与账号隔离保存 |
@@ -160,13 +166,14 @@ ID 最长 64 字符，至少两段，每段用小写字母开头，可继续使�
 | --- | --- |
 | `id` | 插件内唯一，作为设置或主导航路由的一段 |
 | `title` | 页面标题或主导航显示名 |
+| `pages` | 可选。设置或主导航界面可声明 1 至 16 个 `{ id, title }`，同一界面下 ID 唯一。用 [子页与会话选择](../plugin-loader/UI-SURFACES.md) 接入宿主导航 |
 | `description` | 可选说明 |
 | `icon` | 可选图标语义，与插件图标取值相同 |
 | `slot` | `settings.page`、`primary.navigation` 或 `appearance.accent` |
 | `entry` | 构建前的 HTML 路径，必须位于 `ui/` 下 |
 | `html` | 构建器写入的自包含文档，最长 1048576 字符 |
 
-槽位需要同时出现在 `client.slots`：设置界面另需 `settings.page.v1`；个性化界面需要 `theme.palette.v1` 且插件提供配色；主导航不另需设置权限。权限和槽位必须与声明集合完全一致，重复标识、缺少构建产物或未声明槽位都会被拒绝。完整安全模型、路由与宿主桥见[隔离插件界面](../../plugin-loader/UI-SURFACES.md)。示例：
+槽位需要同时出现在 `client.slots`：设置界面另需 `settings.page.v1`；个性化界面需要 `theme.palette.v1` 且插件提供配色；主导航不另需设置权限。权限和槽位必须与声明集合完全一致，重复标识、缺少构建产物或未声明槽位都会被拒绝。完整安全模型、路由与宿主桥见[隔离插件界面](../plugin-loader/UI-SURFACES.md)。示例：
 
 ```json
 {
@@ -323,4 +330,11 @@ ID 最长 64 字符，至少两段，每段用小写字母开头，可继续使�
 
 ## 安装与拒绝
 
-完整安装包上限 65536 字节，README 最多 16384 字符，单端程序最多 24576 字符。不要在说明中内嵌图片数据。README 以受限 Markdown 渲染，支持标题、列表、代码和 HTTPS 链接等，原始 HTML 不执行。超长包、重复 ID、循环依赖、缺失必需项、低版本更新、越权入口、重复命令、重复列或非空主键错误都应在安装或启用前被拒绝。宿主不解析指向任意本机路径的入口。
+编译后的清单与内联内容总计最多 1.5 MiB，单个界面最多 1048576 字符，发布归档上限 2 MiB，README 最多 16384 字符，单端程序最多 24576 字符。不要在说明中内嵌图片数据。README 以受限 Markdown 渲染，支持标题、列表、代码和 HTTPS 链接等，原始 HTML 不执行。超长包、重复 ID、循环依赖、缺失必需项、低版本更新、越权入口、重复命令、重复列或非空主键错误都应在安装或启用前被拒绝。宿主不解析指向任意本机路径的入口。
+
+
+## 协商字段
+
+client.optionalSlots 是 client.slots 的非重复真子集，仅限 chat.toolbar、selection.toolbar 和 message.context。只有不影响其余入口时才把槽位标成可选。渲染代码须能承受可选入口不存在。客户端程序、界面桥、访问协议等能力由完整清单推导，不能以可选槽位绕过。详见[协商协议](../plugin-loader/PROTOCOL.md#能力协商与资源下载)。
+
+client.surfaces[].pages[].parent、client.tokens 和 administration 见[嵌套导航与主题](../plugin-loader/UI-SURFACES.md#嵌套导航与主题)。release 由[签名构建](README.md#发布兼容和故障排查)产生，避免手写签名字段。distribution 是部署策略，不由作者决定。

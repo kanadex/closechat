@@ -53,7 +53,8 @@ async function main(): Promise<void> {
   if (targets.some(target => target.client !== 'mysql')) throw new Error('聊天运行时需要 MySQL 仓储');
   const business = mysqlPool(targets[0]!);
   const keys = mysqlPool(targets[1]!);
-  const store = new MySqlChatStore(business, keys, readRequiredEnv('CLOSECHAT_MESSAGE_KEY'), readRequiredEnv('CLOSECHAT_KEK_KEY'));
+  const mediaStorage = createMediaStorage(process.env);
+  const store = new MySqlChatStore(business, keys, readRequiredEnv('CLOSECHAT_MESSAGE_KEY'), readRequiredEnv('CLOSECHAT_KEK_KEY'), undefined, mediaStorage);
   // Earlier builds could store an impossible read cursor; heal it before serving.
   const repairedReads = await store.repairReadCursors().catch(() => 0);
   if (repairedReads) log('db', '已修正越界的已读位', { rows: repairedReads });
@@ -70,7 +71,6 @@ async function main(): Promise<void> {
   const handshake = new DeviceHandshake(loadServerKeys(readFileSync(signingKeyFile(process.env.CLOSECHAT_RSA_KEY_FILE), 'utf8')), store);
   const downloadMode = process.env.CLOSECHAT_MEDIA_DOWNLOAD_MODE?.trim() || 'direct';
   if (downloadMode !== 'direct' && downloadMode !== 'relay') throw new Error('CLOSECHAT_MEDIA_DOWNLOAD_MODE must be direct or relay');
-  const mediaStorage = createMediaStorage(process.env);
   const mediaKey = readRequiredEnv('CLOSECHAT_MESSAGE_KEY');
   const media = new ChatImages(business, store, mediaStorage, limiter, mediaKey, downloadMode);
   const stickers = new ChatStickers(business, store, mediaStorage, limiter, mediaKey, downloadMode);
@@ -90,6 +90,9 @@ async function main(): Promise<void> {
   const social: SocialDeps = {
       pool: business,
       store,
+      passkeyOrigins:development?undefined:origins,
+      pluginOperationLimit: (address,account,passkey) => limiter.pluginOperation(address,account,passkey),
+      pluginTraffic: (address,account,presence) => limiter.pluginTraffic(address,account,presence),
       pluginLimit: (address,account,packet) => limiter.pluginCommand(address,account,packet),
       searchLimit: (address, account) => limiter.search(address, account),
       lookupLimit: (address, username) => limiter.lookup(address, username),
@@ -232,8 +235,8 @@ async function main(): Promise<void> {
     if (limiter.currentMode === 'redis') log('redis', '← 连接正常', { address: redisHost });
     if (stopping) return;
     if (store.plugins.ready) {
-      let revision = (await store.plugins.read()).revision;
-      let running = false;
+      let revision = await store.plugins.reportServerEntries();
+      let running = false, failed = false;
       changes = setInterval(async () => {
         if (running || stopping) return;
         running = true;
@@ -241,11 +244,16 @@ async function main(): Promise<void> {
           const [rows] = await store.plugins.db.query('SELECT revision FROM plugin_registry WHERE slot=1');
           const next = Number((rows as {revision:number}[])[0]?.revision ?? 0);
           if (next !== revision) {
-            revision = next;
+            revision = await store.plugins.reportServerEntries();
             gateway.notifyCatalogChange();
             await store.plugins.note('host', '插件策略已刷新，修订号 ' + revision);
           }
-        } catch { log('plugins','读取插件版本失败'); }
+          if(failed)await store.plugins.note('host','插件目录读取恢复');
+          failed=false;
+        } catch {
+          if(!failed)await store.plugins.note('host','插件目录刷新失败，等待重试','error');
+          failed=true;
+        }
         finally { running = false; }
       },5000);
       changes.unref();

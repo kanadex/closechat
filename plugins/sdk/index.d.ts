@@ -8,34 +8,51 @@ export interface FormField {
 export interface FormContribution {
   id:string; title:string; description?:string | undefined; fields:FormField[]; action:string; load?:string | undefined; submitLabel?:string | undefined;
 }
+export interface PluginJournal {loaded?:string;success?:Record<string,string>;events?:Record<string,{message:string;level:'info'|'warning'|'error'}>}
 export interface ClientManifest {
   id: string;
   name: string;
   version: string;
   permissions: string[];
-  client?: { view?:boolean; colors?: Color[] | undefined; page?: string | undefined; slots:string[]; forms?:FormContribution[] | undefined;
-    surfaces?:ClientSurface[] | undefined; context?:('conversations')[] | undefined } | undefined;
+  client?: { journal?:PluginJournal; interactions?:true; text?:true; blurPreference?:string; view?:boolean; feedback?:true; motion?:true; colors?: Color[] | undefined; page?: string | undefined; slots:string[]; forms?:FormContribution[] | undefined;
+    optionalSlots?:string[]; tokens?:Record<string,string>; surfaces?:ClientSurface[] | undefined; context?:('conversations')[] | undefined } | undefined;
 }
 export type SurfaceSlot = 'appearance.accent'|'settings.page'|'primary.navigation';
 /** The build inlines entry into html; the package always carries both fields. */
 export interface ClientSurface {
   id:string; title:string; description?:string | undefined; icon?:'puzzle'|'palette'|'lock'|'note'|'shield'|'wrench' | undefined;
-  slot:SurfaceSlot; entry:string; html?:string | undefined;
+  pages?:{id:string;title:string;parent?:string}[]; slot:SurfaceSlot; entry:string; html?:string | undefined;
 }
 export interface SurfaceThemeOption { id:string; label:string; color:string }
 export interface SurfaceTheme { mode:'light'|'dark'; preference:'light'|'dark'|'system'; accent:string; options:SurfaceThemeOption[]; tokens:Record<string,string|number> }
-export interface SurfaceContext { scope:string|null; conversations:{id:string;label:string;peerId:string}[]; local:Record<string,boolean>; passkeysSupported:boolean }
+export interface SurfaceContext { page:string|null; scope:string|null; conversations:{id:string;label:string;peerId:string}[]; local:Record<string,boolean>; passkeysSupported:boolean; passkeyAddress?:{issue:'loopback';localOrigin:string}|{issue:'ip'|'insecure'}|null }
 export interface SurfaceInit { plugin:{id:string;name:string;version:string}; surface:{id:string;title:string}; theme:SurfaceTheme; context:SurfaceContext }
 export interface SurfaceHostApi {
   /** Resolves after the host has delivered the initial context. */
   ready:Promise<unknown>;
+  log(event:string):Promise<boolean>;
   command(name:string,input?:unknown):Promise<unknown>;
   navigate(to:string):Promise<boolean>;
+  menu:{
+    set(items:readonly {id:string;label:string;disabled?:boolean}[]):Promise<boolean>;
+    onAction(listener:(id:string)=>void):()=>boolean;
+  };
+  settings:{
+    unlock<T=unknown>(secret:string):Promise<T>;
+    unlockPasskey<T=unknown>():Promise<T>;
+    run<T=unknown>(name:string,input?:object):Promise<T>;
+    lock():Promise<boolean>;
+    onLock(listener:()=>void):()=>boolean;
+  };
+  back():Promise<boolean>;
+  pickConversation():Promise<string|null>;
+  openPage(page:string|null, scope?:string|null):Promise<boolean>;
+  onContext(listener:(context:SurfaceContext)=>void):()=>boolean;
   toast(tone:'success'|'info'|'warning'|'error',message:string):Promise<boolean>;
   resize(height:number):void;
   theme:{ get():Promise<SurfaceTheme>; setAccent(id:string):Promise<boolean>; onChange(listener:(theme:SurfaceTheme)=>void):()=>boolean };
   storage:{ get(key:string):Promise<unknown>; set(key:string,value:unknown):Promise<boolean> };
-  passkey:{ create(options:PasskeyRegistrationOptions):Promise<PasskeyRegistrationCredential>; get(options:PasskeyAssertionOptions):Promise<PasskeyAssertionCredential> };
+  passkey:{ openLocal():Promise<boolean>; create(options:PasskeyRegistrationOptions):Promise<PasskeyRegistrationCredential>; get(options:PasskeyAssertionOptions):Promise<PasskeyAssertionCredential> };
   local:{ get(key:string):Promise<boolean>; set(key:string,value:boolean):Promise<boolean> };
   copy(text:string):Promise<boolean>;
 }
@@ -46,8 +63,32 @@ export interface Appearance {
   initial:string;
   choices:{id:string;label:string;color:string;ramp?:Record<10|20|30|40|50|60|70|80|90|100|110|120|130|140|150|160,string>}[];
 }
+export type Glyph='lock'|'unlock'|'eye'|'bookmark'|'star'|'shield'|'check'|'info';
+export interface BubbleStyle {
+  tone?:'subtle'|'accent'|'outline'; shape?:'round'|'compact';
+  badge?:{icon:Glyph;label:string;action?:string;hover?:true;align?:"center"|"bottom"};
+}
+export interface MotionGroup {
+  pose:[number,number,number,number];
+  paths:{d:string;stroke?:number;outline?:number;cut?:boolean}[];
+}
+export interface MotionFrame {groups:MotionGroup[];shift:number;shadow:[number,number]}
+export interface MotionScene {
+  duration:number;viewBox:[number,number,number,number];gradient:[number,number,number,number];frames:MotionFrame[];
+}
+export type FeedbackEffect = {clip:string;acknowledge?:{message:string;button:string}} | {
+  duration:number;
+  /** In a 64 x 64 view box. Frames are [x, y, rotation in degrees, opacity]. */
+  layers:{path:string;fill?:boolean;frames?:[number,number,number,number][]}[];
+}
+export interface Bubble {
+  incoming?:BubbleStyle; outgoing?:BubbleStyle;
+  masked?:BubbleStyle & {placeholder:string}; revealed?:BubbleStyle;
+  feedback?:{preference:string;marked:FeedbackEffect;displayed:FeedbackEffect;cleared:FeedbackEffect;released?:FeedbackEffect};
+}
 export interface ClientContribution {
-  protection?:Protection;
+  bubble?:Bubble;
+  interactions?:Interactions;
   appearance?:Appearance;
   page?:string;
 }
@@ -81,8 +122,23 @@ export interface NetworkApi { fetch(request:NetworkRequest): NetworkResponse }
 /** Commands may call declared external origins; message hooks never receive this bridge. */
 export interface ProvidedService { service:string; version:string; command:string }
 export interface UsedService { plugin:string; service:string; version:string }
-export interface RpcApi { call(plugin:string, service:string, input:unknown): unknown }
-export interface CommandHost extends ServerHost { network: NetworkApi; rpc: RpcApi }
+export interface RpcApi { discover():Array<{plugin:string;service:string;version:string}>; call(plugin:string, service:string, input:unknown): unknown }
+export type ObjectRequest =
+  | {op:'list';bucket:string}
+  | {op:'pending';bucket:string}
+  | {op:'read';bucket:string;key:string;offset:number;version?:string}
+  | {op:'write';bucket:string;key:string;offset:number;data:string;final:boolean;upload?:string}
+  | {op:'delete';bucket:string;key:string;version:string}
+  | {op:'abort';bucket:string;upload:string};
+export interface ObjectInfo {key:string;size:number;version:string}
+export interface ObjectApi {
+  request(input:Extract<ObjectRequest,{op:'pending'}>):{key:string;upload:string;offset:number} | null;
+  request(input:Extract<ObjectRequest,{op:'list'}>):ObjectInfo[];
+  request(input:Extract<ObjectRequest,{op:'read'}>):ObjectInfo & {data:string;offset:number;done:boolean};
+  request(input:Extract<ObjectRequest,{op:'write'}>):ObjectInfo | {upload:string;offset:number};
+  request(input:Extract<ObjectRequest,{op:'delete'|'abort'}>):boolean;
+}
+export interface CommandHost extends ServerHost { objects:ObjectApi; network: NetworkApi; rpc: RpcApi }
 export interface MessageHookFacts { text:string; images:number; forwarded:boolean; conversation:string; sender:string }
 export interface AfterSendFacts extends MessageHookFacts { seq:number }
 export interface BeforeSendResult { allow?:boolean; text?:string }
@@ -95,32 +151,14 @@ export interface ServerRoute { method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE'; path:
 export interface ServerTask { name:string; every:number; command:string; description?:string }
 
 // Only the declared provider's account and current command can be addressed.
+export interface Inspection<T> {
+  settings:T; sender:string; conversation:string; text:string; attachment:boolean; forward_group:boolean;
+}
+export interface ProtectionRequest<C extends {action:string}=Record<string,unknown>&{action:string}> {
+  account:string; deviceRef:string; nonce:string; authorized:boolean; command:C;
+}
 export type ProtectionCall = <T=void>(method:'hash'|'verify'|'load'|'insert'|'update'|'selection'|'history'|'guards'
   |'registerOptions'|'register'|'assertionOptions'|'assert',args?:unknown)=>Promise<T>;
-export type Rule = {keyword:string;match:'exact'|'fuzzy';sender:string;conversation:string|null};
-export type VeilCommand =
-  | {action:'status'}
-  | {action:'setup';secret:string}
-  | {action:'settings';secret:string}
-  | {action:'configure';secret:string;rules:Rule[];revision:number}
-  | {action:'rotate';secret:string;next:string}
-  | {action:'newRecovery';secret:string}
-  | {action:'recover';recovery:string;secret:string}
-  | {action:'passkeyRegisterStart';secret:string}
-  | {action:'passkeyRegisterFinish';credential:PasskeyRegistrationCredential}
-  | {action:'passkeyRemove';secret:string;id:string}
-  | {action:'passkeyUnlockStart'}
-  | {action:'passkeyReveal';conversation:string;seqs:number[];credential:PasskeyAssertionCredential}
-  | {action:'passkeyRelease';conversation:string;seqs:number[];credential:PasskeyAssertionCredential}
-  | {action:'scan';secret:string;scope:'all'|string}
-  | {action:'lock';conversation:string;seqs:number[]}
-  | {action:'reveal';conversation:string;seqs:number[];secret:string}
-  | {action:'release';conversation:string;seqs:number[];secret:string};
-export interface VeilResult {
-  configured:boolean; recoveryAvailable?:boolean; revision?:number; rules?:Rule[]; rows?:{seq:number;text:string}[]; recoveryCode?:string;
-  passkeys?:VeilPasskeySummary[]; passkeyRegistration?:PasskeyRegistrationOptions; passkeyAssertion?:PasskeyAssertionOptions;
-  scanned?:number; locked?:number; limited?:boolean; changes?:{conversation:string;seqs:number[]}[];
-}
 export interface PasskeyRegistrationCredential { id:string; clientDataJSON:string; attestationObject:string }
 export interface PasskeyAssertionCredential { id:string; authenticatorData:string; clientDataJSON:string; signature:string; userHandle?:string|null|undefined }
 export interface PasskeyRegistrationOptions {
@@ -130,15 +168,33 @@ export interface PasskeyRegistrationOptions {
   excludeCredentials:{type:'public-key';id:string}[];
 }
 export interface PasskeyAssertionOptions { challenge:string; rpId:string; timeout:number; userVerification:'required'; allowCredentials:{type:'public-key';id:string}[] }
-export interface VeilPasskeySummary { id:string; createdAt:number; signCount:number }
-export type MessageContent = {text:string;system?:unknown;is_recalled?:boolean;reply_to?:{reply_to_msg_id:number};forward_group?:unknown};
+export type MessageContent = {text:string;attachment?:boolean;system?:unknown;is_recalled?:boolean;reply_to?:{reply_to_msg_id:number};forward_group?:unknown};
 export type StoredMessage<T extends MessageContent> = {conversation_id:string;seq:number;body:string;content?:T};
-export interface Protection {
-  defaultRule:Rule;
-  lifetimeMs:number;
-  labels:Record<'lock'|'release'|'reveal',string>;
-  description:string;
+/** Called at page entry. false denies, zero allows while present, otherwise 30..3600 seconds of inactivity. */
+export type ActiveView<T>=(input:{settings:T;conversation:string;deviceRef:string})=>false|number;
+export interface AccessContract {
+  activeView?:true;
+  table:string;passwordField:string;alternateField?:string;credentialsField?:string;alternateInput?:string;
+  operations:{name:string;kind:'status'|'create'|'open'|'manage'|'end'|'alternate'|'enroll'|'attest'|'openChallenge'|'openKey'|'challenge'|'scan'|'mark'|'view'|'viewKey'|'release'|'releaseKey';
+    fields?:Record<string,'string'|'boolean'|'integer'|'password'|'json'|'optional-json'>;outputs?:string[]}[];
 }
+export interface InteractionItem {
+  id:string;label:string;icon:Glyph;slot:'chat.toolbar'|'selection.toolbar'|'message.context'|'message.bubble';
+  target:'normal'|'owned'|'visible'|'none';limit?:number;recent?:true;
+}
+export interface Interactions {
+  idle:Glyph;active?:Glyph;status?:string;lifetimeMs?:number;items:InteractionItem[];errors?:Record<string,string>;
+}
+export interface InteractionEvent<S=unknown> {
+  id:string;slot:InteractionItem['slot'];phase:'open'|'confirm'|'result'|'cancel';
+  context:{conversation:string;rows:{seq:number;own:boolean;kind:'text'|'attachment'|'record'|'protected';text?:string}[];
+    status?:S;local:Record<string,boolean>;scopedSettings:boolean;value?:string;output?:unknown;passkeysSupported:boolean};
+}
+export type InteractionReply =
+  | {kind:'notice';text:string} | {kind:'settings';scoped:boolean} | {kind:'conceal'}
+  | {kind:'command';name:string;input?:unknown}
+  | {kind:'dialog';title:string;hint:string;confirm:string;blur?:boolean;field?:string;operation?:string;success?:string;
+      shortcut?:string;key?:{start:string;finish:string;label:string}};
 
 // Page programs describe controls, never markup or callbacks. Host owns rendering and input state.
 export type ViewTone = 'default'|'muted'|'warning'|'danger';

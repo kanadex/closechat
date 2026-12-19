@@ -100,7 +100,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return messageColumns + ', ' + extensionColumns + (this.anchorReady ? ', m.anchor_seq' : '');
   }
 
-  constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string, packageStore?: import('./plugins/store.ts').PluginPackageStore) {
+  constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string, packageStore?: import('./plugins/store.ts').PluginPackageStore, objectStorage?: import('./media/storage.ts').MediaStorage) {
     this.business = business;
     this.keys = keys;
     this.bodyKey = Buffer.from(messageKey, 'base64url');
@@ -108,7 +108,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     this.kek = Buffer.from(kekKey, 'base64url');
     this.plugins = new PluginHost(business, {
       seal: data => seal(this.bodyKey,data), open: data => open(this.bodyKey,data), content: row => this.readContent(row),
-    },packageStore);
+    },packageStore,objectStorage);
     this.search = new CloudSearch(business, this.bodyKey, {
       seal: data => seal(this.bodyKey, data), open: data => open(this.bodyKey, data),
       content: row => this.readContent(row),
@@ -763,7 +763,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       [input.conversationId, seq, messageId, input.senderAccountId, input.senderDeviceId, input.clientMsgId, input.chatType,
         body, input.now, ...extraParams],
     );
-    await this.plugins.onInsert(connection,input.conversationId,seq,input.senderAccountId,content);
+    await this.plugins.onInsert(connection,input.conversationId,seq,input.senderAccountId,content,messageId);
     if (!content.system && !content.forward_group && input.chatType === 'cloud') {
       await this.search.index(connection, input.conversationId, seq, content.text);
     }
@@ -860,12 +860,14 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const row = (rows as Record<string, any>[])[0];
     if (!row?.peer_id) return null;
     let preview = null as StoredConversationState['last_message'];
-    const protectedLast = await this.plugins.blocked(this.business,accountId,conversationId,[Number(row.seq)]);
+    const protectedLast = row.last_recalled ? undefined
+      : await this.plugins.guardOwner(this.business,accountId,conversationId,[Number(row.seq)]);
     if (row.last_body) {
       try {
         const text = row.last_recalled ? messageSummary({ text: '', is_recalled: true })
-          : protectedLast ? '消息已上锁' : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
+          : protectedLast ? '' : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
         preview = {
+          ...(protectedLast ? { protected_by: protectedLast } : {}),
           seq: Number(row.seq), text: text.length > PREVIEW_LIMIT ? text.slice(0, PREVIEW_LIMIT) + '…' : text,
           at: Number(row.last_at ?? 0), sender_account_id: row.last_sender,
         };

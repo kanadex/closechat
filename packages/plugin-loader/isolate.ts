@@ -3,17 +3,31 @@
  * functions, module resolver, browser globals, handles or asynchronous jobs
  * are installed. A rejected message check fails closed until an operator intervenes.
  */
-import { protectionBindingSchema,viewSchema, type PluginView } from '../shared/src/plugins.ts';
-import type { QuickJSWASMModule } from 'quickjs-emscripten-core';
+import { motionScene, bubbleBindingSchema,interactionSchema,interactionReply,type InteractionItem,viewSchema, type PluginView } from '../shared/src/plugins.ts';
+import {PluginFault,sourceFrames} from './diagnostics.ts';
+import type { QuickJSWASMModule, QuickJSContext, QuickJSHandle } from 'quickjs-emscripten-core';
 import type { Bundle, ClientBindings } from './registry.ts';
 
 export type HostLog = { level: 'info' | 'warning' | 'error'; message: string };
-export type HostCall = { method: 'tables.query' | 'tables.insert' | 'tables.update' | 'tables.delete' | 'network.fetch' | 'rpc.call'; args: unknown };
+export type HostCall = { method: 'tables.query' | 'tables.insert' | 'tables.update' | 'tables.delete' | 'network.fetch' | 'rpc.call' | 'rpc.discover' | 'objects.request'; args: unknown };
 export type HostCallHandler = (call: HostCall) => Promise<unknown>;
-const hostMethods = new Set<string>(['tables.query', 'tables.insert', 'tables.update', 'tables.delete', 'network.fetch', 'rpc.call']);
+const hostMethods = new Set<string>(['tables.query', 'tables.insert', 'tables.update', 'tables.delete', 'network.fetch', 'rpc.call', 'rpc.discover', 'objects.request']);
 const encoder = new TextEncoder();
 
 function byteLength(text: string) { return encoder.encode(text).byteLength; }
+
+function executionFault(context:QuickJSContext,error:QuickJSHandle,program:string,prefix=1){
+  try{
+    if(context.typeof(error)==='object'){
+      const stack=context.getProp(error,'stack');
+      try{
+        if(context.typeof(stack)==='string')return new PluginFault('plugin_execution',sourceFrames(context.getString(stack),program,prefix));
+      }finally{stack.dispose();}
+    }
+  }catch{/* The guest may throw a primitive or a hostile getter. */}
+  finally{error.dispose();}
+  return Error('plugin_execution');
+}
 
 let engine: Promise<QuickJSWASMModule> | undefined;
 async function vm() {
@@ -22,10 +36,10 @@ async function vm() {
   ]).then(([core,variant])=>core.newQuickJSWASMModuleFromVariant(variant.default));
 }
 
-export async function invoke(program:string, method:'activate'|'run'|'inspect'|'selection'|'view'|'render', input:unknown):Promise<unknown> {
+export async function invoke(program:string, method:'exports'|'activate'|'run'|'inspect'|'activeView'|'motion'|'selection'|'interact'|'view'|'render', input:unknown):Promise<unknown> {
   if (!program || program.length>24576) throw Error('plugin_size');
   const argument=JSON.stringify(input);
-  if (!argument || argument.length>(method==='inspect'||method==='view'||method==='render'?131072:32768)) throw Error('plugin_input');
+  if (!argument || argument.length>(method==='activeView'||method==='inspect'||method==='view'||method==='render'?131072:32768)) throw Error('plugin_input');
   const module=await vm();
   const runtime=module.newRuntime();
   try {
@@ -33,18 +47,20 @@ export async function invoke(program:string, method:'activate'|'run'|'inspect'|'
     runtime.setMaxStackSize(256*1024);
     const context=runtime.newContext();
     // The budget covers guest code only; creating the context and loading the WebAssembly module stays outside it.
-    const end=performance.now()+50;
+    const end=performance.now()+(method==='motion'?160:50);
     runtime.setInterruptHandler(()=>performance.now()>=end);
     try {
-      const result=context.evalCode('"use strict";\n'+program+'\n;JSON.stringify(CloseChatExtension.'+method+'('+argument+'))','plugin.js',{type:'global'});
+      const expression=method==='exports'
+        ? argument+'.every(key=>typeof CloseChatExtension[key]==="function")'
+        : 'CloseChatExtension.'+method+'('+argument+')';
+      const result=context.evalCode('"use strict";\n'+program+'\n;JSON.stringify('+expression+')','plugin.js',{type:'global'});
       if (result.error) {
-        result.error.dispose();
-        throw Error('plugin_execution');
+        throw executionFault(context,result.error,program);
       }
       try {
         if (context.typeof(result.value)!=='string') throw Error('plugin_response');
         const text=context.getString(result.value);
-        if (text.length>(method==='view'||method==='render'?65536:16384)) throw Error('plugin_response');
+        if (text.length>(method==='motion'?262144:method==='view'||method==='render'?65536:16384)) throw Error('plugin_response');
         return JSON.parse(text);
       } finally { result.value.dispose(); }
     } finally { context.dispose(); }
@@ -72,8 +88,7 @@ export async function invokeCommand(program: string, command: string, input: unk
     try {
       const result = context.evalCode('"use strict";\n' + program + '\n;JSON.stringify(CloseChatExtension.command.apply(null, ' + args + '))', 'plugin.js', { type: 'global' });
       if (result.error) {
-        result.error.dispose();
-        throw Error('plugin_execution');
+        throw executionFault(context,result.error,program);
       }
       try {
         if (context.typeof(result.value) !== 'string') throw Error('plugin_response');
@@ -139,7 +154,10 @@ async function runHosted(program: string, method: string, args: string, handle: 
           + '  delete:function(value){return __closechatCall("tables.delete",value)}\n'
           + '},network:{\n'
           + '  fetch:function(value){return __closechatCall("network.fetch",value)}\n'
+          + '},objects:{\n'
+          + '  request:function(input){return __closechatCall("objects.request",input)}\n'
           + '},rpc:{\n'
+          + '  discover:function(){return __closechatCall("rpc.discover",{})},\n'
           + '  call:function(plugin,service,input){return __closechatCall("rpc.call",{plugin:plugin,service:service,input:input})}\n'
           + '}};\n';
         const tail = '\n;JSON.stringify((function(){var result=CloseChatExtension["' + method + '"].apply(null,' + args + '.concat([__closechatHost]));return {result:result,logs:__closechatLogs};})())';
@@ -149,8 +167,9 @@ async function runHosted(program: string, method: string, args: string, handle: 
           let pendingText: string | null = null;
           try {
             if (context.typeof(pendingHandle) === 'string') pendingText = context.getString(pendingHandle);
-          } finally { pendingHandle.dispose(); result.error.dispose(); }
-          if (!pendingText) throw Error('plugin_execution');
+          } finally { pendingHandle.dispose(); }
+          if (!pendingText) throw executionFault(context,result.error,program,prelude.split('\n').length-1);
+          result.error.dispose();
           let pending: { method?: unknown; args?: unknown };
           try { pending = JSON.parse(pendingText); } catch { throw Error('plugin_execution'); }
           if (typeof pending.method !== 'string' || typeof pending.args !== 'string' || !hostMethods.has(pending.method)) throw Error('plugin_invalid');
@@ -231,6 +250,21 @@ const hex=/^#[0-9a-f]{6}$/i;
 function short(value:unknown,max:number):value is string {
   return typeof value==='string' && value.length>0 && value.length<=max;
 }
+/** Inspect the declared server entry points inside a fresh VM without running
+ * a command, simulating a send, or providing account and storage bindings. */
+export async function checkServerEntry(bundle:Bundle){
+  const server=bundle.server;
+  if(!server?.program)return;
+  const methods=[
+    ...(!server.guard||server.validateSend?['activate']:[]),
+    ...(server.guard?['protect','inspect']:[]),
+    ...(bundle.access?.activeView?['activeView']:[]),
+    ...(server.commands?.length?['command']:[]),
+    ...(server.hooks??[]).map(h=>h==='message.beforeSend'?'beforeSend':'afterSend'),
+  ];
+  if(await invoke(server.program,'exports',methods)!==true)throw Error('plugin_execution');
+}
+
 export async function activateClient(bundle: Bundle):Promise<ClientBindings> {
   if (!bundle.client?.program) return {};
   const {id,name,version,permissions}=bundle;
@@ -241,15 +275,41 @@ export async function activateClient(bundle: Bundle):Promise<ClientBindings> {
   }))}:client;
   const value=await invoke(program,'activate',{id,name,version,permissions,client:activationClient});
   if (!value || typeof value!=='object' || Array.isArray(value) ||
-      Object.keys(value).some(k=>k!=='appearance' && k!=='page' && k!=='protection')) throw Error('plugin_response');
-  const {appearance,page,protection}=value as ClientBindings;
-  if (bundle.permissions.includes('message.protect.v1')) {
-    if (page || appearance || !(client.view || client.surfaces?.some(surface => surface.slot === 'settings.page'))) throw Error('plugin_response');
-    const result=protectionBindingSchema.safeParse(protection);
-    if (!result.success) throw Error('plugin_response');
-    return {protection:result.data};
-  }
-  if (protection) throw Error('plugin_response');
+      Object.keys(value).some(k=>k!=='appearance' && k!=='page' && k!=='bubble' && k!=='interactions')) throw Error('plugin_response');
+  const {appearance,page,interactions,bubble}=value as ClientBindings;
+  const additions:ClientBindings={};
+  if(client.interactions){
+    const parsed=interactionSchema.safeParse(interactions);
+    if(!parsed.success || !permissions.includes('ui.interaction.v1'))throw Error('plugin_response');
+    const {items,status}=parsed.data;
+    const ids=new Set<string>();
+    for(const item of items){
+      const key=item.slot+':'+item.id;
+      if(!client.slots.includes(item.slot) || ids.has(key)
+        || (!bundle.access && (item.target==='visible'||item.target==='owned'))
+        || (item.target==='none' && ['message.bubble','message.context'].includes(item.slot)))throw Error('plugin_response');
+      ids.add(key);
+    }
+    if(status && !bundle.access?.operations.some(op=>op.kind==='status'&&op.name===status))throw Error('plugin_response');
+    additions.interactions=parsed.data;
+  }else if(interactions!==undefined)throw Error('plugin_response');
+  if(client.slots.includes('message.bubble')){
+    const parsed=bubbleBindingSchema.safeParse(bubble);
+    if(!parsed.success || !permissions.includes('ui.message.bubble.v1'))throw Error('plugin_response');
+    const b=parsed.data;
+    const owner=permissions.includes('message.protect.v1');
+    if(((b.masked?.badge||b.revealed?.badge)&&!client.slots.includes('message.badge')) || (!owner && (b.masked || b.revealed)) || Boolean(b.feedback)!==Boolean(client.feedback)
+      || (b.feedback && (!owner || !permissions.includes('ui.feedback.v1'))))throw Error('plugin_response');
+    for(const [style,allowed] of [[b.incoming,'normal'],[b.outgoing,'normal'],[b.masked,'owned'],[b.revealed,'visible']] as const){
+      const action=style?.badge?.action;
+      if(action && (action==='settings' ? !client.slots.includes('settings.page') : !additions.interactions?.items.some(i=>i.slot==='message.bubble'&&i.target===allowed&&i.id===action)))throw Error('plugin_response');
+    }
+    if(b.feedback){
+      const {preference,...effects}=b.feedback;
+      if(Object.values(effects).some(effect=>effect && ('clip' in effect)!==Boolean(client.motion)))throw Error('plugin_response');
+    }
+    additions.bubble=b;
+  }else if(bubble!==undefined)throw Error('plugin_response');
   if (client.page!==undefined ? !short(page,4096) : page!==undefined) throw Error('plugin_response');
   if (client.colors) {
     if (!appearance || !short(appearance.title,80) || !short(appearance.hint,300) ||
@@ -265,10 +325,10 @@ export async function activateClient(bundle: Bundle):Promise<ClientBindings> {
     }
     appearance.initial=id+'/'+appearance.initial;
     if (!appearance.choices.some(c=>c.id===appearance.initial)) throw Error('plugin_response');
-    return {appearance:{title:appearance.title,hint:appearance.hint,initial:appearance.initial,choices:appearance.choices},...(page?{page}:{})};
+    return {...additions,appearance:{title:appearance.title,hint:appearance.hint,initial:appearance.initial,choices:appearance.choices},...(page?{page}:{})};
   }
   if (appearance) throw Error('plugin_response');
-  return page ? {page} : {};
+  return page ? {...additions,page} : additions;
 }
 
 export async function runTool(bundle:Bundle,input:string) {
@@ -314,7 +374,7 @@ export async function invokeProtection(program:string, input:unknown,
   runtime.setInterruptHandler(()=>performance.now()>=end);
   function evaluate(code:string) {
     const result=context.evalCode(code,'plugin.js',{type:'global'});
-    if (result.error) { result.error.dispose(); throw Error('plugin_execution'); }
+    if(result.error)throw executionFault(context,result.error,program);
     try { return context.typeof(result.value)==='string'?context.getString(result.value):''; }
     finally { result.value.dispose(); }
   }
@@ -322,7 +382,7 @@ export async function invokeProtection(program:string, input:unknown,
     'let pending, resume; function call(method,args){return new Promise(resolve=>{'+
     'if(resume)throw Error("plugin_execution");resume=resolve;pending=JSON.stringify({method,args});});}'+
     'Promise.resolve(CloseChatExtension.protect('+request+',call)).then('+
-    'value=>{pending=JSON.stringify({value})},err=>{pending=JSON.stringify({error:err.message})});void 0';
+    'value=>{pending=JSON.stringify({value})},err=>{pending=JSON.stringify({error:err&&typeof err.message==="string"?err.message:"plugin_execution",frames:err&&typeof err.stack==="string"?err.stack.slice(0,8192):""})});void 0';
   try {
     for(let turn=0;turn<=128;turn++){
       const start=performance.now();
@@ -338,8 +398,9 @@ export async function invokeProtection(program:string, input:unknown,
       const response=JSON.parse(text);
       if(!response || typeof response!=='object' || Array.isArray(response)) throw Error('plugin_response');
       if(typeof response.error==='string'){
-        const safe=['veil_setup','veil_denied','veil_passkey','veil_unavailable','plugin_conflict','plugin_invalid','plugin_limit','plugin_stale'];
-        throw Error(safe.includes(response.error)?response.error:'plugin_execution');
+        const safe=['access_unconfigured','access_denied','access_passkey','access_unavailable','plugin_conflict','plugin_invalid','plugin_limit','plugin_stale'];
+        if(safe.includes(response.error))throw Error(response.error);
+        throw new PluginFault('plugin_execution',sourceFrames(response.frames,program));
       }
       if(Object.hasOwn(response,'value')) return response.value;
       if(typeof response.method!=='string' || turn===128) throw Error('plugin_host_limit');
@@ -400,7 +461,7 @@ export async function invokePageEvent(program: string, input: unknown, handle: C
   runtime.setInterruptHandler(() => performance.now() >= end);
   function evaluate(code: string) {
     const result = context.evalCode(code, 'plugin.js', { type: 'global' });
-    if (result.error) { result.error.dispose(); throw Error('plugin_execution'); }
+    if(result.error)throw executionFault(context,result.error,program);
     try { return context.typeof(result.value) === 'string' ? context.getString(result.value) : ''; }
     finally { result.value.dispose(); }
   }
@@ -408,7 +469,7 @@ export async function invokePageEvent(program: string, input: unknown, handle: C
     + 'var __ccPending=null,__ccResume=null;\n'
     + 'function __ccCall(method,args){return new Promise(function(resolve){if(__ccResume)throw Error("plugin_execution");__ccResume=resolve;__ccPending=JSON.stringify({method:method,args:args});});}\n'
     + 'var __ccHost={command:function(name,input){return __ccCall("command",{name:name,input:input});},passkey:{create:function(options){return __ccCall("passkey.create",options);},get:function(options){return __ccCall("passkey.get",options);}}};\n'
-    + 'Promise.resolve(CloseChatExtension.event(' + request + ', __ccHost)).then(function(value){__ccPending=JSON.stringify(value===undefined?{value:null}:{value:value});},function(err){var message=err&&typeof err.message==="string"?err.message:"plugin_execution";if(!/^[a-z][a-z0-9_]{0,40}$/.test(message))message="plugin_execution";__ccPending=JSON.stringify({error:message});});\n'
+    + 'Promise.resolve(CloseChatExtension.event(' + request + ', __ccHost)).then(function(value){__ccPending=JSON.stringify(value===undefined?{value:null}:{value:value});},function(err){var message=err&&typeof err.message==="string"?err.message:"plugin_execution";if(!/^[a-z][a-z0-9_]{0,40}$/.test(message))message="plugin_execution";__ccPending=JSON.stringify({error:message,frames:err&&typeof err.stack==="string"?err.stack.slice(0,8192):""});});\n'
     + 'void 0';
   try {
     for (let turn = 0; turn <= 16; turn++) {
@@ -422,9 +483,9 @@ export async function invokePageEvent(program: string, input: unknown, handle: C
       const text = evaluate('__ccPending');
       remaining -= performance.now() - start;
       if (!text || text.length > 131072) throw Error('plugin_response');
-      const response = JSON.parse(text) as { value?: unknown; error?: unknown; method?: unknown; args?: unknown };
+      const response = JSON.parse(text) as { value?: unknown; error?: unknown; frames?:unknown; method?: unknown; args?: unknown };
       if (!response || typeof response !== 'object' || Array.isArray(response)) throw Error('plugin_response');
-      if (typeof response.error === 'string') throw Error(response.error);
+      if (typeof response.error === 'string') throw new PluginFault(response.error,sourceFrames(response.frames,program));
       if (Object.hasOwn(response, 'value')) return pageEventResult(response.value);
       if ((response.method !== 'command' && response.method !== 'passkey.create' && response.method !== 'passkey.get') || turn === 16) throw Error('plugin_host_limit');
       const data = JSON.stringify((await handle({ method: response.method, args: response.args })) ?? null);
@@ -433,6 +494,37 @@ export async function invokePageEvent(program: string, input: unknown, handle: C
     }
     throw Error('plugin_host_limit');
   } finally { context.dispose(); runtime.dispose(); }
+}
+
+/** Validate guest intent independently from the UI, before any host effect. */
+export async function interact(bundle:Bundle,item:InteractionItem,phase:'open'|'confirm'|'result'|'cancel',context:unknown) {
+  const client=bundle.client;
+  if(!client?.interactions || !client.program || !client.slots.includes(item.slot)
+    || !bundle.permissions.includes('ui.interaction.v1'))throw Error('plugin_invalid');
+  const parsed=interactionReply.safeParse(await invoke(client.program,'interact',{id:item.id,slot:item.slot,phase,context}));
+  if(!parsed.success)throw Error('plugin_response');
+  const reply=parsed.data;
+  const mode=(name:string)=>bundle.access?.operations.find(op=>op.name===name)?.kind;
+  if((phase==='result'||phase==='cancel') && reply.kind!=='notice')throw Error('plugin_response');
+  if(reply.kind==='conceal' && item.target!=='visible')throw Error('plugin_response');
+  if(reply.kind==='settings' && (!client.slots.includes('settings.page') || (reply.scoped&&!client.context?.includes('conversations'))))
+    throw Error('plugin_response');
+  if(reply.kind==='dialog'){
+    const kind=reply.operation?mode(reply.operation):undefined;
+    if((reply.shortcut && (!client.slots.includes('settings.page')||!client.context?.includes('conversations')))
+      || (reply.operation && !(item.target==='normal' ? kind==='mark' : item.target==='owned' && (kind==='view'||kind==='release')))
+      || (reply.operation && Boolean(reply.field)!==(kind!=='mark'))
+      || (reply.key && (mode(reply.key.start)!=='challenge' || !(kind==='view'||kind==='release') ||
+        mode(reply.key.finish)!==(kind==='view'?'viewKey':'releaseKey'))))throw Error('plugin_response');
+  }
+  return reply;
+}
+
+export async function renderMotion(bundle:Pick<Bundle,'permissions'|'client'>,clip:string){
+  if(!bundle.client?.motion||!bundle.client.program||!bundle.permissions.includes('ui.feedback.v1'))throw Error('plugin_invalid');
+  const result=motionScene.safeParse(await invoke(bundle.client.program,'motion',clip));
+  if(!result.success)throw Error('plugin_response');
+  return result.data;
 }
 
 export async function selectProtectedRows(bundle:Bundle,rows:{seq:number;protected_by?:string}[]) {

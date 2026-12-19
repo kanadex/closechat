@@ -21,14 +21,12 @@ export interface ClientBindings {
     initial: string;
     select?: (id: string) => string;
   };
-  protection?: {
-    lifetimeMs: number;
-    labels: Record<'lock'|'release'|'reveal',string>;
-    description: string;
-    defaultRule: import('../shared/src/plugins.ts').Rule;
-  };
+  interactions?: import('../shared/src/plugins.ts').Interactions;
+  bubble?: import('../shared/src/plugins.ts').BubbleBinding;
 }
-export const hostVersion = '1.0.0';
+export const hostVersion = '1.1.0';
+const interactionSlots=new Map<string,string>([['chat.toolbar','ui.chat.toolbar.v1'],['message.context','ui.message.menu.v1'],
+  ['selection.toolbar','ui.selection.menu.v1'],['message.bubble','ui.message.bubble.v1']]);
 export const servicePermissions = {
   'account.sealed.v1':'storage.sealed.v1',
   'credentials.argon2.v1':'auth.password.v1',
@@ -40,6 +38,16 @@ export const servicePermissions = {
 export type Compatibility = 'compatible'|'undeclared'|'invalid-range'|'incompatible';
 
 /** Declarative plugin tables share one namespace per plugin and never use a core table name. */
+/** Physical tables for review and schema planning. Guest table operations see explicitly declared tables only. */
+export function pluginStorageTables(bundle: Bundle): import('../shared/src/plugins.ts').StorageTable[] {
+  const tables=bundle.storage?.tables ?? [];
+  if (!bundle.storage?.buckets) return tables;
+  return [...tables,{name:'cc_buckets',scope:'account',primary:['bucket'],columns:[
+    {name:'bucket',type:'string',nullable:false},{name:'catalog',type:'blob',nullable:false},
+    {name:'staging',type:'blob',nullable:true},
+  ]}];
+}
+
 export function pluginTableName(pluginId: string, table: string) {
   const namespace = pluginId.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const full = 'plugin_' + namespace + '__' + table;
@@ -82,9 +90,34 @@ export function compatibility(range?: string, host = hostVersion): Compatibility
 }
 
 export function parseBundle(input: unknown, shipped = false): Bundle {
+  return validateFor(input,shipped,{client:hostVersion,server:hostVersion});
+}
+
+type HostProfile={client:string;server:string};
+export function compatibilityReport(bundle:Bundle, profiles:HostProfile[]=[
+  {client:'1.0.0',server:'1.0.0'},{client:hostVersion,server:hostVersion},{client:'1.2.0',server:'1.2.0'},
+  {client:'2.0.0',server:hostVersion},{client:hostVersion,server:'2.0.0'},
+]){
+  const results=profiles.map(profile=>{
+    const sides={client:bundle.client?compatibility(bundle.engines.client,profile.client):null,
+      server:bundle.server?compatibility(bundle.engines.server,profile.server):null};
+    try {
+      validateFor(bundle,false,profile);
+      return {profile,sides,accepted:true};
+    }catch(error){
+      if(!(error instanceof Error)||error.message!=='plugin_incompatible')throw error;
+      return {profile,sides,accepted:false};
+    }
+  });
+  return {id:bundle.id,version:bundle.version,loader:hostVersion,api:bundle.apiVersion,scope:'manifest-contract',results};
+}
+
+function validateFor(input:unknown,shipped:boolean,profile:HostProfile):Bundle {
   const b = manifestSchema.parse(input);
   const { client, server } = b;
   if ((!shipped && b.id.startsWith('closechat.')) || (!client && !server)) throw Error('plugin_invalid');
+  if(client?.optionalSlots && (new Set(client.optionalSlots).size!==client.optionalSlots.length ||
+      client.optionalSlots.length>=client.slots.length || client.optionalSlots.some(slot=>!client.slots.includes(slot))))throw Error('plugin_invalid');
   const required = new Set<string>(), optional = new Set<string>();
   for (const [list, seen] of [[b.requires, required], [b.optional, optional]] as const) {
     for (const dependency of list) {
@@ -100,6 +133,26 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
   for (const name of required) if (optional.has(name)) throw Error('plugin_invalid');
   const expected = new Set<string>();
   const slots = new Set<string>();
+  if (client?.slots.includes('message.bubble')) {
+    if (!client.program) throw Error('plugin_invalid');
+    slots.add('message.bubble'); expected.add('ui.message.bubble.v1');
+  }
+  if (client?.blurPreference && !server?.guard) throw Error('plugin_invalid');
+  if (client?.text && !client.interactions) throw Error('plugin_invalid');
+  if (client?.interactions) {
+    if (!client.program || !client.slots.some(slot=>interactionSlots.has(slot))) throw Error('plugin_invalid');
+    expected.add('ui.interaction.v1');
+    if (client.text) expected.add('message.text.v1');
+    for (const slot of client.slots) {
+      const perm=interactionSlots.get(slot);
+      if (perm) {slots.add(slot);expected.add(perm);}
+    }
+  }
+  if(client?.motion && !client.feedback)throw Error('plugin_invalid');
+  if (client?.feedback) {
+    if (!server?.guard || !slots.has('message.bubble')) throw Error('plugin_invalid');
+    expected.add('ui.feedback.v1');
+  }
   if (client?.colors) {
     if (!client.program) throw Error('plugin_invalid');
     if (new Set(client.colors.map(c => c[0])).size !== client.colors.length) throw Error('plugin_invalid');
@@ -115,11 +168,16 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
   }
   if (client?.page) { expected.add('settings.page.v1'); slots.add('settings.page'); }
   if (client?.forms?.length) { expected.add('settings.page.v1'); slots.add('settings.page'); }
+  if(client?.tokens){
+    if(!client.surfaces?.length)throw Error('plugin_invalid');
+    expected.add('theme.tokens.v1');
+  }
   if (client?.surfaces?.length) {
     expected.add('ui.surface.v1');
     const ids = new Set<string>();
     for (const surface of client.surfaces) {
       if (ids.has(surface.id) || !surface.entry || !surface.html || !client.slots.includes(surface.slot)) throw Error('plugin_invalid');
+      if (surface.pages && surface.slot === 'appearance.accent') throw Error('plugin_invalid');
       ids.add(surface.id);
       if (surface.slot === 'appearance.accent') {
         if (!client.colors && !client.program) throw Error('plugin_invalid');
@@ -129,7 +187,7 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
       slots.add(surface.slot);
     }
   }
-  if (client && !server?.guard) {
+  if (client) {
     const actions = client.actions ?? [];
     const actionSlots = new Set<string>();
     if (actions.length) {
@@ -147,16 +205,17 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     }
     const entrySlots = client.slots.filter(slot => ['chat.toolbar','message.context','selection.toolbar'].includes(slot)
       && !actionSlots.has(slot));
-    if (entrySlots.length) {
+    if (entrySlots.length && !client.interactions) {
       if (!client.page) throw Error('plugin_invalid');
       expected.add('ui.shortcut.v1');
       for (const slot of entrySlots) slots.add(slot);
     }
   }
-  if (server?.program && !server.guard) expected.add('message.validate.v1');
+  if (server?.validateSend && !server.guard) throw Error('plugin_invalid');
+  if (server?.program && (!server.guard || server.validateSend)) expected.add('message.validate.v1');
   if (server?.maxLength) expected.add('message.limit.v1');
   if (server?.commands) {
-    if (!server.program || server.guard) throw Error('plugin_invalid');
+    if (!server.program) throw Error('plugin_invalid');
     const names = new Set<string>();
     for (const command of server.commands) {
       if (names.has(command.name)) throw Error('plugin_invalid');
@@ -165,12 +224,12 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     expected.add('server.command.v1');
   }
   if (server?.hooks) {
-    if (!server.program || server.guard || new Set(server.hooks).size !== server.hooks.length) throw Error('plugin_invalid');
+    if (!server.program || new Set(server.hooks).size !== server.hooks.length) throw Error('plugin_invalid');
     if (server.hooks.includes('message.beforeSend')) expected.add('message.before_send.v1');
     if (server.hooks.includes('message.afterSend')) expected.add('message.after_send.v1');
   }
   if (server?.provides?.length) {
-    if (!server.program || server.guard || !server.commands?.length) throw Error('plugin_invalid');
+    if (!server.program || !server.commands?.length) throw Error('plugin_invalid');
     const commands = new Set(server.commands.map(command => command.name));
     const seen = new Set<string>();
     for (const item of server.provides) {
@@ -180,7 +239,7 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     expected.add('server.rpc.provide.v1');
   }
   if (server?.uses?.length) {
-    if (!server.program || server.guard || !server.commands?.length) throw Error('plugin_invalid');
+    if (!server.program || !server.commands?.length) throw Error('plugin_invalid');
     const dependencies = new Set([...b.requires, ...b.optional].map(dependency => dependencyId(dependency)));
     const seen = new Set<string>();
     for (const item of server.uses) {
@@ -192,7 +251,7 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     expected.add('server.rpc.v1');
   }
   if (server?.routes?.length) {
-    if (!server.program || server.guard) throw Error('plugin_invalid');
+    if (!server.program) throw Error('plugin_invalid');
     const commands = new Set(server.commands?.map(command => command.name) ?? []);
     const seen = new Set<string>();
     let hasPublic = false;
@@ -206,7 +265,7 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     if (hasPublic) expected.add('http.public.v1');
   }
   if (server?.tasks?.length) {
-    if (!server.program || server.guard) throw Error('plugin_invalid');
+    if (!server.program) throw Error('plugin_invalid');
     const commands = new Set(server.commands?.map(command => command.name) ?? []);
     const names = new Set<string>();
     for (const task of server.tasks) {
@@ -216,7 +275,7 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     expected.add('server.task.v1');
   }
   if (server?.network?.length) {
-    if (!server.program || server.guard || !server.commands?.length) throw Error('plugin_invalid');
+    if (!server.program || !server.commands?.length) throw Error('plugin_invalid');
     const origins = new Set<string>();
     for (const value of server.network) {
       let url: URL;
@@ -233,8 +292,15 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     validateForms(client.forms, commands);
   }
   if (b.storage) {
-    const { kv, data, tables } = b.storage;
-    if (kv === undefined && data === undefined && tables === undefined || kv === false && !data && !tables?.length) throw Error('plugin_invalid');
+    const { kv, data, tables, buckets } = b.storage;
+    if (buckets) {
+      if(buckets.some(bucket=>bucket.maxObjectBytes&&bucket.maxObjectBytes>bucket.quotaBytes))throw Error('plugin_invalid');
+      if (!server?.commands?.length || new Set(buckets.map(bucket=>bucket.name)).size!==buckets.length)
+        throw Error('plugin_invalid');
+      pluginTableName(b.id,'cc_buckets');
+      expected.add('storage.objects.v1'); expected.add('storage.schema.v1');
+    }
+    if (!buckets && !kv && !data && !tables?.length) throw Error('plugin_invalid');
     if (data && !tables?.length) throw Error('plugin_invalid');
     if (kv) expected.add('storage.kv.v1');
     if (data) expected.add('storage.data.v1');
@@ -242,7 +308,7 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
       expected.add('storage.schema.v1');
       const tableNames = new Set<string>();
       for (const table of tables) {
-        if (tableNames.has(table.name)) throw Error('plugin_invalid');
+        if (table.name==='cc_buckets' || tableNames.has(table.name)) throw Error('plugin_invalid');
         tableNames.add(table.name);
         pluginTableName(b.id, table.name);
         const columns = new Set<string>();
@@ -261,27 +327,52 @@ export function parseBundle(input: unknown, shipped = false): Bundle {
     }
   }
   if (server?.guard) {
-    if (!server.program || !(client?.view || client?.surfaces?.some(surface => surface.slot === 'settings.page')) || !b.services || new Set(b.services).size !== b.services.length
-      || client.actions || client.forms || client.page || client.colors) throw Error('plugin_invalid');
-    const settings = b.storage?.tables?.find(table => table.name === 'settings');
+    const contract = b.access;
+    if (!server.program || !contract || !b.services || new Set(b.services).size !== b.services.length) throw Error('plugin_invalid');
+    const names = new Set(server.commands?.map(item=>item.name));
+    const reserved = new Set(['secret','action','begin','ticket','display','credential','verified','authorized','conversation','seqs','seq','cursor','scope']);
+    const keys = [contract.passwordField,contract.alternateField,contract.credentialsField].filter(Boolean);
+    const starts=contract.operations.filter(op=>op.kind==='openChallenge');
+    const finishes=contract.operations.filter(op=>op.kind==='openKey');
+    if (starts.length!==finishes.length || starts.length>1 || [...starts,...finishes].some(op=>op.fields)
+      || contract.operations.filter(op=>op.kind==='open').length>1 || keys.includes('owner') ||
+        new Set(keys).size !== keys.length || (contract.alternateInput && reserved.has(contract.alternateInput))) throw Error('plugin_invalid');
+    for (const op of contract.operations) {
+      const outputs=op.outputs??[];
+      if (new Set(outputs).size!==outputs.length || outputs.some(key=>['activeView','grant','display','marked','cursor','changes','passkeyRegistration','passkeyAssertion'].includes(key)))
+        throw Error('plugin_invalid');
+      if (names.has(op.name) || Object.keys(op.fields??{}).length>16 ||
+          Object.keys(op.fields??{}).some(field=>reserved.has(field)||field===contract.alternateInput)) throw Error('plugin_invalid');
+      names.add(op.name);
+      if (op.kind==='alternate' && !(contract.alternateField && contract.alternateInput)) throw Error('plugin_invalid');
+      if (op.kind==='scan' && !b.services.includes('messages.history.v1')) throw Error('plugin_invalid');
+      if (['openChallenge','openKey','challenge','enroll','attest','viewKey','releaseKey'].includes(op.kind)
+        && !(contract.credentialsField && b.services.includes('credentials.webauthn.v1'))) throw Error('plugin_invalid');
+      if (!['status','openChallenge','openKey','challenge','attest','viewKey','releaseKey','mark'].includes(op.kind)
+        && !b.services.includes('credentials.argon2.v1')) throw Error('plugin_invalid');
+    }
+    if(contract.activeView)expected.add('message.active.v1');
+    const settings = b.storage?.tables?.find(table => table.name === contract.table);
     const column = (name: string, type: string) => settings?.columns.some(item => item.name === name && item.type === type && item.nullable === false);
-    if (!settings || settings.scope === 'global' || !column('slot', 'string') || !column('settings', 'blob') || !column('revision', 'integer')
+    if (!settings || settings.columns.length!==3 || settings.scope === 'global' || !column('slot', 'string') || !column('settings', 'blob') || !column('revision', 'integer')
       || settings.primary.length !== 1 || settings.primary[0] !== 'slot') throw Error('plugin_invalid');
     for (const service of b.services) expected.add(servicePermissions[service]);
     for (const required of ['account.sealed.v1','messages.selection.v1','events.protection.v1'] as const) {
       if (!b.services.includes(required)) throw Error('plugin_invalid');
     }
-    expected.add('message.protect.v1'); expected.add('message.observe.v1'); expected.add('ui.message.badge.v1');
-    expected.add('ui.chat.toolbar.v1'); expected.add('ui.message.menu.v1'); expected.add('ui.selection.menu.v1');
-    for (const slot of ['settings.page','message.context','message.badge','selection.toolbar','chat.toolbar']) slots.add(slot);
-  } else if (b.services) throw Error('plugin_invalid');
+    expected.add('message.protect.v1'); expected.add('message.observe.v1');
+    if(client?.slots.includes('message.badge')){
+      if(!client.program)throw Error('plugin_invalid');
+      slots.add('message.badge');expected.add('ui.message.badge.v1');
+    }
+  } else if (b.services || b.access) throw Error('plugin_invalid');
   if (server && !server.guard && !server.maxLength && !server.program) throw Error('plugin_invalid');
   for (const [actual, wanted] of [[b.permissions,expected],[client?.slots ?? [],slots]] as const) {
     if (actual.length !== wanted.size || new Set(actual).size !== wanted.size || actual.some(x => !wanted.has(x))) throw Error('plugin_invalid');
   }
   for (const side of ['server','client'] as const) {
     if (!b[side]) continue;
-    const state = compatibility(b.engines[side]);
+    const state = compatibility(b.engines[side],profile[side]);
     if (state === 'incompatible' || state === 'invalid-range') throw Error('plugin_incompatible');
   }
   if (client && !b.platforms.includes('web')) throw Error('plugin_platform');
@@ -315,14 +406,27 @@ function validateForms(forms: NonNullable<Bundle['client']>['forms'], commands: 
 export function parsePublicBundle(input: unknown, commands: readonly PluginCommand[]): Bundle {
   const b = manifestSchema.parse(input);
   const client = b.client;
-  if (b.server || !client) throw Error('plugin_invalid');
+  if (b.server || !client || Boolean(b.storage?.buckets)!==b.permissions.includes('storage.objects.v1') || (b.storage?.buckets && (!commands.length || !b.permissions.includes('storage.schema.v1')))) throw Error('plugin_invalid');
+  if(Boolean(client.tokens)!==b.permissions.includes('theme.tokens.v1')||(client.tokens&&!client.surfaces?.length))throw Error('plugin_invalid');
   if (b.permissions.includes('message.protect.v1')) {
-    if (commands.length) throw Error('plugin_invalid');
-    // Rebuild the declaration only for validation. No server code runs in a browser.
-    parseBundle({...b,server:{guard:true,program:'public'}},true);
+    // Public catalog omits private hooks, routes and network destinations.
+    const privatePermissions = new Set(['message.before_send.v1','message.after_send.v1','http.route.v1','http.public.v1',
+      'server.task.v1','server.rpc.v1','server.rpc.provide.v1','network.fetch.v1','message.limit.v1']);
+    parseBundle({...b,permissions:b.permissions.filter(p=>!privatePermissions.has(p)),
+      server:{guard:true,program:'public',...(b.permissions.includes('message.validate.v1')?{validateSend:true}:{}),...(commands.length?{commands:[...commands]}:{})}},true);
     return b;
   }
-  if (b.services || Boolean(client.view)!==b.permissions.includes('ui.view.v1')
+  if(client.blurPreference || Boolean(client.interactions)!==b.permissions.includes('ui.interaction.v1')
+    || Boolean(client.text)!==b.permissions.includes('message.text.v1') || (client.text&&!client.interactions)
+    || (client.interactions && (!client.program || !client.slots.some(slot=>interactionSlots.has(slot)))))throw Error('plugin_invalid');
+  for(const [slot,permission] of interactionSlots) {
+    if(slot==='message.bubble')continue;
+    if(Boolean(client.interactions&&client.slots.some(s=>s===slot))!==b.permissions.some(p=>p===permission))throw Error('plugin_invalid');
+  }
+  if (client.motion || client.feedback || b.permissions.includes('ui.feedback.v1') || client.slots.includes('message.badge')
+    || client.slots.includes('message.bubble') !== b.permissions.includes('ui.message.bubble.v1')
+    || (client.slots.includes('message.bubble') && !client.program)) throw Error('plugin_invalid');
+  if (b.services || b.access || Boolean(client.view)!==b.permissions.includes('ui.view.v1')
     || (client.view && (!client.program || !client.slots.includes('settings.page') || !b.permissions.includes('settings.page.v1')))) throw Error('plugin_invalid');
   if (Boolean(client.context?.includes('conversations')) !== b.permissions.includes('client.conversations.v1')
     || (client.context?.length && !client.view && !client.surfaces?.length)) throw Error('plugin_invalid');
@@ -333,6 +437,7 @@ export function parsePublicBundle(input: unknown, commands: readonly PluginComma
     const ids = new Set<string>();
     for (const surface of client.surfaces) {
       if (ids.has(surface.id) || !surface.entry || !surface.html || !client.slots.includes(surface.slot)) throw Error('plugin_invalid');
+      if (surface.pages && surface.slot === 'appearance.accent') throw Error('plugin_invalid');
       ids.add(surface.id);
       if (surface.slot === 'appearance.accent') {
         if (!b.permissions.includes('theme.palette.v1') || (!client.colors && !client.program)) throw Error('plugin_invalid');
@@ -359,7 +464,7 @@ export function parsePublicBundle(input: unknown, commands: readonly PluginComma
   }
   const actionSlots = new Set<string>((client.actions ?? []).map(action => action.slot));
   const entries = client.slots.filter(slot => ['chat.toolbar','message.context','selection.toolbar'].includes(slot) && !actionSlots.has(slot));
-  if (entries.length && (!client.page || !b.permissions.includes('ui.shortcut.v1'))) throw Error('plugin_invalid');
+  if (entries.length && !client.interactions && (!client.page || !b.permissions.includes('ui.shortcut.v1'))) throw Error('plugin_invalid');
   const state = compatibility(b.engines.client);
   if (state === 'incompatible' || state === 'invalid-range') throw Error('plugin_incompatible');
   if (!b.platforms.includes('web')) throw Error('plugin_platform');
@@ -423,6 +528,34 @@ export function initialRegistry(bundles: Bundle[]): Registry {
   })) };
 }
 
+/** An in-place upgrade cannot reinterpret an existing column or orphan an account namespace.
+ * A rollback can leave additive columns in place only if old inserts remain valid. */
+export function storageChanges(before:Bundle,after:Bundle){
+  const blockers:string[]=[];
+  const tables=pluginStorageTables(after);
+  for(const old of pluginStorageTables(before)){
+    const current=tables.find(t=>t.name===old.name);
+    if(!current){blockers.push(old.name);continue;}
+    if((current.scope??'account')!==(old.scope??'account')||canonical(current.primary)!==canonical(old.primary))
+      blockers.push(old.name);
+    for(const col of old.columns){
+      const next=current.columns.find(c=>c.name===col.name);
+      if(!next||next.nullable!==col.nullable||next.type!==col.type)blockers.push(old.name+'.'+col.name);
+    }
+    for(const col of current.columns)if(!col.nullable&&!old.columns.some(c=>c.name===col.name))blockers.push(old.name+'.'+col.name);
+    for(const index of old.indexes??[]){
+      const next=current.indexes?.find(i=>i.name===index.name);
+      if(!next||canonical(next)!==canonical(index))blockers.push(old.name+'.'+index.name);
+    }
+  }
+  for(const bucket of before.storage?.buckets??[]){
+    const next=after.storage?.buckets?.find(b=>b.name===bucket.name);
+    if(!next||next.quotaBytes<bucket.quotaBytes||(next.maxObjectBytes??1048576)<(bucket.maxObjectBytes??1048576))
+      blockers.push(bucket.name);
+  }
+  return blockers;
+}
+
 export function applyChange(registry: Registry, request: Change, shipped: Bundle[]): Registry {
   const c = changeSchema.parse(request);
   if (c.revision !== registry.revision) throw Error('plugin_stale');
@@ -434,8 +567,12 @@ export function applyChange(registry: Registry, request: Change, shipped: Bundle
     const next = c.action === 'install' ? parseBundle(c.bundle) : c.action === 'rollback' ? old?.previous : old?.bundle;
     if (!next || next.id !== c.id || (c.action === 'install' && old && compareVersion(next.version,old.bundle.version) <= 0)) throw Error('plugin_conflict');
     if (next.client && ['required','forbidden'].includes(c.policy) && !c.reason) throw Error('plugin_reason');
+    if(c.action==='install'&&old&&storageChanges(old.bundle,next).length)throw Error('plugin_schema_review');
+    if(c.action==='install'&&old?.previous?.version===next.version&&canonical(old.previous)!==canonical(next))throw Error('plugin_conflict');
     const previous = c.action === 'configure' ? old?.previous : old?.bundle;
-    const item: Installation = { bundle: next, ...(fixed ? {preinstalled:true} : {}), enabled: c.enabled, policy: c.policy, reason: c.reason, ...(previous ? { previous } : {}) };
+    const distribution=c.distribution??old?.distribution;
+    if(c.distribution&&(!next.client || c.distribution.prompt<(old?.distribution?.prompt??0)))throw Error('plugin_invalid');
+    const item: Installation = { bundle: next,...(next.client&&distribution?{distribution}:{}), ...(fixed ? {preinstalled:true} : {}), enabled: c.enabled, policy: c.policy, reason: c.reason, ...(previous ? { previous } : {}) };
     items.push(item);
   }
   if (items.filter(i=>i.enabled && i.bundle.server?.program).length>4) throw Error('plugin_capacity');

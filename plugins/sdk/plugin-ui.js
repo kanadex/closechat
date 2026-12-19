@@ -6,7 +6,20 @@
   'use strict';
   if (window.closechat) return;
   const pending = new Map();
+  const menuListeners = new Set();
+  const lockListeners = new Set();
+  const contextListeners = new Set();
   const themeListeners = new Set();
+  // Capture before focus moves or the initiating button is unmounted. No DOM
+  // references, text or selectors are sent to the parent frame.
+  let activation;
+  document.addEventListener('click',event=>{
+    const control=event.target instanceof Element && event.target.closest('button,a[href],[role=button],[role=menuitem]');
+    const rect=control && control.getBoundingClientRect();
+    activation=rect?{x:rect.left+rect.width/2,y:rect.top+rect.height/2}:undefined;
+    const saved=activation;
+    setTimeout(()=>{if(saved===activation)activation=undefined;},0);
+  },true);
   let sequence = 0;
   let markReady;
   const ready = new Promise(resolve => { markReady = resolve; });
@@ -20,7 +33,7 @@
   };
   const call = (method, args) => ready.then(() => new Promise((resolve, reject) => {
     const id = ++sequence;
-    const timer = setTimeout(() => fail(id, 'plugin_timeout'), 30000);
+    const timer = method === 'pickConversation' ? undefined : setTimeout(() => fail(id, 'plugin_timeout'), (method.startsWith('passkey.')||method==='settings.unlockPasskey') ? 305000 : 30000);
     pending.set(id, { resolve, reject, timer });
     post({ source: 'closechat.plugin', type: 'request', id, method, args });
   }));
@@ -58,9 +71,20 @@
     }
     if (data.type === 'event' && data.event === 'init') {
       applyTheme(data.data && data.data.theme);
-      const start = () => { markReady(data.data || {}); };
-      start();
+      markReady(data.data || {});
+      // A hidden opaque frame can have its own animation frames throttled.
+      // Acknowledge installed tokens here and let the visible parent time paint.
+      queueMicrotask(()=>post({source:'closechat.plugin',type:'themed'}));
       return;
+    }
+    if (data.type === 'event' && data.event === 'menu.action') {
+      for (const listener of menuListeners) listener(data.data);
+    }
+    if (data.type === 'event' && data.event === 'locked') {
+      for (const listener of lockListeners) listener();
+    }
+    if (data.type === 'event' && data.event === 'context') {
+      for (const listener of contextListeners) listener(data.data);
     }
     if (data.type === 'event' && data.event === 'theme') applyTheme(data.data);
   });
@@ -69,7 +93,35 @@
   else queueMicrotask(announce);
   const api = {
     ready,
+    log: event => call('log',{event}),
     command: (name, input) => call('command', { name, input: input === undefined ? null : input }),
+    menu: {
+      set: items => call('menu.set', {items}),
+      onAction: listener => {
+        if (typeof listener !== 'function') throw TypeError('listener');
+        menuListeners.add(listener);
+        return () => menuListeners.delete(listener);
+      },
+    },
+    settings: {
+      unlockPasskey: () => call('settings.unlockPasskey', {}),
+      unlock: secret => call('settings.unlock', { secret }),
+      run: (name, input = {}) => call('settings.run', { name, input }),
+      lock: () => call('settings.lock', {}),
+      onLock: listener => {
+        if (typeof listener !== 'function') throw TypeError('listener');
+        lockListeners.add(listener);
+        return () => lockListeners.delete(listener);
+      },
+    },
+    back: () => call('back', {}),
+    pickConversation: () => call('pickConversation', {anchor:activation}),
+    openPage: (page, scope = null) => call('openPage', { page, scope }),
+    onContext: listener => {
+      if (typeof listener !== 'function') throw TypeError('listener');
+      contextListeners.add(listener);
+      return () => contextListeners.delete(listener);
+    },
     navigate: (to) => call('navigate', { to }),
     toast: (tone, message) => call('toast', { tone, message }),
     resize: (height) => notify('resize', { height }),
@@ -87,6 +139,7 @@
       set: (key, value) => call('storage.set', { key, value }),
     },
     passkey: {
+      openLocal: () => call('passkey.openLocal', {}),
       create: (options) => call('passkey.create', options),
       get: (options) => call('passkey.get', options),
     },

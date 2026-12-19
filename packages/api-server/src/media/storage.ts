@@ -42,7 +42,7 @@ export interface MediaBlob {
   bytes: Buffer;
 }
 
-const validKey = /^(?:media|stickers|avatar|export)\/[0-9]{4}-(?:0[1-9]|1[0-2])\/[a-f0-9]{2}\/[a-f0-9-]{36}\/[a-z0-9_]+\.enc$/;
+const validKey = /^(?:media|stickers|avatar|export|plugins)\/[0-9]{4}-(?:0[1-9]|1[0-2])\/[a-f0-9]{2}\/[a-f0-9-]{36}\/[a-z0-9_]+\.enc$/;
 const cloudTimeout = 8_000;
 const retryAfter = 30_000;
 const failureThreshold = 3;

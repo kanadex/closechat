@@ -8,7 +8,7 @@ import { placedImages, type ChatType, type MediaPlacement, type MessageContent, 
 
 export type StoredConversationState = Omit<ConversationState, 'peer_avatar' | 'last_message'> & {
   peer_avatar: string | null;
-  last_message: Omit<MessagePreview, 'ciphertext'> & { text: string } | null;
+  last_message: Omit<MessagePreview, 'ciphertext'> & { text: string; protected_by?: string } | null;
 };
 
 export interface AppendInput {

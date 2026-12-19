@@ -9,6 +9,8 @@ import { applyChange, digest, initialRegistry, resolveGraph,
 import type { AuditStorePort } from '../admin/audit-store.ts';
 import { log } from '../log.ts';
 import { PluginPackageStore, loadDistribution, loadInstalled, packageDigest } from './store.ts';
+import { publishCatalog } from '../../../plugin-loader/catalog.ts';
+import type { PluginProfile, PluginResource } from '@closechat/shared/plugins';
 import { pluginStorageStatus } from './storage-status.ts';
 
 const pending = new WeakSet<Pool>();
@@ -62,9 +64,10 @@ export class PluginRegistry {
   constructor(db: Pool, store = new PluginPackageStore()) { this.db = db; this.logs = new PluginLogStore(db); this.store = store; }
 
   /** Writes a fixed, secret-free lifecycle line to the terminal and the shared plugin log. */
-  async note(source: string, message: string, level: PluginLog['level'] = 'info'): Promise<void> {
-    log('plugins', message, { source });
-    try { await this.logs.write({ at: Date.now(), level, source, message }); }
+  async note(source: string, message: string, level: PluginLog['level'] = 'info', executor: Pool | PoolConnection = this.db): Promise<void> {
+    message=message.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,' ').slice(0,300);
+    log('plugins', message, { source, level });
+    try { await this.logs.write({ at: Date.now(), level, source, message }, executor); }
     catch { /* The table may be pending migration; terminal logging still works. */ }
   }
 
@@ -78,7 +81,7 @@ export class PluginRegistry {
     else pending.add(this.db);
   }
 
-  async read(db: Pool | PoolConnection = this.db, lock = false): Promise<Registry> {
+  async read(db: Pool | PoolConnection = this.db, lock = false, administrative=false): Promise<Registry> {
     if (!this.ready) return initialRegistry(this.shipped);
     const [rows] = await db.query('SELECT revision,catalog FROM plugin_registry WHERE slot=1' + (lock ? ' FOR UPDATE' : ''));
     const row = (rows as { revision: number; catalog: Installation[] | string }[])[0];
@@ -87,13 +90,18 @@ export class PluginRegistry {
     const items: Installation[] = [];
     for (const item of saved) {
       if (this.shipped.some(b=>b.id===item.bundle.id) || item.preinstalled) continue;
-      items.push({ ...item, bundle:loadInstalled(item,this.store),
+      const bundle=loadInstalled(item,this.store);
+      // Quarantine revoked programs on the execution path. Keep the administrative
+      // snapshot editable so an operator can remove or replace a revoked package.
+      let denied=false;
+      if(!administrative)try{this.store.verifyRelease(bundle);}catch{denied=true;}
+      items.push({ ...item,bundle,...(denied?{policy:'forbidden' as const,reason:'发布签名未通过或已撤销'}:{}),
         ...(item.previous ? {previous:loadInstalled(item,this.store,true)} : {}) });
     }
     for (const fallback of initialRegistry(this.shipped).items) {
       const previous = saved.find(i => i.bundle.id === fallback.bundle.id);
       if (!previous) { items.push(fallback); continue; }
-      items.push({ ...fallback, enabled:previous.enabled, policy:previous.policy, reason:previous.reason });
+      items.push({ ...fallback, enabled:previous.enabled, policy:previous.policy, reason:previous.reason,...(previous.distribution?{distribution:previous.distribution}:{}) });
     }
     resolveGraph(items.filter(i => i.enabled).map(i => i.bundle));
     return { revision: Number(row.revision), items };
@@ -104,20 +112,31 @@ export class PluginRegistry {
     const visible = registry.items.filter(i => i.enabled || i.preinstalled);
     const status = this.ready ? await pluginStorageStatus(this.db, visible.map(i => i.bundle)) : new Map<string, { ready: boolean; missingTables: string[]; pendingFields: number }>();
     const items = await Promise.all(visible.map(async i => {
-      const { server, ...bundle } = i.bundle;
+      const { server, administration,release, ...bundle } = i.bundle;
       const current = status.get(i.bundle.id);
       const absent = current?.missingTables ?? [];
-      return { bundle, preinstalled:Boolean(i.preinstalled), enabled: this.ready && i.enabled, policy: i.policy, reason: i.reason,
+      return { bundle,...(i.distribution?{distribution:i.distribution}:{}), preinstalled:Boolean(i.preinstalled), enabled: this.ready && i.enabled, policy: i.policy, reason: i.reason,
         digest: await digest(bundle), hasServer: Boolean(server), commands: server?.commands ?? [],
         storageReady: this.ready && (current?.ready ?? true), missingTables: absent, pendingFields: current?.pendingFields ?? 0 };
     }));
     return { ready: this.ready, revision: registry.revision, items };
   }
 
-  async change(change: Change, actor: string, audit: AuditStorePort) {
+  async clientCatalog(profile?:PluginProfile,resource?:PluginResource) {
+    const source=await this.publicCatalog();
+    const index=await publishCatalog(source,profile);
+    if(!resource)return index;
+    const found=index.items.find(i=>i.bundle.id===resource.id);
+    if(!profile||index.revision!==resource.revision||found?.asset!==resource.digest)throw Error('plugin_stale');
+    return source.items.find(i=>i.bundle.id===resource.id)!.bundle;
+  }
+
+  async change(change: Change, actor: string, audit: AuditStorePort, requestId:string=randomUUID()) {
     if (!this.ready) throw Error('plugin_pending');
     const db = await this.db.getConnection();
     let locked=false;
+    const started=performance.now();
+    const suffix=()=>' · '+Math.round(performance.now()-started)+' ms · #'+requestId.slice(0,12);
     try {
       // DDL implicitly commits, so coordinate registry changes with the same connection lock.
       const [rows]=await db.query('SELECT GET_LOCK(?, 5) AS acquired',['closechat:plugin-schema']);
@@ -125,8 +144,14 @@ export class PluginRegistry {
       if(!locked)throw Error('plugin_schema_busy');
       await db.beginTransaction();
       await db.execute("INSERT IGNORE INTO plugin_registry (slot,revision,catalog) VALUES (1,0,JSON_ARRAY())");
-      const current = await this.read(db, true);
+      const current = await this.read(db, true,true);
       const next = applyChange(current, change, this.shipped);
+      const candidate=next.items.find(i=>i.bundle.id===change.id);
+      if(candidate&&!candidate.preinstalled){
+        const old=current.items.find(i=>i.bundle.id===change.id);
+        if(old?.bundle.release&&!candidate.bundle.release)throw Error('plugin_untrusted');
+        this.store.verifyRelease(candidate.bundle);
+      }
       for (const item of next.items) {
         if (item.preinstalled) continue;
         this.store.write(item.bundle);
@@ -135,7 +160,7 @@ export class PluginRegistry {
       const persisted = next.items.map(item => ({ ...item, bundle: storedBundle(item.bundle), packageHash:packageDigest(item.bundle),
         ...(item.previous ? { previous: storedBundle(item.previous), previousHash:packageDigest(item.previous) } : {}) }));
       await db.execute('UPDATE plugin_registry SET revision=?,catalog=? WHERE slot=1', [next.revision,JSON.stringify(persisted)]);
-      await audit.append({ actorId: actor, requestId: randomUUID(), action: 'plugin.change', targetType: 'plugin',
+      await audit.append({ actorId: actor, requestId, action: 'plugin.change', targetType: 'plugin',
         targetId: null, outcome: 'success', occurredAt: Date.now(), metadata: {
           plugin: change.id, operation: change.action, revision: String(next.revision),
           from: current.items.find(i => i.bundle.id === change.id)?.bundle.version ?? '',
@@ -144,17 +169,17 @@ export class PluginRegistry {
         } }, db);
       await db.commit();
       const verb = { install: '安装', configure: '配置', remove: '移除', rollback: '回滚' }[change.action];
-      await this.note(change.id, '插件目录已' + verb + '，修订号 ' + next.revision);
+      await this.note(change.id, '插件目录已' + verb + '，修订号 ' + next.revision+suffix(),'info',db);
       if (!this.shipped.some(b=>b.id===change.id)) {
         const active = next.items.find(item => item.bundle.id === change.id);
         const keep = active ? [active.bundle.version, ...(active.previous ? [active.previous.version] : [])] : [];
         try { this.store.prune(change.id, keep); }
-        catch { await this.note(change.id, '旧插件包清理失败', 'warning'); }
+        catch { await this.note(change.id, '旧插件包清理失败', 'warning',db); }
       }
       return next;
     } catch (error) {
       await db.rollback();
-      await this.note(change.id, '插件目录变更未生效', 'warning');
+      await this.note(change.id, '插件目录变更未生效 · '+change.action+suffix(), 'warning',db);
       throw error;
     } finally {
       try { if(locked)await db.query('SELECT RELEASE_LOCK(?)',['closechat:plugin-schema']); }

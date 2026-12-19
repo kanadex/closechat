@@ -18,26 +18,69 @@ export const SURFACE_CSP = [
   "base-uri 'none'",
   "form-action 'none'",
 ].join('; ');
-const policyTag = '<meta http-equiv="Content-Security-Policy" content="' + SURFACE_CSP + '"><style data-closechat-ui>' + SURFACE_BASE_CSS + '</style>';
+// The opaque frame emits locations only. Revalidate them against the loaded document.
+const monitor=String.raw`<script>(function(){
+let remaining=12;
+function report(error){
+  if(!remaining)return;
+  try{
+    const stack=typeof error.stack==="string"?error.stack.slice(0,8192):"";
+    const frames=[];
+    for(const row of stack.split("\n",32)){
+      const hit=/^\s*(?:at )?(?:(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]{0,47})[ @]\(?)?about:srcdoc:(\d{1,7}):(\d{1,7})\)?\s*$/.exec(row);
+      if(hit)frames.push("at "+(hit[1]||"<anonymous>")+" (plugin.js:"+hit[2]+":"+hit[3]+")");
+      if(frames.length===8)break;
+    }
+    if(frames.length){remaining--;parent.postMessage({source:"closechat.plugin",type:"fault",args:frames.join("\n")},"*");}
+  }catch{}
+}
+addEventListener("error",e=>report(e.error));
+addEventListener("unhandledrejection",e=>report(e.reason));
+})();</script>`.replace(/\r?\n/g,'');
+const policyTag = '<meta http-equiv="Content-Security-Policy" content="' + SURFACE_CSP + '">'+monitor;
 
 /** Returns the complete sandbox document with the host policy ahead of author content. */
-export function sealSurfaceDocument(html: string): string {
+function insertion(html:string){
   if (typeof html !== 'string' || !html.trim() || html.length > SURFACE_HTML_LIMIT) throw Error('plugin_invalid');
   if (/<meta[^>]+http-equiv\s*=\s*["']?content-security-policy/i.test(html)) throw Error('plugin_invalid');
+  // Older static pages can still request the SDK class sheet without styling unrelated documents.
+  const policy = /class\s*=\s*["'][^"']*\bcc-/.test(html)
+    ? policyTag + '<style data-closechat-ui>' + SURFACE_BASE_CSS + '</style>' : policyTag;
   const head = /<head(?:\s[^>]*)?>/i.exec(html);
-  if (head?.index !== undefined) return html.slice(0, head.index + head[0].length) + policyTag + html.slice(head.index + head[0].length);
+  if (head?.index !== undefined) return {at:head.index+head[0].length,content:policy};
   const root = /<html(?:\s[^>]*)?>/i.exec(html);
   if (root?.index !== undefined) {
     const end = root.index + root[0].length;
-    return html.slice(0, end) + '<head>' + policyTag + '</head>' + html.slice(end);
+    return {at:end,content:'<head>'+policy+'</head>'};
   }
-  return '<!doctype html><head>' + policyTag + '</head>' + html;
+  return {at:0,content:'<!doctype html><head>'+policy+'</head>'};
+}
+export function sealSurfaceDocument(html:string){
+  const {at,content}=insertion(html);
+  return html.slice(0,at)+content+html.slice(at);
+}
+
+/** Map srcdoc positions back to the shipped HTML, including single-line bundles.
+ * Never attribute a location inside the injected policy or SDK stylesheet to the author. */
+export function surfaceLocations(raw:string,html:string){
+  const {at,content}=insertion(html);
+  const before=html.slice(0,at).split(/\r\n?|\n/);
+  const inserted=content.split(/\r\n?|\n/);
+  const first=before.length,last=first+inserted.length-1;
+  const start=before[first-1]!.length+1;
+  const end=(first===last?start:1)+inserted[inserted.length-1]!.length;
+  return raw.replace(/plugin\.js:(\d{1,7}):(\d{1,7})/g,(_,l,c)=>{
+    const line=Number(l),column=Number(c);
+    if(line<first||line===first&&column<start)return _;
+    if(line<last||line===last&&column<end)return 'host';
+    return 'plugin.js:'+(line-last+first)+':'+(line===last?column-end+start:column);
+  });
 }
 
 /** Host-to-frame messages carry one request id; malformed methods never reach handlers. */
-export type SurfaceRequestMethod = 'ready' | 'command' | 'theme.get' | 'theme.setAccent' | 'navigate' | 'toast' | 'resize' | 'storage.get' | 'storage.set' | 'passkey.create' | 'passkey.get' | 'local.get' | 'local.set' | 'copy';
+export type SurfaceRequestMethod = 'ready' | 'log' | 'command' | 'theme.get' | 'theme.setAccent' | 'navigate' | 'openPage' | 'back' | 'pickConversation' | 'menu.set' | 'settings.unlock' | 'settings.unlockPasskey' | 'settings.run' | 'settings.lock' | 'toast' | 'resize' | 'storage.get' | 'storage.set' | 'passkey.create' | 'passkey.get' | 'passkey.openLocal' | 'local.get' | 'local.set' | 'copy';
 export type SurfaceHostMessage =
   | { source: 'closechat.host'; type: 'response'; id: number; ok: true; value: unknown }
   | { source: 'closechat.host'; type: 'response'; id: number; ok: false; error: string }
-  | { source: 'closechat.host'; type: 'event'; event: 'init' | 'theme'; data: unknown };
-export const surfaceMethods: readonly SurfaceRequestMethod[] = ['ready','command','theme.get','theme.setAccent','navigate','toast','resize','storage.get','storage.set','passkey.create','passkey.get','local.get','local.set','copy'];
+  | { source: 'closechat.host'; type: 'event'; event: 'init' | 'theme' | 'context' | 'menu.action' | 'locked'; data: unknown };
+export const surfaceMethods: readonly SurfaceRequestMethod[] = ['ready','log','command','theme.get','theme.setAccent','navigate','openPage','back','pickConversation','menu.set','settings.unlock','settings.unlockPasskey','settings.run','settings.lock','toast','resize','storage.get','storage.set','passkey.create','passkey.get','passkey.openLocal','local.get','local.set','copy'];

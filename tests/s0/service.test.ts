@@ -230,3 +230,24 @@ test('root-only actions are refused for granted administrators', async () => {
   }), 403, 'forbidden');
   assert.equal(context.store.grants.size, 1);
 });
+
+
+test('failed plugin changes retain the registry request id and only verified metadata',async()=>{
+  const {store,audit,service,secret}=await setup();
+  const login=await service.login({username:'alice',password,totp:codeFor(secret),ip:'127.0.0.1'});
+  assert.ok('token' in login);
+  let received='';
+  const plugins={change:async(_change:unknown,_id:string,_audit:unknown,id:string)=>{
+    received=id;
+    throw Error('plugin_untrusted');
+  }} as unknown as import('../../packages/api-server/src/plugins/loader.ts').PluginRegistry;
+  const admin=new AdminService({store,audit,plugins,adminSecret,kek,now:()=>fixedNow});
+  const change={revision:1,id:'example.trial',action:'configure',policy:'optional',enabled:true,reason:'private reason'};
+  await expectFailure(admin.plugins(login.actor,{change}),403,'forbidden');
+  assert.deepEqual(audit.events.at(-1)?.metadata,{});
+  assert.equal(received,'');
+  await expectFailure(admin.plugins({...login.actor,role:'superadmin'},{change}),409,'plugin_untrusted');
+  assert.ok(received);
+  assert.equal(audit.events.at(-1)?.requestId,received);
+  assert.deepEqual(audit.events.at(-1)?.metadata,{plugin:change.id,operation:'configure'});
+});

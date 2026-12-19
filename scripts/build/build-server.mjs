@@ -21,6 +21,7 @@ const external = Object.keys(JSON.parse(readFileSync(join(root, 'packages', 'api
 
 const entries = {
   server: 'packages/api-server/src/server.ts',
+  'plugin-worker': 'packages/api-server/src/plugins/command-worker.ts',
   'admin-server': 'packages/api-server/src/admin/admin-server.ts',
   'schema-cli': 'packages/api-server/src/schema-cli.ts',
   'reset-mfa-cli': 'packages/api-server/src/admin/reset-mfa-cli.ts',
@@ -63,7 +64,7 @@ for (const [output, metadata] of Object.entries(metafile.outputs)) {
   if ([entries.server,entries['admin-server']].includes(metadata.entryPoint) && !inputs.includes('packages/plugin-loader/registry.ts')) throw new Error('missing plugin registry: ' + output);
   // The chat process bundles the WebAssembly runtime so a production install with --prod still loads external plugins.
   const isolated = inputs.some(file => file.includes('quickjs-emscripten-core') || file.includes('@jitl+quickjs-singlefile-mjs-release-sync'));
-  if (isolated !== (metadata.entryPoint === entries.server)) throw new Error('unexpected isolated plugin runtime dependency: ' + output);
+  if (isolated !== [entries.server,entries['plugin-worker']].includes(metadata.entryPoint)) throw new Error('unexpected isolated plugin runtime dependency: ' + output);
   const usesSearch = Object.keys(metadata.inputs).some(file => file.startsWith('packages/api-server/src/search/'));
   if (usesSearch !== (metadata.entryPoint === entries.server)) throw new Error('unexpected search dependency: ' + output);
 }

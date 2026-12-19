@@ -38,6 +38,8 @@ export class PluginTables {
     this.db = db; this.account = account; this.canWrite = mutates;
     this.enabled = Boolean(bundle.storage?.data && bundle.storage.tables?.length);
     for (const table of bundle.storage?.tables ?? []) {
+      // The sealed account row is only available to the verified access bridge.
+      if (table.name === bundle.access?.table) continue;
       this.tables.set(table.name, {
         sql: quote(pluginTableName(bundle.id, table.name)),
         scope: table.scope === 'global' ? 'global' : 'account',

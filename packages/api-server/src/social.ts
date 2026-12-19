@@ -15,7 +15,7 @@ import { parseSearchCommand } from './search/matching.ts';
 import { SearchRequestError } from './search/cloud-search.ts';
 import { sealValue } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
-import { pluginCommandEnvelope } from '@closechat/shared/plugins';
+import { pluginCommandEnvelope,pluginProfileSchema,pluginResourceSchema } from '@closechat/shared/plugins';
 
 export interface SocialEvents {
   toAccount(accountId: string, frame: ServerFrame): void;
@@ -26,6 +26,9 @@ export interface SocialEvents {
 export interface SocialDeps {
   pool: Pool;
   store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice' | 'plugins'>>;
+  passkeyOrigins?:readonly string[] | undefined;
+  pluginOperationLimit?: (address: string, account: string, passkey?: boolean) => Promise<boolean>;
+  pluginTraffic?: (address:string,account:string,presence:boolean)=>Promise<boolean>;
   pluginLimit?: (address: string, account: string, packet: string) => Promise<boolean>;
   searchLimit?: (address: string, account: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   lookupLimit?: (remoteAddress: string, username: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
@@ -142,7 +145,7 @@ export async function handleProfileRead(ctx: any, deps: SocialDeps, reader: { su
   ctx.body = { code: 0, message: 'ok', data: { ...view, avatar: reader ? await deps.projectAvatar(view.avatar?.base64 ?? null, reader.deviceId) : null, relationship, homepageAvailable: Boolean(homepage) } };
 }
 
-export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: string; deviceId: string }): Promise<boolean> {
+export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: string; deviceId: string; sessionId?: string }): Promise<boolean> {
   const path = ctx.path as string;
   const method = ctx.method as string;
   const body = (ctx.request.body ?? {}) as Record<string, unknown>;
@@ -156,14 +159,26 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const host = deps.store.plugins;
     if (!host) { write(503,'plugin_pending','Unavailable'); return true; }
     if (method === 'GET') {
-      try { write(200,0,'ok',await host.publicCatalog()); }
+      const parse=(key:string,max:number)=>{
+        const value=ctx.get(key);
+        if(!value)return undefined;
+        if(value.length>max)return null;
+        try{return JSON.parse(value);}catch{return null;}
+      };
+      const profile=pluginProfileSchema.optional().safeParse(parse('x-closechat-plugins',4096));
+      const resource=pluginResourceSchema.optional().safeParse(parse('x-closechat-resource',512));
+      if(!profile.success||!resource.success||(!profile.data&&resource.data)){
+        write(400,'plugin_invalid','Invalid plugin profile');return true;
+      }
+      try { write(200,0,'ok',await host.clientCatalog(profile.data,resource.data)); }
       catch (error) {
-        if (error instanceof Error && error.message.startsWith('plugin_store')) write(503,error.message,'Unavailable');
+        if(error instanceof Error&&error.message==='plugin_stale')write(409,'plugin_stale','Catalog changed');
+        else if (error instanceof Error && error.message.startsWith('plugin_store')) write(503,error.message,'Unavailable');
         else throw error;
       }
       return true;
     }
-    if (!host.ready || !deps.store.openFromDevice || !deps.pluginLimit) { write(503,'plugin_pending','Unavailable'); return true; }
+    if (!host.ready || !deps.store.openFromDevice || !deps.pluginLimit || !deps.pluginTraffic || !deps.pluginOperationLimit) { write(503,'plugin_pending','Unavailable'); return true; }
     let command;
     let pluginId='';
     let portable: { pluginId: string; command: string; input: unknown } | undefined;
@@ -195,24 +210,41 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
       if (error instanceof Error && ('errno' in error || error.message === 'device_unknown')) throw error;
       write(400,'plugin_invalid','Invalid request'); return true;
     }
+    // Classify only after opening the authenticated envelope. Ordinary
+    // commands cannot choose the heartbeat budget, even with the same name.
+    const presence=!portable && command?.action==='activeView';
+    try{
+      if(!await deps.pluginTraffic(ctx.request.ip,claims.sub,presence)){write(429,'rate_limited','Try later');return true;}
+    }catch{write(503,'plugin_admission_unavailable','Plugin admission unavailable');return true;}
+    if (portable) {
+      try {
+        if (!await deps.pluginOperationLimit(ctx.request.ip,claims.sub)) { write(429,'rate_limited','Try later'); return true; }
+      } catch { write(503,'plugin_admission_unavailable','Plugin admission unavailable'); return true; }
+    }
     try {
       let payload: unknown;
       if (portable) {
         payload = { output: await host.runCommand(claims.sub, claims.deviceId, portable.pluginId, portable.command, portable.input) };
       } else {
-        const result = await host.command(claims.sub,claims.deviceId,command,ctx.get('origin') || ctx.origin,pluginId);
-        if (command.action === 'lock' || command.action === 'release' || command.action === 'passkeyRelease') {
-          deps.events.toAccount(claims.sub,{ type:'plugins.changed', conversation_id:command.conversation.toLowerCase(), seqs:command.seqs,
-            ...(pluginId ? { plugin_id: pluginId } : {}), locked: command.action === 'lock' });
-          const state = await deps.store.conversationFor(claims.sub,command.conversation);
-          if (state) await deps.events.toAccountDevices(claims.sub,async device => ({
-            type:'conversation.update',conversation:await deps.projectConversation(state,device),
-          }));
-        }
-        if (command.action === 'scan' && result.changes) {
+        const origin=ctx.get('origin');
+        const result = await host.command(claims.sub,claims.deviceId,command,origin || ctx.origin,pluginId,claims.sessionId,
+          async (mode,continuation)=>{
+            if(['enroll','attest','openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode)
+              && (!origin || !(deps.passkeyOrigins ?? [ctx.origin]).includes(origin)))throw Error('access_passkey');
+            // Only host-resolved action kinds can enter the WebAuthn budget.
+            // A single platform assertion uses both a challenge and a proof.
+            const passkey=['openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode);
+            if(!continuation && !['status','closeDisplay','activeView','mark'].includes(mode)){
+              let ok;
+              try { ok=await deps.pluginOperationLimit!(ctx.request.ip,claims.sub,passkey); }
+              catch {throw Error('plugin_admission_unavailable');}
+              if(!ok)throw Error('rate_limited');
+            }
+          });
+        if (result.changes) {
           for (const change of result.changes) {
             deps.events.toAccount(claims.sub,{ type:'plugins.changed', conversation_id:change.conversation, seqs:change.seqs,
-              ...(pluginId ? { plugin_id: pluginId } : {}), locked: true });
+              ...(pluginId ? { plugin_id: pluginId } : {}), locked: result.marked===true });
             const state = await deps.store.conversationFor(claims.sub,change.conversation);
             if (state) await deps.events.toAccountDevices(claims.sub,async device => ({
               type:'conversation.update',conversation:await deps.projectConversation(state,device),
@@ -225,8 +257,8 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
       write(200,0,'ok',data);
     } catch (error) {
       const statuses: Record<string, number> = {
-    veil_denied: 403, veil_passkey: 403, veil_setup: 409, veil_unavailable: 409, plugin_disabled: 403, plugin_invalid: 400,
-        plugin_conflict: 409, plugin_stale: 409, plugin_input: 400, plugin_size: 400, plugin_pending: 503,
+    rate_limited:429, plugin_admission_unavailable:503, plugin_expired: 403, access_denied: 403, access_passkey: 403, access_unconfigured: 409, access_unavailable: 409, plugin_disabled: 403, plugin_invalid: 400,
+        plugin_capacity: 503, plugin_conflict: 409, plugin_stale: 409, plugin_input: 400, plugin_size: 400, plugin_pending: 503,
     plugin_execution: 500, plugin_response: 500, plugin_suspended: 503, plugin_host_limit: 429, plugin_limit: 409,
     plugin_storage_missing: 409, plugin_storage: 500, plugin_duplicate: 409, plugin_network: 502,
     plugin_rpc_denied: 403, plugin_rpc_unavailable: 409, plugin_rpc_depth: 429,

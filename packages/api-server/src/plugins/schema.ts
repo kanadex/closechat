@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import type { Bundle } from '../../../plugin-loader/registry.ts';
-import { canonical, pluginTableName } from '../../../plugin-loader/registry.ts';
+import { canonical, pluginStorageTables, pluginTableName } from '../../../plugin-loader/registry.ts';
 import { packageDigest } from './store.ts';
 import type { PluginRegistry } from './loader.ts';
 import type { TableDefinition } from '../schema.ts';
@@ -35,7 +35,7 @@ export function pluginStorageBlueprint(bundles: readonly Bundle[]): PluginStorag
   const plugins: PluginStorageBlueprint['plugins'] = [];
   const seen = new Set<string>();
   for (const bundle of bundles) {
-    const declared = bundle.storage?.tables ?? [];
+    const declared = pluginStorageTables(bundle);
     if (!declared.length) continue;
     const own: TableDefinition[] = [];
     for (const table of declared) {

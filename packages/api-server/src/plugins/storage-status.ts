@@ -4,12 +4,12 @@
  * and to refuse loading it instead of failing later on first use.
  */
 import type { Pool, PoolConnection } from 'mysql2/promise';
-import { pluginTableName, type Bundle } from '../../../plugin-loader/registry.ts';
+import { pluginStorageTables, pluginTableName, type Bundle } from '../../../plugin-loader/registry.ts';
 import { planSchema, readMySqlSchema } from '../schema-reconcile.ts';
 import { pluginStorageBlueprint } from './schema.ts';
 
 export function declaredPluginTables(bundle: Bundle): string[] {
-  return (bundle.storage?.tables ?? []).map(table => pluginTableName(bundle.id, table.name));
+  return (pluginStorageTables(bundle)).map(table => pluginTableName(bundle.id, table.name));
 }
 
 /** Returns the missing declared tables keyed by plugin ID; no database means no tables to check. */
@@ -35,7 +35,7 @@ export type PluginStorageState = { ready: boolean; missingTables: string[]; pend
 
 /** Counts pending database fields, tables and indexes for every plugin with declared tables. */
 export async function pluginStorageStatus(db: Pick<PoolConnection, 'query'>, bundles: readonly Bundle[]): Promise<Map<string, PluginStorageState>> {
-  const withTables = bundles.filter(bundle => bundle.storage?.tables?.length);
+  const withTables = bundles.filter(bundle => pluginStorageTables(bundle).length);
   const states = new Map<string, PluginStorageState>();
   for (const bundle of withTables) states.set(bundle.id, { ready: true, missingTables: [], pendingFields: 0 });
   if (!withTables.length) return states;
@@ -51,7 +51,7 @@ export async function pluginStorageStatus(db: Pick<PoolConnection, 'query'>, bun
   const plan = planSchema('mysql', blueprint.tables, await readMySqlSchema(db, database));
   const tableOwner = new Map<string, { pluginId: string; columns: number }>();
   for (const bundle of withTables) {
-    for (const table of bundle.storage?.tables ?? []) {
+    for (const table of pluginStorageTables(bundle)) {
       tableOwner.set(pluginTableName(bundle.id, table.name), { pluginId: bundle.id, columns: table.columns.length });
     }
   }

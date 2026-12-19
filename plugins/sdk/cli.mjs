@@ -4,7 +4,7 @@
  * A successful build replaces the installable file only after both entries compile.
  */
 import { build } from 'esbuild';
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { realpathSync, mkdirSync, readFileSync, existsSync, watch, renameSync, writeFileSync } from 'node:fs';
 import { resolve, join, relative, dirname, extname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -74,16 +74,11 @@ function localFile(root,base,reference){
   if(!existsSync(file)) throw Error('Missing surface resource: '+reference);
   return file;
 }
-async function compileScript(root,file){
-  const reactPaths=[];
-  if(!existsSync(join(root,'node_modules','react'))){
-    const bundled=resolve(fileURLToPath(new URL('../../packages/frontend/node_modules',import.meta.url)));
-    if(existsSync(join(bundled,'react'))) reactPaths.push(bundled);
-  }
-  const result=await build({absWorkingDir:root,entryPoints:[file],format:'iife',platform:'browser',target:'es2020',bundle:true,write:false,minify:true,charset:'utf8',jsx:'automatic',logLevel:'silent',alias:{'@closechat/plugin-sdk/ui':fileURLToPath(new URL('./ui.mjs',import.meta.url))},...(reactPaths.length?{nodePaths:reactPaths}:{})});
+async function compileScript(root,file,nodePaths){
+  const result=await build({absWorkingDir:root,entryPoints:[file],format:'iife',platform:'browser',target:'es2020',bundle:true,write:false,minify:true,charset:'utf8',jsx:'automatic',logLevel:'silent',alias:{'@closechat/plugin-sdk/ui':fileURLToPath(new URL('./ui.mjs',import.meta.url))},nodePaths:[join(root,'node_modules'),...nodePaths]});
   return result.outputFiles[0].text.replace(/<\/script/gi,'<\\/script');
 }
-async function compileSurface(project,surface){
+async function compileSurface(project,surface,nodePaths){
   if(!surface?.id || typeof surface.entry!=='string') throw Error('Surface requires id and entry');
   const root=resolve(project);
   const file=localFile(root,root,surface.entry);
@@ -102,7 +97,7 @@ async function compileSurface(project,surface){
   for(const match of [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]){
     const src=attribute(match[1]??'','src');
     if(!src) continue;
-    const script=await compileScript(root,localFile(root,base,src));
+    const script=await compileScript(root,localFile(root,base,src),nodePaths);
     html=html.replace(match[0],()=>'<script>\n'+script+'\n</script>');
   }
   for(const match of [...html.matchAll(/<img\b[^>]*>/gi)]){
@@ -121,19 +116,38 @@ async function compileSurface(project,surface){
   const built={id:surface.id,title:surface.title,slot:surface.slot,entry:surface.entry,html};
   if(surface.description) built.description=surface.description;
   if(surface.icon) built.icon=surface.icon;
+  if(surface.pages){
+    if(surface.slot==='appearance.accent'||!Array.isArray(surface.pages)||!surface.pages.length||surface.pages.length>16
+      ||surface.pages.some(page=>!page||!(/^[a-z][a-z0-9_]{0,32}$/).test(page.id)||typeof page.title!=='string'||!page.title.trim())
+      ||new Set(surface.pages.map(page=>page.id)).size!==surface.pages.length)throw Error('Invalid surface pages');
+    built.pages=surface.pages;
+  }
   return built;
 }
-export async function compile(project, emit = true) {
+// Sign the parsed manifest and every compiled entry, independent of ZIP timestamps.
+export function signRelease(bundle,source,pem){
+  if(bundle.release||!/^https:\/\/github\.com\/[\w-]+\/[\w.-]+$/.test(source)||/\/\.{1,2}$/.test(source))throw Error('Invalid release source');
+  const privateKey=createPrivateKey(pem);
+  if(privateKey.asymmetricKeyType!=='ed25519')throw Error('Expected Ed25519 key');
+  const key=hash(createPublicKey(privateKey).export({type:'spki',format:'der'}));
+  const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':
+    value&&typeof value==='object'?'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}':JSON.stringify(value);
+  const payload=canonical(['closechat.release.v1',source,key,bundle]);
+  return {...bundle,release:{source,key,signature:sign(null,Buffer.from(payload),privateKey).toString('base64url')}};
+}
+
+export async function compile(project, emit = true, nodePaths = [], signing) {
   const root=resolve(project);
   const read = file=>readFileSync(join(root,file),'utf8').replaceAll('\r\n','\n');
   const manifest=JSON.parse(read('manifest.json'));
   const descriptor=JSON.parse(read('package.json'));
   if (descriptor.version!==manifest.version || manifest.apiVersion!==1 || !manifest.id?.includes('.')) throw Error('Check package version, id and apiVersion');
   if (!manifest.server && !manifest.client) throw Error('Missing entry');
-  const bundle={...manifest,readme:read('README.md').trim()};
+  if(manifest.release)throw Error('Sign the compiled package instead of editing release metadata');
+  let bundle={...manifest,readme:read('README.md').trim()};
   if(manifest.client?.surfaces){
     const surfaces=[];
-    for(const surface of manifest.client.surfaces) surfaces.push(await compileSurface(root,surface));
+    for(const surface of manifest.client.surfaces) surfaces.push(await compileSurface(root,surface,nodePaths));
     bundle.client={...manifest.client,surfaces};
   }
   if (!bundle.readme || bundle.readme.length>16384) throw Error('README must contain 1-16384 characters');
@@ -144,13 +158,14 @@ export async function compile(project, emit = true) {
       if (existsSync(join(root,'src',side+'.ts')) || existsSync(join(root,side+'.ts'))) throw Error('Undeclared '+side+' entry');
       continue;
     }
-    const needsClientProgram=side==='client' && Boolean(bundle.client.colors?.length || bundle.client.view || bundle.client.page || bundle.client.forms?.length || bundle.client.slots.includes('message.badge'));
+    const needsClientProgram=side==='client' && Boolean(bundle.client.interactions || bundle.client.colors?.length || bundle.client.view || bundle.client.page || bundle.client.forms?.length || bundle.client.slots.includes('message.badge') || bundle.client.slots.includes('message.bubble'));
     if (side==='client' && !needsClientProgram && !existsSync(join(root,located))) continue;
     if (!existsSync(join(root,located))) throw Error('Missing '+side+' entry: src/'+side+'.ts');
     const methods=[
-      ...(side==='server' && bundle.server.guard ? ['protect','inspect'] : ['activate']),
+      ...(side==='server' && bundle.server.guard ? ['protect','inspect',...(bundle.access?.activeView?['activeView']:[]),...(bundle.server.validateSend?['activate']:[])] : ['activate']),
+      ...(side==='client' && bundle.client.motion ? ['motion'] : []),
       ...(side==='client' && bundle.client.view ? ['render','event'] : []),
-      ...(side==='client' && bundle.client.slots.includes('message.badge') ? ['selection'] : []),
+      ...(side==='client' && bundle.client.interactions ? ['interact',...(bundle.access?['selection']:[])] : []),
       ...(side==='client' && bundle.client.page ? ['run'] : []),
       ...(side==='server' && bundle.server?.commands?.length ? ['command'] : []),
       ...(side==='server' && bundle.server?.hooks?.includes('message.beforeSend') ? ['beforeSend'] : []),
@@ -167,6 +182,7 @@ export async function compile(project, emit = true) {
     if (program.length>24576) throw Error('Program exceeds 24576 characters');
     bundle[side]={...bundle[side],program};
   }
+  if(signing)bundle=signRelease(bundle,signing.source,readFileSync(signing.key));
   const data=JSON.stringify(bundle)+'\n';
   if (Buffer.byteLength(data)>packageLimit) throw Error('Package exceeds '+packageLimit+' bytes');
   const archive=packPluginPackage(bundle);
@@ -185,7 +201,9 @@ export async function compile(project, emit = true) {
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href===import.meta.url) {
   const project=process.cwd();
-  await compile(project);
+  const key=process.argv.indexOf('--sign-key'),source=process.argv.indexOf('--source');
+  if((key>=0)!==(source>=0)||(key>=0&&process.argv.includes('--watch')))throw Error('Signing requires --sign-key and --source without --watch');
+  await compile(project,true,[],key<0?undefined:{key:process.argv[key+1],source:process.argv[source+1]});
   if (process.argv.includes('--watch')) {
     let timer, queue=Promise.resolve();
     watch(project,{recursive:true},(_,file)=>{

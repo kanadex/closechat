@@ -38,6 +38,11 @@ export const mediaDownloadBudget = { global: 6000, source: 600, pair: 360 } as c
 const budgets = {
   registration: { global: 120, source: 12, pair: 5 },
   plugin: { global: 120, source: 24, pair: 8 },
+  pluginPasskey: { global: 120, source: 24, pair: 8 },
+  // Pre-decryption admission bounds the sum of the two independent classes.
+  pluginEnvelope: { global: 1200, source: 240, pair: 80 },
+  pluginPresence: { global: 600, source: 120, pair: 40 },
+  pluginPacket: { global: 600, source: 120, pair: 40 },
   pluginRoute: { global: 2400, source: 360, pair: 180 },
   search: { global: 2400, source: 360, pair: 180 },
   lookup: { global: 600, source: 60, pair: 20 },
@@ -111,9 +116,19 @@ export class AdmissionLimiter implements AdmissionBudget {
     return this.consume('registration', remoteAddress, inviteCode);
   }
 
+  async pluginOperation(address: string, account: string, passkey = false) {
+    if (!this.redis || this.mode !== 'redis') throw Error('admission_unavailable');
+    return (await this.consume(passkey?'pluginPasskey':'plugin',address,account)).allowed;
+  }
+
+  async pluginTraffic(address:string,account:string,presence:boolean){
+    if(!this.redis||this.mode!=='redis')throw Error('admission_unavailable');
+    return (await this.consume(presence?'pluginPresence':'pluginPacket',address,account)).allowed;
+  }
+
   async pluginCommand(address: string, account: string, packet: string) {
     if (!this.redis || this.mode !== 'redis') throw Error('admission_unavailable');
-    const budget = await this.consume('plugin',address,account);
+    const budget = await this.consume('pluginEnvelope',address,account);
     if (!budget.allowed) return false;
     const key = this.prefix + 'plugin:once:' + createHmac('sha256',this.key).update(packet).digest('hex');
     return Number(await this.redis.eval("return redis.call('SET',KEYS[1],'1','NX','EX',610) and 1 or 0",1,key)) === 1;

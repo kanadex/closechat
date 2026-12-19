@@ -324,23 +324,32 @@ export class AdminService {
       this.requirePermission(actor, 'audit.read');
       return await this.describePlugins(registry);
     }
+    const requestId=randomUUID();
+    const metadata:Record<string,string>={};
     try {
       this.requirePermission(actor,'plugins.write');
       const parsed = changeSchema.safeParse(body.change);
       if (!parsed.success) throw new AdminError('plugin_invalid',400,'插件声明有误');
       const change = parsed.data;
-      if (change.action === 'install' && change.bundle && !change.bundle.server) {
-        throw new AdminError('plugin_client_local', 400, '纯客户端插件由用户在聊天面板本机安装，服务端管理面板不代为分发。');
-      }
-      await registry.change(change, actor.account_id, this.audit);
-      return await this.describePlugins(registry);
+      metadata.plugin=change.id;
+      metadata.operation=change.action;
+      await registry.change(change, actor.account_id, this.audit,requestId);
     } catch (error) {
-      await this.record({ actorId: actor.account_id, action: 'plugin.change', targetType: 'plugin', targetId: null,
-        outcome: error instanceof AdminError ? 'denied' : 'failure', metadata: {} });
+      await this.record({ requestId,actorId: actor.account_id, action: 'plugin.change', targetType: 'plugin', targetId: null,
+        outcome: error instanceof AdminError ? 'denied' : 'failure', metadata });
       if (error instanceof AdminError) throw error;
-      if (error instanceof Error && error.message.startsWith('plugin_')) throw new AdminError(error.message,409,'请检查插件版本与依赖后重试');
+      if (error instanceof Error && error.message.startsWith('plugin_')) {
+        const reasons:Record<string,string>={
+          plugin_untrusted:'签名未通过，请核对发布来源、公钥与撤销列表',
+          plugin_capacity:'已达到服务端插件启用上限',
+          plugin_schema_review:'存储结构不兼容，请核对版本差异和迁移计划',
+        };
+        throw new AdminError(error.message,409,reasons[error.message]??'请检查插件版本与依赖后重试');
+      }
       throw error;
     }
+    // A read failure after commit must not produce a second, contradictory audit event.
+    return await this.describePlugins(registry);
   }
 
   private async describePlugins(registry: PluginRegistry) {
@@ -366,7 +375,7 @@ export class AdminService {
     const current=await registry.read();
     const bundle=current.items.find(i=>i.bundle.id===pluginId)?.bundle;
     if(!bundle)throw new AdminError('plugin_missing',404,'未找到此插件，请刷新列表');
-    if(!bundle.storage?.tables?.length || !bundle.permissions.includes('storage.schema.v1'))
+    if(!(bundle.storage?.tables?.length || bundle.storage?.buckets?.length) || !bundle.permissions.includes('storage.schema.v1'))
       throw new AdminError('plugin_no_schema',409,'此插件没有声明独立数据表');
     // A conflicting physical name must never turn a neighbour's table into this plugin's table.
     pluginStorageBlueprint(current.items.map(item=>item.bundle));
@@ -623,6 +632,7 @@ export class AdminService {
   }
 
   private async record(input: {
+    requestId?: string;
     actorId: string | null; action: string; targetType: string; targetId: string | null;
     outcome: 'success' | 'denied' | 'failure'; metadata: Record<string, string | number | null>;
   }): Promise<void> {
@@ -633,7 +643,7 @@ export class AdminService {
     }
     try {
       await this.audit.append({
-        requestId: randomUUID(), actorId: input.actorId, action: input.action, targetType: input.targetType,
+        requestId: input.requestId??randomUUID(), actorId: input.actorId, action: input.action, targetType: input.targetType,
         targetId: input.targetId, outcome: input.outcome, metadata,
         occurredAt: this.now(),
       });
