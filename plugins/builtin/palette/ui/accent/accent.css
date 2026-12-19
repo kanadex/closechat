@@ -8,7 +8,7 @@ body { margin: 0; background: transparent; color: var(--cc-colorNeutralForegroun
 .choice:active { background: var(--cc-colorNeutralBackground1Pressed, #e0e0e0); }
 .choice:focus-visible { outline: 2px solid var(--cc-colorBrandStroke1, #0f6cbd); outline-offset: 2px; }
 .choice[aria-pressed='true'] { border-color: var(--cc-colorBrandStroke1, #0f6cbd); box-shadow: inset 0 0 0 1px var(--cc-colorBrandStroke1, #0f6cbd); }
-.choice:disabled { cursor: default; opacity: 0.6; }
+.choice[aria-disabled='true'] { cursor: default; opacity: 0.6; }
 .swatch { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.08); }
 .label { flex: none; }
 @media (prefers-reduced-motion: no-preference) { .choice { transition: background-color 120ms ease, border-color 120ms ease; } }

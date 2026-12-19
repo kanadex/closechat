@@ -13,10 +13,10 @@ export { currentPath, tabResume } from './route-path.ts';
 function notify(): void { for (const listener of listeners) listener(); }
 
 
-export function navigate(to: string, options: { replace?: boolean } = {}): void {
+export function navigate(to: string, options: { replace?: boolean; returnTo?: string } = {}): void {
   if (typeof window === 'undefined') return;
   if (options.replace) window.history.replaceState(null, '', to);
-  else window.history.pushState(null, '', to);
+  else window.history.pushState(options.returnTo ? { returnTo: options.returnTo } : { internal: true }, '', to);
   notify();
 }
 

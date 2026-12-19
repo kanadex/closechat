@@ -1,0 +1,75 @@
+/* An authorization lives inside a single mounted settings document. The iframe
+ * receives results and expiry notifications, never the rotating server ticket. */
+import type { AccessContract } from '@closechat/shared/plugins';
+import { getPasskeyAssertion, passkeysSupported } from './passkeys.ts';
+import { protectMessages } from '../secure-projection.ts';
+
+
+export function settingsAccess(plugin: string, contract: AccessContract | undefined, onLock: () => void, allowKey:()=>boolean=()=>false) {
+  let ticket = '';
+  let deadline = 0;
+  let timer: number | undefined;
+  let generation = 0;
+  let pending = false;
+  let assertion:AbortController|undefined;
+  const revoke = (value: string) => {
+    if (value) void protectMessages(plugin, { action: 'closeSettings', secret: { ticket: value } }).catch(() => {});
+  };
+  function lock() {
+    generation++;
+    assertion?.abort();
+    window.clearTimeout(timer);
+    const old = ticket;
+    ticket = '';
+    deadline = 0;
+    if (old || pending) onLock();
+    revoke(old);
+  }
+  async function request(method: string, args: Record<string, unknown>) {
+    if (method === 'settings.lock') { lock(); return true; }
+    if (pending || document.hidden) throw Error('plugin_conflict');
+    const withKey=method==='settings.unlockPasskey';
+    const unlock=withKey||method==='settings.unlock';
+    if(!unlock&&method!=='settings.run')throw Error('plugin_invalid');
+    const op=contract?.operations.find(op=>unlock ? op.kind===(withKey?'openKey':'open') : op.name===args.name);
+    if(!op || (unlock ? ticket || (!withKey && typeof args.secret!=='string')
+      : !['open','manage','end','scan','enroll','attest'].includes(op.kind)))throw Error('plugin_invalid');
+    if (!unlock && (!ticket || performance.now() >= deadline)) { lock(); throw Error('plugin_expired'); }
+    const owner = generation;
+    const input = args.input && typeof args.input === 'object' ? args.input : {};
+    if (JSON.stringify(input).length > 8192) throw Error('plugin_input');
+    pending = true;
+    try {
+      let command:{action:string;[key:string]:unknown};
+      if(withKey){
+        const start=contract?.operations.find(op=>op.kind==='openChallenge');
+        if(!start||!allowKey()||!passkeysSupported())throw Error('access_passkey');
+        assertion=new AbortController();
+        const options=await protectMessages(plugin,{action:start.name});
+        if(!options.passkeyAssertion||owner!==generation||!allowKey())throw Error('access_passkey');
+        const credential=await getPasskeyAssertion(options.passkeyAssertion,assertion.signal);
+        if(owner!==generation||!allowKey())throw Error('plugin_expired');
+        command={action:op.name,begin:true,credential};
+      }else command=unlock ? {action:op.name,begin:true,secret:args.secret} : {...input,action:op.name,secret:{ticket}};
+      const started=performance.now();
+      const { grant, ...result } = await protectMessages(plugin, command);
+      if (owner !== generation || document.hidden || (withKey&&!allowKey())) {
+        if (grant) revoke(grant.ticket);
+        throw Error('plugin_expired');
+      }
+      window.clearTimeout(timer);
+      ticket = '';
+      if (grant) {
+        ticket = grant.ticket;
+        deadline = started + grant.ttlMs;
+        if (deadline <= performance.now()) { lock(); throw Error('plugin_expired'); }
+        timer = window.setTimeout(lock, deadline - performance.now());
+      } else if (op.kind !== 'end') throw Error('plugin_expired');
+      return result;
+    } catch (error) {
+      if (owner === generation && !unlock) lock();
+      throw error;
+    } finally { assertion=undefined; pending = false; }
+  }
+  return { request, lock };
+}

@@ -16,9 +16,19 @@ const encode = (value: ArrayBuffer) => {
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
+export function passkeyAddress() {
+  const { hostname, protocol, port } = window.location;
+  if (hostname === '127.0.0.1' || hostname === '[::1]') {
+    return { issue:'loopback', localOrigin:protocol + '//localhost' + (port ? ':' + port : '') } as const;
+  }
+  if (hostname.includes(':') || /^\d+(?:\.\d+){3}$/.test(hostname)) return { issue:'ip' } as const;
+  if (!window.isSecureContext) return { issue:'insecure' } as const;
+  return null;
+}
+
 export function passkeysSupported() {
-  return typeof window !== 'undefined' && Boolean(window.isSecureContext)
-    && typeof PublicKeyCredential !== 'undefined' && typeof navigator !== 'undefined' && Boolean(navigator.credentials);
+  return typeof window !== 'undefined' && window.isSecureContext
+    && typeof PublicKeyCredential !== 'undefined' && typeof navigator !== 'undefined' && typeof navigator.credentials?.create === 'function' && typeof navigator.credentials?.get === 'function';
 }
 
 export async function createPasskey(options: PasskeyRegistrationOptions): Promise<PasskeyRegistrationCredential> {
@@ -36,14 +46,14 @@ export async function createPasskey(options: PasskeyRegistrationOptions): Promis
   return { id: credential.id, clientDataJSON: encode(response.clientDataJSON), attestationObject: encode(response.attestationObject) };
 }
 
-export async function getPasskeyAssertion(options: PasskeyAssertionOptions): Promise<PasskeyAssertionCredential> {
+export async function getPasskeyAssertion(options: PasskeyAssertionOptions,signal?:AbortSignal): Promise<PasskeyAssertionCredential> {
   if (!passkeysSupported()) throw Error('passkey_unsupported');
   const publicKey: PublicKeyCredentialRequestOptions = {
     challenge: decode(options.challenge), rpId: options.rpId, timeout: options.timeout,
     userVerification: options.userVerification,
     allowCredentials: options.allowCredentials.map(item => ({ type: item.type, id: decode(item.id) })),
   };
-  const credential = await navigator.credentials.get({ publicKey });
+  const credential = await navigator.credentials.get({ publicKey,...(signal?{signal}:{}) });
   if (!credential || credential.type !== 'public-key') throw Error('passkey_cancelled');
   const response = (credential as PublicKeyCredential).response as AuthenticatorAssertionResponse;
   return { id: credential.id, authenticatorData: encode(response.authenticatorData),

@@ -13,9 +13,9 @@ import { useAppToast } from './feedback.tsx';
 import { conversationsStore, useStore } from './stores.ts';
 import { protectMessages, runPluginCommand } from './secure-projection.ts';
 import { describeError } from './api.ts';
-import { pluginState, type Entry } from './plugins/runtime.ts';
+import { trace,recordSuccess, pluginState, type Entry } from './plugins/runtime.ts';
 import { createPasskey, getPasskeyAssertion, passkeysSupported } from './plugins/passkeys.ts';
-import { usePluginLocal, usePluginPreference, setPluginLocal } from './plugins/preferences.ts';
+import { usePluginLocal, readPluginLocal, setPluginLocal } from './plugins/preferences.ts';
 import type { PluginView, PluginViewControl, PluginViewLeaf } from '@closechat/shared/plugins';
 import { invokePageEvent, renderPluginPage, type ClientHostCall, type PageEventResult } from '../../plugin-loader/isolate.ts';
 
@@ -33,17 +33,27 @@ export async function invokeClientHostCall(entry: Entry, call: ClientHostCall): 
   if (call.method === 'command') {
     const request = call.args as { name?: unknown; input?: unknown } | null;
     if (!request || typeof request !== 'object' || typeof request.name !== 'string'
-      || !/^[a-z][a-zA-Z0-9-]{0,40}$/.test(request.name)) throw Error('plugin_invalid');
+      || !/^[a-z][a-zA-Z0-9_-]{0,40}$/.test(request.name)) throw Error('plugin_invalid');
     const payload = JSON.stringify(call.args && (request.input ?? null));
     if (!payload || payload.length > 8192) throw Error('plugin_input');
-    if (entry.bundle.permissions.includes('message.protect.v1')) {
+    if (entry.bundle.permissions.includes('message.protect.v1') && !entry.commands.some(item=>item.name===request.name)) {
       if (!request.input || typeof request.input !== 'object' || Array.isArray(request.input)) throw Error('plugin_input');
-      return protectMessages(entry.bundle.id, { ...(request.input as Record<string, unknown>), action: request.name } as never);
+      const input = request.input as Record<string, unknown>;
+      if ('display' in input || request.name==='closeDisplay' || 'begin' in input || typeof input.secret === 'object' || request.name === 'closeSettings') throw Error('plugin_invalid');
+      const op=entry.bundle.access?.operations.find(item=>item.name===request.name);
+      if(!op || ['openKey','openChallenge','view','viewKey','release','releaseKey','mark'].includes(op.kind))throw Error('plugin_invalid');
+      const {grant,display,...data}=await protectMessages(entry.bundle.id,{...input,action:request.name});
+      recordSuccess(entry.bundle,request.name);
+      return data;
     }
     if (!entry.commands.some(command => command.name === request.name)) throw Error('plugin_invalid');
-    return runPluginCommand(entry.bundle.id, request.name, request.input ?? null);
+    const value=await runPluginCommand(entry.bundle.id,request.name,request.input??null);
+    recordSuccess(entry.bundle,request.name);
+    return value;
   }
   if (!entry.bundle.permissions.includes('auth.passkey.v1')) throw Error('plugin_invalid');
+  const preference=entry.bundle.client?.blurPreference;
+  if(preference && readPluginLocal(entry.bundle.id)[preference])throw Error('access_passkey');
   if (call.method === 'passkey.create') {
     if (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)) throw Error('plugin_input');
     return createPasskey(call.args as Parameters<typeof createPasskey>[0]);
@@ -72,9 +82,6 @@ const useStyles = makeStyles({
   notice: { display: 'flex', alignItems: 'center', gap: '8px' },
 });
 
-export function usePublicComputer(pluginId: string) {
-  return usePluginPreference(pluginId, 'publicComputer');
-}
 
 export function passkeyFailure(error: unknown) {
   if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) return '通行密钥验证已取消或未完成';
@@ -83,13 +90,13 @@ export function passkeyFailure(error: unknown) {
   return describeError(error);
 }
 
-export function useExpiry(clear: () => void, armed: boolean, lifetimeMs: number, clearOnBlur = false) {
+export function useExpiry(clear: () => void, armed: boolean, lifetimeMs: number, clearOnBlur = false, deadline?:number) {
   const latest = useRef(clear);
   latest.current = clear;
   useEffect(() => {
     const reset = () => latest.current();
     const hide = () => { if (document.hidden) reset(); };
-    const timer = armed ? window.setTimeout(reset, lifetimeMs) : undefined;
+    const timer = armed ? window.setTimeout(reset, deadline===undefined ? lifetimeMs : Math.max(0,deadline-performance.now())) : undefined;
     window.addEventListener('closechat:invalidate', reset);
     document.addEventListener('visibilitychange', hide);
     window.addEventListener('pagehide', reset);
@@ -101,7 +108,7 @@ export function useExpiry(clear: () => void, armed: boolean, lifetimeMs: number,
       document.removeEventListener('visibilitychange', hide);
       if (clearOnBlur) window.removeEventListener('blur', reset);
     };
-  }, [armed, lifetimeMs, clearOnBlur]);
+  }, [armed, lifetimeMs, clearOnBlur, deadline]);
 }
 
 function readBind(source: unknown, bind: string): unknown {
@@ -185,14 +192,16 @@ function PluginPage({ entry }: { entry: Entry }) {
   const hostCall = (call: ClientHostCall) => invokeClientHostCall(entry, call);
 
   async function rerender(nextState: unknown, nextForm: Record<string, unknown>) {
+    const renderStart=performance.now();
     const ticket = ++renderSeq.current;
     try {
       const view = await renderPluginPage(program, { state: nextState, form: nextForm, context: contextRef.current });
       if (!alive.current || ticket !== renderSeq.current) return;
       const next = { ...modelRef.current, state: nextState, form: nextForm, view, error: '', ready: true };
       modelRef.current = next; setModel(next);
-    } catch {
+    } catch(error) {
       if (!alive.current || ticket !== renderSeq.current) return;
+      trace(entry.bundle,'设置页渲染失败',renderStart,'error',error);
       const next = { ...modelRef.current, error: '插件页面渲染失败，请检查插件版本。' };
       modelRef.current = next; setModel(next);
     }
@@ -206,6 +215,7 @@ function PluginPage({ entry }: { entry: Entry }) {
   }
 
   async function dispatch(type: 'init' | 'action' | 'reset', action?: string, index?: number) {
+    const actionStart=performance.now();
     const ticket = ++actionSeq.current;
     renderSeq.current++;
     const current = modelRef.current;
@@ -239,6 +249,7 @@ function PluginPage({ entry }: { entry: Entry }) {
       }
     } catch (error) {
       if (!alive.current || ticket !== actionSeq.current) return;
+      trace(entry.bundle,'设置页事件失败',actionStart,'error',error);
       if (type === 'init') {
         const next = { ...modelRef.current, busy: false, error: describeError(error), ready: false };
         modelRef.current = next; setModel(next);
@@ -265,7 +276,7 @@ function PluginPage({ entry }: { entry: Entry }) {
   }, [context]);
 
   const armed = Boolean(model.view && isSensitive(model.view, model.form));
-  useExpiry(() => { void dispatch('reset'); }, armed, 60_000, local.publicComputer === true);
+  useExpiry(() => { void dispatch('reset'); }, armed, 60_000, local[entry.bundle.client?.blurPreference ?? ''] === true);
 
   const copy = async (text: string) => {
     try { await copyText(text); toast.success(entry.bundle.name, '已复制'); }

@@ -1,10 +1,5 @@
-/*
- * Encrypted persistent media cache. Plaintext image bytes never leave this module in
- * storage form: IndexedDB holds per-scope non-extractable AES-GCM keys and ciphertext,
- * while the in-memory scheduler keeps its separate bounded LRU for fast access. A cache
- * hit still requires a freshly issued server ticket, so recall, removal and account
- * changes cannot be bypassed by stale local data.
- */
+/* The cache wraps the original server envelope in per-device encryption. Even the
+ * local AES key only recovers ciphertext. Opening it requires a fresh download ticket. */
 type MediaVariant = 'preview' | 'original';
 
 export interface MediaCacheLimits {
@@ -13,6 +8,7 @@ export interface MediaCacheLimits {
 }
 
 export interface MediaCacheMeta {
+  source: string;
   key: string;
   scope: string;
   mediaId: string;
@@ -35,6 +31,7 @@ export interface MediaCacheEntry {
 }
 
 export interface MediaCacheInput {
+  source: string;
   mediaId: string;
   variant: MediaVariant;
   digest: string;
@@ -67,7 +64,15 @@ export interface MediaCacheStats {
 
 export const mediaCacheLimits: MediaCacheLimits = { maxBytes: 256 * 1024 * 1024, maxEntries: 4096 };
 const databaseName = 'closechat-media-cache';
-const databaseVersion = 1;
+const databaseVersion = 2;
+export async function cacheSource(conversation:string,seq:number) {
+  const bytes=new TextEncoder().encode(conversation.toLowerCase()+':'+seq);
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+
+function envelope(bytes:Uint8Array) {
+  return bytes.length>29 && bytes[0]===1;
+}
 
 export function mediaCacheStorageKey(scope: string, mediaId: string, variant: MediaVariant): string {
   return scope + '\u0000' + mediaId + '\u0000' + variant;
@@ -106,15 +111,17 @@ function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') { reject(new Error('indexeddb_unavailable')); return; }
     const opening = indexedDB.open(databaseName, databaseVersion);
-    opening.onupgradeneeded = () => {
+    opening.onupgradeneeded = event => {
       const database = opening.result;
+      // The old payloads could be opened with the local key alone. Only disposable cache stores live here.
+      if(event.oldVersion===1)for(const name of ['records','keys','payloads'])opening.transaction!.objectStore(name).clear();
       if (!database.objectStoreNames.contains('keys')) database.createObjectStore('keys');
       if (!database.objectStoreNames.contains('records')) {
         database.createObjectStore('records', { keyPath: 'key' }).createIndex('scope', 'scope');
       }
       if (!database.objectStoreNames.contains('payloads')) database.createObjectStore('payloads');
     };
-    opening.onsuccess = () => resolve(opening.result);
+    opening.onsuccess = () => {opening.result.onversionchange=()=>opening.result.close();resolve(opening.result);};
     opening.onerror = () => reject(opening.error ?? new Error('media_cache_open_failed'));
     opening.onblocked = () => reject(new Error('media_cache_open_blocked'));
   });
@@ -306,7 +313,7 @@ export class EncryptedMediaCache {
         const record = await this.store.getRecord(key);
         if (!record) return null;
         if (record.scope !== scope || record.mediaId !== input.mediaId || record.variant !== input.variant
-          || record.digest !== input.digest) {
+          || record.source !== input.source || record.digest !== input.digest) {
           await this.removeRecord(key);
           return null;
         }
@@ -318,9 +325,9 @@ export class EncryptedMediaCache {
           additionalData: mediaCacheAad(scope, input.mediaId, input.variant, input.digest) }, encryptionKey, payload.ciphertext);
         if (signal?.aborted) return null;
         const bytes = new Uint8Array(plain);
-        if (bytes.byteLength !== record.bytes || !isWebpBytes(bytes)) { await this.removeRecord(key); return null; }
+        if (bytes.byteLength !== record.bytes+29 || !envelope(bytes)) { await this.removeRecord(key); return null; }
         await this.store.putRecord({ ...record, lastAccessed: this.now() });
-        return new Blob([bytes], { type: 'image/webp' });
+        return new Blob([bytes], { type: 'application/octet-stream' });
       } catch (error) {
         const name = (error as { name?: string })?.name;
         if (name === 'OperationError' || name === 'DataError') {
@@ -341,7 +348,7 @@ export class EncryptedMediaCache {
       try {
         const plain = await blob.arrayBuffer();
         const bytes = new Uint8Array(plain);
-        if (!bytes.byteLength || bytes.byteLength > this.limits.maxBytes || !isWebpBytes(bytes)) return false;
+        if (!bytes.byteLength || bytes.byteLength > this.limits.maxBytes || !envelope(bytes)) return false;
         const encryptionKey = await this.ensureKey(scope);
         if (!encryptionKey) { this.available = false; return false; }
         const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -349,7 +356,7 @@ export class EncryptedMediaCache {
           additionalData: mediaCacheAad(scope, input.mediaId, input.variant, input.digest) }, encryptionKey, plain);
         const stamp = this.now();
         const record: MediaCacheMeta = { key, scope, mediaId: input.mediaId, variant: input.variant,
-          digest: input.digest, bytes: bytes.byteLength, storedBytes: ciphertext.byteLength + iv.byteLength,
+          source:input.source,digest: input.digest, bytes: bytes.byteLength-29, storedBytes: ciphertext.byteLength + iv.byteLength,
           createdAt: stamp, lastAccessed: stamp };
         try {
           await this.store.putRecord(record);
@@ -422,6 +429,28 @@ export class EncryptedMediaCache {
           ({ mediaId, variant, digest, bytes, storedBytes, createdAt, lastAccessed }))
           .sort((a, b) => b.lastAccessed - a.lastAccessed);
       } catch { this.available = false; return []; }
+    });
+  }
+
+  /** Serialize invalidation after any cache writes already in progress. */
+  async revoke(conversation:string,seqs:readonly number[]) {
+    return this.serial(async()=>{
+      if(!this.scope)return;
+      try {
+        const sources=new Set(await Promise.all(seqs.map(seq=>cacheSource(conversation,seq))));
+        for(const record of await this.store.listRecords(this.scope)){
+          if(sources.has(record.source))await this.removeRecord(record.key);
+        }
+      }catch{this.available=false;}
+    });
+  }
+  async evict(mediaId:string) {
+    return this.serial(async()=>{
+      if(!this.scope)return;
+      try {
+        for(const variant of ['preview','original'] as const)
+          await this.removeRecord(mediaCacheStorageKey(this.scope,mediaId,variant));
+      }catch{this.available=false;}
     });
   }
 

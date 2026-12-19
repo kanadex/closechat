@@ -66,6 +66,17 @@ export function searchRoute(path: string): SearchRoute | undefined {
 export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'privacy' | 'security' | 'security/fingerprint'
   | `plugins/${string}` | 'data' | 'data/cache-content' | 'messages' | 'messages/trash' | 'appearance' | 'about';
 
+/** Only carry canonical, unscoped plugin pages through sign-in. Never accept a URL or arbitrary query. */
+export function pluginSettingsTarget(path: string): string | null {
+  if (path.length > 240) return null;
+  const section = settingsSection(path);
+  if (!section.startsWith('plugins/')) return null;
+  const root = '/settings/' + section;
+  if (path === root) return root;
+  const suffix = path.slice(root.length);
+  return path.startsWith(root) && /^\?page=[a-z][a-zA-Z0-9_-]{0,40}$/.test(suffix) ? path : null;
+}
+
 export function settingsSection(path: string): SettingsSection {
   const raw = path.split('?')[0]!.replace(/\/+$/, '');
   const suffix = raw.startsWith('/settings') ? raw.slice('/settings'.length).replace(/^\/+/, '') : '';

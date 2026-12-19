@@ -4,7 +4,7 @@
 
 ## 界面协议
 
-`ui/accent/index.html` 通过构建器把本地样式的脚本内联进安装包。页面使用 `window.closechat.theme` 读取当前强调色与可用项，选择时调用 `theme.setAccent`；宿主只接受带本插件标识的色板项。主题变化通过 `onChange` 推送，高度通过 `resize` 通知宿主。页面没有网络访问、父页面 DOM 或存储凭据，CSP 在运行时由宿主注入。
+`ui/accent/index.html` 通过构建器把本地样式和脚本内联进安装包。界面直接从工程清单导入颜色、名称和次序。色阶由插件程序计算，键盘焦点在选择后保留。页面使用 `window.closechat.theme` 读取当前强调色，选择时调用 `theme.setAccent`；宿主只接受带本插件标识的色板项。主题变化通过 `onChange` 推送，高度通过 `resize` 通知宿主。页面没有网络访问、父页面 DOM 或存储凭据，CSP 在运行时由宿主注入。
 
 ## 本地偏好
 

@@ -116,6 +116,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const deleteAction = useRef<{ id: string; timer: number; batch: boolean }>();
   const deletedSeqs = useRef(new Set<number>());
   const active = useRef<AbortController>();
+  const intent = useRef<{direction:Direction; seq:number|undefined}>();
   const bounds = useRef({ first: 0, last: 0, older: false, newer: false, loaded: false });
   const live = useRef(new Map<number, TimelineMessage>());
   const recalled = useRef(new Set<number>());
@@ -165,6 +166,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
+    intent.current = {direction,seq};
     setBusy(direction);
     setPageError(undefined);
     if (direction === 'latest' && !window.loaded) setPhase('loading');
@@ -234,21 +236,72 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     let disposed = false;
     let receiving = Promise.resolve();
     let epoch = 0;
+    // Refresh visibility *inside* the reading window. A policy notification
+    // isn't a jump: never replace the window, reset its cursors or change follow.
+    const refresh = new Set<number>();
+    let updating:AbortController|undefined;
+    async function refreshRows(controller:AbortController){
+      const {signal}=controller;
+      while(refresh.size&&!signal.aborted){
+        const seq=refresh.values().next().value!;
+        try{
+          const page=await api.history(conversationId,{around_seq:seq},signal);
+          if(signal.aborted)return;
+          const affected=page.messages.filter(row=>refresh.has(row.seq));
+          const decoded=await Promise.all(affected.map(decode));
+          if(signal.aborted)return;
+          refresh.delete(seq);
+          for(const row of decoded)refresh.delete(row.seq);
+          setRows(previous=>{
+            const present=new Set(previous.map(row=>row.seq));
+            const changes=decoded.filter(row=>present.has(row.seq)&&!deletedSeqs.current.has(row.seq));
+            return changes.length?mergeTimeline(previous,changes,recalled.current):previous;
+          });
+        }catch(error){
+          if(!signal.aborted)reportProblem(describeError(error));
+          return;
+        }
+      }
+    }
     const receive = (frame: ServerFrame) => {
       if (frame.type === 'plugins.changed' && frame.conversation_id === conversationId) {
         epoch++;
         const changed = new Set(frame.seqs);
+        updating?.abort();
+        for(const seq of changed){
+          if(frame.locked===true)refresh.delete(seq);
+          else if(seq>=bounds.current.first&&seq<=bounds.current.last)refresh.add(seq);
+        }
+        // A page already being decrypted could still contain a superseded
+        // projection. Restart that exact request, including pagination intent.
+        if(active.current&&intent.current){
+          active.current.abort();
+          active.current=undefined;
+          void load(intent.current.direction,intent.current.seq);
+        }
         live.current.clear();
-        setRows(rows => rows.map(row => {
-          if (changed.has(row.seq) && frame.locked !== false) {
-            const { key, seq, own, from, at, status } = row;
-            return { key, seq, own, from, at, status, protected_by: frame.plugin_id ?? row.protected_by ?? 'plugin', text:'消息已上锁' };
-          }
-          if (!row.reply_to || !changed.has(row.reply_to.reply_to_msg_id)) return row;
-          const { reply_to, ...rest } = row;
-          return rest;
-        }));
-        if (frame.seqs?.length) void load('around', frame.seqs[0]);
+        if(frame.locked!==false)setRows(rows => {
+          // The local receipt and the socket notification can describe the
+          // same change. Preserve identity for the entire list on a repeat.
+          let next:TimelineMessage[]|undefined;
+          rows.forEach((row,index)=>{
+            if (changed.has(row.seq)) {
+              if(row.is_recalled || row.system || (row.protected_by && row.protected_by===frame.plugin_id))return;
+              const { key, seq, own, from, at, status } = row;
+              next??=rows.slice();
+              next[index]={key,seq,own,from,at,status,protected_by:frame.plugin_id??row.protected_by??'plugin',text:''};
+            } else if (row.reply_to && changed.has(row.reply_to.reply_to_msg_id)) {
+              const {reply_to,...rest}=row;
+              next??=rows.slice();
+              next[index]=rest;
+            }
+          });
+          return next??rows;
+        });
+        if(refresh.size){
+          updating=new AbortController();
+          void refreshRows(updating);
+        }
         return;
       }
       if (frame.type === 'message.deleted' && frame.conversation_id === conversationId) {
@@ -268,6 +321,8 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         removeRows([...deletedSeqs.current]);
         const restored = [...previous].filter(seq => !deletedSeqs.current.has(seq));
         if (bounds.current.loaded) {
+          updating?.abort();
+          refresh.clear();
           // A reconnect can miss protection changes for rows older than the sync window.
           epoch++;
           live.current.clear();
@@ -359,6 +414,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     window.addEventListener('closechat:protection',local);
     return () => {
       disposed = true;
+      updating?.abort();
       window.removeEventListener('closechat:protection',local);
       unsubscribe();
       window.clearTimeout(recallAction.current?.timer);

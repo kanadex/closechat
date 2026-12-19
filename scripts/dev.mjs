@@ -240,7 +240,12 @@ function build() {
 function printPlan(started) {
   for (const entry of services) {
     const url = primaryUrl(entry.host, entry.port, entry.path, localAdapters()) || '没有可访问地址';
-    console.log('[dev] ' + (entry.name === 'chat' ? '聊天' : '管理') + ' ' + url);
+    if (entry.name === 'chat' && ['127.0.0.1','0.0.0.0','::','::1'].includes(entry.host)) {
+      console.log('[dev] 聊天 http://localhost:' + entry.port + '/');
+      console.log('[dev] 聊天 IP ' + url);
+    } else {
+      console.log('[dev] ' + (entry.name === 'chat' ? '聊天' : '管理') + ' ' + url);
+    }
   }
   console.log('[dev] ' + (started ? '就绪' : dryRun ? '启动预览' : '端口检查通过') + ' · 令牌 .local/admin-bootstrap.txt');
 }

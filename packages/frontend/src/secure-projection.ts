@@ -1,6 +1,7 @@
 /* Opens server-to-device projections. Plain profile models stay inside browser memory only. */
 import { base64ToBytes, bytesToBase64, sealMessage, openMessage } from '@closechat/shared/client-crypto';
 import type { SearchCommand, SearchResult, DeviceCiphertext, ForwardGroupMeta, FriendRequestState, FriendState, MessageContent } from '@closechat/shared/protocol';
+import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
 import type { Conversation, Friend, FriendRequest, ProfileView, UserProfile, WireConversation, WireFriend, WireFriendRequest, WireProfile, WireProfileView, WireTrashPage } from './api.ts';
 import { sessionStore } from './stores.ts';
@@ -15,15 +16,20 @@ export async function openDeviceValue<T>(authKey: Uint8Array, sealed: DeviceCiph
   return JSON.parse(new TextDecoder().decode(plaintext)) as T;
 }
 
-export async function protectMessages(pluginId:string,command: import('@closechat/shared/plugins').VeilCommand) {
+export async function protectMessages(pluginId:string,command: {action:string;[key:string]:unknown}) {
   const key = currentDeviceKey();
   if (!key) throw Error('device_unknown');
   const payload = new TextEncoder().encode(JSON.stringify({ type: 'message.protect.v1', plugin_id:pluginId, command }));
   try {
     const ciphertext = bytesToBase64(await sealMessage(key,payload,'client-to-server'));
     const response = await api.pluginCommand({ ciphertext });
-    const result = await openDeviceValue<import('@closechat/shared/plugins').VeilResult>(key,response);
+    const result = await openDeviceValue<import('@closechat/shared/plugins').AccessResult>(key,response);
     if (currentDeviceKey() !== key) throw Error('device_unknown');
+    const changes=result.marked?result.changes:undefined;
+    if(changes?.length){
+      window.dispatchEvent(new Event('closechat:invalidate'));
+      for(const change of changes)void mediaCache.revoke(change.conversation,change.seqs);
+    }
     return result;
   } finally { payload.fill(0); }
 }
@@ -65,10 +71,10 @@ export async function openAvatar(authKey: Uint8Array, avatar: DeviceCiphertext |
 export async function openConversation(authKey: Uint8Array, wire: WireConversation): Promise<Conversation> {
   const [avatar, preview] = await Promise.all([
     openAvatar(authKey, wire.peer_avatar),
-    wire.last_message ? openDeviceValue<{ text: string }>(authKey, { ciphertext: wire.last_message.ciphertext }) : null,
+    wire.last_message ? openDeviceValue<{ text: string; protected_by?: string }>(authKey, { ciphertext: wire.last_message.ciphertext }) : null,
   ]);
   return { ...wire, peer_avatar: avatar,
-    last_message: wire.last_message && preview ? { ...wire.last_message, text: preview.text } : null };
+    last_message: wire.last_message && preview ? { ...wire.last_message, text: preview.protected_by ? '' : preview.text, ...(preview.protected_by ? { protected_by: preview.protected_by } : {}) } : null };
 }
 
 export async function openConversations(authKey: Uint8Array, wire: readonly WireConversation[]): Promise<Conversation[]> {

@@ -6,7 +6,7 @@
 import { EP } from '@closechat/shared/endpoints';
 import { MAX_IMAGE_UPLOAD_BYTES, type ConversationState, type DeviceCiphertext, type FriendRequestState, type FriendState, type ImageAttachment, type ImageDownloadTicket } from '@closechat/shared/protocol';
 import { base64ToBytes, openMessage, type HandshakeTransport } from '@closechat/shared/client-crypto';
-import { mediaCache } from './media-cache.ts';
+import { cacheSource, mediaCache } from './media-cache.ts';
 
 export interface SessionIdentity {
   account_id: string;
@@ -72,6 +72,7 @@ export interface FriendRequest {
 }
 
 export interface ConversationSummary {
+  protected_by?: string;
   seq: number;
   text: string;
   at: number;
@@ -165,6 +166,60 @@ function headersFor(init: RequestInit): Headers {
 let mediaResumeAt = 0;
 export function mediaReadDelay(): number { return mediaResumeAt - Date.now(); }
 
+// Let the first ticket establish the device's admission state before a grid fans out.
+// Once accepted, all remaining previews retain the scheduler's normal concurrency.
+const firstTicket=new WeakMap<Uint8Array,Promise<void>>();
+function mediaRequest(signal:AbortSignal,display?:string):RequestInit {
+  return {signal,cache:'no-store',redirect:'error',...(display?{headers:{'x-closechat-display':display}}:{})};
+}
+async function imageTicket(authKey:Uint8Array,path:string,signal:AbortSignal,display?:string) {
+  // A cancelled first card must elect just one replacement, not release every
+  // waiter before the server has had a chance to report its admission state.
+  let admitted: Promise<void> | undefined;
+  for (;;) {
+    signal.throwIfAborted();
+    const delay = mediaReadDelay();
+    if (delay > 0) throw new ApiError('rate_limited', 429, '请稍后重试', {}, String(delay / 1000));
+    const gate = firstTicket.get(authKey);
+    if (!gate) break;
+    if (gate === admitted) return call<{ciphertext:string}>(path, mediaRequest(signal, display));
+    await gate;
+    admitted = gate;
+  }
+  // Keep just the first ordinary ticket alive briefly if its card unmounts
+  // while response headers are arriving. The 429 belongs to the whole queue.
+  // A temporary grant, the image body and decryption never get this grace.
+  const probe = display ? null : new AbortController();
+  const abort = () => probe?.abort();
+  const pending = call<{ciphertext:string}>(path, mediaRequest(probe?.signal ?? signal, display));
+  // Bound the initial wait on a slow link. An accepted ticket releases the queue immediately.
+  const gate = new Promise<void>(resolve => {
+    const timer = setTimeout(() => {
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      if (probe) signal.addEventListener('abort', abort, { once: true });
+      resolve();
+    }, 350);
+    pending.then(() => {
+      clearTimeout(timer);
+      resolve();
+    }, () => {
+      clearTimeout(timer);
+      firstTicket.delete(authKey);
+      resolve();
+    });
+  });
+  firstTicket.set(authKey, gate);
+  try {
+    return await pending;
+  } finally {
+    signal.removeEventListener('abort', abort);
+    signal.throwIfAborted();
+  }
+}
+
 async function request(path: string, init: RequestInit): Promise<Response> {
   try {
     const response = await fetch(path, { ...init, headers: headersFor(init), credentials: 'same-origin' });
@@ -198,7 +253,13 @@ const send = <T>(path: string, body: unknown, method = 'POST') => call<T>(path, 
 let refreshInFlight: Promise<SessionIdentity> | null = null;
 
 export const api = {
-  plugins: () => call<import('@closechat/shared/plugins').Catalog>(EP.plugins, { cache: 'no-store' }),
+  plugins: async (resource?:import('@closechat/shared/plugins').PluginResource) => {
+    const {webProfile}=await import('../../plugin-loader/catalog.ts');
+    return call<import('@closechat/shared/plugins').Catalog|import('@closechat/shared/plugins').Bundle>(EP.plugins,{
+      cache:'no-store',headers:{'x-closechat-plugins':JSON.stringify(webProfile),
+        ...(resource?{'x-closechat-resource':JSON.stringify(resource)}:{})}
+    });
+  },
   pluginCommand: (packet: DeviceCiphertext) => call<DeviceCiphertext>(EP.plugins, {
     method: 'POST', body: JSON.stringify(packet), cache: 'no-store',
   }),
@@ -329,8 +390,12 @@ export const api = {
       xhr.send(file);
     });
   },
-  async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>): Promise<Blob> {
-    const { ciphertext } = await call<{ ciphertext: string }>(EP.media.download(mediaId, variant), { signal, cache: 'no-store' });
+  async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>, display?:string): Promise<Blob> {
+    const { ciphertext } = await imageTicket(authKey,EP.media.download(mediaId, variant),signal,display)
+      .catch(error=>{
+        if(error instanceof ApiError && error.status===404)void mediaCache.evict(mediaId);
+        throw error;
+      });
     const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
     const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket;
     if (ticket.media_id !== mediaId || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
@@ -338,10 +403,8 @@ export const api = {
       throw new Error('invalid_image_ticket');
     }
     signal.throwIfAborted();
-    const cached = await mediaCache.read({ mediaId, variant, digest: ticket.sha256 }, signal);
-    if (cached) return cached;
-    await reserve?.(ticket.size);
-    signal.throwIfAborted();
+    const input=ticket.source ? {mediaId,variant,digest:ticket.sha256,
+      source:await cacheSource(ticket.source.conversation,ticket.source.seq)} : undefined;
     const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
     async function decode(response: Response): Promise<Blob> {
       if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream' || !response.body) {
@@ -359,7 +422,15 @@ export const api = {
           offset += value.length;
         }
       } finally { await reader.cancel().catch(() => undefined); }
-      if (offset !== bytes.length || bytes[0] !== 1) throw new Error('invalid_image_envelope');
+      if (offset !== bytes.length) throw new Error('invalid_image_envelope');
+      const blob=await openEnvelope(bytes);
+      signal.throwIfAborted();
+      if(input && !display)await mediaCache.write(input,new Blob([bytes])).catch(()=>undefined);
+      signal.throwIfAborted();
+      return blob;
+    }
+    async function openEnvelope(bytes:Uint8Array<ArrayBuffer>) {
+      if (bytes.length !== ticket.size || bytes[0] !== 1) throw new Error('invalid_image_envelope');
       const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
       if (hash !== ticket.sha256) throw new Error('invalid_image_digest');
       const sealed = new Uint8Array(bytes.length - 13);
@@ -370,17 +441,20 @@ export const api = {
       signal.throwIfAborted();
       return new Blob([plain], { type: 'image/webp' });
     }
-    const persist = async (blob: Blob) => {
-      await mediaCache.write({ mediaId, variant, digest: ticket.sha256 }, blob).catch(() => undefined);
-      return blob;
-    };
+    const cached=input && await mediaCache.read(input,signal);
+    if(cached) {
+      try{return await openEnvelope(new Uint8Array(await cached.arrayBuffer()));}
+      catch{signal.throwIfAborted();await mediaCache.evict(mediaId);}
+    }
+    await reserve?.(ticket.size);
+    signal.throwIfAborted();
     if (ticket.direct_url) {
       try {
-        return await persist(await decode(await fetch(ticket.direct_url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-          cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })));
+        return await decode(await fetch(ticket.direct_url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }));
       } catch { signal.throwIfAborted(); }
     }
-    return persist(await decode(await request(EP.media.object(mediaId, variant), { signal, cache: 'no-store' })));
+    return decode(await request(EP.media.object(mediaId, variant), mediaRequest(signal,display)));
   },
   history: (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string } = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
@@ -410,6 +484,9 @@ export const api = {
 export function describeError(error: unknown, fallback = '操作未能完成，请重试'): string {
   if (error instanceof ApiError) {
     const copy: Record<string, string> = {
+      plugin_untrusted: '签名未通过，请核对发布来源、公钥与撤销列表',
+      plugin_schema_review: '存储结构不兼容，请核对版本差异和迁移计划',
+      plugin_capacity: '插件运行容量已满，请稍后重试或检查启用数量',
       plugin_pending: '服务器的插件存储尚未就绪，请联系管理员完成基础表升级。',
       plugin_admission_unavailable: '插件请求保护服务不可用，请联系管理员检查 Redis 连接。',
       plugin_limit: '服务器插件未允许发送该消息',
@@ -435,10 +512,6 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       plugin_conflict: '配置已存在，请重新打开',
       plugin_disabled: '管理员已暂停此功能',
       plugin_stale: '配置有变化，请重新读取',
-      veil_setup: '请先在个人设备上设置消息锁口令',
-      veil_denied: '解锁口令不正确',
-      veil_passkey: '通行密钥不可用或验证未通过，请改用口令',
-      veil_unavailable: '消息已变化，请重新选择',
       invalid_search: '搜索条件已失效，请重新输入',
       search_upgrade_pending: '搜索暂不可用，请在服务升级后重试',
       network: '网络不可用，请检查连接后重试',

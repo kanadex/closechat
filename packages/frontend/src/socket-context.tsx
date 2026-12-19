@@ -12,6 +12,7 @@ import { sharedChat } from './session-channel.ts';
 import {
   applyPresence, conversationsStore, friendsStore, removeFriend, setConversations, upsertConversation, upsertFriend,
 } from './stores.ts';
+import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
 import { openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
 import { subscribeOutbox } from './session-channel.ts';
@@ -35,7 +36,10 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       if (!authKey) return;
       if (frame.type === 'plugins.changed') {
         if (!frame.conversation_id) window.dispatchEvent(new Event('closechat:plugins'));
-        else window.dispatchEvent(new Event('closechat:invalidate'));
+        else {
+          if(frame.locked!==false && frame.seqs)void mediaCache.revoke(frame.conversation_id,frame.seqs);
+          window.dispatchEvent(new Event('closechat:invalidate'));
+        }
         return;
       }
       if (frame.type === 'error') record('连接','请求未完成，错误码 '+frame.code,'warning');

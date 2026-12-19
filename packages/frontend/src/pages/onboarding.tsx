@@ -38,7 +38,7 @@ export function markOnboardingDone(accountId: string): void {
   try { localStorage.setItem(onboardingKey(accountId), '1'); } catch { /* The wizard reappears after reload if storage is blocked. */ }
 }
 
-export function OnboardingPage() {
+export function OnboardingPage({ destination }: { destination: string }) {
   useDocumentTitle('完善资料');
   const styles = useStyles();
   const profile = sessionStore.get().profile!;
@@ -59,7 +59,7 @@ export function OnboardingPage() {
         saveProfile(key ? await openProfile(key, wire) : { ...wire, avatar: null });
       }
       markOnboardingDone(profile.account_id);
-      navigate('/messages', { replace: true });
+      navigate(destination, { replace: true });
     } catch (error) {
       if (error instanceof ApiError && Object.keys(error.fields).length) {
         const mapped: Record<string, string> = {};
@@ -75,7 +75,7 @@ export function OnboardingPage() {
 
   const skip = () => {
     markOnboardingDone(profile.account_id);
-    navigate('/messages', { replace: true });
+    navigate(destination, { replace: true });
   };
 
   return (

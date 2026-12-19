@@ -76,35 +76,41 @@ export const command: HandleCommand = (name, input) => {
 ## 练习二，把保护提供者作为外部包加载
 
 1. 在主仓库执行 `pnpm run plugin:export veil my-guard`。用编辑器打开导出的目录，核对 `src/client.ts`、`src/client/selection.ts`、`src/server.ts`、`src/server/state.ts`、`src/server/rules.ts`、`src/server/adapter.ts`、`ui/settings/`、测试、README、SDK 和工作流。改为自己的 ID，例如 `community.locker`，同步更新包名、作者与说明。原 ID 对应的数据不会自动继承。
-2. 在导出目录执行 `pnpm install --ignore-scripts`、`pnpm run check`。在隔离实例由管理员核对 16 项权限、6 项宿主服务、客户端和服务端接口范围与数据库结构，然后启用。不要给运行中的用户实例安装未审阅的保护程序。
-3. 访问 `/settings/plugins/community.locker`。首次设置独立口令，保存一次性恢复码。选取测试会话，增加一条仅匹配对方的模糊规则，重新输入口令后保存。发送能命中和不能命中的消息，检查双方视图、引用、搜索以及设备间同步。
+2. 在导出目录执行 `pnpm install --ignore-scripts`、`pnpm run check`。在隔离实例由管理员核对 20 项权限、6 项宿主服务、客户端和服务端接口范围与数据库结构，然后启用。不要给运行中的用户实例安装未审阅的保护程序。
+3. 访问 `/settings/plugins/community.locker`。首次设置独立口令，保存一次性恢复码。选取测试会话，增加一条仅匹配对方的模糊规则，在有效设置授权内保存。发送能命中和不能命中的消息，检查双方视图、引用、搜索以及设备间同步。
 4. 先用错误口令查看，再用正确口令。错误不得返回正文，正确结果只留在本页。公用电脑模式下切换窗口应清空。移除保护后重新同步。卸载前先处理仍需读取的标记。删除程序不会自动解除保护。
+
+直接从空目录开发可用[签收箱生成器](README.md#从空目录创建)。在场查看需要单独申请 [message.active.v1](HOST-API.md#当前会话临时投影)，服务端按设置决定是否授予前台会话临时展示权限。旧包省略该权限时始终立即遮蔽。
 
 ### 清单怎样计数
 
-[参考清单](../../plugins/builtin/veil/manifest.json)使用 `server.guard: true`、`client.surfaces` 设置页和五个槽位。解析器对以下服务和对应权限逐项比对。
+[参考清单](../../plugins/builtin/veil/manifest.json)使用 `server.guard: true`、`client.surfaces` 设置页和五个聊天槽位。解析器对以下服务和对应权限逐项比对。
 
 | services 项 | permissions 项 | 可用方法与约束 |
 | --- | --- | --- |
-| `account.sealed.v1` | `storage.sealed.v1` | `load`、`insert`、`update`。必需。读写插件自己声明的 `settings` 表；当前账号密封设置最多 65536 字节，初次写入限 setup，更新需验证 |
+| `account.sealed.v1` | `storage.sealed.v1` | `load`、`insert`、`update`。必需。读写插件自己声明的 `settings` 表；当前账号密封设置最多 65536 字节，初次写入限 create 用途，更新需验证 |
 | `credentials.argon2.v1` | `auth.password.v1` | `hash`、`verify`。单次命令合计最多 3 次，验证须使用本次请求提供的凭据和已存校验值 |
 | `credentials.webauthn.v1` | `auth.passkey.v1` | `registerOptions`、`register`、`assertionOptions`、`assert`。宿主生成挑战、检查来源与签名 |
 | `messages.selection.v1` | `message.selection.v1` | `selection`。必需。由用户请求固定会话和 1 至 100 个序号 |
 | `messages.history.v1` | `message.scan.v1` | `history`。验证后读取指定范围最近至多 1000 条未保护消息，每次最多 64 条 |
 | `events.protection.v1` | `events.protection.v1` | `guards`。必需。一次提交变更，只能使用本次选取或扫描返回的行 |
 
-保护提供者必须在 `storage.tables` 声明 `settings` 表：`scope: "account"`，列 `slot`（`string`、非空）、`settings`（`blob`、非空）、`revision`（`integer`、非空），主键为 `slot`。宿主按插件标识生成实际表名并只通过管理员审阅的数据库同步创建；聊天宿主不再声明 `plugin_accounts` 表。保护标记仍存放在宿主统一维护的保护标记表中，以支持消息投影与搜索的强制遮蔽。清单必须同时具备 `storage.schema.v1`。
+保护提供者在 `storage.tables` 中声明 `access.table` 指定的表。本例取名 `settings`，要求 `scope: "account"`，列 `slot`（`string`、非空）、`settings`（`blob`、非空）、`revision`（`integer`、非空），主键为 `slot`。宿主按插件标识生成实际表名并只通过管理员审阅的数据库同步创建；聊天宿主不再声明 `plugin_accounts` 表。保护标记仍存放在宿主统一维护的保护标记表中，以支持消息投影与搜索的强制遮蔽。清单必须同时具备 `storage.schema.v1`。
 
-另有十项权限。`message.protect.v1` 和 `message.observe.v1` 声明命令族与新消息检查。`settings.page.v1` 和 `ui.surface.v1` 启用插件设置页，`client.context: ["conversations"]` 额外申请 `client.conversations.v1` 以读取会话名称与对方账号标识。`ui.chat.toolbar.v1`、`ui.message.menu.v1`、`ui.message.badge.v1`、`ui.selection.menu.v1` 启用四个会话插槽。`requires` 和 `optional` 只填其他插件 ID。这里两项为空，SDK 和 TypeScript 是构建依赖。不能通过伪造插件依赖来申请宿主服务。
+该示例还申请气泡和反馈权限。`message.protect.v1` 和 `message.observe.v1` 声明命令族与新消息检查。`settings.page.v1` 和 `ui.surface.v1` 启用插件设置页，`client.context: ["conversations"]` 额外申请 `client.conversations.v1` 以读取会话名称与对方账号标识。`ui.chat.toolbar.v1`、`ui.message.menu.v1`、`ui.message.badge.v1`、`ui.selection.menu.v1` 启用四个会话插槽。另申请 `ui.interaction.v1` 才可使用回调。通过 `ui.message.bubble.v1` 和 `ui.feedback.v1` 提供[气泡与操作反馈](../plugin-loader/UI-SURFACES.md#消息气泡与操作反馈)。`requires` 和 `optional` 只填其他插件 ID。这里两项为空，SDK 和 TypeScript 是构建依赖。不能通过伪造插件依赖来申请宿主服务。
 
 ### 按调用顺序修改
 
-- [客户端入口](../../plugins/builtin/veil/src/client.ts)的 `activate` 返回可序列化的 `protection`，有效期为 5000 至 60000 毫秒；[选择规则](../../plugins/builtin/veil/src/client/selection.ts)的 `selection({id,rows})` 返回 `{locked,other}`，前者只含本插件已保护的序号，后者只含未保护序号，不得包含别的提供者或虚构序号。
-- [设置界面](../../plugins/builtin/veil/ui/settings/index.html)在自己的隔离 iframe 中处理口令流程、规则编辑、历史扫描、通行密钥和一次性恢复码；它通过 `window.closechat.command` 调用保护协议命令，通过 `passkey` 桥调起系统认证器，通过 `local` 桥保存浏览器级公用电脑模式，并在超时、隐藏或离页时清空页面内存。宿主只给主题令牌与会话上下文，不进入账号状态。删去可选服务时同步移除对应按钮和调用。
-- [服务端入口](../../plugins/builtin/veil/src/server.ts)导出同步 `inspect({settings,sender,conversation,text})`，返回布尔值。异步 `protect({account,command,nonce},call)` 处理本次命令。`nonce` 是本次请求专用的随机值。命令与结果类型目前沿用 SDK 的 `VeilCommand` 和 `VeilResult`，协议字段和操作集合固定，任何获批 ID 都可实现它。
+- [客户端入口](../../plugins/builtin/veil/src/client.ts)的 `activate` 返回可序列化的 `interactions` 和 `bubble`，有效期为 5000 至 60000 毫秒；[选择规则](../../plugins/builtin/veil/src/client/selection.ts)的 `selection({id,rows})` 返回 `{locked,other}`，前者只含本插件已保护的序号，后者只含未保护序号，不得包含别的提供者或虚构序号。
+- [设置界面](../../plugins/builtin/veil/ui/settings/index.html)在自己的隔离 iframe 中处理口令流程、规则编辑、历史扫描、通行密钥和一次性恢复码；它通过 `window.closechat.settings` 解锁并执行设置操作，`window.closechat.command` 处理初始化与恢复，通过 `passkey` 桥调起系统认证器，通过 `local` 桥保存浏览器级公用电脑模式，并在超时、隐藏或离页时清空页面内存。宿主只给主题令牌与会话上下文，不进入账号状态。删去可选服务时同步移除对应按钮和调用。
+- [服务端入口](../../plugins/builtin/veil/src/server.ts)导出同步 `inspect({settings,sender,conversation,text})`，返回布尔值。异步 `protect({account,command,nonce},call)` 处理本次命令。`nonce` 是本次请求专用的随机值。动作名、字段、规则校验和结果类型由[作者工程](../../plugins/builtin/veil/src/protocol.ts)提供。装载器只按[清单契约](CHAT-INTERACTIONS.md)核验权限与用途。
 - [状态机](../../plugins/builtin/veil/src/server/state.ts)、[规则匹配](../../plugins/builtin/veil/src/server/rules.ts)和[宿主适配](../../plugins/builtin/veil/src/server/adapter.ts)分别持有命令转移、规则匹配和 `await call(...)` 适配。`load` 返回空值或 `{settings,revision}`，其中 settings 是 JSON 字符串。`history` 返回 `{rows,more}`，`selection` 返回序号、保护状态和受限内容。累积变更后调用一次 `guards`，参数为 `[{conversation,seq,locked}]`。禁止并行发出请求。自行增加数据库方法、越权序号和重复调用会导致事务失败。
 
 ### 失败测试与限制
+
+保护插件的程序只决定可以查看的选中行。收到聊天界面的限时展示请求时，宿主交给服务端程序的选中行不含正文或媒体信息。程序返回已经核准的序号后，宿主使用事务中读取的标准内容构建设备投影。请勿根据文字是否为空过滤图片消息。提供者可以声明气泡上的 `reveal` 和 `conceal` 动作，不能自行取得媒体授权或从沙箱读取用户的临时内容。见[限时展示协议](../plugin-loader/PROTOCOL.md#限时展示)。
+
+使用系统验证进入设置时，实现[专用挑战对](CHAT-INTERACTIONS.md#设置验证与挑战)。作者负责登记情况、设备限制和凭据计数的持久化。界面调用 settings.unlockPasskey，不接收原始断言和票据。拒绝设置专用挑战后，不得自动换用聊天挑战。
 
 测试权限时删掉一个服务对应的权限，安装解析应失败。测试运行时保留权限和服务配对，让程序调用未声明的方法，应拒绝并回滚。再检查旧修订号、错误口令、重复挑战、不同账号、隐藏页面、停用与更换 ID。详见[执行预算与故障恢复](../plugin-loader/PACKAGE-RUNTIME.md)。
 

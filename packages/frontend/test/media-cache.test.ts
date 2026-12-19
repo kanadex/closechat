@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EncryptedMediaCache, cacheCutoff, isWebpBytes, mediaCacheAad, mediaCacheLimits,
+import { EncryptedMediaCache, cacheSource, cacheCutoff, isWebpBytes, mediaCacheAad, mediaCacheLimits,
   mediaCacheStorageKey, type MediaCacheMeta, type MediaCacheStore } from '../src/media-cache.ts';
 
 function webpBytes(tag = 'A'): Uint8Array {
@@ -36,23 +36,24 @@ class MemoryStore implements MediaCacheStore {
   close() {}
 }
 
-const input = (mediaId: string, variant: 'preview' | 'original' = 'preview', digest = 'a'.repeat(64)) => ({ mediaId, variant, digest });
+const envelopeBytes=(tag='A')=>new Uint8Array([1,...new Uint8Array(28),...webpBytes(tag)]);
+const input = (mediaId: string, variant: 'preview' | 'original' = 'preview', digest = 'a'.repeat(64)) => ({ mediaId, variant, digest, source:'fixture' });
 
-test('encrypted media cache round-trips only ciphertext and restores a typed WebP Blob', async () => {
+test('encrypted media cache round-trips only ciphertext and restores only the server envelope', async () => {
   const store = new MemoryStore();
   const cache = new EncryptedMediaCache(store, mediaCacheLimits, () => 1000);
   await cache.activateScope('account:device');
-  const plain = webpBytes('hello');
-  assert.equal(await cache.write(input('m1'), new Blob([plain], { type: 'image/webp' })), true);
+  const plain = envelopeBytes('hello');
+  assert.equal(await cache.write(input('m1'), new Blob([plain], { type: 'application/octet-stream' })), true);
   const record = [...store.records.values()][0]!;
   const payload = store.payloads.get(record.key)!;
-  assert.equal(record.bytes, plain.byteLength);
+  assert.equal(record.bytes, plain.byteLength-29);
   assert.ok(Buffer.from(payload.ciphertext).length > plain.byteLength);
   assert.equal(Buffer.from(payload.ciphertext).includes(Buffer.from(plain)), false, 'plaintext must not be stored');
   assert.equal(record.key, mediaCacheStorageKey('account:device', 'm1', 'preview'));
   const restored = await cache.read(input('m1'));
   assert.ok(restored);
-  assert.equal(restored!.type, 'image/webp');
+  assert.equal(restored!.type, 'application/octet-stream');
   assert.deepEqual(new Uint8Array(await restored!.arrayBuffer()), plain);
   assert.equal((await cache.stats()).entries, 1);
 });
@@ -61,10 +62,10 @@ test('digest changes and tampered ciphertext never return a stale cache entry', 
   const store = new MemoryStore();
   const cache = new EncryptedMediaCache(store, mediaCacheLimits, () => 2000);
   await cache.activateScope('account:device');
-  await cache.write(input('m2'), new Blob([webpBytes()]));
+  await cache.write(input('m2'), new Blob([envelopeBytes()]));
   assert.equal(await cache.read(input('m2', 'preview', 'b'.repeat(64))), null);
   assert.equal((await cache.stats()).entries, 0, 'mismatched digest removes the stale record');
-  await cache.write(input('m3'), new Blob([webpBytes('three')]));
+  await cache.write(input('m3'), new Blob([envelopeBytes('three')]));
   const record = [...store.records.values()][0]!;
   const payload = store.payloads.get(record.key)!;
   new Uint8Array(payload.ciphertext)[0] ^= 0xff;
@@ -76,14 +77,14 @@ test('scope changes clear other scopes and logout clears the active key and reco
   const store = new MemoryStore();
   const cache = new EncryptedMediaCache(store, mediaCacheLimits, () => 3000);
   await cache.activateScope('account-a:device-a');
-  await cache.write(input('a'), new Blob([webpBytes('a')]));
+  await cache.write(input('a'), new Blob([envelopeBytes('a')]));
   const orphan = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   await store.putKey('orphan-scope', orphan);
   await cache.activateScope('account-b:device-b');
   assert.equal(await cache.read(input('a')), null);
   assert.equal(store.keys.has('account-a:device-a'), false);
   assert.equal(store.keys.has('orphan-scope'), false, 'scope cleanup also removes keys without records');
-  await cache.write(input('b'), new Blob([webpBytes('b')]));
+  await cache.write(input('b'), new Blob([envelopeBytes('b')]));
   await cache.leaveScope();
   assert.equal(store.records.size, 0);
   assert.equal(store.keys.size, 0);
@@ -93,19 +94,19 @@ test('scope changes clear other scopes and logout clears the active key and reco
 test('encrypted cache evicts least recently used entries at byte and entry limits', async () => {
   const store = new MemoryStore();
   let now = 10;
-  const cache = new EncryptedMediaCache(store, { maxBytes: 120, maxEntries: 2 }, () => now++);
+  const cache = new EncryptedMediaCache(store, { maxBytes: 160, maxEntries: 2 }, () => now++);
   await cache.activateScope('account:device');
-  await cache.write(input('old'), new Blob([webpBytes('1234567890')]));
-  await cache.write(input('middle'), new Blob([webpBytes('1234567890')]));
+  await cache.write(input('old'), new Blob([envelopeBytes('1234567890')]));
+  await cache.write(input('middle'), new Blob([envelopeBytes('1234567890')]));
   assert.equal((await cache.stats()).entries, 2);
   now = 100;
   assert.ok(await cache.read(input('old')));
-  await cache.write(input('new'), new Blob([webpBytes('1234567890')]));
+  await cache.write(input('new'), new Blob([envelopeBytes('1234567890')]));
   const left = (await cache.list()).map(entry => entry.mediaId).sort();
   assert.deepEqual(left, ['new', 'old'], 'middle is evicted after old was touched');
-  await cache.write(input('middle'), new Blob([webpBytes('1234567890')]));
+  await cache.write(input('middle'), new Blob([envelopeBytes('1234567890')]));
   assert.ok((await cache.stats()).entries <= 2);
-  assert.ok((await cache.stats()).bytes <= 120);
+  assert.ok((await cache.stats()).bytes <= 160);
 });
 
 test('time-based cleanup and pure cache helpers are bounded and deterministic', async () => {
@@ -113,9 +114,9 @@ test('time-based cleanup and pure cache helpers are bounded and deterministic', 
   let now = 1000;
   const cache = new EncryptedMediaCache(store, mediaCacheLimits, () => now);
   await cache.activateScope('account:device');
-  await cache.write(input('one'), new Blob([webpBytes('one')]));
+  await cache.write(input('one'), new Blob([envelopeBytes('one')]));
   now = 5000;
-  await cache.write(input('two'), new Blob([webpBytes('two')]));
+  await cache.write(input('two'), new Blob([envelopeBytes('two')]));
   now = 10000;
   assert.equal(await cache.clearOlderThan(6000), 1);
   assert.deepEqual((await cache.list()).map(entry => entry.mediaId), ['two']);
@@ -125,7 +126,7 @@ test('time-based cleanup and pure cache helpers are bounded and deterministic', 
   assert.notDeepEqual(mediaCacheAad('a', 'm', 'preview', 'd'), mediaCacheAad('b', 'm', 'preview', 'd'));
 });
 
-test('unavailable storage fails soft and never caches a non-WebP payload', async () => {
+test('unavailable storage fails soft and rejects unwrapped payloads', async () => {
   const broken: MediaCacheStore = (() => {
     const base = new MemoryStore();
     return { ...base, getKey: async () => { throw new Error('blocked'); }, listRecords: async () => { throw new Error('blocked'); },
@@ -133,14 +134,27 @@ test('unavailable storage fails soft and never caches a non-WebP payload', async
   })();
   const cache = new EncryptedMediaCache(broken, mediaCacheLimits, () => 1);
   await cache.activateScope('account:device');
-  assert.equal(await cache.write(input('m'), new Blob([webpBytes()])), false);
+  assert.equal(await cache.write(input('m'), new Blob([envelopeBytes()])), false);
   assert.equal(await cache.read(input('m')), null);
   assert.equal((await cache.stats()).available, false);
   const store = new MemoryStore();
   const good = new EncryptedMediaCache(store, mediaCacheLimits, () => 1);
   await good.activateScope('account:device');
   assert.equal(await good.write(input('bad'), new Blob([new TextEncoder().encode('not webp')])), false);
+  assert.equal(await good.write(input('raw'),new Blob([webpBytes('unsealed')])),false);
   assert.equal(store.records.size, 0);
+});
+test('message invalidation evicts all variants only for that conversation and sequence',async()=>{
+  const store=new MemoryStore(),cache=new EncryptedMediaCache(store);
+  await cache.activateScope('account:device');
+  const source=await cacheSource('CHAT',5);
+  for(const variant of ['preview','original'] as const){
+    await cache.write({...input('m',variant),source},new Blob([envelopeBytes()]));
+  }
+  await cache.write({...input('other'),source:await cacheSource('else',5)},new Blob([envelopeBytes()]));
+  await cache.revoke('chat',[4,5]);
+  assert.deepEqual((await cache.list()).map(row=>row.mediaId),['other']);
+  assert.equal(store.payloads.size,1);
 });
 test('a transient storage quota error cleans the partial write and retries once', async () => {
   class QuotaOnceStore extends MemoryStore {
@@ -158,7 +172,7 @@ test('a transient storage quota error cleans the partial write and retries once'
   const store = new QuotaOnceStore();
   const cache = new EncryptedMediaCache(store, mediaCacheLimits, () => 1);
   await cache.activateScope('account:device');
-  assert.equal(await cache.write(input('retry'), new Blob([webpBytes('retry')])), true);
+  assert.equal(await cache.write(input('retry'), new Blob([envelopeBytes('retry')])), true);
   assert.equal((await cache.stats()).entries, 1);
   assert.ok(await cache.read(input('retry')));
 });

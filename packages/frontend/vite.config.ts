@@ -24,6 +24,7 @@ export default defineConfig({
   envDir: root,
   define: { __APP_VERSION__: JSON.stringify(packageVersion) },
   plugins: [react()],
+  worker: { format:'es' },
   resolve: {
     alias: [
       { find: 'react/jsx-runtime', replacement: require.resolve('react/jsx-runtime') },

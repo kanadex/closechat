@@ -10,11 +10,12 @@ import { can, type AdminActor } from '@closechat/shared/admin';
 import type { adminApi } from '../admin/admin-api.ts';
 import type { ActionTokenControl } from '../admin/reauth.tsx';
 import type { PluginForm, PluginFormField } from '@closechat/shared/plugins';
-import { compatibility, digest, hostVersion,
-  type Bundle, type Change, type PluginLog, type Policy, type Registry } from '../../../plugin-loader/registry.ts';
+import { distribution, usable } from '../../../plugin-loader/catalog.ts';
+import { compatibility, digest, hostVersion,storageChanges,
+  pluginStorageTables, type Bundle, type Change, type PluginLog, type Policy, type Registry } from '../../../plugin-loader/registry.ts';
 import { PLUGIN_PACKAGE_LIMIT, packageToBundle } from '../../../plugin-loader/package-file.ts';
 import { activateClient, runTool } from '../../../plugin-loader/isolate.ts';
-import { clientBindings, changeLocal, clearToolDraft, githubBundle, logs, peekToolDraft, pluginState, record, type Entry } from './runtime.ts';
+import { clientFrames,clientBindings, changeLocal, clearToolDraft, githubBundle, logs, peekToolDraft, pluginState, record, type Entry } from './runtime.ts';
 import { useStore } from '../stores.ts';
 import { CredentialInput, PageHeader, ConfirmDialog } from '../ui.tsx';
 import { ChoiceMenu } from '../surface-motion.tsx';
@@ -29,20 +30,24 @@ type Admin = { actor: AdminActor; api: typeof adminApi; ask: ActionTokenControl[
 const policyNames: Record<Policy,string> = { recommended:'推荐启用',required:'功能必需',optional:'自行启用',forbidden:'禁止启用' };
 const compatNames = {compatible:'兼容',incompatible:'不兼容',undeclared:'未验证', 'invalid-range':'声明有误'};
 const permissions = {
+  'ui.message.bubble.v1':'调整消息气泡外观和快捷按钮','ui.feedback.v1':'操作成功时短暂显示全屏动画',
   'ui.view.v1':'生成交互式设置页','ui.message.badge.v1':'显示消息保护状态',
   'storage.sealed.v1':'读写本插件的账号加密设置','auth.password.v1':'生成和校验独立口令及恢复码',
   'auth.passkey.v1':'请求系统登记和验证通行密钥','message.selection.v1':'读取本人选中的消息',
-  'message.scan.v1':'按请求扫描本人可见的历史文字','message.observe.v1':'在入库时检查新消息文字',
+  'message.scan.v1':'按请求扫描本人可见的历史文字','message.active.v1':'仅为已打开的会话临时显示新命中的消息',
+  'message.observe.v1':'在入库时检查新消息文字',
   'events.protection.v1':'将保护变更通知本账号的其他设备',
-  'theme.palette.v1':'提供强调色', 'settings.page.v1':'添加设置页面', 'ui.surface.v1':'在隔离框架中提供自定义界面',
+  'theme.tokens.v1':'为隔离页面定义主题令牌别名','theme.palette.v1':'提供强调色', 'settings.page.v1':'添加设置页面', 'ui.surface.v1':'在隔离框架中提供自定义界面',
   'message.validate.v1':'按长度、图片数量及转发类型检查新消息', 'message.limit.v1':'限制发送长度', 'message.protect.v1':'检查新消息并保护内容',
   'message.before_send.v1':'在消息写入前检查或改写正文', 'message.after_send.v1':'在消息写入后接收发送事件',
   'ui.shortcut.v1':'在聊天顶栏、消息菜单和多选操作栏添加入口',
+  'ui.interaction.v1':'响应聊天操作并读取所选消息的序号、类型和发送方向',
+  'message.text.v1':'操作时读取所选未保护消息的部分正文',
   'ui.action.v1':'在聊天顶栏、消息菜单或多选操作栏直接执行服务端命令',
   'ui.chat.toolbar.v1':'在会话顶栏添加操作入口',
   'ui.message.menu.v1':'在消息菜单与气泡上添加标记',
   'ui.selection.menu.v1':'在多选操作栏添加批量操作',
-  'server.command.v1':'执行服务端命令', 'storage.kv.v1':'保存按账号隔离的插件数据', 'storage.schema.v1':'声明插件数据表结构',
+  'server.command.v1':'执行服务端命令', 'storage.kv.v1':'保存按账号隔离的插件数据', 'storage.objects.v1':'按账号读写插件私有对象桶', 'storage.schema.v1':'声明插件数据表结构',
   'storage.data.v1':'读写自己声明的插件数据表',
   'client.conversations.v1':'在设置页读取会话名称列表',
   'http.route.v1':'提供需要登录的服务器 HTTP 接口', 'http.public.v1':'提供无需登录的公开 HTTP 接口',
@@ -50,7 +55,7 @@ const permissions = {
   'server.rpc.v1':'调用清单声明过的其他插件服务', 'server.rpc.provide.v1':'向其他插件提供声明过的服务',
 };
 const slots = { 'appearance.accent':'个性化', 'settings.page':'设置导航', 'chat.toolbar':'会话顶栏',
-  'primary.navigation':'主导航', 'message.context':'消息菜单', 'selection.toolbar':'多选操作栏', 'message.badge':'气泡标记' };
+  'primary.navigation':'主导航', 'message.context':'消息菜单', 'selection.toolbar':'多选操作栏', 'message.badge':'气泡标记', 'message.bubble':'消息气泡' };
 const categories = { appearance:'外观', privacy:'隐私', productivity:'效率', integration:'集成', utility:'工具' };
 const dependencyLabel = (list: Bundle['requires']) => list.map(dep => typeof dep === 'string' ? dep : dep.id + ' ' + dep.version).join('、') || '无';
 const useStyles = makeStyles({
@@ -95,7 +100,7 @@ function Intro({admin, accept}:{admin:boolean;accept:()=>void}) {
   return <div className={s.intro}><span className={s.icon}><PuzzlePieceRegular /></span>
     <Text weight="semibold" size={600}>开始使用插件</Text>
     <Text>{admin?'在这里管理服务器能力、分发版本和客户端策略。':'本机插件只影响此账号在当前浏览器的体验。托管版本由服务器维护。'}</Text>
-    <div className={s.warn}>安装前请核对来源、权限与版本。摘要只能用于对比内容。未签名的插件无法证明作者身份。{admin?'启用发送限制会影响所有账号。':'关闭保护插件入口后，已锁消息仍受保护。'}</div>
+    <div className={s.warn}>安装前请核对来源、权限与版本。摘要只能用于对比内容。未签名的插件无法证明作者身份。{admin?'启用发送限制会影响所有账号。':'关闭本机入口不会撤销服务端的访问限制。'}</div>
     <Button appearance="primary" onClick={accept}>我已了解，进入插件管理</Button></div>;
 }
 
@@ -189,6 +194,8 @@ function Manifest({bundle:b,server}:{bundle:Bundle;server:boolean}) {
       <div className={s.tags}><span>作者 {b.author}</span><Badge appearance="outline">插件版本 {b.version}</Badge></div></div></div>
     <Text>{b.description}</Text></article>
     <section><h2 className={s.sticky}>插件行为</h2><div className={s.card}>
+      {b.storage?.buckets?.map(bucket=><div key={bucket.name} className={s.pair}><strong>对象桶 {bucket.name}</strong>
+        <span>每账号 {bucket.quotaBytes.toLocaleString()} 字节</span></div>)}
       {b.permissions.map(k=><div key={k} className={s.pair}><strong>{permissions[k]}</strong><code>{k}</code></div>)}
       {b.client?.slots.map(k=><div key={k} className={s.pair}><span>{slots[k]}</span><code>{k}</code></div>)}
     </div></section>
@@ -198,17 +205,23 @@ function Manifest({bundle:b,server}:{bundle:Bundle;server:boolean}) {
       <Text size={200} className={s.muted}>README.md</Text><Manual text={b.readme}/></div></section></>;
 }
 
-function PolicyForm({entry,save,busy}:{entry:Entry;save:(policy:Policy,reason:string)=>void;busy:boolean}) {
+function PolicyForm({entry,save,busy}:{entry:Entry;save:(policy:Policy,reason:string,config:ReturnType<typeof distribution>)=>void;busy:boolean}) {
   const s=useStyles();
   const [policy,setPolicy]=useState(entry.policy);
   const [reason,setReason]=useState(entry.reason);
+  const [config,setConfig]=useState(()=>distribution(entry));
+  const changed=JSON.stringify(config)!==JSON.stringify(distribution(entry));
   const missing=['required','forbidden'].includes(policy)&&!reason.trim();
   return <section className={s.card}><Text weight="semibold">{entry.bundle.name}</Text>
     <Field label="客户端策略"><ChoiceMenu value={policy} options={(Object.keys(policyNames) as Policy[]).map(value=>({value,label:policyNames[value]}))} onChange={setPolicy}/></Field>
     <Field label="向使用者说明原因" validationMessage={missing?'此策略需要说明原因':null} validationState={missing?'error':'none'}>
       <Input maxLength={200} value={reason} onChange={(_,v)=>setReason(v.value)}/></Field>
-    <Text>策略只决定此插件的客户端入口。禁用后已锁消息仍显示占位，已有规则是否执行由服务端开关决定。</Text>
-    <div><Button disabled={busy||missing||(policy===entry.policy&&reason===entry.reason)} appearance="primary" onClick={()=>save(policy,reason.trim())}>保存策略</Button></div></section>;
+    <Switch label="自动下载客户端资源" checked={config.automatic} disabled={policy==='forbidden'} onChange={(_,d)=>setConfig({...config,automatic:d.checked})}/>
+    <Switch label="默认启用" checked={policy==='required'||(policy!=='forbidden'&&config.defaultEnabled)} disabled={policy==='required'||policy==='forbidden'} onChange={(_,d)=>setConfig({...config,defaultEnabled:d.checked})}/>
+    <Switch label="重新提示已选择的用户" checked={config.prompt!==distribution(entry).prompt}
+      onChange={(_,d)=>setConfig({...config,prompt:distribution(entry).prompt+Number(d.checked)})}/>
+    <Text>启用时按需下载。重新提示会请求用户再次选择。已有授权不涵盖新增权限。</Text>
+    <div><Button disabled={busy||missing||(!changed&&policy===entry.policy&&reason===entry.reason)} appearance="primary" onClick={()=>save(policy,reason.trim(),config)}>保存策略</Button></div></section>;
 }
 
 type FormValue = string | boolean;
@@ -362,9 +375,9 @@ function ToolPage({entry,preview=false}:{entry:Entry;preview?:boolean}) {
       const output=await runTool(b,input);
       setResult(output);
       record(b.id,'工具运行完成');
-    } catch {
+    } catch(error) {
       setResult('运行失败。请检查插件入口、输出类型和运行时限。');
-      record(b.id,'工具运行失败','error');
+      record(b.id,'工具运行失败','error',clientFrames(b,error));
     } finally { setBusy(false); }
   };
   const executeCommand=async(name:string)=>{
@@ -488,7 +501,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
   const title=databasePage?'数据库':id==='client-install'&&admin?'客户端自动安装':id==='install'?'安装与更新':id==='policy'?'客户端策略':selected?.bundle.name??'插件管理';
   const actions=(entry:Entry,action:Change['action']='configure'):Change=>({ action,id:entry.bundle.id,revision,
     enabled:entry.active,policy:entry.policy,reason:entry.reason });
-  const save=async (change:Change)=>{
+  const save=async (change:Change,approved?:Entry)=>{
     if(!allowed||busy)return;
     setBusy(true);
     try{
@@ -496,9 +509,9 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
         const result=await admin.api.changePlugin(change);
         setRegistry({...result,ready:true});
         record(change.id,'管理配置已更新');
-      } else await changeLocal(change);
+      } else await changeLocal(change,approved);
       toast.success('插件配置已保存');
-      if(change.action==='install'&&admin&&change.bundle?.storage?.tables?.length)navigate(base+'/'+change.id+'/database');
+      if(change.action==='install'&&admin&&change.bundle&&pluginStorageTables(change.bundle).length)navigate(base+'/'+change.id+'/database');
       else if(change.action==='install'||change.action==='remove')navigate(base);
     }catch(err){toast.error('插件操作失败',err);record(change.id,'操作未完成','error');}
     finally{setBusy(false);}
@@ -508,16 +521,17 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
     try{
       if(file&&file.size>PLUGIN_PACKAGE_LIMIT)throw Error('size');
       const bundle=file?packageToBundle(new Uint8Array(await file.arrayBuffer())):await githubBundle(source);
-      if(!admin&&bundle.server)throw Error('server');
-      if(admin&&!bundle.server){toast.notify('error','此插件只有客户端部分','纯客户端插件请在聊天面板本机安装；双端插件安装后客户端部分会随目录自动同步。');return;}
+      if(!admin&&(bundle.server||bundle.release))throw Error('server');
       setReview({bundle,hash:await digest(bundle)});
     }catch{toast.notify('error','未能读取插件','请检查来源、大小、宿主范围及插件类型。');}
     finally{setBusy(false);}
   }
   function card(e:Entry){
     const b=e.bundle,details=base+'/'+b.id;
-    const managed=!admin&&e.source==='服务器托管';
-    const canSwitch=allowed&&!busy&&(!managed||!!b.client&&e.enabled&&!['required','forbidden'].includes(e.policy));
+    const managed=!admin&&e.source!=='本机安装';
+    const canSwitch=allowed&&!busy&&(!managed||(usable(e.negotiation)&&!e.added?.length&&!e.reprompt&&
+      !['required','forbidden'].includes(e.policy)&&(e.enabled||!!e.preinstalled&&!e.hasServer)));
+    const n=e.negotiation;
     const kind=e.hasServer?b.client?'双端':'服务端':'客户端';
     const hasPage=Boolean(b.client?.page||b.client?.forms?.length||b.client?.surfaces?.length);
     const surfaceSettings=b.client?.surfaces?.find(surface=>surface.slot==='settings.page');
@@ -531,9 +545,16 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
         {admin||b.client?<Switch aria-label={'启用'+b.name} checked={e.active} disabled={!canSwitch || (storageBlocked && !e.active)}
           onChange={(_,v)=>void save({...actions(e),enabled:v.checked})}/>:<Badge appearance="outline">只读</Badge>}</div>
       <div className={s.row}><Badge appearance="tint">{kind}</Badge>
-        <span>{compatNames[compatibility((admin&&b.server)||!b.client?b.engines.server:b.engines.client)]}</span>
+        <span>{n?({full:'完整可用',partial:'部分可用',unavailable:'不可用',unknown:'协议未知'})[n.state]:compatNames[compatibility((admin&&b.server)||!b.client?b.engines.server:b.engines.client)]}</span>
         {e.source==='服务器托管'&&b.client?<span>{policyNames[e.policy]}</span>:null}</div>
       <div>{b.description}</div>
+      {n?.omitted.length?<Text>当前客户端不提供 {n.omitted.map(k=>slots[k as keyof typeof slots]??'扩展入口').join('、')}</Text>:null}
+      {n?.missing.length?<Text role="status">{({upgrade:'请升级客户端',dependency:'请检查依赖',storage:'请同步存储结构',platform:'请切换平台',policy:'管理员已停用',none:''})[n.recovery]}{n.recovery==='dependency'?' · '+n.missing.join('、'):''}</Text>:null}
+      {(e.added?.length||e.reprompt)&&usable(n)?<div className={s.warn}><Text>{e.added?.length?
+          '新增权限需要确认　'+e.added.map(k=>permissions[k as keyof typeof permissions]??'新增能力').join('、'):
+          '管理员已更新分发策略，请重新选择是否启用。'}</Text>
+        <div className={s.row}><Button appearance="primary" disabled={busy||client.syncing} onClick={()=>void save({...actions(e),enabled:true},e)}>允许并启用</Button>
+          <Button disabled={busy||client.syncing} onClick={()=>void save({...actions(e),enabled:false})}>保持停用</Button></div></div>:null}
       <Readiness entry={e} admin={!!admin} ready={readyForEntry}/>
       {storageBlocked?<StorageNotice tables={e.missingTables??[]} detail={admin?'请在插件详情中同步数据库结构。':''} />:null}
       {e.fault?<Text role="alert">入口装载失败，已暂停此版本。请更新或恢复上一版本。</Text>:null}
@@ -541,7 +562,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
       {e.reason?<Text>{e.reason}</Text>:null}
       <footer className={s.foot}><span className={s.fill}>{b.permissions.length} 项权限　{b.services?.length??0} 项宿主服务　{b.requires.length+b.optional.length} 项插件依赖</span>
         {controls&&settings?<Button icon={<SettingsRegular/>} appearance="subtle" onClick={()=>navigate(settings)}>{admin?'策略':'设置'}</Button>:null}
-        {admin&&b.storage?.tables?.length?<span className={s.badgeWrap}>
+        {admin&&pluginStorageTables(b).length?<span className={s.badgeWrap}>
           <Button appearance="subtle" icon={<DatabaseRegular/>} onClick={()=>navigate(details+'/database')}>数据库</Button>
           {(e.pendingFields??0)>0?<Badge size="small" appearance="filled" color="danger" className={s.dbBadge}
             aria-label={'未同步数据库字段 '+(e.pendingFields??0)+' 项'}>{(e.pendingFields??0)>99?'99+':(e.pendingFields??0)}</Badge>:null}
@@ -554,14 +575,14 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
     if(pending)return <Spinner label="正在读取插件"/>;
     if(error)return <Button onClick={()=>setRefresh(x=>x+1)}>读取失败，重试</Button>;
     if(id==='client-install'&&admin){
-      const hosted=entries.filter(e=>Boolean(e.bundle.server&&e.bundle.client));
-      return <><Text className={s.muted}>这里列出由服务端提供、客户端会自动同步安装的客户端部分；双端插件属于这一类。纯客户端插件请在聊天面板本机安装，内置插件默认预装但加载方式与外部插件相同。</Text>
+      const hosted=entries.filter(e=>!!e.bundle.client);
+      return <><Text className={s.muted}>这里列出托管的客户端与双端插件。下载策略、本机选择与服务端运行状态分别生效。</Text>
         {hosted.map(e=><article className={s.card} key={e.bundle.id} data-client-install={e.bundle.id}>
           <div className={s.row}><PluginIcon id={e.bundle.id} icon={e.bundle.icon}/>
             <div className={s.fill}><div className={s.row}><strong className={s.title}>{e.bundle.name}</strong><Badge appearance="outline">v{e.bundle.version}</Badge></div>
             <span className={s.muted}>作者 {e.bundle.author}</span></div></div>
-          <div className={s.row}><Badge appearance="tint">双端</Badge><span>{policyNames[e.policy]}</span>
-            <span>{e.storageReady===false?'数据库尚未同步，客户端不会安装':e.enabled?'客户端会自动同步客户端部分':'已停用，客户端不会安装'}</span></div>
+          <div className={s.row}><Badge appearance="tint">{e.hasServer?'双端':'客户端'}</Badge><span>{policyNames[e.policy]}</span>
+            <span>{e.storageReady===false?'数据库尚未同步，客户端不会安装':(e.enabled||e.preinstalled&&!e.hasServer)&&e.policy!=='forbidden'?(distribution(e).automatic?'自动下载':'按需下载'):'已停止分发'}</span></div>
           <div className={s.foot}><span className={s.fill}></span>
             <Button appearance="subtle" onClick={()=>navigate(base+'/policy/'+e.bundle.id)}>策略</Button>
             <Button appearance="subtle" onClick={()=>navigate(base+'/'+e.bundle.id)}>详情</Button></div>
@@ -570,6 +591,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
     }
     if(id==='install'&&allowed){
       const old=entries.find(e=>e.bundle.id===review?.bundle.id);
+      const blockers=old&&review?storageChanges(old.bundle,review.bundle):[];
       return <><section className={s.card}><Field label="本地插件包　.ccplug，最多 4 MiB">
         <input type="file" accept=".ccplug" disabled={busy} onChange={e=>{const file=e.target.files?.[0];if(file)void inspect(file);}}/></Field>
         <Field label="GitHub 固定提交" hint="仓库根目录包含构建产物 closechat.plugin.ccplug；格式 https://github.com/作者/仓库/tree/40 位提交摘要">
@@ -577,14 +599,15 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
         <div><Button disabled={busy||!source} onClick={()=>void inspect()}>读取插件</Button></div></section>
         {!admin && import.meta.env.DEV && <DebugPanel/>}
         {review?<><Manifest bundle={review.bundle} server={!!admin}/><section className={s.card}>
-          <div className={s.warn}>未签名　规范化清单 SHA-256 {review.hash}</div>
+          <div className={s.warn}>{review.bundle.release?'待服务端核验签名 · '+review.bundle.release.source:'未签名'}　规范化清单 SHA-256 {review.hash}</div>
           {old?<Text>从 {old.bundle.version} 更新至 {review.bundle.version}。新增权限为 {review.bundle.permissions.filter(p=>!old.bundle.permissions.includes(p)).join('、')||'无'}</Text>:null}
-          <Button appearance="primary" disabled={busy} onClick={()=>void save({action:'install',bundle:review.bundle,id:review.bundle.id,revision,
+          {blockers.length?<Text role="alert">存储结构不兼容，请审阅迁移方案并备份数据。涉及 {blockers.length} 处变化。</Text>:null}
+          <Button appearance="primary" disabled={busy||!!blockers.length} onClick={()=>void save({action:'install',bundle:review.bundle,id:review.bundle.id,revision,
             enabled:old?.active??false,policy:old?.policy??'optional',reason:old?.reason??''})}>{old?'批准更新':'批准并安装，暂不启用'}</Button>
         </section></>:null}</>;
     }
     if(id==='policy'&&admin)return entries.filter(i=>i.bundle.client&&(!sub||sub===i.bundle.id)).map(e=>
-      <PolicyForm key={e.bundle.id+revision} entry={e} busy={!allowed||busy} save={(policy,reason)=>void save({...actions(e),policy,reason})}/>);
+      <PolicyForm key={e.bundle.id+revision} entry={e} busy={!allowed||busy} save={(policy,reason,config)=>void save({...actions(e),policy,reason,distribution:config})}/>);
     if(id){
       if(!selected)return <Text>此插件当前不可用，请返回插件列表。</Text>;
       if(sub==='page'&&!admin)return <ToolPage key={selected.bundle.id+selected.bundle.version} entry={selected}/>;
@@ -595,25 +618,28 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
         <Button disabled={busy} onClick={()=>setRemove(selected)}>卸载</Button></div>:null}
         <Readiness entry={selected} admin={!!admin} ready={readyForEntry}/>
         {selected.storageReady===false?<StorageNotice tables={selected.missingTables??[]} detail="同步数据库结构后刷新插件列表。" />:null}
-        {admin&&selected.bundle.storage?.tables?.length?<div className={s.row}>
+        {admin&&pluginStorageTables(selected.bundle).length?<div className={s.row}>
           <span className={s.badgeWrap}>
             <Button icon={<DatabaseRegular/>} appearance="secondary" onClick={()=>navigate(base+'/'+selected.bundle.id+'/database')}>查看数据库结构</Button>
             {(selected.pendingFields??0)>0?<Badge size="small" appearance="filled" color="danger" className={s.dbBadge}
               aria-label={'未同步数据库字段 '+(selected.pendingFields??0)+' 项'}>{(selected.pendingFields??0)>99?'99+':(selected.pendingFields??0)}</Badge>:null}
           </span>
         </div>:null}
+        {admin&&selected.bundle.administration?<section><h2 className={s.sticky}>{selected.bundle.administration.title}</h2>
+          <div className={s.card}><Manual text={selected.bundle.administration.manual}/></div></section>:null}
         <Manifest bundle={selected.bundle} server={!!admin}/></>;
     }
     const visible=entries.filter(e=>[e.bundle.name,e.bundle.id,e.bundle.description,e.bundle.author].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
     return <><div className={s.row}><Input className={s.fill} aria-label="搜索插件" placeholder="搜索插件或作者" contentBefore={<SearchRegular/>}
       value={query} onChange={(_,d)=>{setQuery(d.value);tabResume.save(base+':query',d.value);}}/>
       <Button icon={<ArrowClockwiseRegular/>} aria-label="刷新插件" onClick={()=>admin?setRefresh(x=>x+1):window.dispatchEvent(new Event('closechat:plugins'))}/>
+      <Button appearance="subtle" onClick={()=>setIntro(true)}>使用说明</Button>
       {admin?<Button icon={<ShieldCheckmarkRegular/>} onClick={()=>navigate(base+'/policy')}>策略</Button>:null}
       {admin?<Button icon={<PuzzlePieceRegular/>} onClick={()=>navigate(base+'/client-install')}>客户端自动安装</Button>:null}
       <Button disabled={!allowed} icon={<AddRegular/>} appearance="primary" onClick={()=>navigate(base+'/install')}>安装</Button></div>
       {!admin&&(client.pending||client.syncing)?<Text role="status">正在同步服务器插件目录…</Text>:null}
       {!admin&&!client.pending&&!client.syncing&&!client.failed&&client.lastSync?<Text size={200} className={s.muted}>
-        服务器插件目录已同步 · {new Date(client.lastSync).toLocaleTimeString()} · 修订 {client.revision}</Text>:null}
+        上次同步 {new Date(client.lastSync).toLocaleTimeString()}，目录版本 {client.revision}</Text>:null}
       {!admin&&client.failed?<div role="status">无法同步服务器目录，请刷新重试。</div>:null}
       {admin&&ready&&!allowed?<Text>当前角色仅可查看插件。</Text>:null}
       {['内置','服务器托管','本机安装'].map(group=>{
@@ -632,41 +658,63 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
 
 export function LogPanel({admin}:{admin?:typeof adminApi}) {
   const s=useStyles(), events=useStore(logs);
-  const [remote,setRemote]=useState<PluginLog[]>([]);
+  type DisplayLog=PluginLog & {channel:string};
+  const [remote,setRemote]=useState<DisplayLog[]>([]);
+  const [channel,setChannel]=useState('');
   const [failed,setFailed]=useState(false);
   const [follow,setFollow]=useState(true);
   const [query,setQuery]=useState('');
   const [level,setLevel]=useState('all');
+  const [source,setSource]=useState('');
   const root=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     if(!admin)return;
     let live=true;
+    let updating=false;
     const update=async()=>{
+      if(updating)return;
+      updating=true;
       try{
-        const [audit,server]=await Promise.all([admin.audit({limit:100}),admin.pluginLogs()]);
+        const [audit,server]=await Promise.allSettled([admin.audit({limit:100}),admin.pluginLogs()]);
         if(!live)return;
-        const audited: PluginLog[]=audit.events.map(e=>({at:e.occurred_at,source:e.metadata.plugin??'管理端',
-          level:e.outcome==='success'?'info':e.outcome==='denied'?'warning':'error',message:e.action+'　'+e.outcome}));
-        setRemote([...server.events,...audited]);
-        setFailed(false);
+        const audited:DisplayLog[]=audit.status==='fulfilled'?audit.value.events.map(e=>{
+          const op=e.metadata.operation;
+          const operation=op&&/^[a-zA-Z][a-zA-Z0-9_.:-]{0,80}$/.test(op)?op:'';
+          return {at:e.occurred_at,source:e.metadata.plugin??'管理端',
+            level:e.outcome==='success'?'info':e.outcome==='denied'?'warning':'error',
+            channel:'审计',message:[e.action,operation,e.outcome,
+              e.request_id?'#'+e.request_id.slice(0,12):''].filter(Boolean).join(' · ')};
+        }):[];
+        if(server.status==='fulfilled'||audit.status==='fulfilled')
+          setRemote([...(server.status==='fulfilled'?server.value.events.map(e=>({...e,channel:'服务端'})):[]),...audited]);
+        setFailed(audit.status==='rejected'||server.status==='rejected');
       }catch{if(live)setFailed(true);}
+      finally{updating=false;}
     };
     void update();
     const timer=setInterval(update,15000);
     return ()=>{live=false;clearInterval(timer);};
   },[admin]);
-  const rows=[...events,...remote].sort((a,b)=>a.at-b.at)
-    .filter(e=>(level==='all'||level===e.level)&&(e.source+' '+e.message).toLowerCase().includes(query.toLowerCase()));
-  useLayoutEffect(()=>{if(follow&&root.current)root.current.scrollTop=root.current.scrollHeight;},[follow,events,remote,level,query]);
+  const all=[...events.map(e=>({...e,channel:admin?'管理端':'客户端'})),...remote].sort((a,b)=>a.at-b.at);
+  const sources=Array.from(new Set([...all.map(e=>e.source),...(source?[source]:[])])).sort();
+  const search=query.trim().toLowerCase();
+  const rows=all.filter(e=>(!channel||channel===e.channel)&&(!source||source===e.source)&&(level==='all'||level===e.level)
+    &&(e.source+' '+e.message+' '+(e.frames??[]).join(' ')).toLowerCase().includes(search));
+  useLayoutEffect(()=>{if(follow&&root.current)root.current.scrollTop=root.current.scrollHeight;},[follow,events,remote,channel,source,level,query]);
   return <><PageHeader title={admin?'管理日志':'客户端日志'}/>
     <div className={s.logBody}><div className={s.row}>
       <Input className={s.fill} aria-label="筛选日志" placeholder="筛选来源或事件" value={query} onChange={(_,d)=>setQuery(d.value)}/>
+      {admin?<ChoiceMenu label="记录类型" value={channel} onChange={setChannel}
+        options={[{value:'',label:'全部类型'},...['管理端','服务端','审计'].map(value=>({value,label:value}))]}/>:null}
+      <ChoiceMenu label="日志来源" value={source} onChange={setSource}
+        options={[{value:'',label:'全部来源'},...sources.map(value=>({value,label:value}))]}/>
       <ChoiceMenu label="级别" value={level} onChange={setLevel} options={[{value:'all',label:'全部级别'},{value:'info',label:'信息'},{value:'warning',label:'警告'},{value:'error',label:'错误'}]}/>
+      <Text size={200} className={s.muted}>{rows.length} / {all.length}</Text>
       <Switch checked={follow} label="自动滚动" onChange={(_,d)=>setFollow(d.checked)}/></div>
-      {failed?<Text role="alert">无法读取服务端日志，将自动重试。</Text>:null}
+      {failed?<Text role="alert">部分日志暂时无法读取，将自动重试。</Text>:null}
       <div className={s.console} ref={root} role="log" aria-label="运行事件" tabIndex={0}>
-        {rows.map((e,i)=><div data-level={e.level} key={e.at+'-'+i}>
-          {new Date(e.at).toLocaleString()} [{e.level.toUpperCase()}] [{e.source}] {e.message}</div>)}
+        {rows.map((e,i)=><div data-channel={e.channel} data-source={e.source} data-level={e.level} key={e.at+'-'+i}>
+          {new Date(e.at).toLocaleString()}.{String(e.at%1000).padStart(3,'0')} [{e.channel}] [{e.level.toUpperCase()}] [{e.source}] {e.message}{e.frames?.length?<details><summary>调用堆栈（{e.frames.length}）</summary>{e.frames.map((f,j)=><div key={j}>{f}</div>)}</details>:null}</div>)}
         {!rows.length?'当前筛选范围没有记录':null}
       </div></div></>;
 }

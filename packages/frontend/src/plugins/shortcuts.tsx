@@ -18,7 +18,7 @@ function openTool(id: string, input = '') {
 }
 
 function entries(slot: ActionSlot) {
-  return useContribution(slot).filter(entry => entry.bundle.client?.page
+  return useContribution(slot).filter(entry => entry.bundle.client?.page && !entry.bundle.client.interactions
     && !entry.bundle.client?.actions?.some(action => action.slot === slot));
 }
 

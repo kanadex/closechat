@@ -5,6 +5,13 @@
   "icon": "palette",
   "category": "appearance",
   "client": {
+    "journal": {
+      "loaded":"强调色色阶已就绪",
+      "events": {
+        "saved":{"level":"info","message":"已切换强调色"},
+        "failed":{"level":"warning","message":"无法保存强调色"}
+      }
+    },
     "slots": [
       "appearance.accent"
     ],

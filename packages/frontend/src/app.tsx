@@ -14,13 +14,13 @@ import { PageTransition, RouteProgress } from './motion.tsx';
 import { matchRoute, navigate, tabResume, usePath } from './router.tsx';
 import { LoginPage, RegisterPage } from './pages/auth.tsx';
 import { OnboardingPage, hasFinishedOnboarding } from './pages/onboarding.tsx';
-import { searchRoute } from './route-path.ts';
+import { pluginSettingsTarget, searchRoute } from './route-path.ts';
 import { MessagesPage } from './pages/messages.tsx';
 import { FriendsPage } from './pages/friends.tsx';
 import { invalidateImageReads } from './pages/chat-images.tsx';
 import { attachPlugins } from './plugins/runtime.ts';
 import { PluginCenter, LogPanel } from './plugins/center.tsx';
-import { PluginPrimaryPage } from './plugins/surface.tsx';
+import { PluginPrimaryPage, PluginSettingsEntry } from './plugins/surface.tsx';
 import { SettingsPage } from './pages/settings.tsx';
 import { QueuePage } from './pages/queue.tsx';
 import { FilesPage } from './pages/files.tsx';
@@ -84,23 +84,25 @@ export function App() {
   }, [session.problem, toast]);
 
   const username = profileUsername(path);
+  const resume = pluginSettingsTarget(path);
+  const continuation = resume ? '?next=' + encodeURIComponent(resume) : '';
   const authRoute = /^\/(login|register)(?:\/?(?:\?|$))/.test(path);
   const requiresAuth = !authRoute && !username;
   useEffect(() => {
     if (session.phase === 'booting') return;
-    if (session.phase === 'unauthenticated' && requiresAuth) navigate('/login', { replace: true });
+    if (session.phase === 'unauthenticated' && requiresAuth) navigate('/login' + continuation, { replace: true });
     if (session.phase === 'authenticated' && authRoute) {
       const next = queryValue(path, 'next');
-      navigate(profileUsername(next) ? next : '/messages', { replace: true });
+      navigate(profileUsername(next) ? next : pluginSettingsTarget(next) ?? '/messages', { replace: true });
     }
-  }, [authRoute, path, requiresAuth, session.phase]);
+  }, [authRoute, continuation, path, requiresAuth, session.phase]);
 
   useEffect(() => {
     if (session.phase !== 'authenticated' || !session.identity) return;
     if (hasFinishedOnboarding(session.identity.account_id)) return;
     if (path.startsWith('/welcome') || username || authRoute) return;
-    navigate('/welcome', { replace: true });
-  }, [authRoute, path, session.identity, session.phase, username]);
+    navigate('/welcome' + continuation, { replace: true });
+  }, [authRoute, continuation, path, session.identity, session.phase, username]);
 
   const leave = useCallback(async () => {
     setSignOutBusy(true);
@@ -129,10 +131,12 @@ export function App() {
     }
 
     if (path.startsWith('/welcome')) {
-      return <OnboardingPage />;
+      return <OnboardingPage destination={pluginSettingsTarget(queryValue(path, 'next')) ?? '/messages'} />;
     }
 
     const related = matchRoute('/files/related/:id', path)?.id;
+    const scoped = matchRoute('/messages/:conversation/plugins/:id', path);
+    const chatPlugin = scoped && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(scoped.conversation!) && /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/.test(scoped.id!) ? scoped : null;
     const pluginPage = matchRoute('/plugins/:id/view/:surface', path);
     const section: Section = pluginPage ? `plugin:${pluginPage.id}:${pluginPage.surface}` : /^\/plugins(?:\/|$)/.test(path) ? 'plugins' : path === '/logs' ? 'logs' : path.startsWith('/queue') ? 'queue'
       : (related || matchRoute('/files', path)) ? 'files'
@@ -142,7 +146,8 @@ export function App() {
     const forwardRecordMatch = matchRoute('/messages/:id/forward/:groupId', origin);
     const conversationMatch = matchRoute('/messages/:id', origin);
     const page = username ? <ProfilePage key={username} username={username} authenticated />
-      : pluginPage ? <PluginPrimaryPage key={path} pluginId={pluginPage.id!} surfaceId={pluginPage.surface!} />
+      : chatPlugin ? <PluginSettingsEntry section={'plugins/' + chatPlugin.id} conversation={chatPlugin.conversation!} />
+      : pluginPage ? <PluginPrimaryPage key={path.split('?')[0]} pluginId={pluginPage.id!} surfaceId={pluginPage.surface!} />
       : section === 'plugins' ? <PluginCenter base="/plugins" path={path} />
       : section === 'logs' ? <LogPanel />
       : section === 'queue' ? <QueuePage />
@@ -162,7 +167,7 @@ export function App() {
           account={{ username: session.profile.username, nickname: session.profile.nickname, avatar: session.profile.avatar }}
           onSignOut={() => setSignOutOpen(true)}
         >
-          <PageTransition path={pluginPage ? path : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
+          <PageTransition path={chatPlugin || pluginPage ? path.split('?')[0]! : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
         </AppShell>
         <ConfirmDialog
           open={signOutOpen}
@@ -176,7 +181,8 @@ export function App() {
 
   return (
     <>
-      <RouteProgress path={path.split('?')[0] ?? path} />
+      <RouteProgress path={/^(?:\/settings\/|\/plugins\/[^/]+\/view\/|\/messages\/[^/]+\/plugins\/)/.test(path)
+        ? path : path.split('?')[0] ?? path} />
       <PageTransition path={outerPath}>{renderPage()}</PageTransition>
       <BlockingErrorDialog open={sessionDialogOpen} title="登录已失效"
         message={session.problem || '请重新登录后继续。'} actionLabel="重新登录"

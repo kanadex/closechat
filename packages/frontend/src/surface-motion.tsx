@@ -51,7 +51,7 @@ export const dialogMotion = createPresenceComponent({
   exit: { ...modalTiming, keyframes: [modalShown, modalHidden], easing: "cubic-bezier(0.4, 0, 1, 1)" }
 });
 
-type Anchor = { x: number; y: number };
+export type Anchor = { x: number; y: number };
 
 export function triggerRect(target: EventTarget | null): DOMRect | null {
   const button = target instanceof Element ? target.closest("button, a[href], [role=button], [role=menuitem], [role=menuitemradio], [role=row]") : null;
@@ -79,6 +79,25 @@ function getRestingPosition(surface: HTMLElement) {
 export function setSurfaceAnchor(surface: HTMLElement, property: string, anchor: Anchor) {
   const { left, top } = getRestingPosition(surface);
   surface.style.setProperty(property, `${anchor.x - left}px ${anchor.y - top}px`);
+}
+
+/** Bind the initiating control to this request, including after async work or menu dismissal. */
+export function dialogAnchor(surface:HTMLElement|null, anchor:Anchor|null|undefined) {
+  if(!surface||!anchor)return;
+  surface.dataset.explicitOrigin='true';
+  setSurfaceAnchor(surface,'--closechat-dialog-origin',anchor);
+}
+
+// A sandbox can suggest a visual origin only inside its own visible viewport.
+export function frameAnchor(frame:HTMLIFrameElement|null,value:unknown):Anchor|null {
+  if(!frame||!value||typeof value!=='object')return null;
+  const {x,y}=value as Partial<Anchor>;
+  if(typeof x!=='number'||typeof y!=='number'||!Number.isFinite(x)||!Number.isFinite(y)
+    ||x<0||y<0||x>frame.clientWidth||y>frame.clientHeight||!frame.offsetWidth||!frame.offsetHeight)return null;
+  const rect=frame.getBoundingClientRect();
+  const left=rect.left+(frame.clientLeft+x)*rect.width/frame.offsetWidth;
+  const top=rect.top+(frame.clientTop+y)*rect.height/frame.offsetHeight;
+  return left>=0&&top>=0&&left<=innerWidth&&top<=innerHeight?{x:left,y:top}:null;
 }
 
 export function setFlyoutStart(surface: HTMLElement, trigger: DOMRect | null) {
@@ -121,7 +140,7 @@ export function installSurfaceOrigin(): () => void {
       for (const node of addedNodes) {
         if (!(node instanceof HTMLElement)) continue;
         const surface = node.matches(SURFACE_SELECTOR) ? node : node.querySelector<HTMLElement>(SURFACE_SELECTOR);
-        if (surface) setSurfaceAnchor(surface, "--closechat-dialog-origin", anchor);
+        if (surface && !surface.dataset.explicitOrigin) setSurfaceAnchor(surface, "--closechat-dialog-origin", anchor);
       }
     }
   });

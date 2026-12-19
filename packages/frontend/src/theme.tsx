@@ -7,9 +7,27 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { MotionBehaviourProvider } from '@fluentui/react-motion';
 import { prefersReducedMotion } from './motion.tsx';
 import { installSurfaceOrigin } from './surface-motion.tsx';
-import { FluentProvider, type Theme } from '@fluentui/react-components';
+import { FluentProvider, makeStyles, mergeClasses, tokens, type ButtonState, type Theme } from '@fluentui/react-components';
 import { useContribution, clientBindings } from './plugins/runtime.ts';
 import { themeFor } from './theme-ramp.ts';
+
+const usePrimaryStyles = makeStyles({
+  disabled: {
+    ':disabled': {
+      backgroundColor: 'color-mix(in srgb, ' + tokens.colorBrandBackground + ' 34%, ' + tokens.colorNeutralBackground2 + ')',
+      color: tokens.colorNeutralForeground3, cursor: 'not-allowed',
+    },
+  },
+});
+const buttonHooks = {
+  useButtonStyles_unstable(value: unknown) {
+    const state = value as ButtonState;
+    const styles = usePrimaryStyles();
+    if (state.appearance === 'primary' && state.disabled) {
+      state.root.className = mergeClasses(state.root.className, styles.disabled);
+    }
+  },
+};
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type AccentId = string;
@@ -36,7 +54,7 @@ function readAccent(): AccentId {
     const stored = localStorage.getItem(accentStorageKey);
     if (stored) return stored;
   } catch { /* Storage can be unavailable in private mode; the default accent still applies. */ }
-  return 'ocean';
+  return '';
 }
 
 interface ThemeContextValue {
@@ -48,7 +66,7 @@ interface ThemeContextValue {
   setAccent: (accent: AccentId) => void;
 }
 
-const ThemeContext = createContext<ThemeContextValue>({ accentOptions: [], mode: 'system', accent: 'ocean', isDark: false,
+const ThemeContext = createContext<ThemeContextValue>({ accentOptions: [], mode: 'system', accent: '', isDark: false,
   setMode: () => undefined, setAccent: () => undefined });
 
 export function AppThemeProvider({ children }: { children: ReactNode }) {
@@ -97,13 +115,13 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
   const legacy = !preferred.includes('/') && accentOptions.find(option=>option.id.endsWith('/'+preferred));
   const active = rendered.find(r=>r?.choices.some(c=>c.id===preferred));
   const accent = active?.select ? active.select(preferred) : accentOptions.some(o => o.id === preferred) ? preferred :
-    (legacy && legacy.id) || rendered.find(r=>r)?.initial || 'ocean';
+    (legacy && legacy.id) || rendered.find(r=>r)?.initial || '';
   const value = useMemo(() => ({ mode, accentOptions, accent, isDark, setMode, setAccent }),
     [mode, accentOptions, accent, isDark, setMode, setAccent]);
   const theme = useMemo(() => themeFor(accent, isDark, accentOptions), [accent, isDark, accentOptions]);
   return (
     <ThemeContext.Provider value={value}>
-      <FluentProvider theme={theme}>
+      <FluentProvider theme={theme} customStyleHooks_unstable={buttonHooks}>
         <MotionBehaviourProvider value={reduceMotion ? 'skip' : 'default'}>
           <div style={{ minHeight: '100%' }}>{children}</div>
         </MotionBehaviourProvider>

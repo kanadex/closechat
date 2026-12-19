@@ -115,13 +115,6 @@ const useStyles = makeStyles({
   previewBubbleAlt: { width: '54%', height: '14px', borderRadius: '8px', backgroundColor: '#0f6cbd', opacity: 0.82, alignSelf: 'flex-end' },
   themeLabel: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
     '@container setting-group (max-width: 480px)': { '& .fui-Badge': { display: 'none' }, '& .fui-Text': { fontSize: tokens.fontSizeBase200 } } },
-  swatches: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
-  swatch: { display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', cursor: 'pointer', borderRadius: tokens.borderRadiusLarge,
-    border: '1px solid ' + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground1,
-    color: tokens.colorNeutralForeground1, ':hover': { backgroundColor: tokens.colorNeutralBackground1Hover },
-    ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1 } },
-  swatchSelected: { border: '1px solid ' + tokens.colorBrandStroke1, boxShadow: '0 0 0 1px ' + tokens.colorBrandStroke1 + ' inset' },
-  swatchDot: { width: '22px', height: '22px', borderRadius: tokens.borderRadiusCircular, flexShrink: 0 },
   input: { width: '100%', maxWidth: '420px' },
 });
 
@@ -468,10 +461,7 @@ function ThemePreview({ kind }: { kind: ThemeMode }) {
 
 function AppearancePage() {
   const styles = useStyles();
-  const appearance = useContribution('appearance.accent').map(e=>clientBindings(e.bundle).appearance).find(Boolean);
-  const surfaces = useContribution('appearance.accent').flatMap(entry =>
-    (entry.bundle.client?.surfaces ?? []).filter(surface => surface.slot === 'appearance.accent')
-      .map(surface => ({ entry, surface })));
+  const palettes = useContribution('appearance.accent');
   const { mode, accent, accentOptions, setMode, setAccent } = useThemeMode();
   const themes: Array<{ id: ThemeMode; label: string }> = [
     { id: 'light', label: '浅色' },
@@ -490,18 +480,18 @@ function AppearancePage() {
           </button>)}
         </div>
       </SettingsGroup>
-      {accentOptions.length ? <SettingsGroup title={appearance?.title ?? '强调色'}>
-        {surfaces.length ? surfaces.map(({ entry, surface }) => <PluginSurface key={entry.bundle.id + ':' + surface.id}
-          entry={entry} surface={surface} minHeight={104} />) : <div className={styles.swatches} role="group" aria-label="强调色">
-          {accentOptions.map(option => <button key={option.id} type="button" aria-pressed={accent === option.id}
-            aria-label={option.label + (accent === option.id ? '（已选择）' : '')}
-            className={mergeClasses(styles.swatch, accent === option.id && styles.swatchSelected)} onClick={() => setAccent(option.id)}>
-            <svg className={styles.swatchDot} viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill={option.color} /></svg>
-            <Text size={200}>{option.label}</Text>
-          </button>)}
-        </div>}
-        <Text size={200} className={styles.muted}>{appearance?.hint ?? '此选择仅在本机浏览器生效。'}</Text>
-      </SettingsGroup> : null}
+      {palettes.map(entry => {
+        const appearance = clientBindings(entry.bundle).appearance;
+        const surfaces = entry.bundle.client?.surfaces?.filter(surface => surface.slot === 'appearance.accent') ?? [];
+        const options = accentOptions.filter(option => option.id.startsWith(entry.bundle.id + '/'));
+        if (!options.length) return null;
+        return <SettingsGroup key={entry.bundle.id} title={appearance?.title ?? entry.bundle.name} rows={!surfaces.length}>
+          {surfaces.length ? surfaces.map(surface => <PluginSurface key={surface.id}
+            entry={entry} surface={surface} minHeight={104} />) :
+            <SettingRow title={entry.bundle.name} stack><ChoiceMenu label={entry.bundle.name}
+              value={accent} selectedLabel={options.find(item => item.id === accent)?.label ?? entry.bundle.name} options={options.map(option => ({ value: option.id, label: option.label }))} onChange={setAccent} /></SettingRow>}
+        </SettingsGroup>;
+      })}
     </SettingsBody>
   </>;
 }
@@ -559,8 +549,9 @@ function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; 
           className={mergeClasses(styles.navItem,section==='plugins/'+bundle.id && styles.navItemActive)}>
           <PuzzlePieceRegular/>{bundle.name}</Link>)}
         {surfacePages.map(({entry,surface}) => { const to='/settings/plugins/'+entry.bundle.id+'/'+surface.id;
-          return <Link key={to} to={to} className={mergeClasses(styles.navItem,section==='plugins/'+entry.bundle.id+'/'+surface.id && styles.navItemActive)}>
-            <PuzzlePieceRegular/>{entry.bundle.name === surface.title ? surface.title : entry.bundle.name+' · '+surface.title}</Link>; })}
+          return <Link key={to} to={to} current={section==='plugins/'+entry.bundle.id+'/'+surface.id}
+            className={mergeClasses(styles.navItem,section==='plugins/'+entry.bundle.id+'/'+surface.id && styles.navItemActive)}>
+            <PuzzlePieceRegular/>{entry.bundle.name === surface.title ? surface.title : entry.bundle.name+'（'+surface.title+'）'}</Link>; })}
         {pages.map(e => <Link key={e.bundle.id} to={'/plugins/'+e.bundle.id+'/page'} className={styles.navItem}><PuzzlePieceRegular />{e.bundle.name}</Link>)}
       </nav>
     </div>

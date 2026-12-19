@@ -11,11 +11,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "pnpm run typecheck && closechat-plugin",
     "dev": "closechat-plugin --watch",
-    "test": "node --test test/*.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node sdk/browser.mjs",
     "debug": "node --inspect-brk test/client.test.mjs",
     "check": "pnpm run build && pnpm test"
   },
   "devDependencies": {
+    "playwright": "1.65.2",
     "@closechat/plugin-sdk": "file:../../sdk",
     "typescript": "5.9.3"
   }

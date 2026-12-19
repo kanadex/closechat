@@ -8,7 +8,7 @@ import { Badge, Button, Spinner, Text, makeStyles, tokens } from '@fluentui/reac
 import { ArrowClockwiseRegular, DatabaseRegular } from '@fluentui/react-icons';
 import { can, type AdminActor } from '@closechat/shared/admin';
 import type { Bundle, PluginSchemaStatus } from '@closechat/shared/plugins';
-import { pluginTableName } from '../../../plugin-loader/registry.ts';
+import { pluginStorageTables, pluginTableName } from '../../../plugin-loader/registry.ts';
 import { adminApi, AdminError } from './admin-api.ts';
 import type { ActionTokenControl } from './reauth.tsx';
 import { useAppToast } from '../feedback.tsx';
@@ -36,7 +36,7 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
   const s = useStyles();
   const toast = useAppToast();
   const allowed = actor.is_root || can(actor.role, 'plugins.write');
-  const declared = bundle.storage?.tables ?? [];
+  const declared = pluginStorageTables(bundle);
   const [plan, setPlan] = useState<PluginSchemaStatus>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -79,6 +79,10 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
       {!allowed ? <Text>当前角色只能查看插件数据库结构，同步需要插件管理权限。</Text> : null}
       {error ? <Text role="alert" className={s.error}>{error}</Text> : null}
     </section>
+    {bundle.storage?.buckets?.map(bucket=><section className={s.panel} key={bucket.name}>
+      <Text weight="semibold">对象桶 {bucket.name}</Text>
+      <Text>每账号 {bucket.quotaBytes.toLocaleString()} 字节</Text>
+    </section>)}
     {!declared.length ? <section className={s.panel}>
       <Text weight="semibold">未声明独立数据表</Text>
       <Text className={s.muted}>{bundle.storage?.kv ? '此插件没有声明自有数据表；命令状态由宿主通用存储保存。' : '此插件没有声明独立数据表，无需同步。'}</Text>
@@ -106,7 +110,7 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
         {actions.length ? <><Text weight="semibold">待同步 SQL</Text>{actions.map(action => <pre className={s.sql} key={action.sql}>{action.sql}</pre>)}</> : null}
       </section>;
     })}
-    {bundle.storage?.tables?.length ? <section className={s.panel}>
+    {declared.length ? <section className={s.panel}>
       <div className={s.row}><Text weight="semibold">同步计划</Text>
         {plan ? <Badge appearance="tint">{plan.actions.length} 项待应用</Badge> : null}</div>
       {!ready || !allowed ? null : !plan && !error ? <Spinner label="正在读取数据库结构计划" /> : null}

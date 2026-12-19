@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置与转发布局　合成数据</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.5 system-ui;--panel:light-dark(#f5f5f5,#292929);--line:light-dark(#ddd,#484848);--brand:light-dark(#0f6cbd,#479ef5)}
+*{box-sizing:border-box}body{margin:0}header,footer,label,section button{display:flex;align-items:center;gap:12px;min-height:52px;padding:10px 16px}
+header{border-bottom:1px solid var(--line);flex-wrap:wrap}main{margin:auto;max-width:820px;padding:16px}section{background:var(--panel);border-radius:8px}
+button,input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:4px;padding:6px 12px;min-width:0}
+button{cursor:pointer}section button,label{width:100%;border:none;justify-content:space-between}
+section button{position:relative}section button+button:before{content:"";position:absolute;inset:0 16px auto;height:1px;background:var(--line)}
+.verify{max-width:324px;margin:56px auto;text-align:center} .verify input{width:100%}.verify footer{justify-content:center}
+details{margin-left:auto;position:relative}summary{cursor:pointer;padding:6px}details button{position:absolute;right:0;white-space:nowrap;background:var(--panel);z-index:1}
+@media(max-width:400px){section button+button:before{inset-inline:12px}}section button:hover{background:var(--line)}
+footer{justify-content:end}footer button:last-child{background:var(--brand);color:white}button:disabled{opacity:.45;cursor:default}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}.split div{min-width:0;overflow-wrap:anywhere}
+input{max-width:100%}h2{font-size:16px;margin:20px 0 8px}
+@media(max-width:640px){.split{grid-template-columns:1fr}}
+.msg{display:flex;align-items:center;gap:6px;margin:16px auto}.mine{flex-direction:row-reverse}
+.msg span,.msg button{background:var(--panel);padding:8px 12px;border-radius:8px}.msg button{padding:5px;width:32px;height:32px;border-radius:50%}
+.msg svg{width:18px;height:18px}.mine span{background:light-dark(#e2effd,#153755)}
+#motion{position:fixed;inset:0;background:#0007;color:white;display:grid;place-items:center;pointer-events:none;opacity:0}
+#motion svg{width:64px;height:64px}
+</style>
+<header><button onclick="show('chat')">气泡</button><button onclick="show('home')">消息锁</button><button onclick="show('forward')">合并转发</button><button onclick="document.documentElement.style.colorScheme=dark?'light':'dark';dark=!dark">主题</button><details id="tools"><summary aria-label="更多操作">•••</summary><button id="secondary" onclick="show(this.dataset.page)">立即上锁</button></details></header>
+<main></main><script>
+let dark=false;
+const main=document.querySelector('main');
+const row=(label,page)=>'<button onclick="show(\''+page+'\')">'+label+'<span>›</span></button>';
+const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 11V7a5 5 0 0 1 10 0v4"/><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M12 15v3"/></svg>';
+function toggle(button){
+ const msg=button.previousElementSibling, open=msg.textContent==='消息已上锁';
+ msg.textContent=open?'周末见':'消息已上锁';
+ button.title=open?'重新上锁':'临时查看';
+ if(!motionToggle.checked||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ motion.animate([{opacity:0},{opacity:1,offset:.22},{opacity:1,offset:.62},{opacity:0}],640);
+ motion.querySelector('path').animate([{transform:'translateY(0)'},{transform:'translateY(-3px) rotate(-14deg)'}],{duration:500,direction:open?'normal':'reverse',fill:'forwards'});
+}
+function show(page){
+ if(page==='chat'){
+  tools.hidden=true;
+  main.innerHTML='<h2>合成会话</h2>'+['msg','msg mine'].map(c=>'<div class="'+c+'"><span>消息已上锁</span><button title="临时查看" onclick="toggle(this)">'+icon+'</button></div>').join('')+'<section><label>上锁与解锁动画<input id="motionToggle" type="checkbox" checked></label></section><div id="motion">'+icon+'</div>';
+  return;
+ }
+ tools.hidden=page==='recover'||page==='forward';tools.open=false;
+ secondary.textContent=page==='verify'?'用恢复码重置口令':'立即上锁';
+ secondary.dataset.page=page==='verify'?'recover':'verify';
+ main.innerHTML=page==='home'?'<h2>自动上锁</h2><section>'+row('全局规则','rules')+row('指定会话','chats')+row('扫描历史消息','rules')+'</section><h2>验证方式</h2><section>'+row('更换口令','rules')+row('通行密钥','rules')+'</section><h2>此浏览器</h2><section><label>公用电脑模式<input type="checkbox"></label></section>':
+ page==='chats'?'<h2>选择会话</h2><section>'+row('小林　周末的行程','rules')+row('小周　聊天记录','rules')+'</section>':
+ page==='rules'?'<h2>本会话规则</h2><section><label>关键词<input placeholder="输入关键词"></label></section><footer><button onclick="show(\'home\')">取消</button><button onclick="show(\'home\')">保存规则</button></footer>':
+ page==='recover'?'<div class="verify"><h2>用恢复码重置口令</h2><p>仅演示布局，请勿输入真实恢复码</p><input aria-label="恢复码" type="password"><footer><button onclick="show(\'verify\')">取消</button><button disabled>重置口令</button></footer></div>':
+ page==='verify'?'<div class="verify"><h2>输入消息锁口令</h2><p>合成数据，请勿输入真实口令</p><input aria-label="当前口令" type="password" oninput="send.disabled=this.value.length<10"><footer><button onclick="history.back()">取消</button><button id="send" disabled onclick="show(\'home\')">解锁设置</button></footer></div>':
+ '<div class="split"><div><input placeholder="搜索会话" oninput="peer.hidden=!peer.textContent.includes(this.value)"><h2>最近会话</h2><section id="peer"><label>小林<input type="radio" onchange="recipient.textContent=\'小林\';send.disabled=false"></label></section></div><div><h2>发送给 <span id="recipient"></span></h2><p>聊天记录（2 条）</p><input placeholder="留言"></div></div><footer><button onclick="show(\'home\')">取消</button><button id="send" disabled onclick="show(\'home\')">转发</button></footer>';
+}
+show(location.search.includes('chat')?'chat':location.search.includes('forward')?'forward':'verify')
+</script></html>

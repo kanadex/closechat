@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { tabResume, profileHref, profileUsername, settingsSection } from '../../packages/frontend/src/route-path.ts';
+import { pluginSettingsTarget, tabResume, profileHref, profileUsername, settingsSection } from '../../packages/frontend/src/route-path.ts';
+
+test('sign-in resumes only a canonical unscoped plugin page', () => {
+  const root = '/settings/plugins/example.tools';
+  for (const path of [root, root + '?page=register', root + '/general?page=keys']) {
+    assert.equal(pluginSettingsTarget(path), path);
+  }
+  for (const path of ['/login', '//example.net', 'https://localhost' + root, '/settings/veil', root + '/../keys',
+    root + '?page=keys&conversation=private', root + '?page=x%2Fy', root + '?page=x#y', root + '?next=/login']) {
+    assert.equal(pluginSettingsTarget(path), null);
+  }
+});
 
 test('tab resume keeps only destinations and bounded snapshots of the active session', () => {
   tabResume.visit('a', '/messages/one?from=files&seq=42');

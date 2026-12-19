@@ -2,7 +2,7 @@
  * 时间线使用真实行高和浏览器原生滚动。翻页、显式定位与多选重排按消息身份
  * 一次性校正位置，滚动过程中不逐帧改写 scrollTop。
  */
-import { MessageMenuSlot, MessageTextSlot, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
+import { MessageMenuSlot, useMessageBubble, useDisplayTicket, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
 import { ShortcutMessageItems } from '../plugins/shortcuts.tsx';
 import {
   Fragment, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
@@ -26,8 +26,8 @@ import { AvatarView, ConfirmDialog, EmptyState, ErrorState, LoadingState } from 
 import { separatorLabel, type SeparatorKind } from '@closechat/shared/time-format';
 import { browserTimeZone, formatMessageStamp, normalizeMessageEnding } from '../format.ts';
 import type { ChatTimeline, TimelineMessage } from './chat-timeline.ts';
-import { ImageFrame, ImageViewer } from './chat-images.tsx';
-import { buildDisplayRows, type DisplayRow } from './timeline-rows.ts';
+import { ImageFrame, ImageViewer, MediaAccess } from './chat-images.tsx';
+import { buildDisplayRows, readingShift, type RowExtent, type DisplayRow } from './timeline-rows.ts';
 import { bubbleMenuOffset, isBareImageMessage } from './message-presentation.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
 
@@ -93,11 +93,11 @@ type MenuAnchor = HTMLElement | { contextElement: HTMLElement; getBoundingClient
 const useStyles = makeStyles({
   scroller: {
     // 滚动条常驻占位：宽度变化会让文字重新换行，行高跟着抖动，测出的高度就失去意义。
-    scrollbarGutter: 'stable', flexGrow: 1, overflowY: 'auto', minHeight: 0, padding: '0 16px',
+    overflowAnchor: 'none', scrollbarGutter: 'stable', flexGrow: 1, overflowY: 'auto', minHeight: 0, padding: '0 16px',
     position: 'relative',
   },
-  // Rows keep their real height: placeholder heights would make scrollHeight wrong and
-  // break the browser's own scroll anchoring, which is what caused the iOS rubber band snap.
+  // Use real sizes. Only this list owns anchoring, so native compensation
+  // cannot double-apply the same insertion or deletion.
   measuredRow: { display: 'flex', flexDirection: 'column', paddingBottom: '8px' },
   clockLayer: { position: 'sticky', top: '12px', height: 0, zIndex: 2, display: 'flex', justifyContent: 'center',
     alignItems: 'flex-start', pointerEvents: 'none', overflowAnchor: 'none' },
@@ -112,6 +112,9 @@ const useStyles = makeStyles({
   readOnlyRow: { '& .closechat-message-stamp': { visibility: 'visible', opacity: 1 } },
   bubbleRowOwn: { alignSelf: 'flex-end', flexDirection: 'row-reverse' },
   bubbleStack: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0, width: 'fit-content' },
+  decorated:{display:'flex',alignItems:'center',gap:'6px',maxWidth:'100%',minWidth:0},
+  decoratedOwn:{flexDirection:'row-reverse'},
+  protectedContent:{userSelect:'none'},
   bubbleStackOwn: { alignItems: 'flex-end' },
   avatarButton: { minWidth: '36px', width: '36px', height: '36px', padding: 0, flexShrink: 0 },
   avatarStatic: { minWidth: '36px', width: '36px', height: '36px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
@@ -257,7 +260,10 @@ export function Highlight({ text, ranges, offset = 0 }: { text: string; ranges: 
 
 /* 一行只按自己的数据重渲染：输入框里的每个字都不该碰到这里。 */
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
-  const { message, now, highlighted, recallPending, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
+  const { message:source, now, highlighted, recallPending, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
+  const contribution=useMessageBubble(source,!props.readOnly && !props.selecting,props.readOnly);
+  // Render through the normal row without writing the revealed content into history or forwarding it to actions.
+  const message=contribution.temporary ? {...source,...contribution.temporary.content} : source;
   // 浏览器夹具可安装的只读探针：验证拖动会话宽度时消息行没有整列重渲染。生产环境默认不存在。
   const rowRenderProbe = typeof window === 'undefined' ? undefined
     : (window as Window & { __closechatRowRenderProbe?: (seq: number) => void }).__closechatRowRenderProbe;
@@ -387,7 +393,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       {avatar}
       <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn, selectable && styles.selectionStack)}
       >
-        <div data-message-bubble="" className={mergeClasses(styles.bubble, hasMenuActions && styles.touchBubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage, bareImage && styles.bubbleBare)}
+        <div className={mergeClasses(styles.decorated,own && styles.decoratedOwn)}>
+        <div data-message-bubble="" className={mergeClasses(styles.bubble, hasMenuActions && styles.touchBubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage, bareImage && styles.bubbleBare, contribution.className)}
           tabIndex={hasMenuActions ? 0 : undefined} aria-haspopup={hasMenuActions ? 'menu' : undefined}
           onClickCapture={event => {
             if (suppressTap.current) { suppressTap.current = false; event.preventDefault(); event.stopPropagation(); return; }
@@ -443,11 +450,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               <span className={styles.forwardSourceLabel}>转发自 {forwardSourceName}</span>
             </span>
           )) : null}
-          {message.protected_by ? <MessageTextSlot seq={message.seq} protectedBy={message.protected_by} /> : message.forward_group ? (
+          {contribution.body!==undefined ? <span className={styles.protectedContent}>{contribution.body}</span> : message.forward_group ? (
             <button type="button" className={styles.forwardCard} tabIndex={selecting ? -1 : undefined}
               data-forward-card={message.forward_group.group_id || 'closed'}
-              disabled={(!message.forward_group.group_id && !props.selecting) || Boolean(props.readOnly && !props.onOpenGroup)}
-              aria-label={message.forward_group.group_id ? '打开聊天记录' : '聊天记录已达可打开层级上限'}
+              disabled={Boolean(contribution.temporary) || (!message.forward_group.group_id && !props.selecting) || Boolean(props.readOnly && !props.onOpenGroup)}
+              aria-label={contribution.temporary ? '聊天记录预览' : message.forward_group.group_id ? '打开聊天记录' : '聊天记录已达可打开层级上限'}
               onClick={() => {
                 if (message.forward_group?.group_id) props.onOpenGroup?.(message.forward_group.group_id);
               }}>
@@ -468,14 +475,18 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
               return <Fragment key={attachment.id}>
                 {text ? <span className={styles.mediaCopy}>{copy(text, images[index - 1]?.offset ?? 0)}</span> : null}
+                <MediaAccess.Provider value={contribution.temporary?.ticket}>
                 {sent && props.onOpenImage ? <ImageFrame attachment={attachment} passive={selecting} onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
                   : <ImageFrame attachment={attachment} />}
+                </MediaAccess.Provider>
               </Fragment>;
             })}
             {message.text.length > (images.at(-1)?.offset ?? 0) ? <span className={styles.mediaCopy}>
               {copy(message.text.slice(images.at(-1)?.offset ?? 0), images.at(-1)?.offset ?? 0)}
             </span> : null}
           </>}
+        </div>
+        {contribution.adornment}
         </div>
         <div className={mergeClasses(styles.bubbleMeta, own && styles.bubbleMetaOwn)}>
           {/* 精确时间只在桌面端悬浮时出现：移动端没有指针，靠分隔条定位即可。 */}
@@ -506,7 +517,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     </div>
     <MenuPopover className={styles.menu} data-bubble-menu={menuTarget ? menuTarget instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}><MenuList>
       {!message.protected_by && props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)}>回复</MenuItem> : null}
-      {sent && !props.readOnly ? <MessageMenuSlot message={message} /> : null}
+      {sent && !props.readOnly ? <MessageMenuSlot message={source} /> : null}
       {sent && !props.readOnly && !message.protected_by ? <ShortcutMessageItems text={message.text} /> : null}
       {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
       {!message.protected_by && props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
@@ -514,7 +525,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         {images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
       </MenuItem> : null)}
       {own && props.onRecall ? <MenuItem icon={<ArrowUndoRegular />} disabled={Boolean(!props.canRecall || recallPending)} onClick={() => props.onRecall?.(message.seq)}>撤回</MenuItem> : null}
-      {message.forward_group?.group_id && props.onOpenGroup ? <MenuItem icon={<ChatRegular />} onClick={() => props.onOpenGroup?.(message.forward_group!.group_id)}>打开聊天记录</MenuItem> : null}
+      {!message.protected_by && message.forward_group?.group_id && props.onOpenGroup ? <MenuItem icon={<ChatRegular />} onClick={() => props.onOpenGroup?.(message.forward_group!.group_id)}>打开聊天记录</MenuItem> : null}
       {props.onStartSelect ? <MenuItem icon={<CheckmarkRegular />} onClick={() => { setMenuOpen(false); props.onStartSelect?.(message.seq); }}>选择消息</MenuItem> : null}
       {props.onDelete ? <MenuItem icon={<DeleteRegular />} className={styles.menuDanger} disabled={Boolean(!props.canDelete || props.deletePending)} onClick={() => setDeleteOpen(true)}>删除</MenuItem> : null}
     </MenuList></MenuPopover>
@@ -687,6 +698,19 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const lastScrollAt = useRef(0);
   const atBottom = useRef(true);
   const forcePin = useRef(false);
+  const extents = useRef<RowExtent[]>([]);
+  const pendingShift = useRef(0);
+  const observer = useRef<ResizeObserver>();
+  const discardShift = () => {
+    extents.current = [];
+    pendingShift.current = 0;
+    // Rebaseline even when locating another row in an unchanged window.
+    const body = container.current?.querySelector('[data-history-body]');
+    if (body && observer.current) {
+      observer.current.unobserve(body);
+      observer.current.observe(body);
+    }
+  };
   const glowTimer = useRef(0);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
@@ -697,17 +721,25 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     let settle = 0;
     const start = () => { touching.current = true; window.clearTimeout(settle); };
     const end = () => {
+      if (!touching.current) return;
       touching.current = false;
       lastScrollAt.current = performance.now();
       window.clearTimeout(settle);
       // The bounce settles after the finger lifts; shift then, not during the drag.
-      settle = window.setTimeout(() => {
+      const applyAfterFling = () => {
+        if (performance.now() - lastScrollAt.current < 160) {
+          settle = window.setTimeout(applyAfterFling, 180);
+          return;
+        }
         const element = container.current;
         if (!element || !pendingShift.current) return;
         element.scrollTop += pendingShift.current;
         pendingShift.current = 0;
         lastScrollTop.current = element.scrollTop;
-      }, 220);
+        atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
+        timelineRef.current.follow(!timelineRef.current.hasNewer && atBottom.current);
+      };
+      settle = window.setTimeout(applyAfterFling, 220);
     };
     element.addEventListener('touchstart', start, { passive: true });
     element.addEventListener('touchend', end, { passive: true });
@@ -736,6 +768,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const floating = useTimelineClock(container, rows, now);
   const mediaTarget = useRef<string | undefined>(undefined);
   const jumpTo = useCallback((seq: number, media?: string) => {
+    discardShift();
     mediaTarget.current = media;
     focusedTarget.current = undefined;
     setTarget(seq);
@@ -745,6 +778,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   useImperativeHandle(ref, () => ({
     jumpTo,
     toBottom() {
+      discardShift();
       setTarget(undefined);
       const element = container.current;
       if (timelineRef.current.hasNewer) {
@@ -764,33 +798,22 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   function scrolled(): void {
     const element = container.current;
     if (!element) return;
+    // When content shrinks beyond the old scroll range the UA can report its
+    // clamp before ResizeObserver. It isn't a user scroll or a paging intent.
+    const limit = element.scrollHeight - element.clientHeight;
+    if (!touching.current && lastScrollTop.current > limit+1 &&
+        Math.abs(element.scrollTop-limit) <= 1 && extents.current.length) return;
     const movement = element.scrollTop - lastScrollTop.current;
+    if (movement && !props.selecting && anchorFrame.current !== undefined) {
+      window.cancelAnimationFrame(anchorFrame.current);
+      anchorFrame.current = undefined;
+      selectionAnchor.current = undefined;
+    }
     lastScrollTop.current = element.scrollTop;
     lastScrollAt.current = performance.now();
     atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
     if (movement !== 0) timeline.scroll(element, movement);
   }
-
-  // One compensation per prepend: when older rows arrive while the reader sits at the top,
-  // add exactly the height they inserted. This is a single write, never a per-frame loop.
-  const beforeRows = useRef({ height: 0, count: 0 });
-  const pendingShift = useRef(0);
-  useLayoutEffect(() => {
-    const element = container.current;
-    if (!element) return;
-    const previous = beforeRows.current;
-    const grew = rows.length > previous.count;
-    if (grew && previous.count > 0 && element.scrollTop < 80) {
-      const inserted = element.scrollHeight - previous.height;
-      // Writing scrollTop while a finger owns the scroller ends the iOS rubber band mid-drag,
-      // so the adjustment waits for the bounce to settle and then keeps the reading anchor.
-      if (inserted > 0) {
-        if (touching.current) pendingShift.current += inserted;
-        else element.scrollTop += inserted;
-      }
-    }
-    beforeRows.current = { height: element.scrollHeight, count: rows.length };
-  }, [rows]);
 
   // Pinning is an explicit intent, never a consequence of being near the bottom: a fling must
   // not turn into a jump, and the iOS bounce must survive. Rows pin only when they actually
@@ -804,7 +827,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     return () => {
       const destination = currentPath().split('?')[0];
       if (!destination || /^\/(?:login|register)(?:\/|$)/.test(destination)) return;
-      if (/^\/messages(?:\/|$)/.test(destination) && !/^\/messages\/[^/]+\/forward(?:\/|$)/.test(destination)) return;
+      // A child route is another reading interruption, even under /messages.
+      // The reader checks conversation identity and explicit jump targets on return.
       if (restoring.current) {
         tabResume.save(resumeKey, restoring.current);
         return;
@@ -845,6 +869,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       if (!requested && target === undefined && !touching.current) {
         const row = element.querySelector<HTMLElement>(`[data-seq="${anchor.seq}"]`);
         if (row) {
+          discardShift();
           element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
           lastScrollTop.current = element.scrollTop;
           atBottom.current = !timeline.hasNewer && element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
@@ -856,6 +881,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     const settled = performance.now() - lastScrollAt.current > 160;
     const pin = requested || initial || (grew && settled && !touching.current && atBottom.current && !timeline.hasNewer);
     if (!pin) return;
+    discardShift();
     element.scrollTop = element.scrollHeight;
     lastScrollTop.current = element.scrollTop;
   }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, target]);
@@ -870,9 +896,12 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       return;
     }
     if (focusedTarget.current !== target) {
+      discardShift();
       focusedTarget.current = target;
       const media = mediaTarget.current ? node.querySelector<HTMLElement>(`[data-media-preview="${CSS.escape(mediaTarget.current)}"]`) : null;
       (media ?? node).scrollIntoView({ block: 'center' });
+      lastScrollTop.current = element!.scrollTop;
+      atBottom.current = false;
       media?.animate([{ outline: '3px solid Highlight' }, { outline: '3px solid transparent' }], 1600);
       node.focus({ preventScroll: true });
       setHighlight(target);
@@ -893,7 +922,6 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     element.scrollTop += delta;
     lastScrollTop.current = element.scrollTop;
     pendingShift.current = 0;
-    beforeRows.current.height = element.scrollHeight;
     atBottom.current = !timelineRef.current.hasNewer && element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
     timelineRef.current.follow(atBottom.current);
   }, []);
@@ -920,15 +948,78 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     return () => element.removeEventListener('scroll', remember);
   }, []);
 
-  // 选择态改变行宽后，行高重排可能在布局提交后的下一帧或下一次内容提交才完成；
-  // ResizeObserver 在历史内容高度变化时继续补偿锚点，而不是只测一次。
-  useEffect(() => {
-    const body = container.current?.querySelector<HTMLElement>('[data-history-body]');
-    if (!body) return;
-    const observer = new ResizeObserver(() => correctSelectionAnchor());
-    observer.observe(body);
-    return () => observer.disconnect();
-  }, [correctSelectionAnchor]);
+  // One observer for the entire window. Its border-box records already contain
+  // the sizes, including row padding. No layout scan on scroll or text updates.
+  const observed = useRef(new Set<HTMLElement>());
+  const ordered = useRef<{node:HTMLElement; key:string; message:boolean}[]>([]);
+  const locating = useRef(false);
+  useLayoutEffect(() => {
+    const element = container.current;
+    const body = element?.querySelector<HTMLElement>('[data-history-body]');
+    if (!element || !body) return;
+    let width = element.clientWidth;
+    const sizes = new WeakMap<Element,number>();
+    const watch = new ResizeObserver(changes => {
+      for (const change of changes) {
+        sizes.set(change.target, change.borderBoxSize?.[0]?.blockSize ?? (change.target as HTMLElement).offsetHeight);
+      }
+      const next:RowExtent[] = [];
+      for (const {node,key,message} of ordered.current) {
+        const height = sizes.get(node);
+        if (height === undefined) return; // wait for the first full observation
+        next.push({key,message,height});
+      }
+      const before = extents.current;
+      extents.current = next;
+      const reflow = width !== element.clientWidth;
+      width = element.clientWidth;
+      if (selectionAnchor.current && element.contains(selectionAnchor.current.bubble)) {
+        correctSelectionAnchor();
+        return;
+      }
+      if (!before.length || reflow || !width || locating.current || restoring.current || forcePin.current) return;
+      const bottom = element.clientHeight + lastScrollTop.current + pendingShift.current;
+      const delta = readingShift(before, next, bottom);
+      const pinned = atBottom.current && !timelineRef.current.hasNewer && !touching.current &&
+        performance.now() - lastScrollAt.current > 160;
+      if (touching.current || pendingShift.current) {
+        pendingShift.current += delta;
+        return;
+      }
+      // The browser may already have clamped scrollTop after a large removal.
+      const desired = pinned ? element.scrollHeight - element.clientHeight : lastScrollTop.current + delta;
+      if ((pinned || Math.abs(delta) >= 0.01) && Math.abs(desired-element.scrollTop) >= 0.01) {
+        element.scrollTop = desired;
+      }
+      lastScrollTop.current = element.scrollTop;
+      atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
+      timelineRef.current.follow(!timelineRef.current.hasNewer && atBottom.current);
+    });
+    watch.observe(element);
+    watch.observe(body);
+    observer.current = watch;
+    return () => {
+      observer.current = undefined;
+      watch.disconnect();
+      observed.current.clear();
+      discardShift();
+    };
+  }, [conversationId, correctSelectionAnchor]);
+  useLayoutEffect(() => {
+    locating.current = target !== undefined;
+    const body = container.current?.querySelector('[data-history-body]');
+    const watch = observer.current;
+    if (!body || !watch) return;
+    const nodes = body.querySelectorAll<HTMLElement>(':scope > [data-timeline-row]');
+    const current = new Set(Array.from(nodes));
+    for (const node of observed.current) if (!current.has(node)) watch.unobserve(node);
+    ordered.current = Array.from(nodes, (node,index) => {
+      if (!observed.current.has(node)) watch.observe(node, {box:'border-box'});
+      const row = rows[index]!;
+      return {node,key:row.key,message:row.kind==='message'||row.kind==='notice'};
+    });
+    observed.current = current;
+  }, [rows, target, conversationId]);
   useEffect(() => () => {
     if (anchorFrame.current !== undefined) window.cancelAnimationFrame(anchorFrame.current);
   }, []);
@@ -1002,13 +1093,16 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       onCopy={callbacks.copy} onQuoteJump={callbacks.quote} onOpenImage={callbacks.openImage} />;
   }
 
-  useEffect(() => {
+  const viewed=viewer && timeline.messages.find(message=>message.seq===viewer.seq);
+  const viewerTicket=useDisplayTicket(viewed);
+  const unavailable=Boolean((viewer && !viewed) || viewed?.is_recalled || (viewed?.protected_by && !viewerTicket));
+  useLayoutEffect(() => {
     if (!viewer) return;
     const close = () => setViewer(undefined);
     window.addEventListener('closechat:invalidate', close);
-    if (timeline.messages.some(message => message.seq === viewer.seq && (message.is_recalled || message.protected_by))) close();
+    if (unavailable) close();
     return () => window.removeEventListener('closechat:invalidate', close);
-  }, [timeline.messages, viewer]);
+  }, [unavailable, viewer]);
 
   const empty = timeline.phase === 'ready' && timeline.messages.length === 0;
 
@@ -1028,7 +1122,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     </div>
     {timeline.pageError ? <ErrorState message={timeline.pageError.message}
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}
-    {viewer ? <ImageViewer key={viewer.id} id={viewer.id} open={viewer.open}
-      onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)} /> : null}
+    {viewer && !unavailable ? <MediaAccess.Provider value={viewerTicket}><ImageViewer key={viewer.id} id={viewer.id} open={viewer.open}
+      onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)} /></MediaAccess.Provider> : null}
   </>;
 });
