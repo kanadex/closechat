@@ -4,11 +4,12 @@
  * handle, device key or browser object enters this module.
  */
 import type { MessageContent, PasskeyAssertionCredential, PasskeyAssertionOptions, PasskeyRegistrationCredential,
-  PasskeyRegistrationOptions, Rule, VeilCommand, VeilPasskeySummary, VeilResult } from '@closechat/plugin-sdk';
+  PasskeyRegistrationOptions } from '@closechat/plugin-sdk';
+import type { Rule, VeilCommand, VeilPasskeySummary, VeilResult } from '../protocol.ts';
 import { matchesAnyRule, matchesRule, revealLabel } from './rules.ts';
 
-export interface VeilPasskey { id: string; publicKey: string; createdAt: number; signCount: number }
-export interface VeilSettings { owner: string; verifier: string; rules: Rule[]; recovery?: string; passkeys?: VeilPasskey[] }
+export interface VeilPasskey { deviceRef?: string; id: string; publicKey: string; createdAt: number; signCount: number }
+export interface VeilSettings { timing?:import('../protocol.ts').Timing; motion?: boolean; restrictedDevices?: string[]; owner: string; verifier: string; rules: Rule[]; recovery?: string; passkeys?: VeilPasskey[] }
 export interface VeilStoredSettings { settings: string; revision: number }
 export interface VeilScanRow { conversation_id: string; seq: number; sender: string; content: MessageContent }
 export interface VeilSelectedRow { seq: number; guarded: boolean; content: MessageContent }
@@ -43,15 +44,17 @@ export function activate(host: { matches: (text: string, keyword: string, gap: n
 }
 
 /** Applies one parsed command to the account's Veil state. */
-export async function executeCommand(host: VeilCommandHost, account: string, command: VeilCommand): Promise<VeilResult> {
-  const { matchesAnyRule } = activate(host);
+export async function executeCommand(host: VeilCommandHost, account: string, command: VeilCommand, deviceRef?: string, authorized = false): Promise<VeilResult> {
   const summaries = (passkeys: readonly VeilPasskey[] | undefined): VeilPasskeySummary[] =>
-    (passkeys ?? []).map(({ id, createdAt, signCount }) => ({ id, createdAt, signCount }));
+    (passkeys ?? []).map(({ id, createdAt, signCount, deviceRef: registered }) => ({
+      id, createdAt, signCount, ...(registered && deviceRef ? { currentDevice: registered === deviceRef } : {}),
+    }));
   const row = await host.load(command.action !== 'status');
   if (command.action === 'status') {
     if (!row) return { configured: false };
     const settings = host.decode(account, row.settings);
-    return { configured: true, recoveryAvailable: Boolean(settings.recovery), passkeys: summaries(settings.passkeys) };
+    return { configured: true, preferences:{motion:settings.motion!==false}, ...(deviceRef ? { restricted: settings.restrictedDevices?.includes(deviceRef) ?? false } : {}),
+      recoveryAvailable: Boolean(settings.recovery), passkeys: summaries(settings.passkeys) };
   }
   const encode = (settings: VeilSettings) => host.encode(account, settings);
   if (command.action === 'setup') {
@@ -60,46 +63,82 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
     await host.insert(account, encode({ owner: account, verifier: await host.hash(command.secret), rules: [], recovery: await host.hash(recovery) }));
     return { configured: true, recoveryAvailable: true, recoveryCode: recovery };
   }
-  if (!row) throw Error('veil_setup');
+  if (!row) throw Error('access_unconfigured');
   const settings = host.decode(account, row.settings);
+  const preferences = { motion: settings.motion !== false };
+  if (deviceRef && settings.restrictedDevices?.includes(deviceRef)
+    && ['passkeyRegisterStart','passkeyRegisterFinish','settingsKeyStart','settingsKeyFinish','passkeyUnlockStart','passkeyReveal','passkeyRelease'].includes(command.action)) {
+    throw Error('access_passkey');
+  }
   if (command.action === 'recover') {
-    if (!settings.recovery || !await host.verify(settings.recovery, command.recovery)) throw Error('veil_denied');
+    if (!settings.recovery || !await host.verify(settings.recovery, command.recovery)) throw Error('access_denied');
     const recovery = host.random();
+    settings.passkeys = [];
     settings.verifier = await host.hash(command.secret);
     settings.recovery = await host.hash(recovery);
     await host.update(account, encode(settings));
-    return { configured: true, recoveryAvailable: true, revision: row.revision + 1, recoveryCode: recovery };
+    return { configured: true, recoveryAvailable: true, revision: row.revision + 1, recoveryCode: recovery, passkeys: [] };
   }
-  if (command.action === 'passkeyUnlockStart') {
-    if (!settings.passkeys?.length) throw Error('veil_passkey');
+  const settingsResult=(revision:number):VeilResult=>({
+    configured:true,preferences,recoveryAvailable:Boolean(settings.recovery),rules:settings.rules,revision,...(settings.timing?{timing:settings.timing}:{}),
+    passkeys:summaries(settings.passkeys),
+  });
+  if(command.action==='settingsKeyFinish'){
+    if(!settings.passkeys?.length)throw Error('access_passkey');
+    await host.passkeyAssertionVerify(command.credential,settings.passkeys);
+    // Persist the authenticator counter before issuing the first settings grant.
+    await host.update(account,encode(settings));
+    return settingsResult(row.revision+1);
+  }
+  if (command.action === 'settingsKeyStart' || command.action === 'passkeyUnlockStart') {
+    if (!settings.passkeys?.length) throw Error('access_passkey');
     return { configured: true, passkeyAssertion: await host.passkeyAssertionOptions(settings.passkeys) };
   }
   if (command.action === 'passkeyRegisterFinish') {
     const record = await host.passkeyRegisterVerify(command.credential);
     if (settings.passkeys?.some(passkey => passkey.id === record.id)) throw Error('plugin_conflict');
-    settings.passkeys = [...(settings.passkeys ?? []), record];
+    if ((settings.passkeys?.length ?? 0) >= 16) throw Error('plugin_limit');
+    settings.passkeys = [...(settings.passkeys ?? []), deviceRef ? { ...record, deviceRef } : record];
     await host.update(account, encode(settings));
     return { configured: true, revision: row.revision + 1, passkeys: summaries(settings.passkeys) };
   }
   if (command.action === 'passkeyReveal' || command.action === 'passkeyRelease') {
-    if (!settings.passkeys?.length) throw Error('veil_passkey');
+    if (!settings.passkeys?.length) throw Error('access_passkey');
     await host.passkeyAssertionVerify(command.credential, settings.passkeys);
     const selected = await host.select(account, command.conversation, command.seqs);
-    if (selected.length !== command.seqs.length || selected.some(item => !item.guarded)) throw Error('veil_unavailable');
+    if (selected.length !== command.seqs.length || selected.some(item => !item.guarded)) throw Error('access_unavailable');
     await host.update(account, encode(settings));
     if (command.action === 'passkeyReveal') {
-      return { configured: true, rows: selected.map(item => ({ seq: Number(item.seq), text: revealLabel(item.content) })) };
+      return { configured: true, preferences, rows: selected.map(item => ({ seq: Number(item.seq), text: revealLabel(item.content) })) };
     }
     for (const seq of command.seqs) await host.removeGuard(account, command.conversation, seq);
-    return { configured: true };
+    return { configured: true, preferences };
   }
-  if ('secret' in command && !await host.verify(settings.verifier, command.secret)) throw Error('veil_denied');
-  if (command.action === 'settings') return { configured: true, recoveryAvailable: Boolean(settings.recovery), rules: settings.rules, revision: row.revision, passkeys: summaries(settings.passkeys) };
+  if (['settings','configure','rotate','newRecovery','passkeyRegisterStart','devicePolicy','passkeyRemove','scan'].includes(command.action)) {
+    if (!authorized && (!('secret' in command) || typeof command.secret !== 'string'
+      || !await host.verify(settings.verifier, command.secret))) throw Error('access_denied');
+  } else if ('secret' in command && !await host.verify(settings.verifier, command.secret)) throw Error('access_denied');
+  if (command.action === 'devicePolicy') {
+    if (!deviceRef) throw Error('plugin_invalid');
+    const restricted = new Set(settings.restrictedDevices ?? []);
+    if (command.restricted) {
+      restricted.add(deviceRef);
+      if (restricted.size > 128) throw Error('plugin_limit');
+      settings.passkeys = (settings.passkeys ?? []).filter(item => item.deviceRef !== deviceRef);
+    } else restricted.delete(deviceRef);
+    settings.restrictedDevices = [...restricted];
+    await host.update(account, encode(settings));
+    return { configured: true, restricted: command.restricted, revision: row.revision + 1, passkeys: summaries(settings.passkeys) };
+  }
+  if (command.action === 'settings') return settingsResult(row.revision);
   if (command.action === 'configure') {
     if (row.revision !== command.revision) throw Error('plugin_stale');
+    if (command.preferences && Object.keys(command.preferences).some(key => key !== 'motion')) throw Error('plugin_invalid');
+    settings.motion = command.preferences?.motion ?? preferences.motion;
+    if(command.timing)settings.timing=command.timing;
     settings.rules = command.rules;
     await host.update(account, encode(settings));
-    return { configured: true, revision: row.revision + 1 };
+    return { configured: true, preferences: { motion: settings.motion }, revision: row.revision + 1 };
   }
   if (command.action === 'rotate') {
     if (!command.next.trim()) throw Error('plugin_invalid');
@@ -134,7 +173,7 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
     let locked = 0, scanned = 0;
     for await (const message of rows) {
       scanned++;
-      if (!matchesAnyRule(settings.rules, account, message.sender, message.conversation_id, message.content.text)) continue;
+      if (!matchesAnyRule(settings.rules, account, message.sender, message.conversation_id, message.content.text, host.matches, message.content)) continue;
       await host.addGuard(account, message.conversation_id, Number(message.seq));
       locked++;
       const key = message.conversation_id.toLowerCase();
@@ -145,13 +184,13 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
   }
   const { conversation, seqs } = command;
   const selected = await host.select(account, conversation, seqs);
-  if (selected.length !== seqs.length || (command.action !== 'lock' && selected.some(item => !item.guarded))) throw Error('veil_unavailable');
+  if (selected.length !== seqs.length || (command.action !== 'lock' && selected.some(item => !item.guarded))) throw Error('access_unavailable');
   if (command.action === 'reveal') {
-    return { configured: true, rows: selected.map(item => ({ seq: Number(item.seq), text: revealLabel(item.content) })) };
+    return { configured: true, preferences, rows: selected.map(item => ({ seq: Number(item.seq), text: revealLabel(item.content) })) };
   }
   for (const seq of seqs) {
     if (command.action === 'lock') await host.addGuard(account, conversation, seq);
     else await host.removeGuard(account, conversation, seq);
   }
-  return { configured: true };
+  return { configured: true, preferences };
 }

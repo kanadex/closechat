@@ -1,6 +1,6 @@
 {
   "name": "@closechat-plugins/veil",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "private": true,
   "packageManager": "pnpm@10.24.0",
@@ -11,13 +11,16 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "pnpm run typecheck && closechat-plugin",
     "dev": "closechat-plugin --watch",
-    "test": "node --test test/*.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node sdk/browser.mjs",
     "debug": "node --inspect-brk test/protection.test.mjs",
     "check": "pnpm run build && pnpm test"
   },
   "devDependencies": {
+    "playwright": "1.65.2",
     "@closechat/plugin-sdk": "file:../../sdk",
     "@fluentui/react-components": "^9.68.0",
+    "@fluentui/react-motion": "9.16.6",
     "@fluentui/react-icons": "2.0.347",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",

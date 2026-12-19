@@ -2,9 +2,19 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: transparent; color: var(--cc-colorNeutralForeground1, #242424); }
 .stack { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
-.passkey-list { display: flex; flex-direction: column; gap: 6px; }
-.passkey-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.passkey-row span { color: var(--cc-colorNeutralForeground2, #424242); font-size: 13px; line-height: 20px; }
-.rule-grid { display: grid; grid-template-columns: minmax(140px, 1.5fr) 96px minmax(120px, 1fr) minmax(120px, 1fr) auto; gap: 8px; align-items: end; padding-top: 12px; border-top: 1px solid var(--cc-colorNeutralStroke2, #d1d1d1); }
-.rule-grid:first-child { padding-top: 0; border-top: 0; }
-@media (max-width: 640px) { .rule-grid { grid-template-columns: 1fr 1fr; } .rule-keyword { grid-column: 1 / -1; } }
+.recovery { min-width: 0; overflow-wrap: anywhere; }
+.stack form { width: 100%; max-width: 400px; align-self: center; }
+.credential { margin: clamp(24px, 7vw, 68px) auto 24px; width: min(100%, 324px); display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+.emblem { width: 84px; height: 84px; display: grid; place-items: center; justify-self: center; font-size: 42px;
+  color: var(--cc-colorBrandForeground1); background: var(--cc-colorBrandBackground2); border-radius: 50%; }
+.credential h2 { text-align: center; margin: 0; font-size: 21px; font-weight: 600; line-height: 1.35; }
+.credential > span:not(.emblem) { text-align: center; overflow-wrap: anywhere; }
+.credential .fui-Input { width: 100%; min-height: 36px; }
+.credentialActions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.stack [role="group"] { min-width: 0; }
+@media (max-width: 400px) { .stack .fui-Input { min-width: 0; max-width: 100%; } }
+.alternateAuth { display: flex; justify-content: center; padding-block: 2px 6px; }
+.alternateAuth button { color: var(--cc-colorBrandForeground1); min-height: 36px; }
+@media (pointer: coarse) {
+  .credentialActions button, .alternateAuth button { min-height: 44px; }
+}

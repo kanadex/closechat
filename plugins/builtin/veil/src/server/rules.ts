@@ -2,7 +2,8 @@
  * Rule matching and display labels for protected messages. Matching normalizes
  * Unicode and compares code points so fuzzy gaps count characters, not UTF-16 units.
  */
-import type { MessageContent, Rule } from '@closechat/plugin-sdk';
+import type { MessageContent } from '@closechat/plugin-sdk';
+import type { Rule } from '../protocol.ts';
 
 export type TextMatcher = (text: string, keyword: string, gap: number) => boolean;
 
@@ -27,18 +28,22 @@ export function matchesText(text: string, keyword: string, gap: number) {
   return false;
 }
 
-export function matchesRule(rule: Rule, owner: string, sender: string, conversation: string, text: string, fuzzy: TextMatcher = matchesText): boolean {
+export function matchesRule(rule: Rule, owner: string, sender: string, conversation: string, text: string, fuzzy: TextMatcher = matchesText, facts?:MessageContent): boolean {
   if (rule.conversation && rule.conversation.toLowerCase() !== conversation.toLowerCase()) return false;
   const actor = sender.toLowerCase();
   if (rule.sender !== 'all' && rule.sender !== (owner.toLowerCase() === actor ? 'self' : 'peer')
     && rule.sender.toLowerCase() !== actor) return false;
+  if (rule.kind === 'any') return true;
+  if (rule.kind === 'attachment') return facts?.attachment === true;
+  if (rule.kind === 'record') return Boolean(facts?.forward_group);
+  if (!text || !rule.keyword) return false;
   return rule.match === 'exact' ? text.includes(rule.keyword) : fuzzy(text, rule.keyword, 2);
 }
 
-export function matchesAnyRule(rules: readonly Rule[], owner: string, sender: string, conversation: string, text: string, fuzzy: TextMatcher = matchesText): boolean {
-  return Boolean(text) && rules.some(rule => matchesRule(rule, owner, sender, conversation, text, fuzzy));
+export function matchesAnyRule(rules: readonly Rule[], owner: string, sender: string, conversation: string, text: string, fuzzy: TextMatcher = matchesText, facts?:MessageContent): boolean {
+  return rules.some(rule => matchesRule(rule, owner, sender, conversation, text, fuzzy, facts));
 }
 
 export function revealLabel(content: MessageContent): string {
-  return content.text || (content.forward_group ? '聊天记录' : '图片');
+  return content.text || (content.forward_group ? '聊天记录' : content.attachment ? '附件' : '消息');
 }

@@ -5,19 +5,57 @@
   "icon": "lock",
   "category": "privacy",
   "client": {
+    "journal": {
+      "loaded": "气泡标识、消息菜单和限时查看已就绪",
+      "events": {
+        "settingsReady": {"level":"info","message":"设置页已读取保护状态"},
+        "settingsUnavailable": {"level":"warning","message":"无法读取保护状态"},
+        "manualLock": {"level":"info","message":"已锁定设置页"}
+      },
+      "success": {
+        "setup": "已启用消息保护",
+        "recover": "访问已恢复",
+        "lock": "已应用消息保护",
+        "reveal": "临时查看已开启",
+        "cleared": "临时内容已清除",
+        "release": "已移除消息保护",
+        "settings": "已进入消息锁设置",
+        "settingsKeyFinish": "已通过系统验证进入设置",
+        "configure": "规则和显示偏好已保存",
+        "passkeyRegisterFinish": "通行密钥已登记",
+        "scan": "本批历史检查已完成"
+      }
+    },
+    "interactions": true,
+    "optionalSlots": ["chat.toolbar", "selection.toolbar"],
+    "blurPreference": "publicComputer",
     "slots": [
       "settings.page",
       "chat.toolbar",
       "message.context",
       "selection.toolbar",
-      "message.badge"
+      "message.badge",
+      "message.bubble"
     ],
+    "feedback": true,
+    "motion": true,
     "surfaces": [
       {
         "id": "settings",
         "title": "消息锁",
         "slot": "settings.page",
-        "entry": "ui/settings/index.html"
+        "entry": "ui/settings/index.html",
+        "pages": [
+          { "id": "device", "title": "设备限制" },
+          { "id": "register", "title": "登记通行密钥" },
+          { "id": "remove", "title": "移除通行密钥" },
+          { "id": "rules", "title": "自动上锁" },
+          { "id": "scan", "title": "扫描历史消息" },
+          { "id": "password", "title": "更换口令" },
+          { "id": "recover", "title": "用恢复码重置口令" },
+          { "id": "reissue", "title": "重置恢复码" },
+          { "id": "keys", "title": "通行密钥" }
+        ]
       }
     ],
     "context": [
@@ -25,9 +63,30 @@
     ]
   },
   "server": {
-    "guard": true
+    "guard": true,
+    "journal": {
+      "loaded": "消息保护规则和凭据服务已就绪",
+      "success": {
+        "setup": "已初始化保护设置",
+        "configure": "已更新保护配置",
+        "lock": "手动保护已提交",
+        "reveal": "临时查看验证通过",
+        "passkeyReveal": "临时查看系统验证通过",
+        "release": "已移除保护",
+        "passkeyRelease": "已通过系统验证移除保护",
+        "scan": "历史扫描批次已提交",
+        "settingsKeyFinish": "设置系统验证通过",
+        "passkeyRegisterFinish": "已登记通行密钥",
+        "passkeyRemove": "已移除通行密钥",
+        "recover": "已恢复访问并撤销旧凭据",
+        "devicePolicy": "已更新设备策略",
+        "rotate": "已轮换口令",
+        "newRecovery": "已更换恢复码"
+      }
+    }
   },
   "permissions": [
+    "ui.interaction.v1",
     "message.protect.v1",
     "settings.page.v1",
     "ui.chat.toolbar.v1",
@@ -39,24 +98,57 @@
     "message.selection.v1",
     "message.scan.v1",
     "message.observe.v1",
+    "message.active.v1",
     "events.protection.v1",
     "ui.message.badge.v1",
+    "ui.message.bubble.v1",
+    "ui.feedback.v1",
     "ui.surface.v1",
     "client.conversations.v1",
     "storage.schema.v1"
   ],
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 1,
   "author": "CloseChat",
   "engines": {
-    "client": "^1.0.0",
-    "server": "^1.0.0"
+    "client": "^1.1.0",
+    "server": "^1.1.0"
   },
   "platforms": [
     "web"
   ],
   "requires": [],
   "optional": [],
+  "access": {
+    "activeView": true,
+    "table": "settings",
+    "passwordField": "verifier",
+    "alternateField": "recovery",
+    "credentialsField": "passkeys",
+    "alternateInput": "recovery",
+    "operations": [
+      {"name":"status","kind":"status","outputs":["configured","restricted","recoveryAvailable","passkeys"]},
+      {"name":"setup","kind":"create","outputs":["configured","recoveryAvailable","recoveryCode"]},
+      {"name":"settings","kind":"open","outputs":["configured","recoveryAvailable","rules","revision","passkeys","timing"]},
+      {"name":"configure","kind":"manage","outputs":["configured","revision"],"fields":{"rules":"json","revision":"integer","preferences":"optional-json","timing":"optional-json"}},
+      {"name":"rotate","kind":"end","outputs":["configured","recoveryAvailable","revision","recoveryCode"],"fields":{"next":"password"}},
+      {"name":"newRecovery","kind":"manage","outputs":["configured","recoveryAvailable","revision","recoveryCode"]},
+      {"name":"recover","kind":"alternate","outputs":["configured","recoveryAvailable","revision","recoveryCode","passkeys"]},
+      {"name":"passkeyRegisterStart","kind":"enroll","outputs":["configured"]},
+      {"name":"passkeyRegisterFinish","kind":"attest","outputs":["configured","revision","passkeys"]},
+      {"name":"devicePolicy","kind":"manage","outputs":["configured","restricted","revision","passkeys"],"fields":{"restricted":"boolean"}},
+      {"name":"passkeyRemove","kind":"manage","outputs":["configured","revision","passkeys"],"fields":{"id":"string"}},
+      {"name":"settingsKeyStart","kind":"openChallenge","outputs":["configured"]},
+      {"name":"settingsKeyFinish","kind":"openKey","outputs":["configured","recoveryAvailable","rules","revision","passkeys","timing"]},
+      {"name":"passkeyUnlockStart","kind":"challenge","outputs":["configured"]},
+      {"name":"passkeyReveal","kind":"viewKey","outputs":["configured"]},
+      {"name":"passkeyRelease","kind":"releaseKey","outputs":["configured"]},
+      {"name":"scan","kind":"scan","outputs":["configured","scanned","locked","limited"]},
+      {"name":"lock","kind":"mark","outputs":["configured"]},
+      {"name":"reveal","kind":"view","outputs":["configured"]},
+      {"name":"release","kind":"release","outputs":["configured"]}
+    ]
+  },
   "services": [
     "account.sealed.v1",
     "credentials.argon2.v1",

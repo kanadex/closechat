@@ -18,7 +18,7 @@ export function createAdapter(call: ProtectionCall, nonce: string) {
     passkeyAssertionOptions: keys => call('assertionOptions', keys.map(key => key.id)),
     passkeyAssertionVerify: async (credential, keys) => {
       const key = keys.find(k => k.id === credential.id);
-      if (!key) throw Error('veil_passkey');
+      if (!key) throw Error('access_passkey');
       key.signCount = await call('assert', key);
     },
     load: () => call('load'),

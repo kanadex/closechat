@@ -6,7 +6,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [清单、命令、存储与部署](01-MANIFEST-COMMANDS-STORAGE-AND-DEPLOYMENT.md) | 清单字段、16 项权限、6 项服务、全部命令、宿主 API、声明表与底座表、安装升级备份 |
+| [清单、命令、存储与部署](01-MANIFEST-COMMANDS-STORAGE-AND-DEPLOYMENT.md) | 清单字段、20 项权限、6 项服务、全部命令、宿主 API、声明表与底座表、安装升级备份 |
 
 ## 契约原则
 
