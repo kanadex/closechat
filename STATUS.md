@@ -2,6 +2,70 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-20 第四阶段目录降级、发布治理与插件异常栈
+
+- 现象　缺少能力的客户端可能收到无法解析的目录。升级新增权限时缺少独立确认。两端异常只剩固定失败提示，管理端失败审计无法直接关联运行记录。
+- 根因　公开接口混合清单与可执行资源，旧读取器严格拒绝 journal。QuickJS 错误句柄在保留调用位置前释放，线程和隔离界面没有传回有效帧。管理失败另建请求号。
+- 修复　按[协议](docs/plugin-loader/PROTOCOL.md#能力协商与资源下载)拆分索引与资源，增加能力降级、增权同意和再提示、来源固定与签名撤销。接入服务发现、命令线程、任务撤销、升级结构检查和分段桶。按[插件文件位置](docs/plugin-loader/README.md#从异常定位插件代码)记录有界来宾栈。消息锁只在自身清单标出可选槽位，动画偏好沿用账号文档。范围见[十五项台账](docs/plugin-loader/plan/04-BACKLOG.md#四分发治理平台与运维)。
+- 验证　`pnpm run check` 通过 329 项离线测试、15 项插件测试与 38 项浏览器契约。`pnpm run test:local -- --skip-offline` 通过 12 项隔离测试。另通过 1.0.0 公开目录读取器回放及 `node scripts/build/build-server.mjs --check` 内存构建。 [逐轮证据](docs/plugin-loader/plan/03-EVIDENCE.md)保留旧解析器首轮失败和修复记录。
+- 未验证　历史客户端与旧版完整服务、原生端、远端 CI、真机人工验收、生产迁移恢复、跨进程容灾、容量长跑和完整 TypeScript 源映射未验证。自动更新、交互式管理页、全站媒体驱动和市场尚未实现。
+- 下一步　用上一版浏览器制品与隔离服务执行 [4.1 跨版本目录联调](docs/plugin-loader/plan/02-STAGES.md)。
+
+## 2026-12-20 第三方保护工程与消息锁在场展示
+
+- 现象　原有异名测试仍借用内置程序，外部作者从新建到恢复缺少完整演练。自动规则命中后，即使正在看会话也只能再次验证。
+- 根因　工程导出、SDK 夹具、引擎验证和安装升级各自运行。浏览器测试预设了设置操作名，编译器向宿主查找依赖。持久保护没有区分已经在场的页面和后来打开的页面。
+- 修复　[第 0 步](docs/plugin-loader/plan/04-BACKLOG.md)增加空目录生成、签收箱、版本报告和归档恢复。引擎和 SDK 升到 1.1.0。消息锁用[通用在场授权](docs/plugin-loader/PROTOCOL.md#在场授权)实现会话覆盖、离开和闲置上锁。入库立即保护，断线后服务端独立截止。先在旧宿主核查精确锁定 1.0.0 的外部包及上一版。
+- 验证　`pnpm run check` 通过 320 项离线测试、15 项插件测试和 38 项浏览器契约。签收箱和消息锁独立构建及 320、600、960 像素隔离界面通过，字数助手与签收箱用新旧解析器对照。`pnpm run test:local -- --skip-offline` 通过 12 项隔离测试，含浏览器发送新命中、当前可见、重进遮蔽及非好友拒发。 详见[逐轮记录](docs/plugin-loader/plan/03-EVIDENCE.md)。
+- 未验证　旧版完整服务、生产备份恢复、进程强杀、真机休眠、多实例撤权、远端 CI 和人工验收未验证。
+- 下一步　按 4.1 用新旧客户端两套能力声明验证目录降级。
+
+## 2026-12-20 聊天阅读锚点、插件交互退场与分端运行日志
+
+- 现象　长消息收起后阅读位置偏移，口令弹窗退场时缺少内容。普通行悬停出现锁头，反馈和请求串行，隔离页偶发白闪。运行日志缺乏可核对的结果。
+- 根因　可见性通知重置分页窗口，旧补偿只处理行数增加。对话框布局声明和输入一起清除。场景计算、主题握手、实际装载和事务日志缺少对应的生命周期控制。
+- 修复　[聊天列表](docs/ui/CHAT-LIST-RENDERING.md)按真实行高和下方存活行校正。宿主立即清除输入，退场结束释放界面声明。插件只为受保护行提供底边按钮，最终提交与动效并行，回执等待双方完成。隔离页应用主题后显示。补齐[分端事件表](docs/plugin-loader/README.md#事件对照)、命令和授权结果关联、调度及回滚记录。
+- 验证　[本轮证据](docs/plugin-loader/plan/03-EVIDENCE.md)记录插件 13 项、离线 318 项、双引擎契约 38 项、隔离联调 11 项通过。独立导出 8 项和三档页面通过。长消息上锁、临时展示、重新遮蔽、撤回与删除均量测下方行位置。
+- 未验证　真机触摸回弹、GPU 帧率和闪白逐帧检查、实际 Windows Hello、管理端权限与日志长跑、生产升级和远端 CI。后续阶段按[台账](docs/plugin-loader/plan/04-BACKLOG.md)保留。
+- 下一步　建立新旧两种客户端的能力协商目录夹具，验证缺少交互协议时仍保持服务端遮蔽。
+
+## 2026-12-20 消息锁四段反馈、设置系统验证与插件弹窗原点
+
+- 现象　设置只能输入口令，聊天动效无法表达原稿的四种状态，异步和跨框对话框偏离触发按钮。插件推进计划与开发手册分散。
+- 根因　原有反馈只支持短图层，设置桥缺少专用断言用途，全局点击原点会过期或无法跨框。联调还发现连续验证耗尽同一操作预算。
+- 修复　作者工程按原稿提供 0.77 倍速轨迹和成功回执，宿主渲染受限场景并保留弹窗原点。设置与聊天分别申请挑战，通行密钥和口令分组限流。计划并入[插件装载器](docs/plugin-loader/plan/README.md)，保留原开发与插件手册，补齐[六阶段验收](docs/plugin-loader/plan/02-STAGES.md)与[需求台账](docs/plugin-loader/plan/04-BACKLOG.md)。
+- 验证　[本轮证据](docs/plugin-loader/plan/03-EVIDENCE.md)记录插件 13 项、离线 316 项、浏览器契约 38 项、隔离联调 11 项通过。独立导出 8 项和三档界面通过。四段原稿对照共 491 个时刻，最大几何数值差约 0.0005。
+- 未验证　真实 Windows Hello、移动平台认证器、触屏与读屏、远端 CI、存量部署和多实例撤销。采样不代表逐像素一致。后续阶段仍有未实现项目。
+- 下一步　建立新旧两种客户端声明的目录夹具，验证不支持交互时保护仍然生效。
+
+## 2026-12-20 插件装载器与消息锁前三阶段
+
+- 现象　更名保护操作或账号表、去掉聊天顶栏、给保护程序增加普通命令都会遇到固定假设。普通插件也无法定义相同的聊天交互。
+- 根因　共享类型和聊天宿主固定了业务字段与操作，清单将保护、普通服务和界面槽位捆绑。
+- 修复　由插件维护规则、状态机、动作、提示与验证交互。宿主校验 access、服务权限、凭据和消息归属，密封表不进入普通数据桥。提供[交互回调与迁移指南](docs/plugin-development/CHAT-INTERACTIONS.md)。另见[进度](docs/plugin-loader/plan/01-STATUS.md)与[完整台账](docs/plugin-loader/plan/04-BACKLOG.md)。
+- 验证　[本轮证据](docs/plugin-loader/plan/03-EVIDENCE.md)记录完整门禁通过，插件 12 项、离线 314 项、浏览器契约 38 项，隔离联调 11 项。独立导出 7 项及三档界面通过。未对业务库执行结构同步。
+- 未验证　远端 CI、旧第三方包迁移、真实 Windows Hello 与移动端、多实例撤权。旧版保护包需要适配新清单后重编。保留原设置地址兼容跳转。
+- 下一步　用新旧客户端目录夹具验证能力协商与保护界面的降级。
+
+## 2026-12-20 插件权限、设置导航与消息临时查看
+
+**现象。** 聊天进入本会话设置后容易回到错误页面或丢失阅读位置。敏感操作反复索要口令。通行密钥失败原因不清。已保护的图片在验证后只剩类型文字。旧附件扫描、插件对象存储和独立工程门禁有缺口。
+
+**根因。** 会话和全局设置共用返回目标，子页状态与宿主导航脱节。临时查看把插件的文字摘要当作了消息内容，取图链路没有本次验证的授权范围。历史扫描的同名匹配函数丢失附件信息。浏览器安全上下文与凭据域校验被混为一谈。根工程原先只编译内置插件，漏掉独立工程才会报告的类型错误。
+
+**修复与变更。**
+
+- [装载器](docs/plugin-loader/README.md)提供会话作用域路由、子页返回、进度、顶栏菜单、会话选择、声明式气泡与受限反馈。聊天按可见消息和相对偏移恢复。转发支持预览、留言与退出动效。调色板和消息锁独立打包，工程各自维护浏览器步骤，增加内置工程类型门禁。
+- [消息锁设置](plugins/builtin/veil/docs/interface/01-SETTINGS-AND-SHARED-COMPUTER.md)使用可撤销、逐次轮换的设置授权。口令重置与立即上锁通过顶栏菜单进入。WebAuthn 允许浏览器尝试安全上下文中的 IP，校验部署来源、挑战、RP ID 与签名。Edge 在回环 IP 返回无效域名，开发入口优先显示 localhost。登记页可通过受限的 `passkey.openLocal()` 切换同端口的 localhost。仅续接规范设置路径与子页，独立登录及首次引导后仍需解锁设置。
+- [附件流程](plugins/builtin/veil/docs/architecture/02-MESSAGE-LOCKING-AND-RECEIVE-FLOW.md)复用设备封包、消息行、缩略图、原图、取票及缓存校验。临时图不进入共享明文缓存和持久层。首张取票中断时仅补一个请求，等待者在发起下载前重查冷却。上锁仅给出空正文与提供者标识，提示、锁头和动画声明由插件提供。修正历史扫描类型条件，支持按游标续扫。
+- [对象桶](docs/plugin-development/OBJECTS.md)提供私有配额、版本、分段、回滚与跨插件服务。声明的桶表需管理员核对计划并显式同步。未对业务库执行同步。
+
+**验证。** `pnpm run check` 通过，包括插件测试 11 项、离线测试 312 项和 Chromium / WebKit 契约 38 项。两个插件独立导出、检查及三档宽度的模拟宿主测试通过。`pnpm run test:local -- --skip-offline` 在隔离库通过 11 项。Edge 虚拟认证器覆盖回环 IP 切换、独立登录与引导、登记、签名断言、普通气泡样式、解码缩略图和原图、重锁及停用插件后的隐藏。使用真实账号配置或硬件不在这次自动测试的范围内。
+
+**未验证。** 未在维护者实际浏览器配置、Windows Hello 真机、远端 CI、生产多实例与真实远端对象桶上验收。服务端仍能解密。临时查看授权在单个进程内有效。尚无合并记录正文临时展开、任意文件上传与预览、逐条独立加密、延迟上锁和手机审批。其他装载器边界见能力表。
+
+**下一步。** 在维护者的真实系统认证器上复核登记、查看图片与超时重锁。
+
 ## 2026-12-18 插件包改为 ccplug 归档案
 
 **现象。** SDK 之前把清单、README、程序字符串和界面 HTML 全部塞进 `closechat.plugin.json`，安装器也只接收这个单文件。它更像开发期中间产物，无法作为真正可归档、可分发、可核对内容的插件包；界面资源也没有作为包内文件出现。
@@ -97,7 +161,7 @@
 
 **修复与变更。**
 
-1. [插件页面宿主](packages/frontend/src/plugin-web.tsx)改为通用 `render`/`event` 协议：宿主只渲染校验后的声明式控件、维护表单与清理，页面逻辑、口令流程、规则编辑、扫描和通行密钥步骤由[藏墨页面程序](plugins/builtin/veil/src/client/page.ts)拥有；[隔离执行](packages/plugin-loader/isolate.ts)新增受限页面事件桥（命令、通行密钥、最多 16 次宿主调用）与共享 [preferences](packages/frontend/src/plugins/preferences.ts) 跨标签偏好。藏墨客户端与服务端拆为 [client.ts](plugins/builtin/veil/src/client.ts)、client/page.ts、client/selection.ts、[server.ts](plugins/builtin/veil/src/server.ts)、server/state.ts、server/rules.ts、server/adapter.ts，移除旧 `src/web.ts` 与 `src/host.ts`；[清单](plugins/builtin/veil/manifest.json)申请 `client.conversations.v1` 与 `client.context`。
+1. [插件页面宿主](packages/frontend/src/plugin-web.tsx)改为通用 `render`/`event` 协议：宿主只渲染校验后的声明式控件、维护表单与清理，页面逻辑、口令流程、规则编辑、扫描和通行密钥步骤由藏墨页面程序（当时的 `plugins/builtin/veil/src/client/page.ts`）拥有；[隔离执行](packages/plugin-loader/isolate.ts)新增受限页面事件桥（命令、通行密钥、最多 16 次宿主调用）与共享 [preferences](packages/frontend/src/plugins/preferences.ts) 跨标签偏好。藏墨客户端与服务端拆为 [client.ts](plugins/builtin/veil/src/client.ts)、client/page.ts、client/selection.ts、[server.ts](plugins/builtin/veil/src/server.ts)、server/state.ts、server/rules.ts、server/adapter.ts，移除旧 `src/web.ts` 与 `src/host.ts`；[清单](plugins/builtin/veil/manifest.json)申请 `client.conversations.v1` 与 `client.context`。
 2. [目录](packages/api-server/src/plugins/loader.ts)、[管理服务](packages/api-server/src/admin/admin-service.ts)与[表检查](packages/api-server/src/plugins/storage-status.ts)按插件返回 `storageReady`/`missingTables`。[浏览器运行时](packages/frontend/src/plugins/runtime.ts)在该值为假时完全不激活插件，因此页面、主题、快捷入口和消息插槽都不出现；[插件宿主](packages/api-server/src/plugins/host.ts)与[调度器](packages/api-server/src/plugins/scheduler.ts)在表缺失时跳过发送钩子、校验、命令、周期任务与 HTTP 路由；插件卡片显示缺少的表和同步入口。管理端移除列表顶部全局数据库面板，插件详情提供“插件数据库”计划与“同步数据库结构”按钮。
 3. 删除与插件绑定的管理员通行密钥接口、动作和登记界面，数据库同步沿用管理端已有的密码与验证器动态码再认证（与邀请码等敏感操作一致）。修复 [passkeys.ts](packages/frontend/src/plugins/passkeys.ts)、[webauthn.ts](packages/api-server/src/plugins/webauthn.ts)：不再按主机名/IP 预拒绝，`http://127.0.0.1`、`localhost`、`[::1]` 回环地址均可作为源站，浏览器真正不支持时才提示不可用。
 4. 设置页初始读取失败改为一次 Toast 加共享 `ErrorState` 重试；使用 `initRef` 合并严格模式下的重复初始化请求，避免刚进入页面就触发重复命令。插件详情与卡片统一使用“数据库/数据库尚未同步”文案，不再出现“插件存储/管理员验证”的混合面板。
@@ -127,7 +191,7 @@
 3. [插件宿主](packages/api-server/src/plugins/host.ts)抽出统一命令执行入口，支持无账号上下文的公开路由与周期任务；[数据表桥](packages/api-server/src/plugins/tables.ts)在无账号时只允许 `scope: "global"` 的表；`mutates` 命令仍写 `plugin.access` 审计，公开路由与任务的操作者为空。
 4. 新 [HTTP 路由分发](packages/api-server/src/plugins/http.ts) 把 `/api/v1/plugin/<标识>/<路径>` 精确映射到声明路由，账号路由复用聊天令牌，未登录返回 401，公开路由不需要登录但需要公开路由权限，两类路由共享每分钟 2400/360/180 的全局、来源与主体限流预算（[限流器](packages/api-server/src/rate-limit.ts)）。路由命令输入为 `{ method, path, query, body }`，输出受 `{ status, body?, contentType? }` 契约约束，错误只返回稳定码。 [聊天入口](packages/api-server/src/http.ts)与[进程启动](packages/api-server/src/server.ts)接入分发。
 5. 新 [周期任务调度](packages/api-server/src/plugins/scheduler.ts) 随聊天进程启动，每 5 秒读取目录，按任务间隔执行已声明命令，同一任务不重叠、不补跑失败轮次，失败只写固定警告日志；[服务端](packages/api-server/src/server.ts)在停机时清理定时器。
-6. [浏览器运行时](packages/frontend/src/plugins/runtime.ts)按提供者版本判断依赖阻塞；[插件中心](packages/frontend/src/plugins/center.tsx)展示新权限与路由、任务、出网声明；[设置页](packages/frontend/src/pages/settings.tsx)移除禁用调色板后的硬编码管理按钮；[动态视图](packages/frontend/src/plugin-web.tsx)按钮不再拉满整行；[藏墨视图](plugins/builtin/veil/src/web.ts)去掉间隔号拼接并重新生成插件分发文件。
+6. [浏览器运行时](packages/frontend/src/plugins/runtime.ts)按提供者版本判断依赖阻塞；[插件中心](packages/frontend/src/plugins/center.tsx)展示新权限与路由、任务、出网声明；[设置页](packages/frontend/src/pages/settings.tsx)移除禁用调色板后的硬编码管理按钮；[动态视图](packages/frontend/src/plugin-web.tsx)按钮不再拉满整行；藏墨视图（当时的 `plugins/builtin/veil/src/web.ts`）去掉间隔号拼接并重新生成插件分发文件。
 7. 文档同步更新：[装载器原理](docs/plugin-loader/README.md)、[协议](docs/plugin-loader/PROTOCOL.md)、[运行原理](docs/plugin-loader/PACKAGE-RUNTIME.md)、[清单](docs/plugin-development/MANIFEST.md)、[宿主接口](docs/plugin-development/HOST-API.md)、[开发指南](docs/plugin-development/README.md)、[保护与视图](docs/plugin-development/VIEW-AND-PROTECTION.md)与[插件红线](_audit/18-插件系统与独立工程红线.md)。
 
 **验证。** 以下命令退出码为 0。
@@ -187,9 +251,9 @@
 
 **修复。**
 
-1. 新增受信服务端扩展契约（旧路径 `packages/plugin-loader/trusted.ts`，已移除），宿主只提供数据库连接、加解密、口令散列与校验、匹配函数、WebAuthn 签名验证、启停查询、审计与日志；新增[通用聊天插件宿主](packages/api-server/src/plugins/host.ts)，保留隔离命令、发送钩子、守卫查询与通用投影，并删除宿主内的 `plugins/veil.ts`。藏墨的 SQL、规则命中、口令/恢复码/通行密钥状态和协议处理现在全部位于[插件宿主适配](plugins/builtin/veil/src/host.ts)。
+1. 新增受信服务端扩展契约（旧路径 `packages/plugin-loader/trusted.ts`，已移除），宿主只提供数据库连接、加解密、口令散列与校验、匹配函数、WebAuthn 签名验证、启停查询、审计与日志；新增[通用聊天插件宿主](packages/api-server/src/plugins/host.ts)，保留隔离命令、发送钩子、守卫查询与通用投影，并删除宿主内的 `plugins/veil.ts`。藏墨的 SQL、规则命中、口令/恢复码/通行密钥状态和协议处理现在全部位于插件宿主适配（当时的 `plugins/builtin/veil/src/host.ts`）。
 2. 构建脚本按 `src/host.ts`、`src/web.tsx` 是否存在生成 `packages/api-server/src/plugins/trusted-server.ts` 与 `packages/frontend/src/plugins/trusted-web.ts`，并移除按 `closechat.veil` 选择浏览器/服务端程序的硬编码；导出插件工程时跳过这两个受信文件。
-3. 新增[浏览器插件 SDK](packages/frontend/src/plugin-web.tsx)与[通用界面插槽](packages/frontend/src/plugins/web-slots.tsx)；把原宿主 `plugins/veil.tsx` 的功能全部移入插件 Web 模块（原 `src/web.tsx`，现为 [视图程序](plugins/builtin/veil/src/web.ts)），宿主 `chat-pane`、`message-list`、`settings`、`center` 改为消费通用槽位/注册表，不再导入藏墨组件或判断藏墨 ID。
+3. 新增[浏览器插件 SDK](packages/frontend/src/plugin-web.tsx)与[通用界面插槽](packages/frontend/src/plugins/web-slots.tsx)；把原宿主 `plugins/veil.tsx` 的功能全部移入插件 Web 模块（原 `src/web.tsx`，现为 视图程序（当时的 `plugins/builtin/veil/src/web.ts`）），宿主 `chat-pane`、`message-list`、`settings`、`center` 改为消费通用槽位/注册表，不再导入藏墨组件或判断藏墨 ID。
 4. `plugins.changed` 帧新增 `plugin_id` 与 `locked`，聊天时间线不再硬编码 `protected_by:'closechat.veil'`；`parseBundle`、初始启用逻辑、公开目录和构建脚本不再按藏墨 ID 特判，改为受信权限/模块存在性判断。
 5. 同时补齐平台通行密钥：宿主提供通用 [WebAuthn 验证](packages/api-server/src/plugins/webauthn.ts)，挑战状态、登记与解锁状态机在插件 `host.ts`/`server.ts`，浏览器适配在 [passkeys.ts](packages/frontend/src/plugins/passkeys.ts)，设置页与解锁弹窗在插件 `web.tsx`。
 
@@ -206,8 +270,8 @@
 **修复。**
 
 1. [藏墨协议](packages/shared/src/plugins.ts)与[SDK 类型](plugins/sdk/index.d.ts)新增 `recover`、`newRecovery`、`recoveryCode` 与 `recoveryAvailable`；[服务端状态机](plugins/builtin/veil/src/server.ts)成为恢复码生命周期的唯一实现：设置、更换口令与显式重置生成新恢复码，恢复成功后旧口令和旧恢复码同时失效，只保存 Argon2 散列。
-2. [宿主适配](plugins/builtin/veil/src/host.ts)提供 `random()` 生成 32 位十六进制恢复码；恢复命令继续复用限速、设备封包与审计。
-3. 设置界面（原 `src/web.tsx`，现为 [视图程序](plugins/builtin/veil/src/web.ts)）增加一次性恢复码区块、复制按钮、忘记口令分支、生成/重置恢复码入口与状态提示；恢复码与口令字段进入既有的一分钟、页面隐藏、导航和手动清空路径，不写浏览器存储。
+2. 宿主适配（当时的 `plugins/builtin/veil/src/host.ts`）提供 `random()` 生成 32 位十六进制恢复码；恢复命令继续复用限速、设备封包与审计。
+3. 设置界面（原 `src/web.tsx`，现为 视图程序（当时的 `plugins/builtin/veil/src/web.ts`））增加一次性恢复码区块、复制按钮、忘记口令分支、生成/重置恢复码入口与状态提示；恢复码与口令字段进入既有的一分钟、页面隐藏、导航和手动清空路径，不写浏览器存储。
 4. 插件状态机测试、数据库隔离集成与真实浏览器夹具覆盖恢复码生成、恢复口令、旧口令/旧恢复码失效、新恢复码展示。
 
 **验证。** `pnpm run check` 退出 0：插件工程测试 **9 项**、离线套件 **279 项通过**、浏览器夹具契约 **36 项通过**。`node --test --test-isolation=none plugins/builtin/veil/test/protection.test.mjs` **4 项通过**。`node scripts/test-local.mjs --skip-offline` 通过 **8 项集成**与 **66 个浏览器步骤**，新增藏墨设置口令、恢复码展示/复制、用恢复码重置口令与换发新恢复码步骤。
@@ -247,7 +311,7 @@
 1. [清单与权限](packages/shared/src/plugins.ts)新增 `storage.data`、`storage.data.v1` 与表 `scope`，默认账号范围；[注册表](packages/plugin-loader/registry.ts)校验数据权限必须有表、权限与声明精确对应，并保留 `plugin_account_id` 列名；[结构规划](packages/api-server/src/plugins/schema.ts)为账号表追加 `plugin_account_id`，主键与索引以该列开头，全局表不追加。
 2. [隔离执行](packages/plugin-loader/isolate.ts)新增 `invokeHostedCommand`：guest 通过 `host.tables.query/insert/update/delete` 发出命名请求，宿主在同一事务内执行并把结果重放回 guest。每次命令最多 8 次调用、最多进入 9 次、总预算 500 毫秒；参数或方法在重放中变化按 `plugin_execution` 拒绝。`host.log` 收集固定级别日志，`host.now` 提供调用内固定的时间。
 3. 新增[插件表数据宿主](packages/api-server/src/plugins/tables.ts)：只接受清单声明的表与列，按列类型校验值，账号表自动注入并校验归属条件，支持带行数、结果与参数上限的查询、插入、更新、删除；更新删除必须给条件，写入只允许在 `mutates: true` 的命令中，表缺失返回 `plugin_storage_missing`，主键冲突返回 `plugin_duplicate`。
-4. [聊天插件宿主](plugins/builtin/veil/src/host.ts)的通用命令改走受控重放；数据操作与状态保存共用事务，提交后把 `host.log` 写入 `plugin_logs`；[错误映射](packages/api-server/src/social.ts)、[前端错误文案](packages/frontend/src/api.ts)与[权限说明](packages/frontend/src/plugins/center.tsx)补齐新错误码和数据权限。
+4. 聊天插件宿主（当时的 `plugins/builtin/veil/src/host.ts`）的通用命令改走受控重放；数据操作与状态保存共用事务，提交后把 `host.log` 写入 `plugin_logs`；[错误映射](packages/api-server/src/social.ts)、[前端错误文案](packages/frontend/src/api.ts)与[权限说明](packages/frontend/src/plugins/center.tsx)补齐新错误码和数据权限。
 5. [字数助手](plugins/examples/workbench/manifest.json)新增账号范围的 `records` 表、`archive` 命令与日志演示；[SDK 类型](plugins/sdk/index.d.ts)与[宿主接口文档](docs/plugin-development/HOST-API.md)、[清单](docs/plugin-development/MANIFEST.md)、[装载器](docs/plugin-loader/README.md)、[协议](docs/plugin-loader/PROTOCOL.md)、数据库与管理端文档同步。
 
 **验证。** `pnpm run check` 退出 0：插件工程测试 9 项、离线套件 **276 项通过**、浏览器夹具契约 **36 项通过**（Chromium 与 WebKit 各 18）。`node --test --test-isolation=none tests/s0/plugins.test.ts` **8 项通过**，`node --test --test-isolation=none plugins/builtin/*/test/*.mjs plugins/examples/*/test/*.mjs` **9 项通过**，API 与前端 `tsc --noEmit` 通过。`node scripts/test-local.mjs --skip-offline` 的插件隔离集成段通过，覆盖未同步表拒绝、账号隔离的增删改查、主键冲突、越权读写拒绝、插件日志与管理审计；同次运行在后续浏览器步骤导航 `/settings/about` 时以 `ERR_INSUFFICIENT_RESOURCES` 失败，整次命令退出 1。本轮没有改动该页面或浏览器夹具，浏览器步骤没有取得通过结论。
@@ -267,7 +331,7 @@
 1. [共享清单与协议](packages/shared/src/plugins.ts)新增 `server.commands`、`storage.kv`、`storage.tables`、`client.actions` 与对应权限；新增来源、主页、许可证、图标和类别元数据，权限上限同步调整。客户端插件可以在 `client.actions` 声明直接执行服务端命令的聊天顶栏、消息菜单、多选栏动作；服务端命令只在清单声明后由宿主隔离调用。
 2. [装载器](packages/plugin-loader/registry.ts)严格校验命令名、命令与权限、动作槽位、数据表、主键、索引和权限集合；新增 `pluginTableName` 生成 `plugin_<命名空间>__<表名>`。`ui.chat.toolbar.v1`、`ui.message.menu.v1`、`ui.selection.menu.v1` 从 `message.protect.v1` 拆出并只授予受信预装藏墨；藏墨清单现在是 5 项权限、0 项插件依赖。
 3. [隔离执行](packages/plugin-loader/isolate.ts)新增 `command(name, input, state)`：输入 8 KiB、状态 64 KiB、输出 16 KiB、执行 100 毫秒，每次新建 QuickJS 上下文，状态只在宿主事务中保存。客户端工具页和菜单动作通过[加密命令通道](packages/frontend/src/secure-projection.ts)调用，不直连服务端或携带令牌。
-4. [聊天宿主](plugins/builtin/veil/src/host.ts)新增通用命令执行与 `plugin_storage` 行锁读写；[聊天入口](packages/api-server/src/social.ts)接受 `plugin.command.v1` 与原有 `message.protect.v1`，按稳定错误码返回。声明 `mutates` 的命令写 `plugin.access` 审计；[藏墨命令状态机](plugins/builtin/veil/src/server.ts)已移入插件，宿主适配器只提供事务、加密设置、口令散列、消息查询、保护标记读写、审计与广播；藏墨插件测试覆盖 setup、口令拒绝、规则过期、扫描、临时查看、移除保护与轮换。
+4. 聊天宿主（当时的 `plugins/builtin/veil/src/host.ts`）新增通用命令执行与 `plugin_storage` 行锁读写；[聊天入口](packages/api-server/src/social.ts)接受 `plugin.command.v1` 与原有 `message.protect.v1`，按稳定错误码返回。声明 `mutates` 的命令写 `plugin.access` 审计；[藏墨命令状态机](plugins/builtin/veil/src/server.ts)已移入插件，宿主适配器只提供事务、加密设置、口令散列、消息查询、保护标记读写、审计与广播；藏墨插件测试覆盖 setup、口令拒绝、规则过期、扫描、临时查看、移除保护与轮换。
 5. [声明式结构](packages/api-server/src/plugins/schema.ts)把清单数据表展开为只增不改的 MySQL 计划，拒绝核心表、外键、`DROP`、类型变更和需要回填的列；[管理接口](packages/api-server/src/admin/admin-service.ts)新增 `GET/POST /admin/api/v1/plugins/schema` 与 `plugin.schema.apply` 敏感动作，再认证票据绑定计划摘要，成功后写 `plugin_migrations` 与 `plugin.schema` 审计。管理页增加只读计划和“同步插件结构”按钮，存在 blocker 时只显示原因。[db:plan](packages/api-server/src/schema-cli.ts) 读取已保存目录，把插件声明表纳入同一份计划和摘要。
 6. [数据真源](packages/api-server/src/schema.ts)新增 `plugin_storage` 与 `plugin_migrations`，`pluginTableNames` 同步到五张宿主底座表；聊天与管理启动允许插件数据表待同步但不关闭聊天。旧的四表部署必须先审阅并应用新的底座表。
 7. [客户端运行时](packages/frontend/src/plugins/runtime.ts)增加整体同步状态与上次同步时间，记录目录发现、同步完成和失败事件；[插件中心](packages/frontend/src/plugins/center.tsx)显示“正在同步服务器插件目录…”和同步修订号，详情显示图标、类别、主页、许可证和新增权限说明。[快捷入口](packages/frontend/src/plugins/shortcuts.tsx)支持直接动作并用统一 Toast 显示结果。

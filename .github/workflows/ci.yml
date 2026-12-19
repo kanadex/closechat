@@ -29,8 +29,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: 独立插件工程
         run: |
-          for plugin in palette veil workbench; do
-            node scripts/build/plugins.mjs --export "$plugin"
+          for plugin in palette veil workbench dispatch; do
+            if [ "$plugin" = dispatch ]; then
+              pnpm run create-plugin .local/plugin-projects/dispatch paper.delivery
+            else
+              node scripts/build/plugins.mjs --export "$plugin"
+            fi
             cp -R ".local/plugin-projects/$plugin" "$RUNNER_TEMP/$plugin"
             (
               cd "$RUNNER_TEMP/$plugin"
@@ -39,11 +43,13 @@ jobs:
               test -s dist/closechat.plugin.ccplug
             )
           done
+          node scripts/build/plugins.mjs --compat "$RUNNER_TEMP/dispatch/dist/closechat.plugin.ccplug" > .local/plugin-projects/dispatch/compatibility.json
       - name: 独立开发包
         uses: actions/upload-artifact@v4
         with:
           name: closechat-plugin-sources
           path: .local/plugin-projects/
+          include-hidden-files: true
           if-no-files-found: error
       - name: 浏览器契约运行时
         run: |

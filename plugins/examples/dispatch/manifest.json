@@ -1,0 +1,23 @@
+{
+  "id":"example.dispatch","name":"签收箱","author":"Example","description":"仅在指定设备核验并签收带行首标记的来信。",
+  "version":"1.0.0","apiVersion":1,"engines":{"client":"^1.1.0","server":"^1.1.0"},
+  "platforms":["web"],"requires":[],"optional":[],
+  "client":{"slots":["settings.page","message.context","message.bubble"],"interactions":true,
+    "surfaces":[{"id":"inbox","slot":"settings.page","title":"签收箱","entry":"ui/inbox.html"}],
+    "journal":{"loaded":"签收箱菜单已就绪","success":{"readMail":"已验证查阅","acceptMail":"已签收"}}},
+  "server":{"guard":true,"journal":{"loaded":"来信筛选已就绪","success":{"assign":"已指定签收设备","acceptMail":"已完成签收"}}},
+  "permissions":["ui.surface.v1","settings.page.v1","ui.interaction.v1","ui.message.menu.v1","ui.message.bubble.v1",
+    "message.protect.v1","message.observe.v1","message.selection.v1","storage.schema.v1","storage.sealed.v1","auth.password.v1","events.protection.v1"],
+  "services":["account.sealed.v1","credentials.argon2.v1","messages.selection.v1","events.protection.v1"],
+  "access":{"table":"inbox","passwordField":"proof","operations":[
+    {"kind":"status","name":"exists","outputs":["ready"]},
+    {"kind":"create","name":"enlist","fields":{"tag":"string"}},
+    {"kind":"open","name":"review","outputs":["tag","assigned"]},
+    {"kind":"manage","name":"assign","fields":{"tag":"string"}},
+    {"kind":"view","name":"readMail"},
+    {"kind":"release","name":"acceptMail"}
+  ]},
+  "storage":{"tables":[{"name":"inbox","primary":["slot"],"columns":[
+    {"name":"slot","type":"string","nullable":false},{"name":"settings","type":"blob","nullable":false},
+    {"name":"revision","type":"integer","nullable":false}]}]}
+}

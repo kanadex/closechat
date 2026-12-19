@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>签收箱</title>
+<style>
+body{margin:0;font:14px/1.5 system-ui}
+form:not([hidden]){display:grid;gap:16px;max-width:420px;padding:16px}
+label:not([hidden]){display:grid;gap:6px}
+input,button{font:inherit;border-radius:5px;padding:7px 12px;border:1px solid #8888}
+button{background:var(--accent);color:white;justify-self:start}
+button:disabled{opacity:.55}
+</style></head>
+<body><form hidden>
+<label>行首标记<input id="tag" value="签收" maxlength="24" required></label>
+<label>签收口令<input type="password" autocomplete="off" minlength="10" maxlength="128" required></label>
+<button type="button" disabled>继续</button>
+</form><p role="status">正在读取</p><script src="./inbox.ts"></script></body></html>

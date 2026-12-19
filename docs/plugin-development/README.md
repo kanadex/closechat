@@ -1,6 +1,27 @@
 # 从独立工程开发插件
 
+开发聊天按钮、交互回调或保护程序时，从[聊天交互和授权声明](CHAT-INTERACTIONS.md)开始。文中含最小工程片段、回调时序、负例与旧包迁移说明。
+
 先确定运行位置和最小权限。只增加色阶可从[调色板](../../plugins/builtin/palette/README.md)起步。希望在本机运行文字工具、在服务端验证发送条件并演示通用命令与按账号状态，可使用[字数助手](../../plugins/examples/workbench/README.md)。[消息锁](../../plugins/builtin/veil/README.md)展示外部工程同样能申请的[动态视图与消息保护](VIEW-AND-PROTECTION.md)。清单细节见[声明与兼容性](MANIFEST.md)，实际入参与返回值见[宿主接口](HOST-API.md)，编程与动态调试见[入口与调试](DEBUGGING.md)，交付见[发布与验收](RELEASE.md)。
+
+## 从空目录创建
+
+在安装过工作区依赖的 CloseChat 根目录运行。路径可指向仓库外，目标须不存在或为空目录。第二个参数是正式插件标识，使用点分小写命名，首字符为字母，不能使用保留前缀 `closechat.`。模板为物理表名预留空间，标识最多 50 字符。
+
+```sh
+pnpm run create-plugin ../paper-delivery paper.delivery
+pnpm --dir ../paper-delivery install --ignore-scripts
+pnpm --dir ../paper-delivery run check
+pnpm --dir ../paper-delivery run test:browser
+pnpm run plugin:compat ../paper-delivery/dist/closechat.plugin.ccplug
+```
+
+浏览器测试需要本机 Edge 或 Playwright 的 Chromium。生成后可把整个目录放到独立 Git 仓库，包含本地 SDK、工作区边界、类型检查、测试、打包脚本和 CI。宿主侧的兼容报告是可选复核步骤。安装只提交构建出的归档。独立工程模板[签收箱](../../plugins/examples/dispatch/README.md)使用自己的界面、设备绑定和来信规则，生产发布前替换示例作者、文案、业务和测试。
+
+1. 管理端安装归档，单独预览并批准账号表计划。应用前不可运行服务，安装和启动都不执行 DDL。
+2. 在设置页建立口令与行首标记。从对方发一条带标记的消息。用另一台设备尝试查阅，再在指定设备核验。重新指定设备需要验证当前口令，签收后取消该条保护。
+3. 升级要同时修改清单和工程版本。保留 ID、表和旧版可读的数据格式。更低版本的安装会被拒绝，回退使用管理端上一版。卸载后保护标记和密封表保留，重新安装同 ID 的可信原包后验证原口令和规则。误删数据库或密钥需要独立备份恢复。
+4. 有完整本地历史时可在兼容命令末尾添加 `--baseline`，对同一归档复跑固定旧版和当前解析器。只读指定提交的三个 TypeScript 文件，在临时目录使用当前锁定的 Zod 执行。浅克隆没有这条提交时会明确失败。核对旧版公开目录可在宿主根执行 `node scripts/build/plugins.mjs --catalog-baseline`，会同时编译预装工程与两个独立示例，使用旧解析器复核实际保留项。结果解释见[验收台账](../plugin-loader/plan/04-BACKLOG.md)。
 
 ## 拿到工程
 
@@ -34,7 +55,7 @@ plugin-name/
   tsconfig.json            严格类型检查，包含 src 与界面脚本
   README.md                详情页内容，也是权限与边界的说明
   src/
-    client.ts              客户端 activate；有工具页时再导出 run
+    client.ts              客户端 activate，按声明导出 interact、selection、run、render 与 event
     server.ts              普通服务端 activate 和按需 command，保护程序使用 inspect 与 protect
   ui/                      可选的隔离界面；每个页面有自己的 HTML 入口与本地 CSS/TS/静态资源
   test/
@@ -48,7 +69,7 @@ plugin-name/
 
 ## 从可运行的工程开始
 
-导出 `palette` 可以检查没有服务端程序的纯客户端入口。导出 `workbench` 可以修改命令、数据和表单。导出 `veil` 会保留 `src/client.ts`、`src/client/page.ts`、`src/client/selection.ts`、`src/server.ts`、`src/server/state.ts`、`src/server/rules.ts` 与 `src/server/adapter.ts`。这些模块通过相对导入进入各自的程序段，任何文件都没有隐式宿主权限。
+导出 `palette` 可以检查没有服务端程序的纯客户端入口。导出 `workbench` 可以修改命令、数据和表单。导出 `veil` 会保留 `src/client.ts`、`src/protocol.ts`、`src/client/bubble.ts`、`ui/settings/`、`src/client/selection.ts`、`src/server.ts`、`src/server/state.ts`、`src/server/rules.ts` 与 `src/server/adapter.ts`。这些模块通过相对导入进入各自的程序段，任何文件都没有隐式宿主权限。
 
 以外部身份安装时改用自己的 ID，重新构建，不要直接编辑安装包。浏览器本机安装只接受纯客户端，带服务端的包交管理员审查。先读[文件装载与完整性](../plugin-loader/PACKAGE-RUNTIME.md)，再按[接口实作](VIEW-AND-PROTECTION.md)测试独立加载。
 
@@ -101,3 +122,28 @@ plugin-name/
 ## 纳入预装
 
 维护者将审阅后的单个工程放到 `plugins/builtin/<短名称>/`，改用仓库 SDK 相对路径，在根目录执行 `pnpm run plugins:build`，检查生成目录差异并执行 `pnpm run plugins:check`。常规入口无需新增宿主 import。移出预装前应设计用户偏好与持久化数据迁移，外部包不能覆盖已预装标识。需要新的宿主能力时，先定义扩展点和权限，再提交跨端实现及验证。
+
+服务端大对象读写与跨插件提供方式见[插件对象桶](OBJECTS.md)。
+
+
+## 发布、兼容和故障排查
+
+独立工程执行 `node sdk/cli.mjs --sign-key /keys/author.pem --source https://github.com/author/project`。使用独立保管的 Ed25519 私钥。CLI 对规范化后的包内容、发布来源和公钥标识签名。签名构建不能与 watch 同用，私钥不得放入工程或归档。仓库地址是签名声明，不能替代管理员核实下载位置、提交和作者身份。
+
+部署方在插件存储根的 `.local/plugins/trust.json` 固定来源和公钥。下列占位值须替换，聊天与管理进程需能读取同一份可信配置。
+
+```json
+{
+  "pins": {
+    "author.project": {
+      "source": "https://github.com/author/project",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\n替换为作者的公钥\n-----END PUBLIC KEY-----"
+    }
+  },
+  "revoked": []
+}
+```
+
+先带外核实公钥。撤销时在 revoked 加入公钥 SPKI DER 的 SHA-256 小写十六进制值，保留 pin。核对当前版本和上一版，再刷新目录确认策略。未配置固定项的旧无签名包仍走人工审核。带签名而无可信固定项、固定后缺签、密钥或来源不符、已撤销均拒绝。浏览器本机安装不具备部署信任配置，签名包交管理端核验。当前没有自动轮换和后台升级。
+
+发布前用一个不支持可选槽位的客户端和一个缺必需能力的客户端读[同一目录](../plugin-loader/PROTOCOL.md#能力协商与资源下载)。测试时在上一版启用后新增权限，拒绝时核对网络没有下载新版，再明确同意后运行。保存版本、归档和生成脚本，以便按[编译后调用栈](../plugin-loader/README.md#从异常定位插件代码)复现。升级前检查表、类型、主键、作用域、索引和桶配额。遇到 plugin_schema_review 时先停下审阅差异，当前没有自动改名、回填或降级数据转换。

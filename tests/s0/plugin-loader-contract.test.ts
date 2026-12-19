@@ -5,11 +5,21 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createPlugin } from '../../scripts/build/plugin-project.mjs';
+import { compile } from '../../plugins/sdk/cli.mjs';
+import { packageToBundle } from '../../packages/plugin-loader/package-file.ts';
+import { compatibilityReport } from '../../packages/plugin-loader/registry.ts';
 import { activateClient, invoke, invokeHostedCommand, invokeHostedHook, runTool, validateMessage } from '../../packages/plugin-loader/isolate.ts';
 import { applyChange, compatibility, findPluginRoute, initialRegistry, parseBundle, parsePublicBundle, resolveGraph,
   validatePluginHttpResponse, type Bundle } from '../../packages/plugin-loader/registry.ts';
 import { fetchPluginResource } from '../../packages/api-server/src/plugins/network.ts';
 import { handlePluginRoute, parsePluginRoutePath } from '../../packages/api-server/src/plugins/http.ts';
+import {framesOf,sourceFrames} from '../../packages/plugin-loader/diagnostics.ts';
+import {invokePageEvent,invokeProtection} from '../../packages/plugin-loader/isolate.ts';
+import { runIsolatedCommand } from '../../packages/api-server/src/plugins/command-worker.ts';
 import { startPluginScheduler } from '../../packages/api-server/src/plugins/scheduler.ts';
 import { missingPluginTables } from '../../packages/api-server/src/plugins/storage-status.ts';
 import { EP } from '../../packages/shared/src/endpoints.ts';
@@ -34,7 +44,9 @@ const serverOnly = {
 test('compatibility reports declared ranges, undeclared packages and malformed ranges', () => {
   assert.equal(compatibility(undefined), 'undeclared');
   assert.equal(compatibility('^1.0.0'), 'compatible');
-  assert.equal(compatibility('1.0.0'), 'compatible');
+  assert.equal(compatibility('1.0.0','1.0.0'), 'compatible');
+  assert.equal(compatibility('1.0.0'), 'incompatible');
+  assert.equal(compatibility('1.1.0'), 'compatible');
   assert.equal(compatibility('>=1.0.0 <2.0.0'), 'compatible');
   assert.equal(compatibility('^2.0.0'), 'incompatible');
   assert.equal(compatibility('<1.0.0'), 'incompatible');
@@ -376,14 +388,99 @@ test('scheduled tasks stay spaced, never overlap and report failures without sto
   await scheduler.tick(241000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(runs.length, 3);
-  assert.equal(notes[0]?.[0], 'fixture.http');
-  assert.match(notes[0]?.[1] ?? '', /定时任务运行失败/);
-  assert.equal(notes[0]?.[2], 'warning');
+  assert.deepEqual(notes.map(n=>n[0]),Array(3).fill('fixture.http'));
+  assert.match(notes[0]![1],/调度已登记/);
+  assert.match(notes[1]![1],/跳过/);
+  assert.match(notes[2]![1],/定时任务运行失败/);
+  assert.equal(notes[2]![2], 'warning');
   items = [{ enabled: false, bundle: { id: 'fixture.http', server: { tasks: [{ name: 'cleanup', every: 60, command: 'handle' }] } } }];
   await scheduler.tick(301000);
+  assert.match(notes[3]![1],/调度已移除/);
   items = [{ enabled: true, bundle: { id: 'fixture.http', server: { tasks: [{ name: 'cleanup', every: 60, command: 'handle' }] } } }];
   await scheduler.tick(361000);
   assert.equal(runs.length, 3);
   await scheduler.tick(421000);
   assert.equal(runs.length, 4);
+});
+
+test('actual guest stack frames survive QuickJS, asynchronous continuations and worker transport',async()=>{
+  const program=[
+    'function explode(input){throw Error(input.secret)}',
+    'function nested(input){return explode(input)}',
+    'var CloseChatExtension={activate:nested,command:function(n,input){return nested(input)},',
+    'protect:async function(input){await Promise.resolve();return nested(input)},event:async function(input){return nested(input)}};',
+  ].join('\n');
+  const input={secret:'not_for_logs 123456'};
+  const reject=(cause:unknown)=>{
+    assert.equal((cause as Error).message,'plugin_execution');
+    const frames=framesOf(cause);
+    assert.match(frames[0]!,/^at explode \(plugin\.js:1:\d+\)$/);
+    assert.match(frames[1]!,/^at nested \(plugin\.js:2:\d+\)$/);
+    assert.ok(!JSON.stringify(cause).includes(input.secret));
+    return true;
+  };
+  await assert.rejects(invoke(program,'activate',input),reject);
+  await assert.rejects(invokeProtection(program,input,async()=>null),reject);
+  await assert.rejects(invokePageEvent(program,input,async()=>null),reject);
+  await assert.rejects(runIsolatedCommand(program,'read',input,null,async()=>null),reject);
+  assert.deepEqual(sourceFrames('secret\nat test (https://example.com/?secret=1:2:3)\nat leak (plugin.js:9999:2)',program),[]);
+  assert.deepEqual(sourceFrames('at secretText (plugin.js:2:1)',program),['at <anonymous> (plugin.js:1:1)']);
+});
+
+test('command worker isolates state, propagates bridge failures and recovers after interruption',async()=>{
+  const program='var CloseChatExtension={command:function(n,input,state,host){if(input.loop)while(true){};globalThis.n=(globalThis.n||0)+1;return {output:[globalThis.n,host.rpc.discover()]}}};';
+  const run=(input:unknown)=>runIsolatedCommand(program,'inspect',input,null,async call=>{
+    assert.equal(call.method,'rpc.discover');
+    return ['fixture.service'];
+  });
+  for(let i=0;i<4;i++)assert.deepEqual((await run({})).output,[1,['fixture.service']]);
+  await assert.rejects(run({loop:true}),/plugin_execution/);
+  await assert.rejects(runIsolatedCommand(program,'inspect',{},null,async()=>{throw Error('plugin_rpc_denied');}),/plugin_rpc_denied/);
+  assert.deepEqual((await run({})).output,[1,['fixture.service']]);
+});
+
+test('scheduler cancels withdrawn grants, reorders changed versions and stops pending work',async()=>{
+  const signals:AbortSignal[]=[];
+  const bundle={id:'fixture.clock',version:'1.0.0',server:{tasks:[{name:'run',command:'main',every:30}]}};
+  const entry={enabled:true,policy:'optional',bundle};
+  const scheduler=startPluginScheduler({
+    ready:true,read:async()=>({items:[entry]}),note:async()=>{},
+    runTask:async(_id,_name,_at,signal)=>{
+      signals.push(signal!);
+      await new Promise<void>(resolve=>signal!.addEventListener('abort',()=>resolve(),{once:true}));
+    }
+  });
+  await scheduler.tick(0);await scheduler.tick(30000);
+  bundle.version='1.1.0';
+  await scheduler.tick(32000);
+  assert.equal(signals[0]?.aborted,true);
+  await scheduler.tick(60000);
+  assert.equal(signals.length,1);
+  await scheduler.tick(62000);
+  entry.policy='forbidden';
+  await scheduler.tick(63000);
+  assert.equal(signals[1]?.aborted,true);
+  entry.policy='optional';
+  await scheduler.tick(64000);await scheduler.tick(94000);
+  scheduler.stop();
+  assert.equal(signals[2]?.aborted,true);
+});
+
+test('blank author project produces an independent two-sided guard and checks both engine ranges',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'plugin-author-'));
+  try{
+    assert.throws(()=>createPlugin(dir,'closechat.reserved'));
+    createPlugin(dir,'paper.delivery');
+    assert.throws(()=>createPlugin(dir,'paper.other'),/overwrite/);
+    await compile(dir);
+    const bundle=packageToBundle(readFileSync(join(dir,'dist','closechat.plugin.ccplug')));
+    assert.equal(bundle.id,'paper.delivery');
+    assert.ok(bundle.client!.surfaces![0]!.html!.includes('签收口令'));
+    assert.equal((await activateClient(bundle)).interactions?.items.length,3);
+    assert.equal(await invoke(bundle.server!.program!,'inspect',{sender:'peer',settings:{owner:'owner',tag:'abc'},text:'[abc] ok'}),true);
+    assert.deepEqual(compatibilityReport(bundle).results.map(row=>row.accepted),[false,true,true,false,false]);
+    assert.throws(()=>parseBundle({...bundle,permissions:bundle.permissions.filter(p=>p!=='auth.password.v1')}));
+    assert.throws(()=>parseBundle({...bundle,access:{...bundle.access,table:'other'}}));
+    assert.throws(()=>parseBundle({...bundle,engines:{server:'^2.0.0'}}),/plugin_incompatible/);
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });
