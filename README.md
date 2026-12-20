@@ -1,10 +1,10 @@
 # CloseChat
 
-CloseChat 是面向社区的自部署私聊服务，使用 TypeScript、pnpm workspace、Fluent UI React、Koa、独立 WebSocket 网关、MySQL 和 Redis。你可以在自己的服务器上邀请好友、同步消息和附件，并按需安装插件。
+自部署云聊服务，使用 TypeScript、pnpm workspace、Fluent UI React、Koa、独立 WebSocket 网关、MySQL 和 Redis。消息采用 MTProto 2.0 封包；服务端持有设备密钥并可解密以支持历史与多设备同步，因此当前版本不是端到端加密（E2EE）
 
-消息采用 MTProto 2.0 设备封包。服务端持有设备密钥，能解密云聊内容以提供历史记录和多端同步。当前版本不提供端到端加密（E2EE）。部署前请了解[服务端信任边界](docs/architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)。
+一个只给亲近朋友用的加密聊天站，只留给彼此信任愿意和我好好说话的人
 
-首次部署请从 [Ubuntu 安装与升级](docs/operations/07-UBUNTU-DEPLOYMENT.md) 和[管理端初始化](docs/operations/06-ADMIN-CONSOLE.md)开始。参与开发可以查阅[源码运行与检查](docs/operations/03-POWERSHELL-AND-CI.md)或[插件开发指南](docs/plugin-development/README.md)。
+不待见我的人也不会用我的东西（压扁）
 
 <p align="center">
   <img src="assets/shot.png" alt="CloseChat 聊天界面" />
@@ -20,6 +20,7 @@ closechat/
     ws-server/  WebSocket 认证、同步、消息投递与在线状态
     frontend/   Fluent UI 聊天、管理页面和客户端状态
   docs/         架构、协议、界面、媒体与运维设计
+  _audit/       本机协作纪律与开发记录，不进入版本库
   scripts/
     build/      后端、前端构建与发布归档
                其他开发、检查和密钥脚本
@@ -29,10 +30,10 @@ closechat/
 
 ## 开发与调试
 
-使用 Node.js 22.18 至 24 和 pnpm 10，在源码仓库根目录运行。普通检查不连接数据库，跨包集成只接受专用回环夹具。启动前按[开发配置](docs/operations/03-POWERSHELL-AND-CI.md#源码工作区首次启动顺序)准备独立开发库。
+在仓库根目录运行。普通检查不连接数据库；跨包集成只接受专用回环夹具。
 
 ```powershell
-pnpm install --frozen-lockfile
+pnpm install
 pnpm run check                # 完整发布门禁（环境契约、三包类型检查、全部离线测试）
 pnpm run test                 # 仅全部离线测试
 pnpm run typecheck            # 仅类型检查
@@ -57,11 +58,12 @@ pnpm run check:workspace      # 检查 .env.example 契约
 pnpm run check:local          # 只读检查本机 .env
 pnpm run db:plan              # 生成只读数据库结构计划
 pnpm run db:check             # 只读结构校验
-pnpm run db:sync "--digest=<sha256>" # 仅在存在新增结构并完成备份和审阅后执行
+pnpm run db:sync -- --digest=<sha256> # 应用与本次审阅摘要一致的数据库计划
 
 pnpm run plugins:check        # 重算预装插件清单并运行插件工程测试
 pnpm run plugin:export <名称> # 把内置或示例插件导出为带 CI 的独立工程（输出到 .local/plugin-projects）
 
+pnpm run env:init             # 创建 .env，或补齐缺失的环境变量键
 pnpm run secrets:init         # 补齐本机密钥材料
 pnpm run dev                   # 开发服务器（聊天 17880、管理 17883）
 pnpm run dev:frontend -- --target=<已有服务器>   # 仅前端：本地页面，API/WS 代理到已有服务器
@@ -72,14 +74,16 @@ CI 的 integration job 使用隔离 MySQL、Redis、MinIO 和 Chromium，执行�
 
 ## 生产包依赖管理
 
-以下两条命令仅随新版预编译归档提供。请在解压后包含 `package.json` 和 `pnpm-lock.yaml` 的发布根目录执行。
+以下两条命令可在解压后的生产根目录执行
+
+注意：正式发布后会支持更多的部署方式，手动补齐依赖显然是不够的，此处只是临时的方案喵
 
 ```bash
 pnpm run deps:ensure          # 按锁文件安装或补齐服务端生产依赖
 pnpm run deps:check           # 只读检查安装记录和模块入口
 ```
 
-首次部署或覆盖升级时可以提前运行这两条命令，检查网络、权限和依赖。发布包的聊天和管理入口启动时也会按需补装，直接用 Node 启动同样生效。正常重启无需手动安装。原生一键安装、全局 CLI 和官方容器镜像仍在[社区发布计划](docs/plans/COMMUNITY-RELEASE.md)中。
+首次部署或覆盖升级时，可以在启动前运行这两条命令
 
 配置、密钥保留和升级步骤见[安装与升级](docs/operations/07-UBUNTU-DEPLOYMENT.md)。
 

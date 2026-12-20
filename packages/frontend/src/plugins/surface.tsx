@@ -4,16 +4,17 @@
  * narrow message bridge and never expose host objects or credentials.
  */
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { MoreHorizontalRegular } from '@fluentui/react-icons';
 import { AppMenu, frameAnchor, type Anchor } from '../surface-motion.tsx';
 import { Button, MenuTrigger, MenuList, MenuItem, MenuPopover, Text, makeStyles } from '@fluentui/react-components';
 import {PluginFault,sourceFrames} from '../../../plugin-loader/diagnostics.ts';
 import type { ClientSurface } from '@closechat/shared/plugins';
 import { sealSurfaceDocument, surfaceLocations } from '../../../plugin-loader/ui-surface.ts';
-import { PageHeader, SettingsBody } from '../ui.tsx';
+import { PageHeader, PageSpinner, SettingsBody } from '../ui.tsx';
 import { PageTransition } from '../motion.tsx';
 import { ConversationPickerDialog } from '../pages/conversation-list.tsx';
-import { navigate, usePath, currentPath } from '../router.tsx';
+import { navigate, usePath, useLivePath, currentPath } from '../router.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { useThemeMode } from '../theme.tsx';
 import { themeFor } from '../theme-ramp.ts';
@@ -32,7 +33,52 @@ const preferenceKey = /^[a-z][a-zA-Z0-9_-]{0,63}$/;
 const fallbackStorage = new Map<string, string>();
 // The settings body owns scrolling and its insets. Shrinking an iframe turns
 // the insets into permanent gutters around a second, clipped scroll viewport.
-const useStyles = makeStyles({ frame:{ width:'100%', flexShrink:0, display:'block', border:'none', backgroundColor:'transparent' } });
+const useStyles = makeStyles({
+  viewport:{ width:'100%', flexShrink:0, position:'relative', overflow:'clip' },
+  frame:{ display:'block', border:'none', backgroundColor:'transparent' },
+  loading:{ position:'absolute', inset:0, display:'flex' },
+});
+
+// Some emulated mobile viewports size opaque frames in physical pixels while
+// sizing the page in CSS pixels. A real high-DPI display alone is not a mismatch.
+// The frame cannot choose a scale. Both axes must confirm the host measurement.
+function useSurfaceViewport(frame: React.RefObject<HTMLIFrameElement>, html: string | null) {
+  const [scale, setScale] = useState(1);
+  useLayoutEffect(() => {
+    setScale(1);
+    const node = frame.current;
+    if (!node || !html || !('devicePixelContentBoxSize' in ResizeObserverEntry.prototype)) return;
+    let nativeDensity = 0;
+    let width = 0, height = 0;
+    const reconcile = () => {
+      if (!nativeDensity || !width || !height) return;
+      const ratio = window.devicePixelRatio / nativeDensity;
+      if (Math.abs(width - node.clientWidth) <= 1 && Math.abs(height - node.clientHeight) <= 1) {
+        setScale(1);
+      } else if (ratio >= 0.5 && ratio <= 4 && Math.abs(ratio - 1) > 0.01 &&
+        Math.abs(width * ratio - node.clientWidth) <= 3 && Math.abs(height * ratio - node.clientHeight) <= 3) {
+        setScale(ratio);
+      }
+    };
+    const observer = new ResizeObserver(([entry]) => {
+      const box = entry?.devicePixelContentBoxSize[0];
+      if (!box || !entry || entry.contentRect.width < 1) return;
+      nativeDensity = Math.round(box.inlineSize / entry.contentRect.width * 64) / 64;
+      reconcile();
+    });
+    const receive = (event: MessageEvent) => {
+      if (event.source !== node.contentWindow || event.data?.source !== 'closechat.plugin' || event.data.type !== 'viewport') return;
+      const size = event.data.args;
+      if (!Array.isArray(size) || size.length !== 2 || !size.every(n => Number.isInteger(n) && n > 0)) return;
+      [width, height] = size;
+      reconcile();
+    };
+    observer.observe(node);
+    window.addEventListener('message', receive);
+    return () => { observer.disconnect(); window.removeEventListener('message', receive); };
+  }, [frame, html]);
+  return scale;
+}
 
 function errorCode(error: unknown) {
   if (error instanceof ApiError && /^[a-z][a-z0-9_]{0,63}$/.test(error.code)) return error.code;
@@ -62,12 +108,14 @@ function savePreference(key: string, value: unknown): boolean {
 }
 
 type HeaderAction = { id:string; label:string; disabled:boolean; select:()=>void };
-type FrameProps = { setMenu?:(items: HeaderAction[])=>void; entry: Entry; surface: ClientSurface; minHeight?: number; route?: string; conversation?: string | undefined };
+type FrameProps = { setMenu?:(items: HeaderAction[])=>void; onLayout?:(ready:boolean)=>void;
+  entry: Entry; surface: ClientSurface; minHeight?: number; route?: string; conversation?: string | undefined };
 
-export function PluginSurface({ entry, surface, route, conversation, setMenu, minHeight = 120 }: FrameProps) {
+export function PluginSurface({ entry, surface, route, conversation, setMenu, onLayout, minHeight = 120 }: FrameProps) {
   const classes = useStyles();
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(minHeight);
+  const measured = useRef(false);
   const ready = useRef(false);
   const [painted,setPainted]=useState<string|null>(null);
   const revealTimer=useRef<number>();
@@ -76,6 +124,8 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
   const reveal=(fallback=false)=>{
     if(shown.current)return;
     shown.current=true;
+    // A static document without resize support uses its initial layout.
+    if (!ready.current && !measured.current) onLayout?.(true);
     trace(latest.current.entry.bundle,'界面 '+surface.id+(fallback?' · 兼容显示':' · 主题已应用'),mounting.current,
       fallback&&ready.current?'warning':'info');
     window.clearTimeout(revealTimer.current);
@@ -86,7 +136,7 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
   const { mode, accent, accentOptions, isDark, setAccent } = useThemeMode();
   const pluginId = entry.bundle.id;
   const path = route ?? '';
-  const liveRoute = usePath();
+  const liveRoute = useLivePath();
   const revoke = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     if (route && liveRoute.split('?')[0] !== route.split('?')[0]) revoke.current?.();
@@ -121,6 +171,10 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
   const document = useMemo(() => {
     try { return sealSurfaceDocument(surface.html ?? ''); } catch { return null; }
   }, [surface.html]);
+  const scale = useSurfaceViewport(frame, document);
+  useLayoutEffect(() => {
+    frame.current?.contentWindow?.postMessage({source:'closechat.host',type:'raster',enabled:scale>1}, '*');
+  }, [scale]);
   const theme = useMemo(() => {
     const fluent = themeFor(accent, isDark, accentOptions);
     const tokens: Record<string, string | number> = {};
@@ -145,6 +199,8 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
     setPainted(null);
     lastTheme.current = '';
     setHeight(minHeight);
+    measured.current = false;
+    onLayout?.(false);
     return ()=>window.clearTimeout(revealTimer.current);
   }, [pluginId, surface.id, document]);
 
@@ -346,10 +402,10 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
               const query=new URLSearchParams();
               if(parent)query.set('page',parent);
               if(!current.conversation&&current.context.scope)query.set('conversation',current.context.scope);
-              navigate(root+(query.size?'?'+query:''),{replace:true});
+              navigate(root+(query.size?'?'+query:''),{replace:true,intent:'back'});
             }
-            else if (current.conversation) navigate('/messages/' + current.conversation, { replace: true });
-            else navigate(current.context.scope ? root : current.surface.slot === 'settings.page' ? '/settings' : '/plugins', { replace: true });
+            else if (current.conversation) navigate('/messages/' + current.conversation, { replace: true, intent:'back' });
+            else navigate(current.context.scope ? root : current.surface.slot === 'settings.page' ? '/settings' : '/plugins', { replace: true, intent:'back' });
             return;
           }
           if (method === 'openPage') {
@@ -393,7 +449,10 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
           }
           if (method === 'resize') {
             if (typeof args.height !== 'number' || !Number.isFinite(args.height)) throw Error('plugin_invalid');
+            if (args.transient !== undefined && typeof args.transient !== 'boolean') throw Error('plugin_invalid');
+            measured.current = true;
             setHeight(Math.max(60, Math.min(4000, Math.ceil(args.height))));
+            onLayout?.(!args.transient);
             reply(true, true);
             return;
           }
@@ -420,17 +479,26 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
       revoke.current = null;
       access.lock();
     };
-  }, [document, pluginId, surface.id, setMenu, entry.bundle.access]);
+  }, [document, pluginId, surface.id, setMenu, onLayout, entry.bundle.access]);
 
   if (!document) return <Text role="alert">此插件的界面无法加载。</Text>;
-  return <><iframe ref={frame} className={classes.frame} srcDoc={document} sandbox="allow-scripts"
+  // The compositor also limits painting to the root raster extent. Extending
+  // only the frame leaves its far edge clickable but invisible in device mode.
+  return <>
+    {scale > 1 && createPortal(<div aria-hidden="true" data-surface-raster=""
+      style={{position:'absolute',top:0,left:0,width:scale * 100 + 'vw',height:1,pointerEvents:'none'}}/>, window.document.body)}
+    <div className={classes.viewport} style={{height, minHeight:route && painted!==document ? '100%' : undefined}} data-plugin-viewport="">
+    {painted!==document && <div className={classes.loading}><PageSpinner/></div>}
+    <iframe ref={frame} className={classes.frame} srcDoc={document} sandbox="allow-scripts"
     onLoad={()=>{
       // Old SDK and static pages do not acknowledge the first themed paint.
       window.clearTimeout(revealTimer.current);
       revealTimer.current=window.setTimeout(()=>reveal(true),ready.current?500:120);
     }}
     referrerPolicy="no-referrer" title={surface.title}
-    data-plugin-surface={entry.bundle.id + ':' + surface.id} data-themed={painted===document} style={{ height, colorScheme:isDark?'dark':'light',visibility:painted===document?'visible':'hidden' }} />
+    data-plugin-surface={entry.bundle.id + ':' + surface.id} data-themed={painted===document}
+    style={{width:scale * 100 + '%', height:Math.ceil(height * scale), colorScheme:isDark?'dark':'light',visibility:painted===document?'visible':'hidden' }} />
+    </div>
     {picker && <ConversationPickerDialog anchor={picker.anchor} conversations={conversations} accountId={sessionStore.get().identity?.account_id ?? ''}
       onResult={finishPicker} />}</>;
 }
@@ -440,6 +508,7 @@ function SurfacePage({ entry, surface, settings, conversation }: {
 }) {
   const path = usePath();
   const [menu, setMenu] = useState<HeaderAction[]>([]);
+  const [scrollReady, setScrollReady] = useState(false);
   const actions = menu.length ? <AppMenu>
     <MenuTrigger disableButtonEnhancement>
       <Button appearance="subtle" aria-label="更多操作" icon={<MoreHorizontalRegular />} />
@@ -464,12 +533,10 @@ function SurfacePage({ entry, surface, settings, conversation }: {
     parent=node.parent;
   }
   ancestors.push(...parents);
-  const body = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { body.current?.scrollTo({ top: 0 }); }, [path]);
   return <PageTransition path={search ?? ''} preserve>
     <PageHeader title={page?.title ?? (scoped ? '指定会话' : surface.title)} ancestors={ancestors} actions={actions} />
-    <SettingsBody bodyRef={body}>
-      <PluginSurface key={entry.bundle.id + ':' + surface.id} entry={entry} surface={surface} route={path} setMenu={setMenu} conversation={conversation} minHeight={settings ? 160 : 320} />
+    <SettingsBody scrollReady={scrollReady}>
+      <PluginSurface key={entry.bundle.id + ':' + surface.id} entry={entry} surface={surface} route={path} setMenu={setMenu} onLayout={setScrollReady} conversation={conversation} minHeight={settings ? 160 : 320} />
     </SettingsBody>
   </PageTransition>;
 }
@@ -488,7 +555,7 @@ export function PluginSettingsEntry({ section, conversation }: { section: string
     if (known.active && known.storageReady !== false) return <SurfacePage entry={known} surface={surface} settings conversation={conversation} />;
     return <>
       <PageHeader title={surface.title} ancestors={ancestors} />
-      <SettingsBody>{state.pending ? '正在装载插件' : state.failed ? '无法同步插件目录，请检查连接后刷新。'
+      <SettingsBody loading={state.pending}>{state.failed ? '无法同步插件目录，请检查连接后刷新。'
         : !state.ready ? '服务器的插件存储尚未就绪，请联系管理员完成基础表升级。'
           : known.storageReady === false ? '数据表尚未同步，插件已停止加载。'
             : known.fault ? '插件入口装载失败，已暂停此版本。'
@@ -497,7 +564,7 @@ export function PluginSettingsEntry({ section, conversation }: { section: string
   }
   return <>
     <PageHeader title="插件设置" ancestors={ancestors} />
-    <SettingsBody>{state.pending ? '正在装载插件' : state.failed ? '无法同步插件目录，请检查连接后刷新。'
+    <SettingsBody loading={state.pending}>{state.failed ? '无法同步插件目录，请检查连接后刷新。'
       : !state.ready ? '服务器的插件存储尚未就绪，请联系管理员完成基础表升级。'
         : '此插件当前未启用或没有设置页面。'}</SettingsBody>
   </>;
@@ -510,7 +577,7 @@ export function PluginPrimaryPage({ pluginId, surfaceId }: { pluginId: string; s
   if (entry && surface && entry.active && entry.storageReady !== false) return <SurfacePage entry={entry} surface={surface} settings={false} />;
   return <>
     <PageHeader title={surface?.title ?? '插件页面'} ancestors={[{ label: '插件管理', to: '/plugins' }]} />
-    <SettingsBody>{state.pending ? '正在装载插件' : !entry ? '此插件当前不可用，请返回插件管理。'
+    <SettingsBody loading={state.pending}>{!entry ? '此插件当前不可用，请返回插件管理。'
       : '此页面当前不可用。'}</SettingsBody>
   </>;
 }

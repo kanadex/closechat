@@ -17,11 +17,10 @@ import { PLUGIN_PACKAGE_LIMIT, packageToBundle } from '../../../plugin-loader/pa
 import { activateClient, runTool } from '../../../plugin-loader/isolate.ts';
 import { clientFrames,clientBindings, changeLocal, clearToolDraft, githubBundle, logs, peekToolDraft, pluginState, record, type Entry } from './runtime.ts';
 import { useStore } from '../stores.ts';
-import { CredentialInput, PageHeader, ConfirmDialog } from '../ui.tsx';
+import { CredentialInput, PageHeader, PageSpinner, ConfirmDialog } from '../ui.tsx';
 import { ChoiceMenu } from '../surface-motion.tsx';
 import { PageTransition } from '../motion.tsx';
-import { navigate, tabResume } from '../router.tsx';
-import { captureScroll, restoreScroll, type ScrollSnapshot } from '../scroll-resume.ts';
+import { navigate, tabResume, useRouteScroll } from '../router.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { describeError } from '../api.ts';
 import { runPluginCommand } from '../secure-projection.ts';
@@ -60,7 +59,7 @@ const categories = { appearance:'外观', privacy:'隐私', productivity:'效率
 const dependencyLabel = (list: Bundle['requires']) => list.map(dep => typeof dep === 'string' ? dep : dep.id + ' ' + dep.version).join('、') || '无';
 const useStyles = makeStyles({
   scroll:{flexGrow:1,minHeight:0,overflowY:'auto',overflowX:'hidden',backgroundColor:tokens.colorNeutralBackground2},
-  body:{display:'flex',flexDirection:'column',gap:'16px',margin:'0 auto',maxWidth:'1080px',padding:'18px 24px 40px',
+  body:{display:'flex',flexDirection:'column',minHeight:'100%',gap:'16px',margin:'0 auto',maxWidth:'1080px',padding:'18px 24px 40px',
     boxSizing:'border-box',width:'100%',overflowWrap:'anywhere','@media (max-width:600px)':{padding:'12px'}},
   grid:{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(min(390px,100%),1fr))',gap:'14px'},
   card:{display:'flex',flexDirection:'column',minWidth:0,gap:'12px',padding:'18px',backgroundColor:tokens.colorNeutralBackground1,
@@ -104,16 +103,9 @@ function Intro({admin, accept}:{admin:boolean;accept:()=>void}) {
     <Button appearance="primary" onClick={accept}>我已了解，进入插件管理</Button></div>;
 }
 
-function ScrollBody({name,children,ready}:{name:string;children:ReactNode;ready:boolean}) {
+function ScrollBody({children,ready}:{children:ReactNode;ready:boolean}) {
   const s=useStyles();
-  const body=useRef<HTMLDivElement>(null);
-  useLayoutEffect(()=>{
-    const root=body.current;
-    if (!root || !ready) return;
-    const previous=tabResume.read<ScrollSnapshot>(name);
-    if (previous) restoreScroll(root,previous,'[data-plugin]','data-plugin');
-    return ()=>tabResume.save(name,captureScroll(root,'[data-plugin]','data-plugin'));
-  },[name,ready]);
+  const body=useRouteScroll({anchor:'data-plugin', ready});
   return <div className={s.scroll} ref={body} data-plugin-scroll=""><div className={s.body}>{children}</div></div>;
 }
 
@@ -349,7 +341,7 @@ function PluginFormCard({bundle, form}:{bundle:Bundle;form:PluginForm}) {
   return <section className={s.card} data-plugin-form={form.id}>
     <Text weight='semibold'>{form.title}</Text>
     {form.description?<Text className={s.muted}>{form.description}</Text>:null}
-    {loading?<Spinner label='正在读取设置'/>:loadFailed?<div role='alert' className={s.row}>
+    {loading?<PageSpinner/>:loadFailed?<div role='alert' className={s.row}>
       <Text>无法读取当前设置，请检查插件状态后重试。</Text>
       <Button onClick={()=>setAttempt(n=>n+1)}>重新读取</Button></div>:<form className={s.form} onSubmit={event=>{event.preventDefault();submit();}}>
       {form.fields.map(field)}
@@ -572,7 +564,9 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
   }
   function content(){
     if(intro)return <Intro admin={!!admin} accept={()=>{try{localStorage.setItem(consent,'1');}catch{}setIntro(false);}}/>;
-    if(pending)return <Spinner label="正在读取插件"/>;
+    // Cold start publishes local entries before the hosted catalog has been
+    // verified. Only a background sync has a complete list to keep on screen.
+    if(pending)return <PageSpinner/>;
     if(error)return <Button onClick={()=>setRefresh(x=>x+1)}>读取失败，重试</Button>;
     if(id==='client-install'&&admin){
       const hosted=entries.filter(e=>!!e.bundle.client);
@@ -632,13 +626,12 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
     const visible=entries.filter(e=>[e.bundle.name,e.bundle.id,e.bundle.description,e.bundle.author].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
     return <><div className={s.row}><Input className={s.fill} aria-label="搜索插件" placeholder="搜索插件或作者" contentBefore={<SearchRegular/>}
       value={query} onChange={(_,d)=>{setQuery(d.value);tabResume.save(base+':query',d.value);}}/>
-      <Button icon={<ArrowClockwiseRegular/>} aria-label="刷新插件" onClick={()=>admin?setRefresh(x=>x+1):window.dispatchEvent(new Event('closechat:plugins'))}/>
+      <Button icon={!admin && client.syncing ? <Spinner size="tiny"/> : <ArrowClockwiseRegular/>} aria-label="刷新插件" onClick={()=>admin?setRefresh(x=>x+1):window.dispatchEvent(new Event('closechat:plugins'))}/>
       <Button appearance="subtle" onClick={()=>setIntro(true)}>使用说明</Button>
       {admin?<Button icon={<ShieldCheckmarkRegular/>} onClick={()=>navigate(base+'/policy')}>策略</Button>:null}
       {admin?<Button icon={<PuzzlePieceRegular/>} onClick={()=>navigate(base+'/client-install')}>客户端自动安装</Button>:null}
       <Button disabled={!allowed} icon={<AddRegular/>} appearance="primary" onClick={()=>navigate(base+'/install')}>安装</Button></div>
-      {!admin&&(client.pending||client.syncing)?<Text role="status">正在同步服务器插件目录…</Text>:null}
-      {!admin&&!client.pending&&!client.syncing&&!client.failed&&client.lastSync?<Text size={200} className={s.muted}>
+      {!admin&&!client.failed&&client.lastSync?<Text size={200} className={s.muted}>
         上次同步 {new Date(client.lastSync).toLocaleTimeString()}，目录版本 {client.revision}</Text>:null}
       {!admin&&client.failed?<div role="status">无法同步服务器目录，请刷新重试。</div>:null}
       {admin&&ready&&!allowed?<Text>当前角色仅可查看插件。</Text>:null}
@@ -650,7 +643,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
   }
   const ancestors=id&&!intro?[{label:'插件管理',to:base},...(selected&&(sub==='database'||sub==='page')?[{label:selected.bundle.name,to:base+'/'+id}]:[])]:[];
   return <PageTransition path={path}><PageHeader title={intro?'插件':title} ancestors={ancestors}/>
-    <ScrollBody key={path} name={path} ready={!intro&&!pending}>{content()}</ScrollBody>
+    <ScrollBody key={path} ready={!intro&&!pending}>{content()}</ScrollBody>
     <ConfirmDialog open={!!remove} options={{title:'卸载插件',message:'将移除插件及保留的上一版本。依赖它的插件须先卸载。',danger:true}}
       onCancel={()=>setRemove(null)} onConfirm={()=>{if(remove)void save(actions(remove,'remove'));setRemove(null);}}/>
   </PageTransition>;

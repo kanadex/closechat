@@ -1,5 +1,9 @@
 :root { font-synthesis: none; }
 html, body, #root { height: 100%; margin: 0; }
+/* Only while correcting a measured opaque-frame density mismatch. The page
+   scrolls in its normal panes. The extra raster area must not become a pan target. */
+html:has(body > [data-surface-raster]) { overflow: hidden; touch-action: pinch-zoom; }
+html:has(body > [data-surface-raster]) [data-settings-body] { overscroll-behavior: contain; }
 body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
 *, *::before, *::after { box-sizing: border-box; }
 html[data-theme="dark"] { background: #1b1a19; }

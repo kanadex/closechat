@@ -173,8 +173,17 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
     readme:'# 界面夹具\n\n验证隔离界面。',engines:{client:'^1.0.0'},platforms:['web'],requires:[],optional:[],
     permissions:['ui.surface.v1','settings.page.v1'],
     client:{slots:['settings.page','primary.navigation'],surfaces:[
-      {id:'settings',title:'设置',slot:'settings.page',entry:'ui/settings/index.html',html:surfaceDocument('设置','<div id="surface-state">等待</div><button id="trace">测试错误</button>',
-        "void (async()=>{const init=await window.closechat.ready;document.getElementById('surface-state').textContent='settings:'+init.surface.title;window.addEventListener('error',e=>e.preventDefault());document.querySelector('#trace').onclick=function crashSurface(){throw Error('private-surface')};})();")},
+      {id:'settings',title:'设置',slot:'settings.page',pages:[{id:'detail',title:'二级设置'}],entry:'ui/settings/index.html',html:surfaceDocument('设置','<div id="surface-state">等待</div><button id="trace">测试错误</button><button id="child">详情</button>',
+        `void (async()=>{
+          const api=window.closechat, init=await api.ready;
+          document.getElementById('surface-state').textContent='settings:'+init.surface.title;
+          window.addEventListener('error',e=>e.preventDefault());
+          document.querySelector('#trace').onclick=function crashSurface(){throw Error('private-surface')};
+          document.querySelector('#child').onclick=()=>api.openPage('detail');
+          const size=ctx=>api.resize(ctx.page?200:1800);
+          api.onContext(size);
+          size(init.context);
+        })();`)},
       {id:'workspace',title:'界面画布',slot:'primary.navigation',entry:'ui/workspace/index.html',html:surfaceDocument('界面画布','<button id="surface-open" type="button">打开设置</button><div id="surface-state">等待</div>',
         "void (async()=>{await window.closechat.ready;document.getElementById('surface-state').textContent='workspace:ready';document.getElementById('surface-open').addEventListener('click',()=>{void window.closechat.navigate('/settings/plugins/fixture.surface/settings');});})();")},
     ]},
@@ -189,10 +198,31 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   const surfaceCard=desktop.locator('[data-plugin="fixture.surface"]');
   await surfaceCard.getByRole('switch').press('Space');
   await surfaceCard.locator('input:checked').waitFor({state:'attached'});
+  const pluginList = desktop.locator('[data-plugin-scroll]');
+  const listPosition = await pluginList.evaluate(el => { el.scrollTop=el.scrollHeight; return el.scrollTop; });
+  assert.ok(listPosition > 0);
+  const nav = desktop.getByRole('navigation',{name:'主导航'});
+  await nav.getByRole('link',{name:'好友',exact:true}).click();
+  await desktop.locator('[data-friends-list]').waitFor();
+  await nav.getByRole('link',{name:'插件',exact:true}).click();
+  await surfaceCard.waitFor();
+  assert.ok(Math.abs(await pluginList.evaluate(el=>el.scrollTop) - listPosition) <= 2, 'plugin tab keeps list position');
   await desktop.goto(base + '/settings/plugins/fixture.surface/settings');
   const settingsSurface=desktop.frameLocator('iframe[data-plugin-surface="fixture.surface:settings"]');
   await settingsSurface.locator('#surface-state').waitFor();
   assert.equal(await settingsSurface.locator('#surface-state').textContent(),'settings:设置','settings surface did not receive init context');
+  const surfaceBody = desktop.locator('[data-settings-body]');
+  await desktop.waitForFunction(()=>document.querySelector('[data-settings-body]')!.scrollHeight>1500);
+  await desktop.emulateMedia({reducedMotion:'no-preference'});
+  await surfaceBody.evaluate(el=>{el.scrollTop=440;});
+  await settingsSurface.locator('#child').evaluate(el=>(el as HTMLElement).click());
+  await desktop.waitForURL(/\?page=detail$/);
+  assert.equal(await surfaceBody.evaluate(el=>el.scrollTop),440,'leaving frame must not jump to top');
+  await desktop.getByText('二级设置',{exact:true}).waitFor();
+  assert.equal(await surfaceBody.evaluate(el=>el.scrollTop),0);
+  await desktop.goBack();
+  await desktop.waitForFunction(()=>document.querySelector('[data-settings-body]')?.scrollTop===440);
+  await desktop.emulateMedia({reducedMotion:'reduce'});
   await desktop.getByRole('link',{name:'界面画布',exact:true}).click();
   const workspaceSurface=desktop.frameLocator('iframe[data-plugin-surface="fixture.surface:workspace"]');
   await workspaceSurface.locator('#surface-state').waitFor();

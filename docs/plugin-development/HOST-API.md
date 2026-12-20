@@ -87,8 +87,10 @@ const theme = await window.closechat.theme.get();
 const rows = await window.closechat.command('list', null);
 window.closechat.theme.onChange(next => document.documentElement.dataset.theme = next.mode);
 await window.closechat.storage.set('note', '只在本机保存');
-window.closechat.resize(document.body.scrollHeight);
+window.closechat.resize(Math.ceil(document.body.getBoundingClientRect().height));
 ```
+
+同一路由临时显示验证表单、等待页或一次性结果时，调用 `window.closechat.resize(height, { transient: true })`。这时宿主采用新高度，保留原列表位置。正文可读后再调用一次 `window.closechat.resize(height)`，即使两个页面等高也要通知。高度会随换行变化的页面可用 `ResizeObserver` 观察内容容器。请勿用这个标记表示鉴权成功，访问权限由设置会话独立校验。
 
 | 成员 | 输入 | 结果与边界 |
 | --- | --- | --- |
@@ -105,7 +107,7 @@ window.closechat.resize(document.body.scrollHeight);
 | `settings.lock()` / `settings.onLock(listener)` | 无或回调 | 丢弃授权并通知插件清空敏感界面。超时、离开页面及隐藏时自动失效 |
 | `navigate(to)` | 站内路径 | 只接受以单个 `/` 开头的非认证路径，拒绝协议相对路径与控制字符 |
 | `toast(tone, message)` | `success`、`info`、`warning`、`error` 与消息 | 走统一右上角通知，消息最长 300 字符 |
-| `resize(height)` | 像素高度 | 夹在 60 至 4000，宿主据此调整 iframe；数值非有限时拒绝 |
+| `resize(height, options?)` | 内容高度，单位为 CSS 像素 | 宿主取整并限制在 60 到 4000，拒绝非有限数值。临时屏幕可传 `{ transient: true }` 暂停路由滚动恢复 |
 | `storage.get(key)` / `storage.set(key, value)` | 标识键与 JSON 值 | 按插件隔离保存在当前浏览器，值序列化不超过 4096 字符；仓库写入失败时回退本页内存 |
 | `passkey.create(options)` / `passkey.get(options)` | 注册或断言选项 | 需要 `auth.passkey.v1`，经宿主顶层页面的系统认证器完成并返回 JSON 凭据 |
 | `local.get(key)` / `local.set(key, value)` | 标识键与布尔值 | 只保存本机插件偏好，与本插件回调共享，`client.blurPreference` 指定失焦清理键；键最长 31 字符 |

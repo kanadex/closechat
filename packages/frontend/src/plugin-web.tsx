@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Field, Input, Switch, Text, Textarea, makeStyles, tokens } from '@fluentui/react-components';
 import { CopyRegular } from '@fluentui/react-icons';
 import { ChoiceMenu } from './surface-motion.tsx';
-import { CredentialInput, ErrorState, LoadingState, SettingsBody, SettingsGroup, PageHeader, ConfirmDialog } from './ui.tsx';
+import { CredentialInput, ErrorState, SettingsBody, SettingsGroup, PageHeader, ConfirmDialog } from './ui.tsx';
 import { usePath } from './router.tsx';
 import { useAppToast } from './feedback.tsx';
 import { conversationsStore, useStore } from './stores.ts';
@@ -338,9 +338,8 @@ function PluginPage({ entry }: { entry: Entry }) {
 
   return <>
     <PageHeader title={entry.bundle.name} ancestors={[{ label: '设置', to: '/settings' }]} />
-    <SettingsBody>
+    <SettingsBody loading={!model.view && !model.error}>
       {model.error ? <ErrorState message={model.error} onRetry={() => void dispatch('init')} /> : null}
-      {!model.view && !model.error ? <LoadingState label="正在读取设置" /> : null}
       {model.view?.sections.map((section, index) => (
         <SettingsGroup key={section.title + index} title={section.title}>
           {section.description ? <Text className={styles.description}>{section.description}</Text> : null}
@@ -361,7 +360,7 @@ export function PluginSettingsPage({ pluginId }: { pluginId: string }) {
   const entry = known?.bundle.client?.view && known.active ? known : undefined;
   if (!entry) return <>
     <PageHeader title="插件设置" ancestors={[{ label: '设置', to: '/settings' }]} />
-    <SettingsBody>{state.pending ? '正在装载插件' : state.failed ? '无法同步插件目录，请检查连接后刷新。'
+    <SettingsBody loading={state.pending}>{state.failed ? '无法同步插件目录，请检查连接后刷新。'
       : !state.ready ? '服务器的插件存储尚未就绪，请联系管理员完成基础表升级。'
         : known?.storageReady === false ? '数据表尚未同步，插件已停止加载。'
           : known?.fault ? '插件入口装载失败，已暂停此版本。'

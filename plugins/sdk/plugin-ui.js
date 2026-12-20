@@ -124,7 +124,7 @@
     },
     navigate: (to) => call('navigate', { to }),
     toast: (tone, message) => call('toast', { tone, message }),
-    resize: (height) => notify('resize', { height }),
+    resize: (height, options) => notify('resize', options?.transient === true ? { height, transient: true } : { height }),
     theme: {
       get: () => call('theme.get', null),
       setAccent: (id) => call('theme.setAccent', { id }),

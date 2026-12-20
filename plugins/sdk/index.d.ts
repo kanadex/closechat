@@ -49,7 +49,8 @@ export interface SurfaceHostApi {
   openPage(page:string|null, scope?:string|null):Promise<boolean>;
   onContext(listener:(context:SurfaceContext)=>void):()=>boolean;
   toast(tone:'success'|'info'|'warning'|'error',message:string):Promise<boolean>;
-  resize(height:number):void;
+  /** Temporary screens use the space without replacing the route's scroll position. */
+  resize(height:number, options?:{transient?:boolean}):void;
   theme:{ get():Promise<SurfaceTheme>; setAccent(id:string):Promise<boolean>; onChange(listener:(theme:SurfaceTheme)=>void):()=>boolean };
   storage:{ get(key:string):Promise<unknown>; set(key:string,value:unknown):Promise<boolean> };
   passkey:{ openLocal():Promise<boolean>; create(options:PasskeyRegistrationOptions):Promise<PasskeyRegistrationCredential>; get(options:PasskeyAssertionOptions):Promise<PasskeyAssertionCredential> };

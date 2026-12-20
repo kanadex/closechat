@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LockClosedRegular, FingerprintRegular } from '@fluentui/react-icons';
+import { Spinner } from '@fluentui/react-components';
 import { createRoot } from 'react-dom/client';
 import type { SurfaceContext, SurfaceInit } from '@closechat/plugin-sdk';
 import { defaultRule, errorLabels, type Rule, type Timing, type VeilResult } from '../../src/protocol.ts';
@@ -94,11 +95,19 @@ function Settings() {
       setContext(init.context);
       unsubscribe = host.onContext(setContext);
     });
-    const resize = () => host.resize(Math.ceil(document.body.getBoundingClientRect().height));
-    const observer = new ResizeObserver(resize);
-    observer.observe(document.body);
-    return () => { live = false; unsubscribe(); observer.disconnect(); current.current++; };
+    return () => { live = false; unsubscribe(); current.current++; };
   }, []);
+
+  // The credential prompt and one-time result share the route, not the list's
+  // reading position. Report a change of screen even if its height is unchanged.
+  const transient = failed || !status || !context || !!code || (status.configured && !unlocked && page !== 'recover');
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => {
+      host.resize(Math.ceil(document.body.getBoundingClientRect().height), { transient });
+    });
+    observer.observe(document.body);
+    return () => observer.disconnect();
+  }, [transient]);
 
   useEffect(() => {
     let live = true;
@@ -188,7 +197,7 @@ function Settings() {
   }
 
   if (failed) return <Group title="无法读取设置"><Actions><Button onClick={() => retry(n => n + 1)}>重试</Button></Actions></Group>;
-  if (!status || !context) return <div role="status">正在读取设置…</div>;
+  if (!status || !context) return <div className="waiting"><Spinner size="medium" aria-label="正在加载" /></div>;
   const task: Work | undefined = !status.configured ? 'setup'
     : page === 'recover' ? 'recover' : !access ? 'unlock'
     : page === 'device' || page === 'register' || page === 'remove' ? page : page === 'rules' ? 'save' : page === 'password' || page === 'reissue' || page === 'scan' ? page : undefined;

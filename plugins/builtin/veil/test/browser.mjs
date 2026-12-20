@@ -41,8 +41,93 @@ export async function prepare({survivor,base,mark}) {
   assert.ok(/^[a-f0-9]{32}$/.test(secondRecovery) && secondRecovery!==firstRecovery,'recovery code was not rotated');
   await click(veilSurface,'已保存');
   await veilRecovery.waitFor({state:'detached'});
+  await veilSurface.getByLabel('当前口令',{exact:true}).waitFor();
+  const mobile=await survivor.context().newCDPSession(survivor);
+  try {
+    for (const [width,density] of [[420,2],[320,2],[390,1.5]]) {
+      await mobile.send('Emulation.setDeviceMetricsOverride',{width,height:820,deviceScaleFactor:density,mobile:true});
+      await mobile.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+      if(width===320) await survivor.reload();
+      await veilSurface.getByLabel('当前口令',{exact:true}).waitFor();
+      await survivor.waitForFunction(w=>document.documentElement.clientWidth===w,width,{timeout:3000});
+      const child=await (await survivor.locator(target).elementHandle()).contentFrame();
+      await child.waitForFunction(w=>Math.abs(innerWidth-(w-24))<=1 && document.documentElement.scrollHeight<=innerHeight+1,width,{timeout:5000});
+      const layout=await survivor.locator(target).evaluate(async frame=>{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+        const body=frame.closest('[data-settings-body]');
+        const css=getComputedStyle(body);
+        return {available:body.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight),
+          width:frame.parentElement.clientWidth,height:frame.parentElement.clientHeight};
+      });
+      const inside=await veilSurface.locator('body').evaluate(node=>({
+        width:innerWidth,height:innerHeight,content:document.documentElement.scrollHeight,
+        right:node.scrollWidth, bottom:node.querySelector('.credentialActions')?.getBoundingClientRect().bottom
+      }));
+      const sizes=JSON.stringify({width,layout,inside});
+      mark('mobile credential page '+sizes);
+      assert.ok(Math.abs(layout.width-layout.available)<=1 && Math.abs(inside.width-layout.width)<=1,sizes);
+      assert.ok(inside.right<=inside.width+1 && inside.content<=inside.height+1 && inside.bottom<=inside.height+1,sizes);
+      // In a clipped remote frame a button can pass hit testing without being
+      // painted. Sample the far edge of the actual action row in the compositor.
+      const marker=await veilSurface.locator('.credentialActions').evaluate(el=>{
+        el.style.boxShadow='inset -6px 0 0 rgb(37, 211, 127)';
+        const rect=el.getBoundingClientRect();
+        return {x:rect.right-3,y:rect.top+rect.height/2};
+      });
+      const origin=await survivor.locator(target).boundingBox();
+      const shot=await mobile.send('Page.captureScreenshot',{format:'png'});
+      const visible=await survivor.evaluate(async ({png,x,y})=>{
+        const img=new Image();
+        img.src='data:image/png;base64,'+png;
+        await img.decode();
+        const ctx=document.createElement('canvas').getContext('2d');
+        ctx.drawImage(img,-Math.round(x*devicePixelRatio),-Math.round(y*devicePixelRatio));
+        const [r,g,b]=ctx.getImageData(0,0,1,1).data;
+        return Math.abs(r-37)+Math.abs(g-211)+Math.abs(b-127)<15;
+      },{png:shot.data,x:origin.x+marker.x,y:origin.y+marker.y});
+      assert.ok(visible,'credential action row is painted at its right edge '+sizes);
+      await veilSurface.locator('.credentialActions').evaluate(el=>el.style.removeProperty('box-shadow'));
+      const y=Math.round(origin.y+100);
+      await mobile.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:width-50,y}]});
+      await mobile.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:50,y}]});
+      await mobile.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      await survivor.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await survivor.evaluate(()=>visualViewport.pageLeft),0,'horizontal gesture must not pan into the raster extent');
+    }
+  } finally {
+    await mobile.send('Emulation.clearDeviceMetricsOverride');
+    await mobile.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+    await mobile.detach();
+  }
+  await survivor.locator('[data-surface-raster]').waitFor({state:'detached',timeout:5000});
   await unlock(veilSurface);
   const sharedComputer=veilSurface.getByRole('switch',{name:'此浏览器使用公用电脑模式'});
+  await sharedComputer.waitFor();
+  const previous=survivor.viewportSize();
+  await survivor.setViewportSize({width:960,height:360});
+  await survivor.waitForFunction(selector=>{
+    const body=document.querySelector(selector)?.closest('[data-settings-body]');
+    return body && body.scrollHeight>body.clientHeight+200;
+  },target);
+  const originalVisit=await survivor.locator(target).evaluate(el=>{
+    const body=el.closest('[data-settings-body]');
+    body.scrollTop=200;
+    return {id:history.state?.visit,top:body.scrollTop,height:body.scrollHeight};
+  });
+  assert.equal(originalVisit.top,200);
+  await survivor.getByRole('link',{name:'好友',exact:true}).click();
+  await survivor.locator('[data-friends-list]').waitFor();
+  await survivor.getByRole('link',{name:'设置',exact:true}).click();
+  await unlock(veilSurface);
+  await sharedComputer.waitFor();
+  await survivor.waitForFunction(selector=>Math.abs(document.querySelector(selector)?.closest('[data-settings-body]').scrollTop-200)<2,target,{timeout:5000}).catch(async error=>{
+    const resumed=await survivor.locator(target).evaluate(el=>{
+      const body=el.closest('[data-settings-body]');
+      return {id:history.state?.visit,top:body.scrollTop,height:body.scrollHeight};
+    });
+    throw new Error('plugin settings return '+JSON.stringify({originalVisit,resumed}),{cause:error});
+  });
+  await survivor.setViewportSize(previous);
   await sharedComputer.press('Space');
   await veilSurface.getByText('不使用通行密钥，切换窗口时清空临时内容。').waitFor();
   await click(veilSurface,'通行密钥');

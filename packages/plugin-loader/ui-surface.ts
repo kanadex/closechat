@@ -36,6 +36,19 @@ function report(error){
 }
 addEventListener("error",e=>report(e.error));
 addEventListener("unhandledrejection",e=>report(e.reason));
+function viewport(){
+  parent.postMessage({source:"closechat.plugin",type:"viewport",args:[innerWidth,innerHeight]},"*");
+}
+addEventListener("DOMContentLoaded",viewport,{once:true});
+addEventListener("resize",viewport);
+/* Frame gestures do not inherit the host touch-action. */
+const rasterStyle=document.createElement("style");
+rasterStyle.textContent="html{touch-action:pan-y pinch-zoom}";
+addEventListener("message",event=>{
+  if(event.source!==parent||event.data?.source!=="closechat.host"||event.data.type!=="raster")return;
+  if(event.data.enabled===true)document.head.append(rasterStyle);
+  else rasterStyle.remove();
+});
 })();</script>`.replace(/\r?\n/g,'');
 const policyTag = '<meta http-equiv="Content-Security-Policy" content="' + SURFACE_CSP + '">'+monitor;
 

@@ -5,7 +5,7 @@ import {Button,Input,DialogActions,DialogBody,DialogContent,DialogSurface,Dialog
 import {SettingsRegular,FingerprintRegular} from '@fluentui/react-icons';
 import {AppDialog,AppMenu,dialogAnchor,triggerCenter,type Anchor} from '../surface-motion.tsx';
 import {CredentialInput} from '../ui.tsx';
-import {navigate,usePath} from '../router.tsx';
+import {navigate,useLivePath} from '../router.tsx';
 import {ApiError} from '../api.ts';
 import {useAppToast} from '../feedback.tsx';
 import {protectMessages,runPluginCommand} from '../secure-projection.ts';
@@ -65,7 +65,7 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
   const styles=useStyles();
   const origin=useRef<Anchor|null>(null);
   const epoch=useRef(0);
-  const path=usePath();
+  const path=useLivePath();
   const active=!!(entry.hasServer&&bundle.access?.activeView&&!restricted&&path.split('?')[0]==='/messages/'+conversation);
   let latest=0;
   if(active)for(let i=messages.length-1;i>=0;i--){
