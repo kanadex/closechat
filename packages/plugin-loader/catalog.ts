@@ -8,7 +8,7 @@ import type { Bundle, Catalog, Installation, Negotiation, PluginProfile, PublicP
 export const webProfile:PluginProfile={
   platform:'web',loader:hostVersion,protocol:1,
   slots:['settings.page','primary.navigation','appearance.accent','chat.toolbar','selection.toolbar','message.context','message.bubble','message.badge'],
-  features:['quickjs.v1','theme.tokens.v1','pages.tree.v1','ui.view.v1','ui.surface.v1','ui.feedback.v1','ui.interaction.v1','ui.action.v1',
+  features:['diagnostics.ts.v1','quickjs.v1','theme.tokens.v1','pages.tree.v1','ui.view.v1','ui.surface.v1','ui.feedback.v1','ui.interaction.v1','ui.action.v1',
     'ui.shortcut.v1','client.conversations.v1','message.text.v1','message.active.v1','server.command.v1','access.v1','motion.v1']
 };
 const legacy:PluginProfile={...webProfile,loader:'1.0.0',features:webProfile.features.filter(f=>!['message.active.v1','theme.tokens.v1','pages.tree.v1'].includes(f))};
@@ -78,7 +78,7 @@ export function negotiateGraph(items:PublicPlugin[],profile:PluginProfile) {
 // Keep the manifest for review. Code and HTML travel only on a revision-bound request.
 export function indexBundle(bundle:Bundle):Bundle{
   if(!bundle.client)return bundle;
-  const {program,surfaces,...client}=bundle.client;
+  const {program,debugMap,surfaces,...client}=bundle.client;
   return {...bundle,client:{...client,...(surfaces?{surfaces:surfaces.map(({html,...s})=>s)}:{})}};
 }
 // The pre-handshake reader strictly validates each inline manifest. Omit packages
@@ -104,8 +104,8 @@ export async function publishCatalog(source:Catalog,profile?:PluginProfile):Prom
       if(size===keep.size)break;
     }
     const items=await Promise.all(source.items.filter(i=>keep.has(i.bundle.id)).map(async item=>{
-      if(!item.bundle.client?.journal)return item;
-      const {journal,...client}=item.bundle.client;
+      if(!item.bundle.client?.journal&&!item.bundle.client?.debugMap)return item;
+      const {journal,debugMap,...client}=item.bundle.client;
       const bundle={...item.bundle,client};
       return {...item,bundle,digest:await digest(bundle)};
     }));

@@ -2,9 +2,9 @@
  * The browser stores reviewed declarations in IndexedDB. Server artifacts and
  * local packages have separate lifecycles. Portable entries run in QuickJS with no browser bindings.
  */
-import {framesOf} from '../../../plugin-loader/diagnostics.ts';
+import {mappedFrames} from '../../../plugin-loader/diagnostics.ts';
 import { decide, distribution, usable, type Decision } from '../../../plugin-loader/catalog.ts';
-import { checkIndex, materialize, type FetchCatalog } from './resources.ts';
+import { acceptInline, checkIndex, materialize, type FetchCatalog } from './resources.ts';
 import { activateClient } from '../../../plugin-loader/isolate.ts';
 import type { ClientBindings } from '../../../plugin-loader/registry.ts';
 import { applyChange, dependencyId, dependencySatisfied, digest, parseBundle, resolveGraph,
@@ -50,7 +50,7 @@ export function recordSuccess(bundle:Bundle,action:string){
     record(bundle.id,messages[action]!);
 }
 export function clientFrames(bundle:Bundle,error:unknown){
-  return framesOf(error).map(f=>f.replace('(plugin.js:', '(client.js:')+' · v'+bundle.version);
+  return mappedFrames(error,'client.js',bundle.client?.debugMap).map(f=>f+' · v'+bundle.version);
 }
 const journals=new WeakMap<Bundle,number[]>();
 export function recordEvent(bundle:Bundle,event:unknown){
@@ -226,6 +226,7 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
   writing=false;
   local = defaults;
   let busy = false;
+  let pendingRefresh=false;
   record('客户端','正在装载插件');
   const start = storage(account).then(async data => {
     if (generation !== current) return;
@@ -248,7 +249,9 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
     pluginState.set(s => ({...s,entries,revision:data.installs.revision}));
   }).catch(() => {if(current===generation)record('浏览器','无法读取或校验本机插件','warning');});
   async function refresh() {
-    if (busy || writing || current !== generation) return;
+    if(current!==generation)return;
+    if(busy||writing){pendingRefresh=true;return;}
+    pendingRefresh=false;
     busy = true;
     let stage='获取目录';
     const started=performance.now();
@@ -263,7 +266,10 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
         const result=await fetchCatalog();
         if(!valid())return;
         if(!('items' in result))throw Error('plugin_invalid');
-        catalog=result;
+        const legacy='profile' in result?undefined:await acceptInline(result);
+        catalog=legacy?.index??result;
+        // Retain the verified resource provider even on an unchanged inline index.
+        fetchCurrent=legacy?.fetch??fetchCatalog;
         stage='校验目录和能力声明';
         await checkIndex(catalog);
         if(!valid())return;
@@ -276,7 +282,7 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
         }
         stage='装配客户端入口';
         const next=remember(local,catalog);
-        try{entries=await assemble(next,catalog,fetchCatalog,valid);}
+        try{entries=await assemble(next,catalog,legacy?.fetch??fetchCatalog,valid);}
         catch(error){if(valid()&&!attempt&&error instanceof Error&&error.message==='plugin_stale')continue;throw error;}
         if(!valid())return;
         await storage(account,next).catch(()=>{if(valid())record('浏览器','目录仅在本页生效','warning');});
@@ -297,16 +303,21 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
         pluginState.set(s => ({...s,entries,pending:false,failed:true,ready:false,syncing:false}));
         record('客户端',stage+'失败，保留本机功能','error');
       }else if(current===generation)pluginState.set(s=>({...s,syncing:false}));
-    } finally { busy=false;if(current===generation&&pluginState.get().syncing)pluginState.set(s=>({...s,syncing:false})); }
+    } finally {
+      busy=false;
+      if(current===generation&&pluginState.get().syncing)pluginState.set(s=>({...s,syncing:false}));
+      if(pendingRefresh&&!writing&&current===generation)queueMicrotask(()=>void refresh());
+    }
   }
   void refresh();
-  const timer = window.setInterval(refresh,30000);
+  const afterWrite=()=>{if(pendingRefresh)void refresh();};
+  window.addEventListener('closechat:plugin-write',afterWrite);
   window.addEventListener('focus',refresh);
   window.addEventListener('closechat:plugins',refresh);
   return () => {
     generation++; owner='';fetchCurrent=undefined; local=defaults; toolDraft=null; logs.set([]);
     pluginState.set({ entries:[],ready:false,pending:true,failed:false,revision:0,syncing:false,lastSync:null });
-    clearInterval(timer);
+    window.removeEventListener('closechat:plugin-write',afterWrite);
     window.removeEventListener('focus',refresh);
     window.removeEventListener('closechat:plugins',refresh);
   };
@@ -319,7 +330,7 @@ export async function changeLocal(change:Change,approved?:Entry){
   });
   if(current!==generation||writing)throw Error('plugin_stale');
   writing=true;
-  try{await saveLocal(change,approved);}finally{if(current===generation)writing=false;}
+  try{await saveLocal(change,approved);}finally{if(current===generation){writing=false;window.dispatchEvent(new Event('closechat:plugin-write'));}}
 }
 async function saveLocal(change: Change,approved?:Entry) {
   const entry = pluginState.get().entries.find(e => e.bundle.id === change.id);

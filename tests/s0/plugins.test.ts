@@ -1,3 +1,4 @@
+import {mappedFrames,PluginFault} from '../../packages/plugin-loader/diagnostics.ts';
 import { decide, negotiate, negotiateGraph, publishCatalog, verifyResource, webProfile } from '../../packages/plugin-loader/catalog.ts';
 import { pluginProfileSchema, type PublicPlugin } from '../../packages/shared/src/plugins.ts';
 import { isPluginPage } from '../../packages/shared/src/endpoints.ts';
@@ -345,7 +346,15 @@ test('deployment pins author and repository, verifies programs and can revoke in
     assert.throws(()=>store.verifyRelease(sample),/plugin_untrusted/);
     assert.throws(()=>store.verifyRelease({...bundle,release:{...bundle.release!,source:source+'2'}}),/plugin_untrusted/);
     assert.throws(()=>store.verifyRelease({...bundle,server:{...bundle.server,program:'different'}}),/plugin_untrusted/);
+    const next=generateKeyPairSync('ed25519');
+    const replacement=signRelease(sample,source,next.privateKey.export({format:'pem',type:'pkcs8'}));
+    assert.throws(()=>store.verifyRelease(replacement),/plugin_untrusted/);
+    Object.assign(trust.pins[sample.id]!,{publicKeys:[publicKey,next.publicKey.export({format:'pem',type:'spki'})]});
+    write();
+    store.verifyRelease(bundle);
+    store.verifyRelease(replacement);
     trust.revoked.push(bundle.release!.key);write();
+    store.verifyRelease(replacement);
     assert.throws(()=>store.verifyRelease(bundle),/plugin_untrusted/);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
@@ -862,7 +871,7 @@ test('plugin journals accept bounded literal events, with server diagnostics pri
 
 test('feedback scenes are bounded isolated vectors, independent of host rendering',async()=>{
   const owner=builtin.find(b=>b.id===veilId)!;
-  for(const [clip,ms] of Object.entries({lock:1020,unlock:940,confirm:1340,lockConfirm:1570})){
+  for(const [clip,ms] of Object.entries({lock:1020,unlock:940,confirm:1662,lockConfirm:1570})){
     const data=await renderMotion(owner,clip);
     assert.equal(data.duration,ms/.77);
     assert.ok(data.frames.length>=140);
@@ -908,4 +917,28 @@ test('active views reject stale visits, separate heartbeat from input and revoke
   const closing=windows.resume(owner,active.ticket,false);
   windows.resume(owner,active.ticket,true);
   assert.throws(()=>closing.finish(true),/plugin_expired/);
+});
+
+test('SDK maps actual isolated client and server throws, excluding source bodies and machine paths',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cc-source-'));
+  try{
+    const write=(name:string,data:string)=>writeFileSync(join(dir,name),data);
+    write('package.json','{"version":"1.0.0"}');
+    write('manifest.json',JSON.stringify({id:'example.mapping',version:'1.0.0',apiVersion:1,client:{slots:[]},server:{}}));
+    write('README.md','Fixture');
+    for(const side of ['client','server'])write(side+'.ts','export function activate(){\n  throw new Error("not-for-logs");\n}\n');
+    const {bundle}=await compile(dir,false);
+    for(const side of ['client','server'] as const){
+      const entry=bundle[side];
+      assert.deepEqual(Object.keys(entry.debugMap).sort(),['mappings','sources']);
+      await assert.rejects(invoke(entry.program,'activate',{}),error=>{
+        assert.ok(error instanceof PluginFault);
+        const lines=mappedFrames(error,side==='client'?'client.js':'server.js',entry.debugMap);
+        assert.ok(lines.some(frame=>frame.includes(side+'.ts:2:')),JSON.stringify(lines));
+        assert.doesNotMatch(lines.join(' '),/not-for-logs|cc-source-/);
+        assert.ok(mappedFrames(error,'client.js',{sources:['../../secret.ts'],mappings:'AAAA'}).every(f=>!f.includes('secret')));
+        return true;
+      });
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });

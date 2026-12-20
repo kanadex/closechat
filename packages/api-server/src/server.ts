@@ -236,6 +236,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     if (store.plugins.ready) {
       let revision = await store.plugins.reportServerEntries();
+      let trust=store.plugins.store.trustRevision();
       let running = false, failed = false;
       changes = setInterval(async () => {
         if (running || stopping) return;
@@ -243,8 +244,10 @@ async function main(): Promise<void> {
         try {
           const [rows] = await store.plugins.db.query('SELECT revision FROM plugin_registry WHERE slot=1');
           const next = Number((rows as {revision:number}[])[0]?.revision ?? 0);
-          if (next !== revision) {
+          const changed=store.plugins.store.trustRevision();
+          if (next !== revision||changed!==trust) {
             revision = await store.plugins.reportServerEntries();
+            trust=changed;
             gateway.notifyCatalogChange();
             await store.plugins.note('host', '插件策略已刷新，修订号 ' + revision);
           }

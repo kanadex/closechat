@@ -13,6 +13,7 @@
     "typecheck": "pnpm --filter @closechat/api-server run typecheck && pnpm --filter @closechat/ws-server run typecheck && pnpm --filter @closechat/frontend run typecheck",
     "plugin:build": "node scripts/build/plugins.mjs --package",
     "create-plugin": "node scripts/build/plugins.mjs --create",
+    "plugin:matrix": "node scripts/test-local.mjs --skip-offline --plugin-matrix",
     "plugin:compat": "node scripts/build/plugins.mjs --compat",
     "plugin:export": "node scripts/build/plugins.mjs --export",
     "plugin:test": "node --test plugins/builtin/*/test/*.test.mjs plugins/examples/*/test/*.test.mjs",
@@ -53,5 +54,8 @@
     "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
     "esbuild": "0.25.12",
     "quickjs-emscripten-core": "0.32.0"
+  },
+  "dependencies": {
+    "@jridgewell/trace-mapping": "0.3.31"
   }
 }

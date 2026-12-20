@@ -98,9 +98,7 @@ function latch(ms:number) {
   return [420,274+attenuation*(78*Math.sin(19*Math.PI*t/3)-8*Math.cos(19*Math.PI*t/3)),
           -2.5*attenuation*Math.sin(21*t),0,0];
 }
-// The open lock gives up its depth during the first rebound. Its base
-// never crosses the new sheet's trailing edge. At 610 ms even the tip of
-// the shackle is inside the clearing stroke, before the card overshoots.
+// Both confirmations use the same card path, in opposite directions.
 const takeOver = track([
   [290,348,906,-6.2,1],[340,356,695,-6.2,1],[380,364,559,-6.2,1],
   [420,373,460,-6.15,1],[460,383,386,-5.8,1],[500,393,331,-4.8,1],
@@ -110,11 +108,17 @@ const takeOver = track([
   [1015,418.5,278,-.6,1],[1100,420,271,-.08,1],[1190,420.3,274,.12,1],
   [1290,420,274,0,1],[1340,420,274,0,1]
 ]);
-// The closed lock reaches peak compression at ~510 ms. Bring the card
-// in on its upward rebound, keeping the original latch motion intact.
-const confirmationDelay={confirm:0,lockConfirm:230};
+const confirmationDelay=230;
+const unlockStart=722;
+const unlockDuration=940;
+const durations={lock:1020,unlock:unlockDuration,confirm:unlockStart+unlockDuration,lockConfirm:1340+confirmationDelay};
 
-const durations={lock:1020,unlock:940,confirm:1340,lockConfirm:1340+confirmationDelay.lockConfirm};
+// Only rewind the card. The closed lock grows into view before its
+// independent release starts, with the same spring as temporary viewing.
+function retreatClock(ms:number) {
+  const lead=1-clamp(ms/72);
+  return Math.max(0,1020-ms+320*lead*lead);
+}
 type Clip=keyof typeof durations;
 type Pose=[number,number,number,number,number];
 const round=(n:number)=>Math.round(n*1000)/1000;
@@ -145,17 +149,23 @@ function card(pose:number[],mark:number):MotionGroup {
 
 export function poseAt(clip:Clip,ms:number):MotionFrame {
   const closing=clip==='lockConfirm'||clip==='lock';
-  const [x,y,roll,lift,yaw]=(closing?latch(ms):release(ms)) as Pose;
+  const releaseTime=clip==='confirm'?Math.max(0,ms-unlockStart):ms;
+  const [x,y,roll,lift,yaw]=(closing?latch(ms):release(releaseTime)) as Pose;
   const groups:MotionGroup[]=[];
   let centre=y;
   if(clip==='confirm'||clip==='lockConfirm'){
-    const t=ms-confirmationDelay[clip];
+    const t=closing?ms-confirmationDelay:retreatClock(ms);
     const front=takeOver(t);
-    if(closing)front[0]!+=32*(1-smooth((t-350)/270));
-    const w=smooth((t-294)/307);
-    if(t<610)groups.push(padlock(lerp(x,closing?414:389,w),lerp(y,250,w),lerp(roll,3.4,w),lift,yaw,1-.46*w));
+    front[0]!+=32*(1-smooth((t-350)/270));
+    const depth=closing?smooth((t-294)/307):1-smooth((ms-570)/307);
+    const lockY=closing?lerp(y,250,depth):y-24*depth;
+    if(t<610)groups.push(padlock(
+      closing?lerp(x,414,depth):x-6*depth,
+      lockY,closing?lerp(roll,3.4,depth):roll+3.4*depth,
+      lift,yaw,1-.46*depth,
+    ));
     if(front[1]!<863)groups.push(card(front,34+(t-482)/9.2));
-    centre=lerp(y,front[1]!,smooth((t-428)/158));
+    centre=lerp(closing?y:lockY,front[1]!,smooth((t-428)/158));
   }else groups.push(padlock(x,y,roll,lift,yaw));
   const light=clamp((centre-170)/180);
   return {groups,shift:light*38-24,shadow:[.36+.64*light,.74+.26*light]};

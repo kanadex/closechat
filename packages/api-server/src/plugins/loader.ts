@@ -18,8 +18,8 @@ const pending = new WeakSet<Pool>();
 /** Removes executable programs from the registry row; full bytes live in the package store. */
 function storedBundle(bundle: Bundle): unknown {
   const copy = JSON.parse(JSON.stringify(bundle)) as Bundle;
-  if (copy.client) delete copy.client.program;
-  if (copy.server) delete copy.server.program;
+  if(copy.client){delete copy.client.program;delete copy.client.debugMap;}
+  if(copy.server){delete copy.server.program;delete copy.server.debugMap;}
   return copy;
 }
 
@@ -58,7 +58,7 @@ export class PluginRegistry {
   readonly db: Pool;
   readonly logs: PluginLogStore;
   readonly store: PluginPackageStore;
-  private readonly shipped = loadDistribution();
+  protected readonly shipped = loadDistribution();
   ready = true;
 
   constructor(db: Pool, store = new PluginPackageStore()) { this.db = db; this.logs = new PluginLogStore(db); this.store = store; }
@@ -124,6 +124,14 @@ export class PluginRegistry {
 
   async clientCatalog(profile?:PluginProfile,resource?:PluginResource) {
     const source=await this.publicCatalog();
+    if(!profile?.features.includes('diagnostics.ts.v1')){
+      for(const item of source.items){
+        if(!item.bundle.client?.debugMap)continue;
+        const {debugMap,...client}=item.bundle.client;
+        item.bundle={...item.bundle,client};
+        item.digest=await digest(item.bundle);
+      }
+    }
     const index=await publishCatalog(source,profile);
     if(!resource)return index;
     const found=index.items.find(i=>i.bundle.id===resource.id);
@@ -147,15 +155,21 @@ export class PluginRegistry {
       const current = await this.read(db, true,true);
       const next = applyChange(current, change, this.shipped);
       const candidate=next.items.find(i=>i.bundle.id===change.id);
+      const old=current.items.find(i=>i.bundle.id===change.id);
       if(candidate&&!candidate.preinstalled){
-        const old=current.items.find(i=>i.bundle.id===change.id);
         if(old?.bundle.release&&!candidate.bundle.release)throw Error('plugin_untrusted');
         this.store.verifyRelease(candidate.bundle);
       }
       for (const item of next.items) {
         if (item.preinstalled) continue;
-        this.store.write(item.bundle);
-        if (item.previous) this.store.write(item.previous);
+        // Check the bytes read by the runtime before advancing the durable
+        // revision. Failed installations leave the previous SQL pointer intact.
+        for(const release of [item.bundle,item.previous]){
+          if(!release)continue;
+          this.store.write(release);
+          if(packageDigest(this.store.read(release.id,release.version))!==packageDigest(release))
+            throw Error('plugin_store');
+        }
       }
       const persisted = next.items.map(item => ({ ...item, bundle: storedBundle(item.bundle), packageHash:packageDigest(item.bundle),
         ...(item.previous ? { previous: storedBundle(item.previous), previousHash:packageDigest(item.previous) } : {}) }));
@@ -166,6 +180,10 @@ export class PluginRegistry {
           from: current.items.find(i => i.bundle.id === change.id)?.bundle.version ?? '',
           to: next.items.find(i => i.bundle.id === change.id)?.bundle.version ?? '',
           policy: change.policy, enabled: String(change.enabled),
+          before_sha256:old?packageDigest(old.bundle):'',
+          after_sha256:candidate?packageDigest(candidate.bundle):'',
+          signer:candidate?.bundle.release?.key??'',
+          prompt:String(candidate?.distribution?.prompt??0),
         } }, db);
       await db.commit();
       const verb = { install: '安装', configure: '配置', remove: '移除', rollback: '回滚' }[change.action];

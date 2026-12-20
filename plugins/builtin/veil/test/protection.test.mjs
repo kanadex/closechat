@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { motion, poseAt } from '../src/client/bubble.ts';
+import { bubble, motion, poseAt } from '../src/client/bubble.ts';
 import { defaultRule, validate } from '../src/protocol.ts';
 import { activate, selection, interact } from '../src/client.ts';
 import { activate as server, executeCommand, inspect, activeView } from '../src/server.ts';
@@ -234,7 +234,7 @@ test('rule validation and chat verification belong to the package',()=>{
 });
 
 test('four motion clips preserve source timing, pivot impact and delayed handoff',()=>{
-  for(const [clip,duration] of Object.entries({lock:1020,unlock:940,confirm:1340,lockConfirm:1570})){
+  for(const [clip,duration] of Object.entries({lock:1020,unlock:940,confirm:1662,lockConfirm:1570})){
     const scene=motion(clip);
     assert.equal(scene.duration,duration/.77);
     assert.deepEqual(scene.frames[0],poseAt(clip,0));
@@ -243,11 +243,32 @@ test('four motion clips preserve source timing, pivot impact and delayed handoff
   }
   assert.deepEqual(poseAt('lock',446).groups[0].pose.map(n=>n+0),[420,266,0,1]);
   assert.deepEqual(poseAt('unlock',940).groups[0].pose.map(n=>n+0),[353,303,0,1]);
-  for(const [clip,delay] of [['confirm',0],['lockConfirm',230]]){
-    assert.equal(poseAt(clip,delay+482).groups.length,2);
-    assert.equal(poseAt(clip,delay+609).groups.length,2);
-    assert.equal(poseAt(clip,delay+610).groups.length,1);
-    assert.deepEqual(poseAt(clip,delay+1340).groups[0].pose,[420,274,0,1]);
+  assert.equal(poseAt('lockConfirm',230+482).groups.length,2);
+  assert.equal(poseAt('lockConfirm',230+609).groups.length,2);
+  assert.equal(poseAt('lockConfirm',230+610).groups.length,1);
+  assert.deepEqual(poseAt('lockConfirm',1570).groups[0].pose,[420,274,0,1]);
+});
+
+test('removing protection retracts the check before opening, temporary viewing starts immediately',()=>{
+  assert.equal(bubble.feedback.released.clip,'confirm');
+  assert.equal(bubble.feedback.displayed.clip,'unlock');
+  const removal=ms=>poseAt('confirm',ms);
+  assert.deepEqual(removal(0),poseAt('lockConfirm',1570));
+  assert.equal(removal(410).groups.length,1);
+  assert.deepEqual(removal(570).groups[0].pose,[414,250,3.4,.54]);
+  assert.ok(Math.abs(removal(640).groups[0].pose[3]-.60)<.01);
+  assert.equal(removal(722).groups.length,1);
+  assert.deepEqual(removal(722).groups[0].paths,poseAt('unlock',0).groups[0].paths);
+  const card=frame=>frame.groups.find(group=>group.paths[0].outline);
+  for(let ms=0;ms<=722;ms+=2){
+    const t=1020-ms+320*Math.max(0,1-ms/72)**2;
+    const actual=card(removal(ms)),expected=card(poseAt('lockConfirm',t+230));
+    assert.deepEqual(actual?.paths,expected?.paths);
+    if(expected)assert.ok(expected.pose.every((n,i)=>Math.abs(n-actual.pose[i])<1e-9), 'card pose at '+ms);
+  }
+  for(let ms=877;ms<=1662;ms+=5){
+    // Compare the serialized frames consumed by the host (including zero rotation).
+    assert.equal(JSON.stringify(removal(ms)),JSON.stringify(poseAt('unlock',ms-722)));
   }
 });
 

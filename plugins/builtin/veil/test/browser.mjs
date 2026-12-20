@@ -275,6 +275,9 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
         assert.equal(await row.locator('[data-bubble-action=reveal]').count(),name==='lockConfirm'?1:0);
         assert.equal(await feedback.locator('button:focus').count(),1);
         if(name==='confirm'){
+          const openLock=art.locator('mask g[display=inline]');
+          assert.equal(await openLock.getAttribute('transform'),'translate(353 303) rotate(0) scale(1)');
+          assert.match(await openLock.locator('path').first().getAttribute('d'),/L288 -95$/);
           for(const size of [{width:360,height:720},{width:640,height:320},viewport]){
             await passkeyPage.setViewportSize(size);
             const [stage,icon,button]=await Promise.all([feedback.boundingBox(),art.boundingBox(),feedback.locator('button').boundingBox()]);
@@ -348,7 +351,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await row.getByRole('button',{name:'更多消息操作'}).click();
     await passkeyPage.getByRole('menuitem',{name:'移除保护',exact:true}).click();
     await click(dialog,'用通行密钥移除保护');
-    await scene('confirm',1340,'已移除保护');
+    await scene('confirm',1662,'已移除保护');
     await openLock();
     await click(dialog,'上锁');
     await passkeyPage.locator('[data-plugin-feedback=lockConfirm][data-request=complete][data-playback=playing]').waitFor();

@@ -20,6 +20,12 @@ export class PluginPackageStore {
 
   constructor(root = pluginStoreDirectory) { this.root = resolve(root); }
 
+  trustRevision(){
+    const file=join(this.root,'trust.json');
+    try{return createHash('sha256').update(readFileSync(file)).digest('hex');}
+    catch{return existsSync(file)?'unreadable':'absent';}
+  }
+
   /** Trust comes from deployment, never from a public key supplied by a package. */
   verifyRelease(bundle:Bundle) {
     const file=join(this.root,'trust.json');
@@ -34,12 +40,22 @@ export class PluginPackageStore {
       const pin=trust.pins[bundle.id];
       if(!pin&&!release)return;
       if(!release||!pin||pin.source!==release.source||trust.revoked.includes(release.key))throw Error();
-      const publicKey=createPublicKey(pin.publicKey);
-      if(publicKey.asymmetricKeyType!=='ed25519')throw Error();
-      const key=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
-      const payload=canonical(['closechat.release.v1',release.source,key,unsigned]);
+      // During rotation a deployment can trust both keys for the same
+      // repository. An explicit revocation always wins over an overlap.
+      const keys=pin.publicKeys??[pin.publicKey];
+      if(!Array.isArray(keys)||keys.length<1||keys.length>4)throw Error();
       const bytes=Buffer.from(release.signature,'base64url');
-      if(key!==release.key||bytes.toString('base64url')!==release.signature||!verify(null,Buffer.from(payload),publicKey,bytes))throw Error();
+      if(bytes.toString('base64url')!==release.signature)throw Error();
+      const verified=keys.some(pem=>{
+        if(typeof pem!=='string'||pem.length>4096)return false;
+        const publicKey=createPublicKey(pem);
+        if(publicKey.asymmetricKeyType!=='ed25519')return false;
+        const key=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
+        if(key!==release.key)return false;
+        const payload=canonical(['closechat.release.v1',release.source,key,unsigned]);
+        return verify(null,Buffer.from(payload),publicKey,bytes);
+      });
+      if(!verified)throw Error();
     }catch{throw Error('plugin_untrusted');}
   }
 
@@ -51,7 +67,7 @@ export class PluginPackageStore {
   private atomic(file: string, data: string | Uint8Array) {
     const temporary = file + '.' + randomUUID() + '.tmp';
     try {
-      writeFileSync(temporary, data);
+      writeFileSync(temporary,data,{flag:'wx',flush:true});
       if (existsSync(file)) {
         const current = readFileSync(file);
         const next = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data);

@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@jridgewell/trace-mapping':
+        specifier: 0.3.31
+        version: 0.3.31
     devDependencies:
       '@jitl/quickjs-singlefile-mjs-release-sync':
         specifier: 0.32.0

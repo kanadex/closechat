@@ -147,6 +147,12 @@ export const distributionSchema=z.object({automatic:z.boolean(),defaultEnabled:z
 export type Distribution=z.infer<typeof distributionSchema>;
 export const pluginResourceSchema=z.object({id,revision:z.number().int().safe().nonnegative(),digest:z.string().regex(/^[0-9a-f]{64}$/)}).strict();
 export type PluginResource=z.infer<typeof pluginResourceSchema>;
+// Map v3, without names, embedded code, URLs or filesystem roots.
+const debugMap=z.object({
+  sources:z.array(z.string().max(112).regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.[cm]?[jt]sx?$/)).min(1).max(128),
+  mappings:z.string().min(1).max(196608).regex(/^[A-Za-z0-9+/;,]+$/),
+}).strict();
+export type DebugMap=z.infer<typeof debugMap>;
 export const manifestSchema = z.object({
   id, name: label, author: label, description: z.string().trim().min(1).max(300), version,
   apiVersion: z.literal(1), readme: z.string().trim().min(1).max(16384),
@@ -171,7 +177,7 @@ export const manifestSchema = z.object({
       events:z.record(operationName,z.object({level:z.enum(['info','warning','error']),message:journalText}).strict())
         .refine(entries=>Object.keys(entries).length<=32).optional(),
     }).optional(),
-    program: z.string().min(1).max(24576).optional(),
+    program: z.string().min(1).max(24576).optional(), debugMap:debugMap.optional(),
     slots: z.array(clientSlot).min(1).max(8),
     tokens:z.record(z.string().regex(/^plugin[A-Z][A-Za-z0-9]{0,30}$/),z.string().regex(/^(color|spacing|font|border|shadow|duration)[A-Za-z0-9]{1,60}$/))
       .refine(m=>Object.keys(m).length>0&&Object.keys(m).length<=32).optional(),
@@ -187,7 +193,7 @@ export const manifestSchema = z.object({
     surfaces: z.array(clientSurfaceSchema).min(1).max(4).optional(),
     context: z.array(z.enum(['conversations'])).min(1).max(1).optional(),
   }).strict().optional(),
-  server: z.object({ journal:journal.optional(), program: z.string().min(1).max(24576).optional(), guard: z.literal(true).optional(), validateSend:z.literal(true).optional(), maxLength: z.number().int().positive().max(4096).optional(),
+  server: z.object({ journal:journal.optional(), program: z.string().min(1).max(24576).optional(), debugMap:debugMap.optional(), guard: z.literal(true).optional(), validateSend:z.literal(true).optional(), maxLength: z.number().int().positive().max(4096).optional(),
     commands: z.array(commandSchema).min(1).max(8).optional(),
     hooks: z.array(z.enum(['message.beforeSend','message.afterSend'])).min(1).max(2).optional(),
     routes: z.array(pluginRouteSchema).min(1).max(8).optional(),

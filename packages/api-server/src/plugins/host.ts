@@ -96,7 +96,12 @@ export class PluginHost extends PluginRegistry {
   /** Persist guest source locations only, never the exception object or a host stack. */
   private async reportFault(plugin:string,version:string,error:unknown,id:string,db?:PoolConnection){
     if(!framesOf(error).length)return;
-    const lines=diagnosticLines(error,'server.js',version,id);
+    let mapping:import('@closechat/shared/plugins').DebugMap|undefined;
+    try{
+      const bundle=this.shipped.find(b=>b.id===plugin&&b.version===version)??this.store.read(plugin,version);
+      mapping=bundle.server?.debugMap;
+    }catch{/* A removed version still has its original compiled locations. */}
+    const lines=diagnosticLines(error,'server.js',version,id,mapping);
     for(const line of lines)await this.note(plugin,line,'error',db);
   }
 

@@ -174,13 +174,17 @@ export async function compile(project, emit = true, nodePaths = [], signing) {
     const result=await build({
       absWorkingDir:root,stdin:{contents:'export {'+methods+'} from "./'+located+'"',resolveDir:root,loader:'ts'},format:'iife',globalName:'CloseChatExtension',
       platform:'neutral',target:'es2022',bundle:true,metafile:true,write:false,
-      outfile:side+'.js',minify:true,legalComments:'none',charset:'utf8',logLevel:'silent',
+      sourcemap:'external',sourcesContent:false,outfile:side+'.js',minify:true,legalComments:'none',charset:'utf8',logLevel:'silent',
     });
-    const program=result.outputFiles[0].text;
+    const program=result.outputFiles.find(file=>file.path.endsWith('.js')).text;
+    const raw=JSON.parse(result.outputFiles.find(file=>file.path.endsWith('.js.map')).text);
+    const sources=raw.sources.map(path=>path==='<stdin>'?'sdk-entry.js':path);
+    if(sources.length>128||sources.some(path=>path.length>112||!/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.[cm]?[jt]sx?$/.test(path))||
+       raw.mappings.length>196608)throw Error('Invalid source map: check module paths and size');
     const inputs=Object.keys(result.metafile.inputs);
     if (inputs.some(path=>path.startsWith('../') || path.includes(':') || path.includes('node_modules/'))) throw Error('Use relative project modules and type-only SDK imports');
     if (program.length>24576) throw Error('Program exceeds 24576 characters');
-    bundle[side]={...bundle[side],program};
+    bundle[side]={...bundle[side],program,debugMap:{sources,mappings:raw.mappings}};
   }
   if(signing)bundle=signRelease(bundle,signing.source,readFileSync(signing.key));
   const data=JSON.stringify(bundle)+'\n';

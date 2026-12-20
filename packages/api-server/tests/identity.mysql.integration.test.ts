@@ -122,6 +122,13 @@ test('schema source is replayable and supports registration transactions', async
     assert.deepEqual(await (await createCredentialVerifier(business))(winner.username, 'correct horse battery staple'), { accountId: winner.accountId, username: winner.username });
     assert.equal(await (await createCredentialVerifier(business))(winner.username, 'incorrect password'), null);
 
+    if(process.argv.includes('--plugin-matrix')){
+      const script=new URL('./plugin-matrix.mjs',import.meta.url);
+      const {matrix}=await import(script.href);
+      await matrix({business,keys:pools[1],audit:new AuditStore(business,pools[2]!),winner,limiter,cwd});
+      return;
+    }
+
     // Independent namespaces, identical per-account limits and one common packet budget.
     const subject=randomUUID();
     for(const passkey of [false,true]){
@@ -718,6 +725,19 @@ test('schema source is replayable and supports registration transactions', async
             const file=join(dir,'src/server.ts');
             writeFileSync(file,readFileSync(file,'utf8').replace('return {ready:!!row}',"return {ready:row?'assigned':false}"));
             const upgraded=build();
+            // A short write may leave an orphan archive but must never
+            // advance the live registry. Re-read the previous version and data.
+            const persist=packageStore.write;
+            try{
+              packageStore.write=function(bundle){
+                if(bundle.id===id&&bundle.version===upgraded.version)throw Error('plugin_store');
+                persist.call(this,bundle);
+              };
+              const revision=(await admin.read()).revision;
+              await assert.rejects(change('install',upgraded),/plugin_store/);
+              assert.equal((await admin.read()).revision,revision);
+              assert.equal((await run('exists')).ready,true);
+            }finally{packageStore.write=persist;}
             await change('install',upgraded);
             assert.equal((await run('exists')).ready,'assigned');
             await assert.rejects(change('install',original),/plugin_conflict/);

@@ -159,6 +159,11 @@ async function main() {
     // 不用 --test-isolation：它只在较新的 Node 上可用，而本地与 CI 都应跑同一条命令。
     run(process.execPath, ['--test', '--test-timeout=60000', ...offlineTests()]);
   }
+  if(flag('--plugin-matrix')){
+    step('历史与当前客户端、服务端四组交叉');
+    run(process.execPath,['packages/api-server/tests/identity.mysql.integration.test.ts','--plugin-matrix']);
+    return;
+  }
   step('完整集成');
   run(process.execPath, ['--test', '--test-timeout=300000', 'packages/api-server/tests/identity.mysql.integration.test.ts']);
   step('全部通过');
