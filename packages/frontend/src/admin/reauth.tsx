@@ -3,7 +3,7 @@
  * password again plus a fresh TOTP code; the server binds the token to one action and
  * one target so it cannot be replayed elsewhere.
  */
-import { AppDialog } from '../surface-motion.tsx';
+import { AppDialog, useDialogContent, pendingAccentStyle } from '../surface-motion.tsx';
 import { useState, type ReactNode } from 'react';
 import {
   Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Spinner, Text, tokens,
@@ -21,6 +21,7 @@ export interface ActionTokenControl {
 /** Opens the reauthentication dialog and resolves with the single-use action token. */
 export function useActionToken(): ActionTokenControl {
   const [request, setRequest] = useState<{ action: SensitiveAction; targetId: string | null; resolve: (token: string) => void } | null>(null);
+  const { content: action, onExited } = useDialogContent(request?.action ?? null);
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
   const [busy, setBusy] = useState(false);
@@ -38,10 +39,10 @@ export function useActionToken(): ActionTokenControl {
   };
 
   const dialog = (
-    <AppDialog open={request !== null} onOpenChange={(_, data) => { if (!data.open && request) close(''); }}>
-      <DialogSurface>
+    <AppDialog onExited={onExited} open={request !== null} onOpenChange={(_, data) => { if (!data.open && request) close(''); }}>
+      <DialogSurface ref={(node: HTMLDivElement | null)=>{if(node)node.inert=!request;}}>
         <DialogBody>
-          <DialogTitle>再认证：{request ? sensitiveActionLabel(request.action) : ''}</DialogTitle>
+          <DialogTitle>再认证：{action ? sensitiveActionLabel(action) : ''}</DialogTitle>
           <DialogContent>
             <form onSubmit={(event) => {
               event.preventDefault();
@@ -56,7 +57,7 @@ export function useActionToken(): ActionTokenControl {
                 });
             }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {request && reauthNeedsPassword(request.action) ? (
+                {action && reauthNeedsPassword(action) ? (
                   <Field label="口令" required>
                     <CredentialInput value={password} autoComplete="current-password" onChange={(_, data) => setPassword(data.value)} />
                   </Field>
@@ -69,7 +70,7 @@ export function useActionToken(): ActionTokenControl {
                 </Text>
                 <DialogActions>
                   <Button appearance="secondary" type="button" onClick={() => close('')} disabled={busy}>取消</Button>
-                  <Button appearance="primary" type="submit" disabled={busy} icon={busy ? <Spinner size="tiny" /> : null}>确认</Button>
+                  <Button appearance="primary" type="submit" style={busy?pendingAccentStyle:undefined} disabled={busy} icon={busy ? <Spinner size="tiny" /> : null}>确认</Button>
                 </DialogActions>
               </div>
             </form>

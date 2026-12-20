@@ -41,7 +41,7 @@ const offsetOf = (value: unknown): number => {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 };
 
-function cookieValue(header: string | undefined, name: string): string {
+export function cookieValue(header: string | undefined, name: string): string {
   if (!header) return '';
   for (const part of header.split(';')) {
     const index = part.indexOf('=');
@@ -149,6 +149,15 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     });
     return null;
   }));
+
+  for(const method of ['GET','POST']){
+    route(method,ADMIN_EP.users+'/:id/devices',wrap(async({session,body,params,ctx})=>{
+      ctx.set('cache-control','no-store');
+      const actor=await service.actorFor(session!.accountId);
+      return method==='GET'?service.userDevices(actor,params.id!):
+        service.userDevices(actor,params.id!,String(body.login??''),String(body.action_token??''));
+    }));
+  }
 
   route('POST', ADMIN_EP.users + '/:id/status', wrap(async ({ session, body, params }) => {
     const actor = await service.actorFor(session!.accountId);

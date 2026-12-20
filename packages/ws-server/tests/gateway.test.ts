@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '../../shared/src/crypto.ts';
 import type { MessageHeader, Direction } from '../../shared/src/crypto.ts';
+import { adminEvents } from '../src/admin-events.ts';
 import { ChatGateway } from '../src/gateway.ts';
 import { MemoryDeviceKeys, MemoryStore } from '../src/memory-store.ts';
 
@@ -631,4 +632,34 @@ test('offline sync carries the account deletion snapshot and drops entries after
   offline.send({ type: 'sync.request', request_id: 'sync-restored', cursors: [] });
   const secondSync = await offline.next(frame => frame.type === 'sync.response' && frame.request_id === 'sync-restored', 'restored sync');
   assert.deepEqual(secondSync.deleted_messages, []);
+});
+
+test('admin device events are scoped, contain no device data and recheck authorization', { timeout: 5000 }, async t => {
+  const server = createServer();
+  const account = '11111111-1111-4111-8111-111111111111';
+  let authorized = true;
+  let checks = 0;
+  const events = adminEvents(server, '/admin/api/v1', async (req, target) => {
+    checks++;
+    if (!authorized || target !== account || req.headers.origin !== 'https://admin.example') throw new Error('denied');
+  });
+  t.after(() => { events.close(); server.close(); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'ws://127.0.0.1:' + address.port + '/admin/api/v1/users/' + account + '/devices/events';
+  const client = new WebSocket(url, { origin: 'https://admin.example' });
+  await once(client, 'open');
+  await events.notify('22222222-2222-4222-8222-222222222222');
+  assert.equal(checks, 1);
+  const message = once(client, 'message');
+  await events.notify(account);
+  assert.equal(String((await message)[0]), 'changed');
+  assert.equal(checks, 2);
+  authorized = false;
+  const closed = once(client, 'close');
+  await events.notify(account);
+  assert.equal((await closed)[0], 4403);
+  assert.equal(checks, 3);
 });

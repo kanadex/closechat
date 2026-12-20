@@ -13,6 +13,7 @@ const waitMs = 25_000;
 interface OwnerPort { send(message: OwnerRequest): void }
 let port: Promise<OwnerPort> | undefined;
 const replies = new Map<string, (event: Extract<OwnerEvent, { type: 'result' }>) => void>();
+const leases=new Map<string,string>();
 const bytesWaiters = new Map<string, (uploads: PendingUpload[]) => void>();
 const claimWaiters = new Map<string, (granted: boolean) => void>();
 const sessionEvents = new Set<Receive>();
@@ -134,11 +135,17 @@ export const sharedChat = {
     });
     const id = randomUuid();
     bytesWaiters.set(id, deliver);
-    await requestOwner({ type: 'entry-bytes', clientMsgId }, id);
-    return received;
+    try{return (await Promise.all([received,requestOwner({type:'entry-bytes',clientMsgId,lease:leases.get(clientMsgId)??''},id)]))[0];}
+    finally{bytesWaiters.delete(id);}
+  },
+  renewClaim(clientMsgId:string){
+    return requestOwner({type:'upload-renew',clientMsgId,lease:leases.get(clientMsgId)??''});
   },
   releaseClaim(clientMsgId: string) {
-    void requestOwner({ type: 'upload-release', clientMsgId }).catch(() => undefined);
+    const lease=leases.get(clientMsgId);
+    if(!lease)return;
+    leases.delete(clientMsgId);
+    void requestOwner({type:'upload-release',clientMsgId,lease}).catch(()=>undefined);
   },
   async claimUpload(clientMsgId: string): Promise<boolean> {
     let deliver: (granted: boolean) => void = () => undefined;
@@ -148,17 +155,20 @@ export const sharedChat = {
     });
     const id = randomUuid();
     claimWaiters.set(id, deliver);
-    await requestOwner({ type: 'upload-claim', clientMsgId }, id);
-    return answer;
+    try{
+      const [granted]=await Promise.all([answer,requestOwner({type:'upload-claim',clientMsgId},id)]);
+      if(granted)leases.set(clientMsgId,id);
+      return granted;
+    }finally{claimWaiters.delete(id);}
   },
   uploadProgress(clientMsgId: string, index: number, progress: number): void {
-    void requestOwner({ type: 'upload-progress', clientMsgId, index, progress }).catch(() => undefined);
+    void requestOwner({ type: 'upload-progress', clientMsgId, lease:leases.get(clientMsgId)??'', index, progress }).catch(() => undefined);
   },
   markUploaded(clientMsgId: string, index: number, attachment: ImageAttachment): Promise<void> {
-    return requestOwner({ type: 'uploaded', clientMsgId, index, attachment });
+    return requestOwner({ type: 'uploaded', clientMsgId, lease:leases.get(clientMsgId)??'', index, attachment });
   },
   uploadFailed(clientMsgId: string, code: string): Promise<void> {
-    return requestOwner({ type: 'upload-failed', clientMsgId, code });
+    return requestOwner({ type: 'upload-failed', clientMsgId, lease:leases.get(clientMsgId)??'', code });
   },
   discardOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-discard', clientMsgId }); },
   markRead(conversationId: string, seq: number) { void requestOwner({ type: 'read', conversationId, seq }).catch(() => undefined); },

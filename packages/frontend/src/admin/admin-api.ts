@@ -115,6 +115,8 @@ export const adminApi = {
     post<{ token: string; expires_at: number; action: string }>(ADMIN_EP.reauth, input),
   users: (query: string, limit = 20, offset = 0) =>
     call<{ users: AdminUserRow[]; total: number }>(ADMIN_EP.users + '?query=' + encodeURIComponent(query) + '&limit=' + limit + '&offset=' + offset),
+  devices:(account:string)=>call<{devices:import('@closechat/shared/protocol').LoginDevice[]}>(ADMIN_EP.userDevices(account),{cache:'no-store'}),
+  revokeDevice:(account:string,login:string,token:string)=>post(ADMIN_EP.userDevices(account),{login,action_token:token}),
   setUserStatus: (accountId: string, status: string, actionToken: string) =>
     post<null>(ADMIN_EP.userStatus(accountId), { status, action_token: actionToken }),
   updateUserProfile: (accountId: string, input: { nickname: string; avatar: string | null; action_token: string }) =>

@@ -171,6 +171,35 @@ export function isPendingChatMessageExtension(action: SchemaAction): boolean {
   return columns.some(column => action.sql.startsWith('ALTER TABLE ' + quote('mysql', 'messages') + ' ADD COLUMN ' + quote('mysql', column) + ' '));
 }
 
+/** A retry with the same schema cannot succeed. Keep raw DDL out of boot logs. */
+export class SchemaReviewRequired extends Error {
+  static readonly exitCode = 78;
+
+  constructor(role: string, actions: SchemaAction[], blockers: string[]) {
+    const missing = actions.map(({ table, sql }) => {
+      const column = / ADD COLUMN `([a-z][a-z0-9_]*)` /.exec(sql)?.[1];
+      const index = /^CREATE (?:UNIQUE )?INDEX `([a-z][a-z0-9_]*)` /.exec(sql)?.[1];
+      return column ? table + '.' + column : index ? table + '.' + index : table;
+    });
+    const details = [...blockers, ...missing];
+    super('数据库结构待审阅 · ' + role + ' · ' + details.slice(0, 5).join('、')
+      + (details.length > 5 ? ' 等 ' + details.length + ' 项' : '') + ' · 请运行 pnpm run db:plan');
+    this.name = 'SchemaReviewRequired';
+  }
+}
+
+/** Both processes must agree on required tables before announcing plugin readiness. */
+export function checkStartupSchema(role: string, plan: SchemaPlan) {
+  const pending = plan.actions.filter(isPendingPlugin);
+  const core = pending.filter(action => action.table !== pluginLogTable);
+  const partial = core.length > 0 && core.length !== pluginTableNames.length;
+  const required = plan.actions.filter(action => role !== 'business'
+    || (!isPendingChatMessageExtension(action) && !isPluginDataAction(action))
+    || (partial && core.includes(action)));
+  if (required.length || plan.blockers.length) throw new SchemaReviewRequired(role, required, plan.blockers);
+  return { pending, pluginsReady: core.length === 0 };
+}
+
 export function planDigest(plans: unknown): string {
   return createHash('sha256').update(JSON.stringify(plans)).digest('hex');
 }

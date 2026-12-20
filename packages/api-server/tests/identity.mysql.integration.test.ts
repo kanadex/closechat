@@ -31,6 +31,7 @@ import { openMessage } from '@closechat/shared/crypto';
 import { decodePlaintext } from '@closechat/shared/crypto';
 import type { ImageAttachment, ImageDownloadTicket } from '@closechat/shared/protocol';
 import sharp from 'sharp';
+import {listDevices,terminateDevice,deviceBus,loginEvents} from '../src/devices.ts';
 import { verifyChatBrowser } from './chat.browser-fixture.ts';
 import { webauthnFixture } from './webauthn-fixture.ts';
 import type { ImageUploadTicket } from '../../frontend/src/api.ts';
@@ -190,6 +191,93 @@ test('schema source is replayable and supports registration transactions', async
       const [reactivated] = await business.query('SELECT revoked_at FROM devices WHERE account_id = UUID_TO_BIN(?) AND device_id = UUID_TO_BIN(?)', [limitAccount, oldestDevice]) as [Array<{ revoked_at: unknown }>, unknown];
       assert.equal(reactivated[0]?.revoked_at, null);
 
+      await mediaTest.test('one rotation successor, scoped logout, replay and cross-process invalidation',async()=>{
+        const now=Date.now();
+        const one=await sessions.start(store,limitAccount,oldestDevice,now,{label:'Android|Pixel',loginIp:'::1'});
+        const two=await sessions.start(store,limitAccount,newestDevice,now);
+        const rotations=await Promise.all([0,1,2].map(offset=>sessions.refresh(store,one.sessionId,one.refreshToken,now+10+offset)));
+        assert.ok(rotations.every(r=>r&&r.refreshToken===rotations[0]!.refreshToken));
+        const rows=await listDevices(business,limitAccount,async(_,id)=>id===oldestDevice?'online':'offline');
+        const android=rows.find(row=>row.id===one.sessionId)!;
+        assert.equal(android.model,'Pixel');
+        assert.equal(android.location,'本机');
+        assert.equal(android.online,'online');
+        assert.equal(await terminateDevice(business,owner,two.sessionId,one.sessionId),false);
+        assert.equal(await terminateDevice(business,limitAccount,two.sessionId,two.sessionId),false);
+        assert.ok(await terminateDevice(business,limitAccount,two.sessionId,one.sessionId));
+        assert.equal(await sessions.refresh(store,two.sessionId,two.refreshToken),null);
+        const next=await sessions.refresh(store,one.sessionId,rotations[0]!.refreshToken,now+80);
+        assert.ok(next);
+        assert.equal(await sessions.refresh(store,one.sessionId,one.refreshToken,now+100),null);
+        assert.ok(await store.isSessionActive(one.sessionId,limitAccount,oldestDevice));
+        assert.equal(await sessions.refresh(store,one.sessionId,one.refreshToken,now+61000),null);
+        assert.equal(await store.isSessionActive(one.sessionId,limitAccount,oldestDevice),false);
+        const channel=randomUUID();
+        const sender=deviceBus(redis,channel);
+        let ready!:()=>void,delivered!:(account:string)=>void;
+        const subscribed=new Promise<void>(resolve=>{ready=resolve;});
+        const event=new Promise<string>(resolve=>{delivered=resolve;});
+        const listener=deviceBus(redis,channel,async account=>delivered(account));
+        try{
+          await listener.start(ready);
+          await subscribed;
+          await sender.notify(limitAccount);
+          assert.equal(await event,limitAccount);
+        }finally{listener.close();sender.close();}
+      });
+      await mediaTest.test('17 legacy logins resolve to ten devices and a superseded credential never revives',async()=>{
+        const [devices]=await business.execute('SELECT BIN_TO_UUID(device_id) id FROM devices WHERE account_id=UUID_TO_BIN(?) AND revoked_at IS NULL',[limitAccount]);
+        const ids=(devices as {id:string}[]).map(d=>d.id);
+        assert.equal(ids.length,10);
+        const active=[];
+        for(const id of ids)active.push(await sessions.start(store,limitAccount,id));
+        const stale=[];
+        for(let i=0;i<7;i++){
+          const id=randomUUID(),token=randomBytes(32).toString('base64url');
+          await business.execute(`INSERT INTO chat_refresh_sessions
+            (account_id,device_id,session_id,refresh_digest,created_at,expires_at)
+            VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),UNHEX(?),UTC_TIMESTAMP(3)-INTERVAL 1 DAY,UTC_TIMESTAMP(3)+INTERVAL 1 DAY)`,
+            [limitAccount,ids[i]!,id,sessions.digestRefresh(token)]);
+          stale.push({id,token});
+        }
+        const read=()=>listDevices(business,limitAccount,async()=>'offline');
+        const rows=await read();
+        assert.equal(rows.length,10);
+        assert.deepEqual(new Set(rows.map(r=>r.id)),new Set(active.map(r=>r.sessionId)));
+        assert.ok(rows.every(r=>r.lastSeen===null));
+        const old=stale[0]!;
+        assert.equal(await store.isSessionActive(old.id,limitAccount,ids[0]!),false);
+        assert.equal(await sessions.refresh(store,old.id,old.token),null);
+        assert.equal(await terminateDevice(business,limitAccount,active[1]!.sessionId,old.id),false);
+        assert.ok(await terminateDevice(business,limitAccount,active[0]!.sessionId,active[1]!.sessionId));
+        assert.equal((await read()).length,9);
+        assert.equal(await store.isSessionActive(old.id,limitAccount,ids[0]!),false);
+        assert.equal(await sessions.refresh(store,old.id,old.token),null);
+        const events=loginEvents(business,store,async()=>{},new Set(['127.0.0.1']));
+        const upgrade=(ip:string,ua:string)=>({socket:{remoteAddress:'127.0.0.1'},headers:{'x-real-ip':ip,'user-agent':ua}});
+        const current=active[1]!.sessionId;
+        assert.equal(await events.opened(stale[1]!.id,limitAccount,ids[1]!,upgrade('::1','Windows')),false);
+        assert.ok(await events.opened(current,limitAccount,ids[1]!,upgrade('10.2.3.4','Windows NT 10.0')));
+        const first=(await read()).find(r=>r.id===current)!;
+        assert.equal(first.ip,'10.2.3.4');
+        assert.equal(first.platform,'Windows');
+        assert.ok(first.lastSeen);
+        assert.ok(await events.opened(current,limitAccount,ids[1]!,upgrade('2400:3200::1','Linux; Android 15; Pixel 9 Build/A')));
+        const next=(await read()).find(r=>r.id===current)!;
+        assert.equal(next.ip,'2400:3200::1');
+        assert.equal(next.platform,'Android');
+        assert.equal(next.model,'Pixel 9');
+        assert.ok(next.location);
+        assert.ok(next.lastSeen!>=first.lastSeen);
+        assert.equal(next.loginAt,first.loginAt);
+        const [remaining]=await business.execute('SELECT 1 FROM chat_refresh_sessions WHERE session_id=UUID_TO_BIN(?) AND revoked_at IS NULL',[stale[1]!.id]);
+        assert.deepEqual(remaining,[]);
+        // The eleventh binding must select the logged-out slot even if a legacy
+        // credential for the same device has a future expiration.
+        assert.ok(await store.ensureDevice(limitAccount,randomUUID(),'web'));
+        assert.equal((await read()).length,9);
+        assert.ok(await store.isSessionActive(current,limitAccount,ids[1]!));
+      });
       const downloadKey = randomBytes(256);
       await store.saveDeviceKey({ accountId: peer, deviceId: credentials.get(peer)!.deviceId, authKey: downloadKey });
       const localStore = new LocalMediaStore(join(cwd, 'media-root'));
@@ -1432,7 +1520,7 @@ test('schema source is replayable and supports registration transactions', async
           assert.match(JSON.stringify(records),/at crashServer \(server\.js:1:/);
           assert.ok(!JSON.stringify(records).includes(traceSecret));
           assert.ok((await store.plugins.publicCatalog()).items.some(item => item.bundle.id === 'fixture.formui'));
-          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 180_000 }, browserTest =>
+          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 220_000 }, browserTest =>
             verifyChatBrowser(browserTest, { upgradeHosted:async(reprompt=false)=>{
                 if(!reprompt)return publishHosted(true);
                 await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'configure',

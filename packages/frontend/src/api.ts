@@ -147,6 +147,13 @@ export class ApiError extends Error {
 }
 
 let accessToken = '';
+let renew:(()=>Promise<void>)|undefined;
+export function setRefreshHandler(handler:()=>Promise<void>){renew=handler;}
+export async function renewAccess(){
+  const previous=accessToken;
+  if(previous)await renew?.();
+  return !!accessToken&&previous!==accessToken;
+}
 
 export function setAccessToken(token: string): void { accessToken = token; }
 
@@ -222,7 +229,11 @@ async function imageTicket(authKey:Uint8Array,path:string,signal:AbortSignal,dis
 
 async function request(path: string, init: RequestInit): Promise<Response> {
   try {
-    const response = await fetch(path, { ...init, headers: headersFor(init), credentials: 'same-origin' });
+    const token=accessToken;
+    const run=()=>fetch(path,{...init,headers:headersFor(init),credentials:'same-origin'});
+    let response=await run();
+    if(response.status===401&&token&&renew&&(!init.method||init.method==='GET')&&
+       (accessToken!==token||await renewAccess())&&accessToken)response=await run();
     if (response.status === 429 && path.startsWith(EP.media.root + '/') && (!init.method || init.method === 'GET')) {
       const seconds = Number(response.headers.get('retry-after'));
       const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 2000;
@@ -256,7 +267,7 @@ export const api = {
   plugins: async (resource?:import('@closechat/shared/plugins').PluginResource) => {
     const {webProfile}=await import('../../plugin-loader/catalog.ts');
     return call<import('@closechat/shared/plugins').Catalog|import('@closechat/shared/plugins').Bundle>(EP.plugins,{
-      cache:'no-store',headers:{'x-closechat-plugins':JSON.stringify(webProfile),
+      cache:'no-store',signal:AbortSignal.timeout(20_000),headers:{'x-closechat-plugins':JSON.stringify(webProfile),
         ...(resource?{'x-closechat-resource':JSON.stringify(resource)}:{})}
     });
   },
@@ -270,8 +281,9 @@ export const api = {
     call<{ packet: string }>(EP.cloudFiles, { method: 'POST', body: JSON.stringify(body), signal: signal ?? null, cache: 'no-store' }),
   register: (input: { username: string; password: string; confirmation: string; invitationCode: string }) =>
     send<{ accountId: string; username: string }>(EP.auth.register, input),
-  async login(username: string, password: string, deviceId: string): Promise<SessionIdentity> {
-    const identity = await send<SessionIdentity>(EP.auth.login, { username, password, device_id: deviceId });
+  devices:(packet?:DeviceCiphertext)=>packet?send<DeviceCiphertext>(EP.auth.devices,packet):call<DeviceCiphertext>(EP.auth.devices,{cache:'no-store'}),
+  async login(username: string, password: string, deviceId: string,device?:unknown): Promise<SessionIdentity> {
+    const identity = await send<SessionIdentity>(EP.auth.login, { username, password, device, device_id: deviceId });
     setAccessToken(identity.access_token);
     return identity;
   },
@@ -280,8 +292,7 @@ export const api = {
    * Two callers in the same tab must therefore share one request instead of racing.
    */
   refresh(): Promise<SessionIdentity> {
-    refreshInFlight ??= send<SessionIdentity>(EP.auth.refresh, {})
-      .then((identity) => { setAccessToken(identity.access_token); return identity; })
+    refreshInFlight ??= call<SessionIdentity>(EP.auth.refresh,{method:'POST',body:'{}',signal:AbortSignal.timeout(15_000)})
       .finally(() => { refreshInFlight = null; });
     return refreshInFlight;
   },

@@ -22,11 +22,14 @@ import { HandshakeFailure } from './handshake.ts';
 import type { DeviceHandshake } from './handshake.ts';
 import type { AdmissionLimiter } from './rate-limit.ts';
 import type { DevPage } from './dev-page.ts';
+import {loginAddress,deviceLabel} from './devices.ts';
 import { log } from './log.ts';
 
 export interface ChatApiDependencies {
   pool: Pick<Pool, 'getConnection'>;
   registrationLimiter: Pick<AdmissionLimiter, 'registration'>;
+  deviceChange?:(account:string)=>Promise<void>;
+  loginLimit?:(address:string,name:string)=>Promise<{allowed:boolean}>;
   sessions?: ChatSessions;
   sessionPorts?: SessionPorts;
   verifyCredentials?: (username: unknown, password: unknown) => Promise<{ accountId: string; username: string } | null>;
@@ -45,6 +48,7 @@ export interface ChatApiDependencies {
   devPage?: () => DevPage | undefined;
   /** When true the refresh cookie is marked Secure; development runs on plain loopback HTTP. */
   secureCookies?: boolean;
+  loginProxies?:ReadonlySet<string>;
 }
 
 const refreshCookieName = 'closechat_refresh';
@@ -206,7 +210,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
     }
     if ((pathWithin(path, API_BASE_PATH + '/friends') || pathWithin(path, API_BASE_PATH + '/conversations')
       || path === EP.profile.self || pathWithin(path, API_BASE_PATH + '/profiles')
-      || path === EP.plugins || path === EP.search || path === EP.messageTrash || path === EP.messageSettings) && dependencies.social && dependencies.authenticate) {
+      || path === EP.auth.devices || path === EP.plugins || path === EP.search || path === EP.messageTrash || path === EP.messageSettings) && dependencies.social && dependencies.authenticate) {
       const claims = await dependencies.authenticate(ctx);
       if (!claims) {
         writeError(ctx, 401, 'auth_required', 'Authentication required');
@@ -226,6 +230,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
       const claims = await dependencies.authenticate(ctx);
       if (!claims) { writeError(ctx, 401, 'auth_required', 'Authentication required'); return; }
       await dependencies.sessionPorts.revokeSession(claims.sessionId, Date.now());
+      await dependencies.deviceChange?.(claims.sub);
       ctx.set('set-cookie', refreshCookie('', 0, dependencies.secureCookies ?? false));
       ctx.body = { code: 0, message: 'Signed out', data: null };
       return;
@@ -289,7 +294,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
   }
 }
 
-interface LoginBody { username?: unknown; password?: unknown; device_id?: unknown }
+interface LoginBody { username?: unknown; password?: unknown; device_id?: unknown; device?:unknown }
 
 async function handleLogin(ctx: Koa.Context, dependencies: ChatApiDependencies): Promise<void> {
   const body = ctx.request.body as LoginBody | undefined;
@@ -302,6 +307,12 @@ async function handleLogin(ctx: Koa.Context, dependencies: ChatApiDependencies):
     ctx.body = { code: 'invalid_login_request', message: 'Sign-in request is missing fields', data: { missing }, request_id: ctx.state.requestId };
     return;
   }
+  const address=loginAddress(ctx.request.ip,ctx.get('x-real-ip'),dependencies.loginProxies);
+  if(!address){writeError(ctx,400,'invalid_login_request','Invalid client address');return;}
+  if(dependencies.loginLimit&&!(await dependencies.loginLimit(address,body.username)).allowed){
+    writeError(ctx,429,'rate_limited','Try later');return;
+  }
+  const label=deviceLabel(ctx.get('user-agent'),body.device);
   let identity = null;
   try {
     identity = await dependencies.verifyCredentials!(body.username, body.password);
@@ -319,7 +330,7 @@ async function handleLogin(ctx: Koa.Context, dependencies: ChatApiDependencies):
   }
   let bound = false;
   try {
-    bound = await dependencies.ensureDevice!(identity.accountId, body.device_id, 'web');
+    bound = await dependencies.ensureDevice!(identity.accountId, body.device_id, label);
   } catch (error) {
     const code = error instanceof Error ? error.message : '';
     if (code === 'device_limit_reached') {
@@ -336,7 +347,8 @@ async function handleLogin(ctx: Koa.Context, dependencies: ChatApiDependencies):
     ctx.body = { code: 'device_unavailable', message: 'Device binding was rejected', data: null, request_id: ctx.state.requestId };
     return;
   }
-  const started = await dependencies.sessions!.start(dependencies.sessionPorts!, identity.accountId, body.device_id);
+  const started = await dependencies.sessions!.start(dependencies.sessionPorts!, identity.accountId, body.device_id, Date.now(), {label,loginIp:address});
+  await dependencies.deviceChange?.(identity.accountId);
   ctx.set('set-cookie', refreshCookie(started.sessionId + '.' + started.refreshToken, refreshMaxAgeSeconds, dependencies.secureCookies ?? false));
   ctx.status = 200;
   ctx.body = {
@@ -360,7 +372,7 @@ async function handleRefresh(ctx: Koa.Context, dependencies: ChatApiDependencies
   }
   const next = await dependencies.sessions!.refresh(dependencies.sessionPorts!, sessionId, token);
   if (!next) {
-    ctx.set('set-cookie', refreshCookie('', 0, dependencies.secureCookies ?? false));
+    // A delayed failure must not delete a newer login's HttpOnly cookie.
     ctx.status = 401;
     ctx.body = { code: 'invalid_refresh', message: 'Refresh was rejected', data: null, request_id: ctx.state.requestId };
     return;

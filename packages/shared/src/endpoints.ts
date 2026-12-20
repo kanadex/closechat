@@ -23,6 +23,7 @@ export const EP = {
     register: API_BASE_PATH + '/auth/register',
     login: API_BASE_PATH + '/auth/login',
     refresh: API_BASE_PATH + '/auth/refresh',
+    devices: API_BASE_PATH + '/auth/devices',
     logout: API_BASE_PATH + '/auth/logout',
     handshake: API_BASE_PATH + '/auth/handshake',
   },

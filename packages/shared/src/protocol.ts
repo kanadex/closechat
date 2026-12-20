@@ -6,6 +6,10 @@
 export type ChatType = 'cloud' | 'secret';
 export type Presence = 'online' | 'offline' | 'unknown';
 
+export type LoginDevice = {
+  id:string; platform:string; model:string; ip:string|null; location:string|null;
+  loginAt:number; lastSeen:number|null; online:'online'|'offline'|'unknown';
+};
 export interface DeviceCiphertext { ciphertext: string }
 
 export interface MessageReplyHeader {
@@ -309,6 +313,7 @@ export type ServerFrame =
   | { type: 'message.delete.ack'; request_id: string; conversation_id: string; seqs: number[] }
   | { type: 'message.restore.ack'; request_id: string; conversation_id: string; seqs: number[] }
   /** 删除/恢复只属于执行账号自己的可见性变化，仅同步给同账号其他设备，绝不通知会话另一方。 */
+  | { type:'devices.changed'; packet:DeviceCiphertext }
   | { type: 'plugins.changed'; conversation_id?: string; seqs?: number[]; plugin_id?: string; locked?: boolean }
   | { type: 'message.deleted'; conversation_id: string; seqs: number[] }
   | { type: 'message.restored'; conversation_id: string; seqs: number[] }

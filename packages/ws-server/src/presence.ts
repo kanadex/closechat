@@ -8,6 +8,7 @@ export interface PresenceStore {
   markOnline(accountId: string, deviceId: string): Promise<void>;
   markOffline(accountId: string, deviceId: string): Promise<void>;
   refresh(accountId: string, deviceId: string): Promise<void>;
+  deviceStatus?(accountId:string,deviceId:string):Promise<Presence>;
   statusOf(accountId: string): Promise<Presence>;
   statusOfMany(accountIds: readonly string[]): Promise<Record<string, Presence>>;
 }
@@ -38,6 +39,9 @@ export class MemoryPresence implements PresenceStore {
     if (this.devices.get(accountId)?.has(deviceId)) this.devices.get(accountId)!.set(deviceId, this.now() + presenceLeaseSeconds * 1000);
   }
 
+  async deviceStatus(accountId:string,deviceId:string):Promise<Presence>{
+    return (this.devices.get(accountId)?.get(deviceId)??0)>this.now()?'online':'offline';
+  }
   async statusOf(accountId: string): Promise<Presence> {
     const leases = this.devices.get(accountId);
     if (!leases || leases.size === 0) return 'offline';

@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostForUrl, localAdapters, primaryUrl, readListenerConfig, readRequiredEnv } from '../packages/api-server/src/listener.ts';
 import { resolveEnvironment } from '../packages/api-server/src/config.ts';
+import { SchemaReviewRequired } from '../packages/api-server/src/schema-reconcile.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const frontend = join(root, 'packages', 'frontend');
@@ -106,6 +107,8 @@ function sourceSnapshot(dirs) {
   return rows.sort().join('|');
 }
 
+let ready = false;
+
 /**
  * Supervises one process: a source change replaces it, an unexpected exit is retried a few
  * times and then parked so a half-written file never takes down the sibling service.
@@ -136,6 +139,12 @@ function startService(entry) {
     });
     child.once('exit', (code, signal) => {
       if (stopping || restarting) return;
+      if (code === SchemaReviewRequired.exitCode) {
+        console.error('[dev] ' + entry.name + ' 等待数据库结构审阅，已停止自动重试。完成同步后重新运行 pnpm run dev');
+        // A failed hot reload must not take the other, healthy listener down.
+        if (!ready) void stopAll(1);
+        return;
+      }
       console.error('[dev] ' + entry.name + ' 意外退出（' + (signal ?? code) + '）');
       retryLater();
     });
@@ -276,6 +285,7 @@ async function main() {
   if (serveBuilt) build();
   for (const entry of services) startService(entry);
   await Promise.all(services.map(entry => waitForService(entry, 60_000)));
+  ready = true;
   printPlan(true);
 }
 

@@ -11,6 +11,7 @@ import { chromium, type Page } from 'playwright';
 import { preparePlugins } from './plugins.browser-fixture.ts';
 import { projectAvatar, projectConversation } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
+import { loginEvents } from '../src/devices.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { DeviceHandshake, loadServerKeys } from '../src/handshake.ts';
 import { createServer } from 'node:http';
@@ -79,15 +80,22 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     const claims = sessions.verifyAccess(token);
     return claims && await store.isSessionActive(claims.sessionId, claims.sub, claims.deviceId) ? claims : null;
   };
+  let rejectHandshake=false;
+  let lastTransport:import('node:stream').Duplex|undefined;
   const socketStarts = new Map<string, number>();
-  const gateway = new ChatGateway({ store, keys: store, auth: { async resolve(token, deviceId) {
+  const gateway = new ChatGateway({
+    heartbeatMs:5000,logins:loginEvents(pool,store,async()=>{}), store, keys: store, auth: { async resolve(token, deviceId) {
     const claims = await authenticate(token);
+    if(rejectHandshake&&claims?.sub===sender.id){rejectHandshake=false;return null;}
     if (claims?.deviceId !== deviceId || !await store.hasActiveAuthKey(deviceId)) return null;
     socketStarts.set(claims.sub, (socketStarts.get(claims.sub) ?? 0) + 1);
-    return { accountId: claims.sub };
+    return { accountId: claims.sub,login:claims.sessionId };
   } } });
   const sealBytes=(device:string,bytes:Uint8Array)=>store.sealForDevice(device,Buffer.from(bytes));
+  const deviceChange=async(account:string)=>{await gateway.refreshDevices(account);};
+  store.onReplay=deviceChange;
   const social: SocialDeps = {
+    deviceChange,deviceStatus:(account,device)=>gateway.deviceStatus(account,device),
     pool, store, presence: async () => ({}),
     pluginOperationLimit: (address,account,passkey) => limiter.pluginOperation(address,account,passkey),
     pluginTraffic: (address,account,presence) => limiter.pluginTraffic(address,account,presence),
@@ -104,7 +112,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     projectAvatar: (avatar,device)=>projectAvatar(sealBytes,avatar,device),
     history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
   };
-  const server = createServer(createChatApi({ pool, registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
+  const server = createServer(createChatApi({ pool, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
     ensureDevice: (id, deviceId, label) => store.ensureDevice(id, deviceId, label),
     verifyCredentials: async (name, value) => {
       const user = value === password ? users.find(entry => entry.name === name) : undefined;
@@ -117,6 +125,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     webRoot: fileURLToPath(new URL('../../frontend/dist', import.meta.url)),
     devPage: () => undefined,
   }).callback());
+  server.on('upgrade',(_request,transport)=>{lastTransport=transport;});
   server.on('upgrade', gateway.handleUpgrade);
   server.listen(0, '127.0.0.1');
   let closeBrowser: (() => Promise<void>) | undefined;
@@ -172,6 +181,113 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
 
   mark('login');
   const [firstDesktop, mobile] = await Promise.all([login(sender, 960), login(receiver, 320)]);
+  mark('login devices, live changes and remote logout');
+  const owner=await login(sender,1024);
+  await owner.goto(base+'/settings/profile/devices');
+  const cards=owner.locator('[data-device-list] article');
+  await cards.getByText('当前设备').waitFor();
+  const previous=await cards.count();
+  let deviceReads=0;
+  owner.on('request',request=>{
+    if(request.method()==='GET'&&new URL(request.url()).pathname===EP.auth.devices)deviceReads++;
+  });
+  const visitor=await login(sender,390);
+  await cards.nth(previous).waitFor();
+  mark('broken WS, stale access rejection and silent renewal');
+  const beforeReconnect=socketStarts.get(sender.id)!;
+  assert.ok(lastTransport);
+  rejectHandshake=true;
+  lastTransport.destroy();
+  await waitForNumber(async()=>socketStarts.get(sender.id)??0,n=>n>beforeReconnect,'renew after 4401');
+  assert.equal(rejectHandshake,false);
+  await visitor.getByRole('textbox',{name:'输入消息'}).waitFor();
+  await cards.first().getByText('在线',{exact:true}).waitFor();
+  await cards.first().getByText('最近 IP',{exact:true}).waitFor();
+  const detail=await cards.first().innerText();
+  assert.doesNotMatch(detail,/现在|·|●/);
+  assert.equal(detail.match(/\d\d:\d\d:\d\d/g)?.length,2);
+  await owner.getByLabel('设备排序').selectOption('lastSeen');
+  await owner.getByRole('heading',{name:'今天',exact:true}).first().waitFor();
+  await owner.getByLabel('设备排序').selectOption('loginAt');
+  assert.equal(deviceReads,0,'login and reconnect update other devices directly over WS');
+  const currentTime=cards.filter({hasText:'当前设备'}).locator('dd').nth(1);
+  const beforeHeartbeat=await currentTime.innerText();
+  await currentTime.filter({hasNotText:beforeHeartbeat}).waitFor({timeout:12000});
+  assert.match(await currentTime.innerText(),/\d\d:\d\d:\d\d/);
+  assert.equal(deviceReads,0,'observed heartbeats update the card via WS');
+  const accountLogout=owner.getByRole('button',{name:'退出登录',exact:true}).filter({has:owner.locator('svg')}).first();
+  assert.ok(await accountLogout.evaluate(node=>node.classList.contains('fui-Button')&&getComputedStyle(node).backgroundColor==='rgba(0, 0, 0, 0)'),
+    'the settings footer keeps its original subtle sign-out button');
+  await owner.emulateMedia({colorScheme:'dark',reducedMotion:'no-preference'});
+  const checkCurrentTag=async()=>{
+    const tag=cards.getByText('当前设备',{exact:true});
+    const colors=await tag.evaluate(node=>{
+      const sample=document.createElement('span');
+      node.append(sample);
+      sample.style.backgroundColor='color-mix(in srgb, var(--colorBrandBackground) 34%, var(--colorNeutralBackground2))';
+      const wanted=getComputedStyle(sample).backgroundColor;
+      sample.remove();
+      return {wanted,actual:getComputedStyle(node).backgroundColor,interactive:!!node.closest('button,[role="button"]')};
+    });
+    assert.equal(colors.interactive,false,'current device is a status label');
+    assert.equal(colors.actual,colors.wanted,'current device label must retain the accent tint');
+  };
+  await checkCurrentTag();
+  await owner.screenshot({path:'.local/devices-desktop.png'});
+  await owner.setViewportSize({width:360,height:780});
+  await owner.locator('[data-device-list]').waitFor();
+  await checkCurrentTag();
+  await owner.screenshot({path:'.local/devices-mobile.png'});
+  assert.equal(await owner.locator('[data-device-list]').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await owner.setViewportSize({width:1024,height:780});
+  const logout=cards.first().getByRole('button',{name:'退出登录'});
+  await logout.click();
+  const dialog=owner.locator('.fui-DialogSurface').filter({hasText:'退出设备登录'});
+  await dialog.waitFor();
+  const preserved=await dialog.evaluate(async surface=>{
+    await Promise.allSettled(surface.getAnimations().map(animation=>animation.finished));
+    const message=surface.querySelector('.fui-DialogContent')!;
+    const before=message.textContent;
+    const cancel=Array.from(surface.querySelectorAll('button')).find(button=>button.textContent==='取消')!;
+    cancel.click();
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    return !!before&&surface.isConnected&&message.textContent===before&&surface.textContent?.includes(before);
+  });
+  assert.ok(preserved,'cancel must keep the selected device visible during exit');
+  await dialog.waitFor({state:'detached'});
+  await logout.click();
+  let releaseLogout!:()=>void;
+  const holdLogout=new Promise<void>(resolve=>{releaseLogout=resolve;});
+  const deviceRoute=(url:URL)=>url.pathname===EP.auth.devices;
+  await owner.route(deviceRoute,async route=>{
+    if(route.request().method()==='POST')await holdLogout;
+    await route.continue();
+  });
+  try{
+    const confirm=owner.getByRole('dialog').getByRole('button',{name:'退出登录'});
+    await confirm.click();
+    await confirm.and(owner.locator(':disabled')).waitFor();
+    const tinted=await confirm.evaluate(async button=>{
+      // Compare settled colors, not the in-flight Fluent hover transition.
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      await Promise.allSettled(button.getAnimations().filter(animation=>animation instanceof CSSTransition).map(animation=>animation.finished));
+      const sample=document.createElement('span');
+      button.append(sample);
+      sample.style.backgroundColor='color-mix(in srgb, var(--colorBrandBackground) 34%, var(--colorNeutralBackground2))';
+      const wanted=getComputedStyle(sample).backgroundColor;
+      sample.remove();
+      return {wanted,actual:getComputedStyle(button).backgroundColor};
+    });
+    await owner.screenshot({path:'.local/devices-confirm.png'});
+    assert.equal(tinted.actual,tinted.wanted,'disabled action must retain the accent tint');
+    // Fluent hides the background subtree from assistive technology while modal.
+    assert.equal(await cards.first().locator('button:disabled').evaluate(button=>getComputedStyle(button).backgroundColor),tinted.wanted);
+    assert.equal(await owner.getByRole('dialog').getByRole('button',{name:'取消'}).evaluate(button=>getComputedStyle(button).backgroundColor),tinted.wanted);
+  }finally{releaseLogout();}
+  await visitor.waitForURL('**/login');
+  await cards.nth(previous).waitFor({state:'detached'});
+  await visitor.context().close();
+  await owner.context().close();
   let desktop = firstDesktop;
   async function waitForWidth(measure: () => Promise<number | null>, expected: number, label: string): Promise<void> {
     let actual = Number.NaN;
@@ -394,8 +510,20 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await waitForNumber(async () => olderRequests.length, count => count === 1, 'page two request starts at the top');
     const originalOffset = await offsetOf(oldest);
     assert.ok(Number.isFinite(originalOffset));
+    await list.evaluate(element=>{
+      element.dispatchEvent(new TouchEvent('touchstart'));
+      element.dispatchEvent(new PointerEvent('pointercancel',{pointerType:'touch',bubbles:true}));
+    });
     releaseOlder();
     assert.equal((await nextPage).status(), 200);
+    await list.evaluate(async element=>{
+      for(let i=0;i<12;i++){
+        element.scrollTop=i%2?0:40;
+        await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+      }
+      if(element.getAttribute('aria-busy')!=='true')throw Error('page committed under finger');
+      element.dispatchEvent(new TouchEvent('touchend'));
+    });
     await list.and(mobile.locator('[aria-busy="false"]')).waitFor();
     // The virtual edge and date divider can be remeasured after the prepend.
     const settledOffset = await waitForNumber(() => offsetOf(oldest), offset => Math.abs(offset - originalOffset) <= 24,
@@ -812,7 +940,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     return line && left && right ? Math.max(Math.abs(line.y - left.y), Math.abs(line.y - right.y)) : Number.NaN;
   };
   await waitForNumber(alignment, gap => gap <= 1, 'single-line composer keeps all three controls level');
-  mark('mobile upload');
+  mark('mobile upload renews after a single 401 without page reload');
+  let expiredUpload=0;
+  await mobile.route(url=>url.pathname===initPath,async route=>{
+    expiredUpload++;
+    await route.fulfill({status:401,json:{code:'auth_required',message:'expired'}});
+  },{times:1});
   await mobile.locator('input[type=file]').setInputFiles({ name: 'phone.png', mimeType: 'image/png', buffer: fixture.image });
   async function assertDraftCrop(preview: ReturnType<Page['getByAltText']>) {
     let last = { ratio: 0, fit: '', position: '' };
@@ -836,6 +969,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await mobileSend.click();
   const mobileMixed = desktop.locator('[data-seq]').filter({ has: desktop.getByText('移动端文字在前', { exact: true }) });
   await mobileMixed.locator('[data-media-preview]').waitFor();
+  assert.equal(expiredUpload,1);
   const imageSeq=Number(await mobileMixed.getAttribute('data-seq'));
   assert.ok(imageSeq>0);
   mark('desktop action order for received messages');
@@ -1896,10 +2030,18 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const sendBeforeRemoval=desktop.getByRole('button',{name:'发送',exact:true});
   await sendBeforeRemoval.and(desktop.locator(':enabled')).waitFor();
 
-  await fixture.pool.execute(
-    "UPDATE friends SET status = 'removed' WHERE (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)) OR (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?))",
-    [sender.id, receiver.id, receiver.id, sender.id],
-  );
+  // A late bootstrap can refresh friendship between a SQL update and the
+  // click. Revoke after the encrypted request arrives, before the real write.
+  const appendMessage=store.append;
+  store.append=async function(input){
+    if(input.conversationId===conversationId&&input.body==='非好友状态下不应发出'){
+      store.append=appendMessage;
+      await fixture.pool.execute(
+        "UPDATE friends SET status = 'removed' WHERE (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)) OR (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?))",
+        [sender.id,receiver.id,receiver.id,sender.id]);
+    }
+    return appendMessage.call(store,input);
+  };
   await sendBeforeRemoval.click();
   const blocked = desktop.getByRole('dialog');
   await blocked.getByText('请先添加对方为好友').waitFor();

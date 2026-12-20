@@ -28,6 +28,7 @@ export interface ChatSocketOptions {
   cursors(): Array<{ conversation_id: string; after_seq: number }>;
   frame(frame: ServerFrame): void;
   authFailed(): void;
+  revoked?():void;
   status(status: SocketStatus): void;
 }
 
@@ -80,7 +81,13 @@ export class ChatSocket {
 
   /** Used by the "已断开，点击重连" action; skips the remaining backoff. */
   reconnectNow(): void {
-    if (this.socket) return;
+    if(this.socket){
+      if(Date.now()-this.lastPong<staleMs)return;
+      const old=this.socket;
+      this.socket=null;
+      this.wire=null;
+      old.close();
+    }
     this.clearTimers();
     this.intentional = false;
     this.attempt = 0;
@@ -175,6 +182,15 @@ export class ChatSocket {
     try { socket = new WebSocket(scheme + '://' + location.host + path); }
     catch { this.scheduleReconnect('无法建立连接'); return; }
     this.socket = socket;
+    this.lastPong=Date.now();
+    this.retryTimer=globalThis.setTimeout(()=>{
+      if(this.socket!==socket||this.synced)return;
+      this.socket=null;
+      this.wire=null;
+      socket.close();
+      this.clearTimers();
+      this.scheduleReconnect('连接超时');
+    },30_000);
     socket.onopen = () => {
       if (this.socket !== socket) return;
       this.setState('authenticating');
@@ -195,6 +211,8 @@ export class ChatSocket {
       this.wire = null;
       this.synced = false;
       this.clearTimers();
+      if(event.code===4403){this.setState('closed');this.options.revoked?.();return;}
+      if(event.code===4401){this.setState('reconnecting');this.options.authFailed();return;}
       if (this.intentional || event.code === 4402) {
         this.setState('closed', event.code === 4402 ? '当前设备已由其他页面接管' : '');
         return;
@@ -211,7 +229,7 @@ export class ChatSocket {
       };
       this.wire = wire;
       this.lastPong = Date.now();
-      this.startHeartbeat();
+      // Keep the handshake deadline until the first sync response.
       this.setState('ready');
       this.emit({ type: 'sync.request', request_id: 'sync-' + randomUuid(), cursors: this.options.cursors() });
       this.options.frame(frame);
@@ -219,13 +237,12 @@ export class ChatSocket {
     }
     if (frame.type === 'sync.response') {
       this.synced = true;
+      this.startHeartbeat();
       this.attempt = 1;
       this.setState('ready');
     }
     if (frame.type === 'error' && frame.code === 'auth_failed') {
-      this.intentional = true;
-      this.setState('closed', frame.message);
-      this.options.authFailed();
+      this.setState('reconnecting'); // 4401 schedules one renewal after this socket detaches.
       return;
     }
     if (frame.type === 'pong') { this.lastPong = Date.now(); return; }
@@ -236,7 +253,7 @@ export class ChatSocket {
     this.clearTimers();
     this.heartbeat = globalThis.setInterval(() => {
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
-      if (Date.now() - this.lastPong > staleMs) { this.socket.close(); return; }
+      if (Date.now() - this.lastPong > staleMs) { this.reconnectNow(); return; }
       this.emit({ type: 'ping', nonce: String(Date.now()) });
     }, heartbeatMs);
   }

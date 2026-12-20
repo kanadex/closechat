@@ -13,8 +13,9 @@ export interface AccessClaims {
 }
 
 export interface SessionPorts {
-  createSession(input: { sessionId: string; accountId: string; deviceId: string; refreshDigest: string; expiresAt: number }): Promise<void>;
-  rotateSession(input: { sessionId: string; presentedDigest: string; nextDigest: string; rotatedAt: number }): Promise<{ status: 'rotated'; accountId: string; deviceId: string; username: string } | { status: 'reused' | 'missing' }>;
+  createSession(input: { sessionId: string; accountId: string; deviceId: string; refreshDigest: string; expiresAt: number; loginIp?:string; label?:string }): Promise<void>;
+  rotateSession(input: { sessionId: string; presentedDigest: string; nextDigest: string; rotatedAt: number }): Promise<{ status: 'rotated'; accountId: string; deviceId: string; username: string } | { status: 'reused' | 'missing'; accountId?:string }>;
+  onReplay?:(account:string)=>Promise<void>;
   revokeSession(sessionId: string, at: number): Promise<void>;
   isSessionActive(sessionId: string, accountId: string, deviceId: string): Promise<boolean>;
 }
@@ -76,12 +77,12 @@ export class ChatSessions {
     return createHmac('sha256', this.refreshKey).update(token).digest('hex');
   }
 
-  async start(ports: SessionPorts, accountId: string, deviceId: string, now = Date.now()) {
+  async start(ports: SessionPorts, accountId: string, deviceId: string, now = Date.now(), metadata?:{loginIp:string;label:string}) {
     const sessionId = randomUUID();
     const refreshToken = randomBytes(32).toString('base64url');
     const expiresAt = now + 30 * 24 * 60 * 60 * 1000;
     await ports.createSession({
-      sessionId, accountId, deviceId, refreshDigest: this.digestRefresh(refreshToken), expiresAt,
+      sessionId, accountId, deviceId, refreshDigest: this.digestRefresh(refreshToken), expiresAt,...metadata,
     });
     return {
       accessToken: this.issueAccess({ sub: accountId, deviceId, sessionId }, now),
@@ -92,10 +93,13 @@ export class ChatSessions {
   async refresh(ports: SessionPorts, sessionId: string, refreshToken: string, now = Date.now()): Promise<{ refreshToken: string; accessToken: string; accessExpiresAt: number; accountId: string; deviceId: string; username: string; sessionId: string } | null> {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sessionId) || !/^[A-Za-z0-9_-]{43}$/.test(refreshToken)) return null;
     const presentedDigest = this.digestRefresh(refreshToken);
-    const nextToken = randomBytes(32).toString('base64url');
+    // Concurrent requests for the same cookie must produce the same successor.
+    // The DB only stores digests and never reverts to an older generation.
+    const nextToken = createHmac('sha256',this.refreshKey).update('rotate.v1/'+sessionId+'/'+refreshToken).digest('base64url');
     const outcome = await ports.rotateSession({
       sessionId, presentedDigest, nextDigest: this.digestRefresh(nextToken), rotatedAt: now,
     });
+    if(outcome.status==='reused'&&outcome.accountId)await ports.onReplay?.(outcome.accountId);
     if (outcome.status !== 'rotated') return null;
     return {
       refreshToken: nextToken,

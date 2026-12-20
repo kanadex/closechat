@@ -49,6 +49,7 @@ const budgets = {
   mediaUpload: { global: 120, source: 24, pair: 12 },
   mediaDownload: mediaDownloadBudget,
   mediaRelay: mediaDownloadBudget,
+  chatLogin: { global: 600, source: 60, pair: 12 },
   adminLogin: { global: 60, source: 10, pair: 5 },
 } as const;
 
@@ -154,6 +155,9 @@ export class AdmissionLimiter implements AdmissionBudget {
     return this.consume(relay ? 'mediaRelay' : 'mediaDownload', remoteAddress, accountId);
   }
 
+  chatLogin(address:string,username:string){
+    return this.consume('chatLogin',address,username.trim().toLowerCase());
+  }
   adminLogin(remoteAddress: string, username: string): Promise<RateLimitDecision> {
     return this.consume('adminLogin', remoteAddress, username);
   }

@@ -1,11 +1,18 @@
 /* Keeps a tab's view of the shared session. Only device IDs and the public fingerprint persist. */
-import { api, setAccessToken, type UserProfile } from './api.ts';
+import { setRefreshHandler, api, setAccessToken, type UserProfile } from './api.ts';
 import { sessionStore, conversationsStore, friendsStore } from './stores.ts';
 import { randomUuid } from './platform-crypto.ts';
 import { onOwnerSession, requestOwner } from './session-channel.ts';
 import { openProfile } from './secure-projection.ts';
 import { mediaCache } from './media-cache.ts';
 
+setRefreshHandler(()=>requestOwner({type:'renew'}));
+
+async function deviceHint(){
+  const hints=(navigator as Navigator & {userAgentData?:{getHighEntropyValues(keys:string[]):Promise<{model?:string;platform?:string}>}}).userAgentData;
+  const data=await hints?.getHighEntropyValues(['model','platform']).catch(()=>undefined);
+  return {model:data?.model??'',platform:data?.platform??'',touch:navigator.maxTouchPoints>1};
+}
 const deviceStoragePrefix = 'closechat.device.';
 
 /**
@@ -50,9 +57,9 @@ onOwnerSession(event => {
   if (!event.session) { resetSession(event.problem); return; }
   const { identity, device, profile, fingerprint } = event.session;
   const current = sessionStore.get();
+  if (current.identity && current.identity.session_id !== identity.session_id) resetSession();
   setAccessToken(identity.access_token);
   if (current.identity?.session_id === identity.session_id && current.device?.authKeyId === device.authKeyId) return;
-  if (current.identity && current.identity.session_id !== identity.session_id) resetSession();
   if (!storedFingerprint()) {
     try { localStorage.setItem(fingerprintKey, fingerprint); } catch { /* Private mode. */ }
   }
@@ -72,7 +79,7 @@ export function bootSession(): Promise<void> {
 
 export async function signIn(username: string, password: string): Promise<void> {
   const name = username.trim();
-  await requestOwner({ type: 'login', username: name, password, deviceId: deviceId(name), fingerprint: storedFingerprint() });
+  await requestOwner({ type: 'login', device:await deviceHint(), username: name, password, deviceId: deviceId(name), fingerprint: storedFingerprint() });
 }
 
 export async function signOut(): Promise<void> {

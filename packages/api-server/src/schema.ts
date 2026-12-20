@@ -86,6 +86,8 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       created_at: "DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)",
       expires_at: "DATETIME(3) NOT NULL",
       rotated_at: "DATETIME(3) NULL",
+      login_ip: "VARCHAR(45) NULL",
+      last_seen_at: "DATETIME(3) NULL",
       revoked_at: "DATETIME(3) NULL",
     }, constraints: [
       "PRIMARY KEY (session_id)",

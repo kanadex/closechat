@@ -13,6 +13,7 @@ import type { ConversationState, DeviceCiphertext, FriendState, MessageContent, 
 import { readHistoryWindow, resolveHistoryQuery, type MessageStore, type StoredConversationState, type StoredMessage } from '@closechat/shared/chat-store';
 import { parseSearchCommand } from './search/matching.ts';
 import { SearchRequestError } from './search/cloud-search.ts';
+import {listDevices,terminateDevice,type DeviceStatus} from './devices.ts';
 import { sealValue } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
 import { pluginCommandEnvelope,pluginProfileSchema,pluginResourceSchema } from '@closechat/shared/plugins';
@@ -29,6 +30,8 @@ export interface SocialDeps {
   passkeyOrigins?:readonly string[] | undefined;
   pluginOperationLimit?: (address: string, account: string, passkey?: boolean) => Promise<boolean>;
   pluginTraffic?: (address:string,account:string,presence:boolean)=>Promise<boolean>;
+  deviceStatus?:DeviceStatus;
+  deviceChange?:(account:string)=>Promise<void>;
   pluginLimit?: (address: string, account: string, packet: string) => Promise<boolean>;
   searchLimit?: (address: string, account: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   lookupLimit?: (remoteAddress: string, username: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
@@ -153,6 +156,33 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     ctx.status = status;
     ctx.body = { code, message, data, request_id: ctx.state.requestId };
   };
+
+  if(path===EP.auth.devices&&(method==='GET'||method==='POST')){
+    ctx.set('cache-control','no-store');
+    if(!claims.sessionId||!deps.deviceStatus||!deps.deviceChange||!deps.store.openFromDevice){
+      write(503,'devices_unavailable','Unavailable');return true;
+    }
+    if(method==='POST'){
+      if(typeof body.ciphertext!=='string'||body.ciphertext.length>4096||Object.keys(body).length!==1){
+        write(400,'invalid_device','Invalid packet');return true;
+      }
+      let id:string;
+      try{
+        const packet=await deps.store.openFromDevice(claims.deviceId,Buffer.from(body.ciphertext,'base64'));
+        const command=JSON.parse(packet.payload.toString('utf8'));
+        if(Math.abs(Date.now()/1000-packet.header.timestamp)>60||command.type!=='devices.terminate'||
+          command.login!==claims.sessionId||typeof command.id!=='string'||command.id.toLowerCase()===claims.sessionId.toLowerCase())throw Error();
+        id=command.id;
+      }catch{write(403,'invalid_device','Invalid request');return true;}
+      if(!await terminateDevice(deps.pool,claims.sub,id,claims.sessionId)){
+        write(409,'device_gone','Session no longer active');return true;
+      }
+      await deps.deviceChange(claims.sub);
+    }
+    const devices=await listDevices(deps.pool,claims.sub,deps.deviceStatus);
+    const data=await sealValue((id,bytes)=>deps.sealForDevice(id,Buffer.from(bytes)),claims.deviceId,{devices});
+    write(200,0,'ok',data);return true;
+  }
 
   if (path === EP.plugins && (method === 'GET' || method === 'POST')) {
     ctx.set('cache-control','no-store');

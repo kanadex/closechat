@@ -150,3 +150,16 @@ test('system rows share the same day boundary as ordinary rows', () => {
   assert.equal(separatorKind(first, second, { timeZone: zone }), 'day');
   assert.equal(separatorKind(second, second + 1_000, { timeZone: zone }), null);
 });
+
+test('device detail keeps the chat calendar ladder with seconds', () => {
+  const settings={now,timeZone:'Asia/Shanghai',seconds:true};
+  const sample=now+56000;
+  const label=(days:number)=>formatRelativeTime(sample-days*day,settings).text;
+  assert.equal(label(0),'10:00:56');
+  assert.equal(label(1),'昨天 10:00:56');
+  assert.equal(label(2),'星期五 10:00:56');
+  assert.equal(label(7),'12-06 10:00:56');
+  assert.equal(label(365),'2025-12-13 10:00:56');
+  assert.equal(formatDayLabel(sample,settings),'今天');
+  assert.equal(formatRelativeTime(sample,{now,timeZone:settings.timeZone}).text,'10:00');
+});

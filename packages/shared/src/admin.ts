@@ -19,6 +19,7 @@ export const ADMIN_EP = {
   mfaEnroll: ADMIN_API_BASE + '/mfa/enroll',
   reauth: ADMIN_API_BASE + '/reauth',
   users: ADMIN_API_BASE + '/users',
+  userDevices:(id:string)=>ADMIN_API_BASE+'/users/'+encodeURIComponent(id)+'/devices',
   userStatus: (accountId: string) => ADMIN_API_BASE + '/users/' + encodeURIComponent(accountId) + '/status',
   userProfile: (accountId: string) => ADMIN_API_BASE + '/users/' + encodeURIComponent(accountId) + '/profile',
   invitations: ADMIN_API_BASE + '/invitations',
@@ -39,7 +40,7 @@ export const adminRoles: readonly AdminRole[] = ['viewer', 'moderator', 'admin',
 const roleRank: Record<AdminRole, number> = { viewer: 1, moderator: 2, admin: 3, superadmin: 4 };
 
 export type AdminPermission =
-  | 'users.read' | 'users.status'
+  | 'users.read' | 'users.status' | 'users.devices'
   | 'invitations.read' | 'invitations.write'
   | 'audit.read' | 'plugins.write'
   | 'grants.read' | 'grants.write'
@@ -48,6 +49,7 @@ export type AdminPermission =
 /** Default-deny matrix. A permission is granted only when the actor's role appears here. */
 export const permissionRoles: Record<AdminPermission, readonly AdminRole[]> = {
   'users.read': ['viewer', 'moderator', 'admin', 'superadmin'],
+  'users.devices':['admin','superadmin'],
   'users.status': ['moderator', 'admin', 'superadmin'],
   'invitations.read': ['viewer', 'moderator', 'admin', 'superadmin'],
   'invitations.write': ['admin', 'superadmin'],
@@ -87,13 +89,13 @@ export interface AdminActor {
 
 /** Sensitive writes require a fresh, single-use action token bound to action and target. */
 export const sensitiveActions = [
-  'user.status.change', 'user.profile.update', 'invitation.create', 'invitation.revoke',
+  'user.device.revoke', 'user.status.change', 'user.profile.update', 'invitation.create', 'invitation.revoke',
   'plugin.schema.apply', 'grant.create', 'grant.revoke', 'root.transfer',
 ] as const;
 export type SensitiveAction = (typeof sensitiveActions)[number];
 
 const sensitiveActionLabels: Record<SensitiveAction, string> = {
-  'user.status.change': '变更账号状态', 'user.profile.update': '修改账号资料',
+  'user.device.revoke':'退出聊天设备', 'user.status.change': '变更账号状态', 'user.profile.update': '修改账号资料',
   'invitation.create': '创建邀请码', 'invitation.revoke': '撤销邀请码',
   'plugin.schema.apply': '同步插件数据结构',
   'grant.create': '授予管理权限', 'grant.revoke': '撤销管理权限', 'root.transfer': '转移根身份',
@@ -116,7 +118,7 @@ export function reauthNeedsPassword(action: SensitiveAction): boolean {
 
 export const adminAuditActions = [
   'plugin.change', 'plugin.schema', 'plugin.access', 'root.bootstrap', 'admin.login', 'admin.login.denied', 'admin.logout', 'admin.mfa.enroll', 'admin.mfa.reset',
-  'admin.reauth', 'admin.reauth.denied', 'user.status.change', 'invitation.create', 'invitation.revoke',
+  'admin.reauth', 'admin.reauth.denied', 'user.devices.view', 'user.device.revoke', 'user.status.change', 'invitation.create', 'invitation.revoke',
   'user.profile.update', 'grant.create', 'grant.revoke', 'root.transfer', 'audit.export', 'admin.session.revoked',
 ] as const;
 export type AdminAuditAction = (typeof adminAuditActions)[number];
@@ -131,9 +133,9 @@ const auditLabels: Record<AdminAuditAction, string> = {
   'admin.logout': '管理员退出',
   'admin.mfa.enroll': '绑定二次验证',
   'admin.mfa.reset': '重置二次验证（本机断链恢复）',
-  'admin.reauth': '敏感操作再认证',
+  'user.devices.view':'查看登录设备', 'admin.reauth': '敏感操作再认证',
   'admin.reauth.denied': '再认证被拒',
-  'user.status.change': '变更账号状态',
+  'user.device.revoke':'退出聊天设备', 'user.status.change': '变更账号状态',
   'user.profile.update': '修改账号资料',
   'invitation.create': '创建邀请码',
   'invitation.revoke': '撤销邀请码',

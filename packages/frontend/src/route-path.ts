@@ -63,7 +63,7 @@ export function searchRoute(path: string): SearchRoute | undefined {
   return match[2] ? { scope: 'records', conversation: match[2] } : { scope: 'records' };
 }
 
-export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'privacy' | 'security' | 'security/fingerprint'
+export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'profile/devices' | 'privacy' | 'security' | 'security/fingerprint'
   | `plugins/${string}` | 'data' | 'data/cache-content' | 'messages' | 'messages/trash' | 'appearance' | 'about';
 
 /** Only carry canonical, unscoped plugin pages through sign-in. Never accept a URL or arbitrary query. */
@@ -83,6 +83,7 @@ export function settingsSection(path: string): SettingsSection {
   if (/^plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+(?:\/[a-z][a-z0-9_]{0,32})?$/.test(suffix)) return suffix as SettingsSection;
   switch (suffix) {
     case 'profile': return 'profile';
+    case 'profile/devices': return 'profile/devices';
     case 'profile/edit': return 'profile/edit';
     case 'privacy': return 'privacy';
     case 'security': return 'security';

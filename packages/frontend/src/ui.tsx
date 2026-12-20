@@ -4,7 +4,7 @@
  * instead of defining one-off chrome, so width, spacing and theme stay consistent.
  */
 import { LockClosedRegular, PaintBrushRegular, PuzzlePieceRegular, ShieldRegular, TextBulletListSquareRegular, WrenchRegular } from '@fluentui/react-icons';
-import { AppDialog, AppMenu } from './surface-motion.tsx';
+import { AppDialog, AppMenu, useDialogContent, pendingAccentStyle } from './surface-motion.tsx';
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import type { AvatarSize } from '@fluentui/react-components';
 import {
@@ -211,19 +211,23 @@ export interface ConfirmOptions {
   secondary?: { label: string; onClick: () => void };
   danger?: boolean;
   busy?: boolean;
+  tintPendingActions?: boolean;
 }
 
-export function ConfirmDialog({ open, options, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, options: live, onConfirm, onCancel }: {
   open: boolean; options: ConfirmOptions; onConfirm: () => void; onCancel: () => void;
 }) {
+  const { content, onExited } = useDialogContent(open ? live : null);
+  const options = content ?? live;
+  const pending = options.tintPendingActions && options.busy ? pendingAccentStyle : undefined;
   return (
-    <AppDialog open={open} onOpenChange={(_, data) => { if (!data.open) onCancel(); }}>
-      <DialogSurface>
+    <AppDialog open={open} onExited={onExited} onOpenChange={(_, data) => { if (open && !data.open && !live.busy) onCancel(); }}>
+      <DialogSurface ref={(node: HTMLDivElement | null)=>{if(node)node.inert=!open;}}>
         <DialogBody>
           <DialogTitle>{options.title}</DialogTitle>
           <DialogContent>{options.message}</DialogContent>
           <DialogActions>
-            <Button appearance="secondary" onClick={onCancel} disabled={options.busy ?? false}>取消</Button>
+            <Button appearance="secondary" onClick={onCancel} style={pending} disabled={options.busy ?? false}>取消</Button>
             {options.secondary ? (
               <Button appearance="secondary" onClick={options.secondary.onClick} disabled={options.busy ?? false}>
                 {options.secondary.label}
@@ -234,7 +238,7 @@ export function ConfirmDialog({ open, options, onConfirm, onCancel }: {
               onClick={onConfirm}
               disabled={options.busy ?? false}
               icon={options.busy ? <Spinner size="tiny" /> : null}
-              style={options.danger ? { backgroundColor: tokens.colorPaletteRedBackground3 } : {}}
+              style={options.danger ? { backgroundColor: tokens.colorPaletteRedBackground3 } : pending}
             >
               {options.confirmLabel ?? '确认'}
             </Button>

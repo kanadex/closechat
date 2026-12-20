@@ -98,7 +98,12 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
   const draftCache = new Map<string, Omit<DraftToSend, 'images'>>();
   // 领取有租约：页面刷新、上传被中断时，条目不会因为一次 claim 永久卡住。
   const claims = new Map<string, number>();
+  const owners=new Map<string,string>();
   const claimTtlMs = 15_000;
+  function dropClaim(id:string){
+    owners.delete(id);
+    claims.delete(id);
+  }
   const waitUntil = new Map<string, number>();
   let intake = Promise.resolve();
   let wake: ReturnType<typeof setTimeout> | undefined;
@@ -135,7 +140,7 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     views.delete(entry.id);
     progressByEntry.delete(entry.id);
     draftCache.delete(entry.id);
-    claims.delete(entry.id);
+    dropClaim(entry.id);
     waitUntil.delete(entry.id);
     inFlight.delete(entry.conversationId);
     emit();
@@ -280,14 +285,16 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       emit();
     },
     /** One tab wins the upload for an entry; the others wait for the next snapshot. */
-    claim(id: string): boolean {
+    holds(id:string,lease:string){return !!lease&&claims.has(id)&&owners.get(id)===lease;},
+    claim(id: string,lease=id): boolean {
       if (!entries.has(id)) return false;
       const held = claims.get(id);
       if (held !== undefined && Date.now() - held < claimTtlMs) return false;
+      owners.set(id,lease);
       claims.set(id, Date.now());
       return true;
     },
-    releaseClaim(id: string) { claims.delete(id); },
+    releaseClaim(id: string) { dropClaim(id); },
     renewClaim(id: string) { if (claims.has(id)) claims.set(id, Date.now()); },
     async markUploaded(id: string, index: number, attachment: ImageAttachment) {
       const entry = entries.get(id);
@@ -296,21 +303,21 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       await save(entry);
       await project(entry);
       emit();
-      if (entry.images.every(image => image.uploaded)) claims.delete(id);
+      if (entry.images.every(image => image.uploaded)) dropClaim(id);
       else claims.set(id, Date.now());
       kick();
     },
     async uploadFailed(id: string, code: string) {
       const entry = entries.get(id);
       if (!entry) return;
-      claims.delete(id);
+      dropClaim(id);
       await fail(entry, code, 'upload');
     },
     async retry(id: string) {
       const entry = entries.get(id);
       if (!entry?.failed) return;
       if (entry.failedOnUpload) for (const image of entry.images) delete image.uploaded;
-      claims.delete(id);
+      dropClaim(id);
       delete entry.failed;
       delete entry.failedOnUpload;
       await save(entry);
@@ -322,7 +329,7 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       const entry = entries.get(id);
       if (!entry) return;
       release(entry.conversationId);
-      claims.delete(id);
+      dropClaim(id);
       await remove(entry);
       kick();
     },

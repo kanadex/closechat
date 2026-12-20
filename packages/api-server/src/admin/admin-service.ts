@@ -48,6 +48,11 @@ export interface LoginLimiter {
 }
 
 export interface AdminServiceDeps {
+  devices?:{
+    list:(account:string)=>Promise<import('@closechat/shared/protocol').LoginDevice[]>;
+    revoke:(account:string,id:string)=>Promise<boolean>;
+    changed:(account:string)=>Promise<void>;
+  };
   plugins?: PluginRegistry;
   store: AdminStorePort;
   audit: AuditStorePort;
@@ -70,6 +75,7 @@ export interface IssuedSession {
 }
 
 const sensitivePermission: Record<SensitiveAction, AdminPermission> = {
+  'user.device.revoke':'users.devices',
   'user.status.change': 'users.status',
   'user.profile.update': 'users.status',
   'invitation.create': 'invitations.write',
@@ -241,11 +247,11 @@ export class AdminService {
     return issued;
   }
 
-  async readSession(token: string): Promise<AdminSessionRecord | null> {
+  async readSession(token: string,touch=true): Promise<AdminSessionRecord | null> {
     if (token.length === 0) return null;
     const session = await this.store.readSession(this.tokenDigest(token, 'session'), this.now(), this.idleTtlMs);
     if (!session) return null;
-    await this.store.touchSession(session.sessionId, this.now(), this.idleTtlMs, this.now() + this.sessionTtlMs);
+    if(touch)await this.store.touchSession(session.sessionId, this.now(), this.idleTtlMs, this.now() + this.sessionTtlMs);
     return session;
   }
 
@@ -456,6 +462,37 @@ export class AdminService {
     });
   }
 
+  async authorizeDevices(actor:AdminActor,account:string){
+    this.requirePermission(actor,'users.devices');
+    if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(account))throw new AdminError('invalid_account',400,'账号无效');
+    if(!actor.is_root&&(await this.store.readRootState()).rootAccountId===account)throw new AdminError('root_protected',403,'根管理员账号受保护');
+    if(!this.deps.devices)throw new AdminError('devices_unavailable',503,'设备管理暂不可用');
+    return this.deps.devices;
+  }
+  async userDevices(actor:AdminActor,account:string,id?:string,token=''){
+    const action=id===undefined?'user.devices.view':'user.device.revoke';
+    let outcome:'success'|'denied'|'failure'='failure';
+    try{
+      const port=await this.authorizeDevices(actor,account);
+      if(id!==undefined){
+        if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw new AdminError('invalid_device',400,'登录设备无效');
+        await this.requireActionToken(actor,'user.device.revoke',id,token);
+        if(!await port.revoke(account,id))throw new AdminError('device_gone',409,'登录已结束或账号受保护');
+        await port.changed(account);
+      }
+      const devices=await port.list(account);
+      outcome='success';
+      return {devices};
+    }catch(error){
+      if(error instanceof AdminError)outcome='denied';
+      throw error;
+    }finally{
+      if(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(account))
+        await this.record({actorId:actor.account_id,action,targetType:'account',targetId:account,outcome,
+          metadata:{target_account_id:account,login:id&&/^[a-f0-9-]{36}$/.test(id)?id:null}});
+    }
+  }
+
   async setUserStatus(actor: AdminActor, input: { accountId: string; status: unknown; actionToken: string }): Promise<void> {
     this.requirePermission(actor, 'users.status');
     if (!(userStatuses as readonly unknown[]).includes(input.status)) throw new AdminError('invalid_status', 400, '账号状态无效');
@@ -465,6 +502,7 @@ export class AdminService {
     await this.requireActionToken(actor, 'user.status.change', input.accountId, input.actionToken);
     const result = await this.store.setUserStatus({ accountId: input.accountId, status, now: this.now() });
     if (!result.previous) throw new AdminError('not_found', 404, '账号不存在');
+    await this.deps.devices?.changed(input.accountId);
     await this.record({
       actorId: actor.account_id, action: 'user.status.change', targetType: 'account', targetId: input.accountId,
       outcome: 'success', metadata: { status, previous_status: result.previous, target_account_id: input.accountId },

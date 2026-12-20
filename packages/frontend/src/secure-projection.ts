@@ -129,3 +129,37 @@ export async function openTrashPage(authKey: Uint8Array, wire: WireTrashPage): P
   })));
   return { items, nextBefore: wire.next_before };
 }
+
+export async function loginDevices(target?:string){
+  const {device,identity}=sessionStore.get();
+  if(!device||!identity)throw Error('device_unknown');
+  const key=device.authKey;
+  const packet=target?{ciphertext:bytesToBase64(await sealMessage(key,new TextEncoder().encode(
+    JSON.stringify({type:'devices.terminate',login:identity.session_id,id:target})),'client-to-server'))}:undefined;
+  const result=await openDeviceValue<{devices:import('@closechat/shared/protocol').LoginDevice[]}>(key,await api.devices(packet));
+  if(currentDeviceKey()!==key)throw Error('device_unknown');
+  return result.devices;
+}
+
+type DeviceListener=(devices?:import('@closechat/shared/protocol').LoginDevice[])=>void;
+const listeners=new Set<DeviceListener>();
+export function subscribeDevices(listener:DeviceListener){
+  listeners.add(listener);
+  return ()=>{listeners.delete(listener);};
+}
+/** An absent packet means a WS sync just completed. Fetch one authoritative
+ * snapshot after a gap. Normal updates already contain the sealed snapshot. */
+export async function deliverDevices(packet?:DeviceCiphertext){
+  if(!listeners.size)return;
+  const {device,identity}=sessionStore.get();
+  if(!device||!identity)return;
+  if(!packet){for(const listener of listeners)listener();return;}
+  try{
+    const value=await openDeviceValue<{type:string;account:string;login:string;devices:import('@closechat/shared/protocol').LoginDevice[]}>(device.authKey,packet);
+    if(currentDeviceKey()!==device.authKey||identity.account_id!==value.account||identity.session_id!==value.login||
+      value.type!=='devices.changed'||!Array.isArray(value.devices))return;
+    for(const listener of listeners)listener(value.devices);
+  }catch{
+    if(currentDeviceKey()===device.authKey)for(const listener of listeners)listener();
+  }
+}

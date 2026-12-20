@@ -116,6 +116,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const deleteAction = useRef<{ id: string; timer: number; batch: boolean }>();
   const deletedSeqs = useRef(new Set<number>());
   const active = useRef<AbortController>();
+  const commitOlder=useRef<(signal:AbortSignal,commit:()=>void)=>Promise<void>>();
   const intent = useRef<{direction:Direction; seq:number|undefined}>();
   const bounds = useRef({ first: 0, last: 0, older: false, newer: false, loaded: false });
   const live = useRef(new Map<number, TimelineMessage>());
@@ -177,22 +178,26 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       const page = await api.history(conversationId, opts, controller.signal);
       const rows = await Promise.all(page.messages.map(decode));
       if (controller.signal.aborted) return;
-      const replace = direction === 'latest' || direction === 'around';
-      if (direction === 'around') follow(false);
-      else if (direction === 'latest') follow(true);
-      const older = direction === 'newer' ? window.older : page.has_more;
-      const newer = direction === 'older' ? window.newer : page.has_newer;
-      bounds.current = {
-        first: direction === 'newer' ? window.first : page.next_before ?? (replace ? 0 : window.first),
-        last: direction === 'older' ? window.last : page.next_after ?? (replace ? 0 : window.last),
-        older, newer, loaded: true,
+      const commit=()=>{
+        const replace = direction === 'latest' || direction === 'around';
+        if (direction === 'around') follow(false);
+        else if (direction === 'latest') follow(true);
+        const older = direction === 'newer' ? window.older : page.has_more;
+        const newer = direction === 'older' ? window.newer : page.has_newer;
+        bounds.current = {
+          first: direction === 'newer' ? window.first : page.next_before ?? (replace ? 0 : window.first),
+          last: direction === 'older' ? window.last : page.next_after ?? (replace ? 0 : window.last),
+          older, newer, loaded: true,
+        };
+        apply(rows, replace);
+        flushLive();
+        setHasOlder(older);
+        setHasNewer(newer);
+        setPhase('ready');
+        if (direction === 'latest') reportProblem('');
       };
-      apply(rows, replace);
-      flushLive();
-      setHasOlder(older);
-      setHasNewer(newer);
-      setPhase('ready');
-      if (direction === 'latest') reportProblem('');
+      if(direction==='older'&&commitOlder.current)await commitOlder.current(controller.signal,commit);
+      else commit();
     } catch (error) {
       if (controller.signal.aborted) return;
       const message = describeError(error);
@@ -548,7 +553,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
   return { resume, resumeKey, messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
-    pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
+    commitOlder, pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
     pinTick, requestRecall, recallPending, requestRecallMany, recallBatchPending,
     requestDelete, deletePending, deleteBatchPending };
 }

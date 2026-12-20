@@ -8,7 +8,8 @@ import type { ImageAttachment } from '@closechat/shared/protocol';
 import {
   Badge, Button, Field, Input, Spinner, Text, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
-import { ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
+import { LoginDevices } from './devices.tsx';
+import { PhoneLaptopRegular, ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
   ShieldCheckmarkRegular, SignOutRegular, WeatherSunnyRegular } from '@fluentui/react-icons';
 import { ApiError, api, type PrivacySettings, type UserProfile } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
@@ -123,7 +124,7 @@ function PageBody({ children, bodyRef }: { children: ReactNode; bodyRef?: RefObj
   return <div ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
 }
 
-const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'messages/trash'>;
+const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/devices' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'messages/trash'>;
   label: string; icon: ReactNode }> = [
   { key: 'profile', label: '资料与账户', icon: <PeopleRegular /> },
   { key: 'privacy', label: '隐私与可见范围', icon: <ShieldCheckmarkRegular /> },
@@ -153,6 +154,9 @@ function ProfileSummary() {
         <div className={styles.actions}>
           <Button appearance="primary" onClick={() => navigate('/settings/profile/edit')}>编辑资料</Button>
         </div>
+      </SettingsGroup>
+      <SettingsGroup title="设备" rows>
+        <SettingRow to="/settings/profile/devices" title="登录设备" icon={<PhoneLaptopRegular />} hint="查看或退出其他设备上的登录" />
       </SettingsGroup>
       <SettingsGroup title="隐私" rows>
         <SettingRow to="/settings/privacy" title="管理可见范围" icon={<ShieldCheckmarkRegular />}
@@ -600,6 +604,7 @@ export function SettingsPage() {
               <div className={styles.mobileRoot} data-settings-mobile-root=""><SettingsNavigation section={section} onSignOut={() => setSignOutOpen(true)} /></div>
             </>
             : section === 'profile' ? <ProfileSummary />
+              : section === 'profile/devices' ? <LoginDevices />
               : section === 'profile/edit' ? <ProfileEditor />
                 : section === 'privacy' ? <PrivacyPage />
                   : section === 'security' ? <SecurityPage fingerprint={fingerprint} onClear={() => setClearFingerprintOpen(true)} />

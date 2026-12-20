@@ -6,6 +6,7 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
+import { currentDeviceLogin } from './devices.ts';
 import { PluginHost } from './plugins/host.ts';
 import { readableBy } from './plugins/loader.ts';
 import { CloudSearch } from './search/cloud-search.ts';
@@ -1002,7 +1003,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   async isSessionActive(sessionId: string, accountId: string, deviceId: string): Promise<boolean> {
     const [rows] = await this.business.execute(
-      'SELECT 1 AS active FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND s.account_id = UUID_TO_BIN(?) AND s.device_id = UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND d.revoked_at IS NULL AND u.status = \'active\' LIMIT 1',
+      'SELECT 1 AS active FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND s.account_id = UUID_TO_BIN(?) AND s.device_id = UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND d.revoked_at IS NULL AND u.status = \'active\' AND '+currentDeviceLogin+' LIMIT 1',
       [sessionId, accountId, deviceId],
     );
     return (rows as unknown[]).length === 1;
@@ -1040,7 +1041,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           'SELECT BIN_TO_UUID(d.device_id) AS device_id FROM devices d ' +
           'WHERE d.account_id = UUID_TO_BIN(?) AND d.revoked_at IS NULL AND d.device_id <> UUID_TO_BIN(?) ' +
           'AND NOT EXISTS (SELECT 1 FROM chat_refresh_sessions s WHERE s.account_id = d.account_id AND s.device_id = d.device_id ' +
-          'AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3)) ' +
+          'AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND ' + currentDeviceLogin + ') ' +
           'ORDER BY d.created_at ASC, d.device_id ASC LIMIT 1 FOR UPDATE',
           [accountId, deviceId],
         );
@@ -1105,11 +1106,26 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return { authKeyId: authKeyId.toString('hex') };
   }
 
-  async createSession(input: { sessionId: string; accountId: string; deviceId: string; refreshDigest: string; expiresAt: number }): Promise<void> {
-    await this.business.execute(
-      'INSERT INTO chat_refresh_sessions (session_id, account_id, device_id, refresh_digest, expires_at, created_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), UNHEX(?), FROM_UNIXTIME(? / 1000), NOW(3))',
-      [input.sessionId, input.accountId, input.deviceId, input.refreshDigest, input.expiresAt],
-    );
+  onReplay?:(account:string)=>Promise<void>;
+  async createSession(input: Parameters<SessionPorts['createSession']>[0]): Promise<void> {
+    const db=await this.business.getConnection();
+    try {
+      await db.beginTransaction();
+      const args=[input.accountId,input.deviceId];
+      const [users]=await db.execute("SELECT 1 FROM users WHERE account_id=UUID_TO_BIN(?) AND status='active' FOR UPDATE",[input.accountId]);
+      const [devices]=await db.execute('SELECT 1 FROM devices WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?) AND revoked_at IS NULL FOR UPDATE',args);
+      if(!(users as unknown[]).length||!(devices as unknown[]).length)throw Error('device_unavailable');
+      if(input.label)await db.execute('UPDATE devices SET label=? WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?)',[input.label,...args]);
+      await db.execute('UPDATE chat_refresh_sessions SET revoked_at=UTC_TIMESTAMP(3) WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?) AND revoked_at IS NULL',args);
+      await db.execute(
+        `INSERT INTO chat_refresh_sessions (session_id,account_id,device_id,refresh_digest,expires_at,created_at,login_ip)
+         SELECT UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),UNHEX(?),FROM_UNIXTIME(? / 1000),
+           GREATEST(UTC_TIMESTAMP(3),COALESCE(MAX(created_at)+INTERVAL 1000 MICROSECOND,UTC_TIMESTAMP(3))),?
+         FROM chat_refresh_sessions WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?)`,
+        [input.sessionId,...args,input.refreshDigest,input.expiresAt,input.loginIp??null,...args]);
+      await db.commit();
+    }catch(error){await db.rollback();throw error;}
+    finally{db.release();}
   }
 
   async rotateSession(input: { sessionId: string; presentedDigest: string; nextDigest: string; rotatedAt: number }): ReturnType<SessionPorts['rotateSession']> {
@@ -1117,7 +1133,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     try {
       await connection.beginTransaction();
       const [rows] = await connection.execute(
-        'SELECT BIN_TO_UUID(s.account_id) AS account_id, BIN_TO_UUID(s.device_id) AS device_id, u.username, s.refresh_digest, s.revoked_at, UNIX_TIMESTAMP(s.expires_at) * 1000 AS expires_at_ms FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id WHERE s.session_id = UUID_TO_BIN(?) FOR UPDATE',
+        'SELECT BIN_TO_UUID(s.account_id) AS account_id, BIN_TO_UUID(s.device_id) AS device_id, u.username, s.refresh_digest, s.revoked_at, UNIX_TIMESTAMP(s.expires_at) * 1000 AS expires_at_ms FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id=s.account_id AND d.device_id=s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND d.revoked_at IS NULL AND u.status=\'active\' AND '+currentDeviceLogin+' FOR UPDATE',
         [input.sessionId],
       );
       const row = (rows as Record<string, any>[])[0];
@@ -1137,19 +1153,17 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           await connection.rollback();
           return { status: 'missing' };
         }
-        // Two tabs, a retried request or a second page load can present the token that was
-        // just rotated. Inside the grace window that is a race, not a replay: rotate again
-        // instead of revoking the whole family and signing the user out.
+        // Only the direct successor of the consumed token can be returned.
         const consumedAt = Number(consumedRows[0]!.consumed_at_ms);
         if (input.rotatedAt - consumedAt > refreshGraceMs) {
           await connection.execute('UPDATE chat_refresh_sessions SET revoked_at = NOW(3) WHERE session_id = UUID_TO_BIN(?)', [input.sessionId]);
           await connection.commit();
-          return { status: 'reused' };
+          return { status: 'reused',accountId:row.account_id };
         }
-        await connection.execute(
-          'UPDATE chat_refresh_sessions SET refresh_digest = UNHEX(?), rotated_at = FROM_UNIXTIME(? / 1000) WHERE session_id = UUID_TO_BIN(?)',
-          [input.nextDigest, input.rotatedAt, input.sessionId],
-        );
+        if (!timingSafeEqual(stored,Buffer.from(input.nextDigest,'hex'))) {
+          await connection.rollback();
+          return {status:'missing'};
+        }
         await connection.commit();
         return { status: 'rotated', accountId: row.account_id, deviceId: row.device_id, username: row.username };
       }

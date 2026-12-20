@@ -2,6 +2,7 @@
  * 时间线使用真实行高和浏览器原生滚动。翻页、显式定位与多选重排按消息身份
  * 一次性校正位置，滚动过程中不逐帧改写 scrollTop。
  */
+import { flushSync } from 'react-dom';
 import { MessageMenuSlot, useMessageBubble, useDisplayTicket, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
 import { ShortcutMessageItems } from '../plugins/shortcuts.tsx';
 import {
@@ -13,7 +14,7 @@ import {
 } from '@fluentui/react-components';
 import {
   ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatRegular, CheckmarkRegular, CopyRegular, DeleteRegular,
-  ImageRegular, MoreHorizontalRegular,
+  ChevronUpRegular, ImageRegular, MoreHorizontalRegular,
 } from '@fluentui/react-icons';
 import { placedImages, type SearchRange, type ImageAttachment } from '@closechat/shared/protocol';
 import { api, type Conversation } from '../api.ts';
@@ -715,48 +716,81 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
 
-  useEffect(() => {
-    const element = container.current;
-    if (!element) return;
-    let settle = 0;
-    const start = () => { touching.current = true; window.clearTimeout(settle); };
-    const end = () => {
-      if (!touching.current) return;
-      touching.current = false;
-      lastScrollAt.current = performance.now();
-      window.clearTimeout(settle);
-      // The bounce settles after the finger lifts; shift then, not during the drag.
-      const applyAfterFling = () => {
-        if (performance.now() - lastScrollAt.current < 160) {
-          settle = window.setTimeout(applyAfterFling, 180);
-          return;
-        }
-        const element = container.current;
-        if (!element || !pendingShift.current) return;
-        element.scrollTop += pendingShift.current;
-        pendingShift.current = 0;
-        lastScrollTop.current = element.scrollTop;
-        atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
-        timelineRef.current.follow(!timelineRef.current.hasNewer && atBottom.current);
+  // Keep the old DOM throughout a native drag/fling. A page remains in flight
+  // until its rows and the retained message's visual offset commit together.
+  const moving = useRef(false);
+  const outside = (node:HTMLElement) => node.scrollTop<0 || node.scrollTop>Math.max(0,node.scrollHeight-node.clientHeight)+1;
+  useLayoutEffect(()=>{
+    const element=container.current;
+    if(!element)return;
+    let timer=0;
+    let waiting:(()=>void)|undefined;
+    const settle=()=>{
+      window.clearTimeout(timer);
+      if(touching.current||outside(element))return;
+      moving.current=false;
+      if(pendingShift.current){
+        element.scrollTop+=pendingShift.current;
+        pendingShift.current=0;
+        lastScrollTop.current=element.scrollTop;
+      }
+      waiting?.();
+    };
+    const scrolling=()=>{
+      moving.current=true;
+      window.clearTimeout(timer);
+      // WebKit versions without scrollend, and gesture ends with no scrolling.
+      timer=window.setTimeout(settle,180);
+    };
+    const start=()=>{touching.current=true;window.clearTimeout(timer);};
+    const end=(event:TouchEvent)=>{
+      if(event.touches.length)return;
+      touching.current=false;
+      scrolling();
+    };
+    const gate=timeline.commitOlder;
+    gate.current=(signal,commit)=>new Promise<void>((resolve,reject)=>{
+      const cancel=()=>{waiting=undefined;resolve();};
+      const insert=()=>{
+        waiting=undefined;
+        signal.removeEventListener('abort',cancel);
+        if(signal.aborted){resolve();return;}
+        try{
+          const anchor=element.querySelector<HTMLElement>('[data-seq]');
+          const before=anchor?.getBoundingClientRect().top;
+          const oldHeight=element.scrollHeight;
+          const origin=element.scrollTop;
+          discardShift();
+          flushSync(commit);
+          const delta=anchor&&element.contains(anchor)&&before!==undefined
+            ?anchor.getBoundingClientRect().top-before:element.scrollHeight-oldHeight;
+          if(Math.abs(delta)>0.01)element.scrollTop=origin+delta;
+          lastScrollTop.current=element.scrollTop;
+          atBottom.current=element.scrollHeight-element.clientHeight-element.scrollTop<=2;
+          timelineRef.current.follow(!timelineRef.current.hasNewer&&atBottom.current);
+          resolve();
+        }catch(error){reject(error);}
       };
-      settle = window.setTimeout(applyAfterFling, 220);
+      if(touching.current||moving.current||outside(element)){
+        waiting=insert;
+        signal.addEventListener('abort',cancel,{once:true});
+      }else insert();
+    });
+    element.addEventListener('touchstart',start,{passive:true});
+    element.addEventListener('touchend',end,{passive:true});
+    element.addEventListener('touchcancel',end,{passive:true});
+    element.addEventListener('scroll',scrolling,{passive:true});
+    element.addEventListener('scrollend',settle);
+    return ()=>{
+      gate.current=undefined;
+      window.clearTimeout(timer);
+      element.removeEventListener('touchstart',start);
+      element.removeEventListener('touchend',end);
+      element.removeEventListener('touchcancel',end);
+      element.removeEventListener('scroll',scrolling);
+      element.removeEventListener('scrollend',settle);
     };
-    element.addEventListener('touchstart', start, { passive: true });
-    element.addEventListener('touchend', end, { passive: true });
-    element.addEventListener('touchcancel', end, { passive: true });
-    element.addEventListener('pointerdown', start);
-    window.addEventListener('pointerup', end);
-    window.addEventListener('pointercancel', end);
-    return () => {
-      window.clearTimeout(settle);
-      element.removeEventListener('touchstart', start);
-      element.removeEventListener('touchend', end);
-      element.removeEventListener('touchcancel', end);
-      element.removeEventListener('pointerdown', start);
-      window.removeEventListener('pointerup', end);
-      window.removeEventListener('pointercancel', end);
-    };
-  }, []);
+  },[timeline.commitOlder]);
 
   const rows = useMemo(() => {
     const body = buildDisplayRows(timeline.messages, { timeZone: browserTimeZone() });
@@ -803,6 +837,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     const limit = element.scrollHeight - element.clientHeight;
     if (!touching.current && lastScrollTop.current > limit+1 &&
         Math.abs(element.scrollTop-limit) <= 1 && extents.current.length) return;
+    if(outside(element))return;
     const movement = element.scrollTop - lastScrollTop.current;
     if (movement && !props.selecting && anchorFrame.current !== undefined) {
       window.cancelAnimationFrame(anchorFrame.current);
@@ -879,7 +914,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       }
     }
     const settled = performance.now() - lastScrollAt.current > 160;
-    const pin = requested || initial || (grew && settled && !touching.current && atBottom.current && !timeline.hasNewer);
+    const pin = requested || initial || (grew && settled && !moving.current && !outside(element) && !touching.current && atBottom.current && !timeline.hasNewer);
     if (!pin) return;
     discardShift();
     element.scrollTop = element.scrollHeight;
@@ -982,7 +1017,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       const delta = readingShift(before, next, bottom);
       const pinned = atBottom.current && !timelineRef.current.hasNewer && !touching.current &&
         performance.now() - lastScrollAt.current > 160;
-      if (touching.current || pendingShift.current) {
+      if (touching.current || moving.current || outside(element) || pendingShift.current) {
         pendingShift.current += delta;
         return;
       }
@@ -1073,8 +1108,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (row.kind === 'edge') {
       return <div key={row.key} className={row.edge === 'older' ? styles.hanchor : styles.divider} data-row-key={row.key}>
         {row.edge === 'older'
-          ? <Button size="small" appearance="secondary" disabled={Boolean(timeline.busy)} onClick={() => void timeline.load('older')}
-            icon={timeline.busy === 'older' ? <Spinner size="tiny" /> : null}>加载更早的消息</Button>
+          ? <Button size="small" appearance="subtle" aria-label="加载更早的消息" disabled={Boolean(timeline.busy)}
+              onClick={()=>void timeline.load('older')} icon={timeline.busy==='older'?<Spinner size="tiny"/>:<ChevronUpRegular/>}/>
           : <span className={styles.dividerText}>没有更多</span>}
       </div>;
     }
@@ -1119,6 +1154,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         {renderRow(row)}
       </div>)}
       </div>
+      {timeline.busy==='newer'?<div style={{position:'sticky',bottom:12,height:0,display:'flex',justifyContent:'center',pointerEvents:'none'}}><Spinner size="small" aria-label="加载更新的消息" style={{transform:'translateY(-100%)'}}/></div>:null}
     </div>
     {timeline.pageError ? <ErrorState message={timeline.pageError.message}
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}

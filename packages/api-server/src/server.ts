@@ -13,8 +13,9 @@ import { loadEnvironment } from './config.ts';
 import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire, projectConversation } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
-import { readMySqlSchema } from './schema-reconcile.ts';
-import { isPendingPlugin, isPendingSearch, isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, isPendingChatMessageExtension, planSchema, pluginLogTable, pluginTableNames } from './schema-reconcile.ts';
+import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch,
+  isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, planSchema } from './schema-reconcile.ts';
+import { deviceBus, loginEvents,loginProxies } from './devices.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { AdmissionLimiter, createAdmissionRedis } from './rate-limit.ts';
 import { createChatIngress } from './http.ts';
@@ -55,9 +56,6 @@ async function main(): Promise<void> {
   const keys = mysqlPool(targets[1]!);
   const mediaStorage = createMediaStorage(process.env);
   const store = new MySqlChatStore(business, keys, readRequiredEnv('CLOSECHAT_MESSAGE_KEY'), readRequiredEnv('CLOSECHAT_KEK_KEY'), undefined, mediaStorage);
-  // Earlier builds could store an impossible read cursor; heal it before serving.
-  const repairedReads = await store.repairReadCursors().catch(() => 0);
-  if (repairedReads) log('db', '已修正越界的已读位', { rows: repairedReads });
   const sessions = new ChatSessions(readRequiredEnv('CLOSECHAT_JWT_SIGNING_KEY'), readRequiredEnv('CLOSECHAT_JWT_REFRESH_KEY'));
   const redisUrl = readRequiredEnv('CLOSECHAT_REDIS_URL');
   const redisHost = new URL(redisUrl).host;
@@ -74,7 +72,9 @@ async function main(): Promise<void> {
   const mediaKey = readRequiredEnv('CLOSECHAT_MESSAGE_KEY');
   const media = new ChatImages(business, store, mediaStorage, limiter, mediaKey, downloadMode);
   const stickers = new ChatStickers(business, store, mediaStorage, limiter, mediaKey, downloadMode);
-  const gateway = new ChatGateway({
+  const trustedLoginProxies=loginProxies(process.env.CLOSECHAT_LOGIN_PROXY_IPS);
+  const gateway:ChatGateway = new ChatGateway({
+    logins:loginEvents(business,store,account=>bus.notify(account),trustedLoginProxies),
     store, keys: store, presence,
     auth: {
       async resolve(token, deviceId) {
@@ -82,12 +82,16 @@ async function main(): Promise<void> {
         if (!claims || claims.deviceId !== deviceId) return null;
         if (!(await store.isSessionActive(claims.sessionId, claims.sub, deviceId))) return null;
         if (!(await store.hasActiveAuthKey(deviceId))) return null;
-        return { accountId: claims.sub };
+        return { accountId: claims.sub,login:claims.sessionId };
       },
     },
   });
   const sealBytes = (deviceId: string, plaintext: Uint8Array) => store.sealForDevice(deviceId, Buffer.from(plaintext));
+  const bus=deviceBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),account=>gateway.refreshDevices(account));
+  const deviceChange=async(account:string)=>{await gateway.refreshDevices(account);await bus.notify(account);};
+  store.onReplay=deviceChange;
   const social: SocialDeps = {
+    deviceChange,deviceStatus:(account,device)=>gateway.deviceStatus(account,device),
       pool: business,
       store,
       passkeyOrigins:development?undefined:origins,
@@ -111,7 +115,7 @@ async function main(): Promise<void> {
   let mediaReady = false;
   let anchorReady = false;
   const ingress = createChatIngress({
-    pool: business, registrationLimiter: limiter, sessions, sessionPorts: store,
+    pool: business, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store,
     verifyCredentials,
     ensureDevice: (accountId, deviceId, label) => store.ensureDevice(accountId, deviceId, label),
     handshake,
@@ -137,6 +141,7 @@ async function main(): Promise<void> {
       if (!claims || !(await store.isSessionActive(claims.sessionId, claims.sub, claims.deviceId))) return null;
       return claims;
     },
+    loginProxies:trustedLoginProxies,
     wsPath, adminPath, secureCookies: !development,
     // The client is part of this workspace; a packaged install can still point elsewhere.
     ...(serveBuilt ? { webRoot: process.env.CLOSECHAT_WEB_ROOT?.trim() || join(workspaceRoot, 'packages', 'frontend', 'dist') } : {}),
@@ -146,16 +151,6 @@ async function main(): Promise<void> {
   // Development serves the client from this listener: one port for page, API, WebSocket and
   // hot reload, exactly like production. The built tree is used only for dev:build.
   const devPage: { current?: DevPage } = {};
-  if (!serveBuilt) {
-    devPage.current = await startDevPage({
-      workspaceRoot,
-      frontendRoot: join(workspaceRoot, 'packages', 'frontend'),
-      entry: 'index.html',
-      configFile: join(workspaceRoot, 'packages', 'frontend', 'vite.config.ts'),
-      server: ingress,
-      port: listenPort,
-    });
-  }
 
   let changes: ReturnType<typeof setInterval> | undefined;
   let pluginScheduler: ReturnType<typeof startPluginScheduler> | undefined;
@@ -165,6 +160,7 @@ async function main(): Promise<void> {
       const listener = ingress.listening ? new Promise<void>(resolve => ingress.close(() => resolve())) : Promise.resolve();
       clearInterval(changes);
       pluginScheduler?.stop();
+      bus.close();
       redis.disconnect();
       await devPage.current?.close().catch(() => undefined);
       await gateway.close();
@@ -190,16 +186,10 @@ async function main(): Promise<void> {
         const info = (rows as Array<{ name: string; version: string }>)[0];
         if (!info || info.name !== target.name) throw new Error('Unexpected database for ' + role);
         const plan = planSchema('mysql', databaseSchema[role], await readMySqlSchema(connection, target.name));
-        // 独立功能的待补表不能关闭已有媒体或文本路径
-        const pendingExtension = role === 'business' && plan.actions.length > 0
-          && plan.actions.every(action => isPendingChatMessageExtension(action) || isDeferredMessageColumn(action) || isPluginDataAction(action));
-        if (plan.blockers.length || (plan.actions.length && !pendingExtension)) throw new Error('Database schema requires review: ' + role + ' · run pnpm db:plan');
+        const { pending: missing, pluginsReady } = checkStartupSchema(role, plan);
         if (role === 'business') {
-          const missing = plan.actions.filter(isPendingPlugin);
-          const missingCore = missing.filter(action => action.table !== pluginLogTable);
-          if (missingCore.length && missingCore.length !== pluginTableNames.length) throw Error('Incomplete plugin schema, run pnpm db:plan');
-          store.plugins.setReady(!missingCore.length);
-          await store.plugins.note('host', (missingCore.length ? '聊天插件等待结构升级，请审阅 pnpm run db:plan，修订号 '
+          store.plugins.setReady(pluginsReady);
+          await store.plugins.note('host', (!pluginsReady ? '聊天插件等待结构升级，请审阅 pnpm run db:plan，修订号 '
             : missing.length ? '聊天插件已载入，日志表待同步，修订号 ' : '聊天插件已载入，修订号 ')
             + (await store.plugins.read(connection)).revision);
           mediaReady = plan.actions.every(action => isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
@@ -217,6 +207,9 @@ async function main(): Promise<void> {
     }
     log('db', mediaReady ? (anchorReady ? '← 结构一致' : '← 媒体可用，系统消息位置待 db:sync') : '旧版消息结构可用，新增功能待 pnpm db:plan 与 db:sync',
       { target: checked.join(' · '), version: schemaVersion });
+    // Never run the historical cursor repair against a rejected schema.
+    const repairedReads = await store.repairReadCursors().catch(() => 0);
+    if (repairedReads) log('db', '已修正越界的已读位', { rows: repairedReads });
     await redis.connect().then(() => redis.ping()).catch(async () => {
       // 除了注册准入必须失败关闭，其余 Redis 用途都有明确降级：限速退回进程内计数，在线状态显示未知。
       redis.disconnect();
@@ -228,6 +221,7 @@ async function main(): Promise<void> {
       });
     });
     redisJudged = true;
+    if(redis.status==='ready')await bus.start(()=>gateway.recoverDevices());
     if (mediaReady) {
       await media.start();
       await stickers.start();
@@ -263,6 +257,20 @@ async function main(): Promise<void> {
       pluginScheduler = startPluginScheduler(store.plugins);
       pluginScheduler.start();
     }
+    // Starting the dependency scanner earlier races shutdown on a rejected schema.
+    if (!serveBuilt) {
+      const page = await startDevPage({
+        workspaceRoot,
+        frontendRoot: join(workspaceRoot, 'packages', 'frontend'),
+        entry: 'index.html',
+        configFile: join(workspaceRoot, 'packages', 'frontend', 'vite.config.ts'),
+        server: ingress,
+        port: listenPort,
+      });
+      if (stopping) { await page.close(); return; }
+      devPage.current = page;
+    }
+    if (stopping) return;
     await once(ingress.listen(listenPort, host), 'listening');
     log('boot', '聊天 ↑', {
       address: hostForUrl(host) + ':' + listenPort, pid: process.pid,
@@ -279,5 +287,5 @@ async function main(): Promise<void> {
 
 main().catch((error) => {
   log('error', 'startup failed', { reason: error instanceof Error ? error.message : 'unknown error' });
-  process.exitCode = 1;
+  process.exitCode = error instanceof SchemaReviewRequired ? SchemaReviewRequired.exitCode : 1;
 });

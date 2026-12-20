@@ -1,13 +1,21 @@
 /* Fluent presence animations retain placement, dismissal and keyboard behavior. */
-import { useRef, type ComponentProps } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { resolvePositioningShorthand, type PositioningProps } from "@fluentui/react-positioning";
 import {
   Button, Dialog, Menu, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Popover,
-  makeStyles, useFieldControlProps_unstable
+  makeStyles, tokens, useFieldControlProps_unstable
 } from "@fluentui/react-components";
 
 import { ChevronDownRegular } from '@fluentui/react-icons';
 import { createPresenceComponent, type AtomMotion } from "@fluentui/react-motion";
+
+// Fluent's disabled hover rule can outlive the pointer-down transition.
+// Use only on a pending primary action, leaving secondary and subtle buttons alone.
+export const pendingAccentStyle = {
+  backgroundColor: 'color-mix(in srgb, ' + tokens.colorBrandBackground + ' 34%, ' + tokens.colorNeutralBackground2 + ')',
+  color: tokens.colorNeutralForeground2,
+  cursor: 'not-allowed',
+} as const;
 
 const FLYOUT_ORIGIN = "var(--closechat-flyout-origin, center top)";
 
@@ -186,6 +194,23 @@ export function AppPopover(props: ComponentProps<typeof Popover>) {
     if (data.open) anchor.current = triggerRect(event.target);
     props.onOpenChange?.(event, data);
   }} />;
+}
+
+/**
+ * Retain presentation data until Fluent finishes the exit motion. Action
+ * handlers still consult the live target. Never pass secrets or credentials.
+ */
+export function useDialogContent<T>(current: T | null) {
+  const [last, keep] = useState<T | null>(current);
+  const visible = useRef(current !== null);
+  useLayoutEffect(() => {
+    visible.current = current !== null;
+    if (current !== null) keep(current);
+  }, [current]);
+  return {
+    content: current ?? last,
+    onExited: () => { if (!visible.current) keep(null); },
+  };
 }
 
 export function AppDialog({ onExited, ...props }: ComponentProps<typeof Dialog> & { onExited?: () => void }) {

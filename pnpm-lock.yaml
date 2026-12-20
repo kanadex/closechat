@@ -45,6 +45,9 @@ importers:
       ioredis:
         specifier: ^5.8.2
         version: 5.11.1
+      ip2region:
+        specifier: 4.0.1
+        version: 4.0.1
       ipaddr.js:
         specifier: ^2.3.0
         version: 2.5.0
@@ -1799,6 +1802,10 @@ packages:
   ioredis@5.11.1:
     resolution: {integrity: sha512-ehuGcf94bQXhfagULNXrJdfnWO38v070jxSx/qE87Kjzmu2fU7ro5EFAb+OPituLqgfyuQaym5DlrNydW2sJ9A==}
     engines: {node: '>=12.22.0'}
+
+  ip2region@4.0.1:
+    resolution: {integrity: sha512-Tt0hl/UQhhgE9HFdm9IO5WPjLPHpmgqcV94+WWGTHOR5OB2lLda4Hb/PqFaq1+j1Fg+AYaOvoQUycFfXXuezKw==}
+    engines: {node: '>=22.12.0'}
 
   ipaddr.js@2.5.0:
     resolution: {integrity: sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==}
@@ -4364,6 +4371,8 @@ snapshots:
       standard-as-callback: 2.1.0
     transitivePeerDependencies:
       - supports-color
+
+  ip2region@4.0.1: {}
 
   ipaddr.js@2.5.0: {}
 

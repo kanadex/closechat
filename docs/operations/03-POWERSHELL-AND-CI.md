@@ -8,6 +8,15 @@ Node 24、pnpm 10.x。本文所有命令都在仓库根目录执行，路径不�
 pnpm install --frozen-lockfile
 ```
 
+## 开发启动报数据库结构待审阅
+
+聊天和管理进程在启动 Vite 前检查必需结构。缺列时日志列出角色及字段，例如 `chat_refresh_sessions.login_ip`、`chat_refresh_sessions.last_seen_at`。首次启动遇到该错误会停止本次启动，不再自动重试。开发中热重载遇到相同错误时保留另一个健康进程。临时崩溃仍按原策略重试。
+
+1. 在工作区根运行 `pnpm run db:plan`，检查目标库、每条变更和阻塞项。启动不会自动修改表结构。
+2. 维护者确认备份并审核计划后，按下方命令传入本次摘要。若摘要已变化，重新审阅计划。
+3. 运行 `pnpm run db:check`，核对各角色的 `add=0 blockers=0`。仅看到命令退出成功不足以判断缺列已补齐。
+4. 重新执行 `pnpm run dev`。如果原开发进程仍在运行，先从它所在的终端按 Ctrl+C 停止。检查两个服务的 `/health/live` 和页面入口。
+
 ## 命令
 
 发布门禁是 `pnpm run check`：工作区契约、三个包的类型检查、全部离线测试，以及需要本机浏览器的夹具契约。真实数据库与浏览器业务链由 `pnpm run check:release` 或 CI 的 integration 任务执行，后者依赖 check 与 frontend 两个任务同时通过。
