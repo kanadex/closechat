@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { randomUuid } from '../platform-crypto.ts';
 import { base64ToBytes, openMessage, type DeviceSession } from '@closechat/shared/client-crypto';
-import type { MessageContent, SendMessageBody, ServerFrame } from '@closechat/shared/protocol';
+import { maskedReply, placedImages, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame } from '@closechat/shared/protocol';
 import { api, describeError, type HistoryMessage } from '../api.ts';
 import type { sharedChat } from '../session-channel.ts';
 import type { OutboxView } from '../outbox.ts';
@@ -31,6 +31,34 @@ export interface TimelineMessage extends MessageContent {
 }
 
 type Direction = 'latest' | 'older' | 'newer' | 'around';
+
+/** Drafts keep a link, never a second copy of the targeted message. */
+export function replyPreview(link: MessageReplyHeader, target?: TimelineMessage): MessageReplyHeader {
+  if (!target || target.seq !== link.reply_to_msg_id || target.is_recalled) return link;
+  if (target.protected_by) return maskedReply(link, target.protected_by);
+  return { reply_to_msg_id: target.seq, sender_account_id: link.sender_account_id, quote_text: target.text.slice(0, 240),
+    ...(placedImages(target).length ? { reply_media: 'image' } : {}) };
+}
+
+export function maskTimeline(rows: TimelineMessage[], changed: ReadonlySet<number>, provider?: string): TimelineMessage[] {
+  // A local receipt and its WS echo can report the same change. Keep the row
+  // identity on repeats, and never discard the sequence used by quote jumps.
+  let next: TimelineMessage[] | undefined;
+  rows.forEach((row, index) => {
+    if (changed.has(row.seq)) {
+      if (row.is_recalled || row.system || (row.protected_by && row.protected_by === provider)) return;
+      const { key, seq, own, from, at, status } = row;
+      next ??= rows.slice();
+      next[index] = { key, seq, own, from, at, status, protected_by: provider ?? row.protected_by ?? 'plugin', text: '' };
+    } else if (row.reply_to && changed.has(row.reply_to.reply_to_msg_id)) {
+      const owner = provider ?? row.reply_to.protected_by ?? 'plugin';
+      if (row.reply_to.protected_by === owner && !row.reply_to.quote_text && !row.reply_to.reply_media) return;
+      next ??= rows.slice();
+      next[index] = { ...row, reply_to: maskedReply(row.reply_to, owner) };
+    }
+  });
+  return next ?? rows;
+}
 
 export function resolveImagePreview(width: number, height: number): { width: number; ratio: number } {
   const sourceRatio = width > 0 && height > 0 && Number.isFinite(width / height) ? width / height : 1;
@@ -81,6 +109,8 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     return anchor?.conversationId === conversationId && !query.has('seq') ? anchor : undefined;
   });
   const [windowRows, setRows] = useState<TimelineMessage[]>([]);
+  const currentRows = useRef(windowRows);
+  currentRows.current = windowRows;
   const [pendingRows, setPendingRows] = useState<TimelineMessage[]>([]);
   const pendingById = useRef(new Map<string, TimelineMessage>());
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -277,6 +307,13 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           if(frame.locked===true)refresh.delete(seq);
           else if(seq>=bounds.current.first&&seq<=bounds.current.last)refresh.add(seq);
         }
+        // The target may be many pages away. Re-fetch the loaded replies by
+        // their own sequences; only the server can release a withheld snapshot.
+        if (frame.locked !== true) {
+          for (const row of currentRows.current) {
+            if (row.reply_to && changed.has(row.reply_to.reply_to_msg_id)) refresh.add(row.seq);
+          }
+        }
         // A page already being decrypted could still contain a superseded
         // projection. Restart that exact request, including pagination intent.
         if(active.current&&intent.current){
@@ -285,24 +322,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           void load(intent.current.direction,intent.current.seq);
         }
         live.current.clear();
-        if(frame.locked!==false)setRows(rows => {
-          // The local receipt and the socket notification can describe the
-          // same change. Preserve identity for the entire list on a repeat.
-          let next:TimelineMessage[]|undefined;
-          rows.forEach((row,index)=>{
-            if (changed.has(row.seq)) {
-              if(row.is_recalled || row.system || (row.protected_by && row.protected_by===frame.plugin_id))return;
-              const { key, seq, own, from, at, status } = row;
-              next??=rows.slice();
-              next[index]={key,seq,own,from,at,status,protected_by:frame.plugin_id??row.protected_by??'plugin',text:''};
-            } else if (row.reply_to && changed.has(row.reply_to.reply_to_msg_id)) {
-              const {reply_to,...rest}=row;
-              next??=rows.slice();
-              next[index]=rest;
-            }
-          });
-          return next??rows;
-        });
+        if(frame.locked!==false)setRows(rows => maskTimeline(rows, changed, frame.plugin_id));
         if(refresh.size){
           updating=new AbortController();
           void refreshRows(updating);
@@ -549,7 +569,12 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   }
 
   // 稳定的数组身份：列表的投影与行布局以它做记忆化，不能每帧都换新数组。
-  const messages = useMemo(() => hasNewer ? windowRows : [...windowRows, ...pendingRows], [hasNewer, pendingRows, windowRows]);
+  const messages = useMemo(() => {
+    if (hasNewer || !pendingRows.length) return windowRows;
+    return [...windowRows, ...pendingRows.map(row => row.reply_to ? {
+      ...row, reply_to: replyPreview(row.reply_to, windowRows.find(target => target.seq === row.reply_to!.reply_to_msg_id)),
+    } : row)];
+  }, [hasNewer, pendingRows, windowRows]);
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
   return { resume, resumeKey, messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),

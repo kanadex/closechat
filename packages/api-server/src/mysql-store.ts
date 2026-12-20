@@ -191,7 +191,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       const content: MessageContent = { text: input.body };
       if (input.replySeq !== undefined) {
         const target = await this.findBySequence(connection, input.conversationId, input.replySeq);
-        if (!target || target.system_kind || target.recalled_at || await this.plugins.blocked(connection,input.senderAccountId,input.conversationId,[input.replySeq])) throw new Error('invalid_reply');
+        // The sender supplies only a sequence. Keep the canonical snapshot encrypted
+        // at rest and apply each recipient's visibility rules when sealing delivery.
+        if (!target || target.system_kind || target.recalled_at) throw new Error('invalid_reply');
         const original = this.readContent(target);
         content.reply_to = {
           reply_to_msg_id: input.replySeq, quote_text: original.text.slice(0, 240), sender_account_id: target.sender_account_id,

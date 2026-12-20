@@ -149,6 +149,9 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     const cached = draftCache.get(entry.id);
     if (cached) return cached;
     const parsed = JSON.parse(new TextDecoder().decode(await open(entry.id, 'draft', entry.draft))) as Omit<DraftToSend, 'images'>;
+    // Discard legacy snapshots on read as well. A queued reply may outlive the
+    // target's visibility and only its sequence is ever needed for sending.
+    if (parsed.reply) parsed.reply = replyLink(parsed.reply);
     draftCache.set(entry.id, parsed);
     return parsed;
   }
@@ -237,6 +240,10 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
   });
   void initial.catch(() => undefined);
 
+  function replyLink(reply: MessageReplyHeader): MessageReplyHeader {
+    return { reply_to_msg_id: reply.reply_to_msg_id, sender_account_id: reply.sender_account_id, quote_text: '' };
+  }
+
   function enqueue(id: string, conversationId: string, { text, reply, images }: DraftToSend) {
     const task = intake.then(async () => {
       await initial;
@@ -244,7 +251,7 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       if (entries.has(id)) return;
       if (entries.size >= 100 || [...entries.values()].reduce((sum, item) => sum + item.images.reduce((size, image) => size + image.size, 0), 0)
         + images.reduce((sum, image) => sum + image.data.byteLength, 0) > 128 * 1024 * 1024) throw new Error('待发送队列已满');
-      const draft = await seal(id, 'draft', new TextEncoder().encode(JSON.stringify({ text, reply })).buffer);
+      const draft = await seal(id, 'draft', new TextEncoder().encode(JSON.stringify({ text, reply: reply && replyLink(reply) })).buffer);
       const sealed = await Promise.all(images.map(async ({ data: bytes, ...image }, index) => ({
         ...image, size: bytes.byteLength, data: await seal(id, String(index), bytes),
       })));

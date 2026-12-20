@@ -6,9 +6,26 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readingShift, buildDisplayRows, rowSequence, type DisplayRow } from '../../packages/frontend/src/pages/timeline-rows.ts';
 import { timelineGapMs } from '../../packages/shared/src/time-format.ts';
-import { mergeTimeline, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
+import { maskTimeline, mergeTimeline, replyPreview, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
 
 const DAY = 86_400_000;
+
+test('protection masks distant quote previews while preserving links, row keys and the reply itself', () => {
+  const link = { reply_to_msg_id: 2, sender_account_id: 'acc-b', quote_text: '' };
+  const original = message(2, { text: 'private' });
+  const reply = message(3650, { reply_to: { ...link, quote_text: 'private', reply_media: 'image' } });
+  const other = message(3651);
+  const changed = new Set([2]);
+  const result = maskTimeline([reply, other], changed, 'third.party');
+  const masked = { ...link, protected_by: 'third.party' };
+  assert.deepEqual(result[0], { ...reply, reply_to: masked });
+  assert.equal(result[1], other);
+  assert.equal(maskTimeline(result, changed, 'third.party'), result);
+  assert.deepEqual(replyPreview(link, { ...original, protected_by: 'third.party' }), masked);
+  assert.equal(replyPreview(link, original).quote_text, 'private');
+  assert.deepEqual(mergeTimeline(result, [reply], new Set()), [reply, other]);
+  assert.equal(maskTimeline([original, reply], new Set([2, 3650]), 'third.party')[1]?.reply_to, undefined);
+});
 
 function message(seq: number, overrides: Partial<TimelineMessage> = {}): TimelineMessage {
   return { key: 'message:' + seq, seq, own: false, from: 'acc-b', at: seq * 1000, status: 'sent', text: 'm' + seq, ...overrides };

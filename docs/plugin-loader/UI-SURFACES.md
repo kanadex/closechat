@@ -193,6 +193,7 @@ export const activate: ActivateClient = () => ({
 
 - 可分别定义 `incoming` 和 `outgoing`。可选底色或边框为 `subtle / accent / outline`，圆角为 `round / compact`。徽标可以只展示，或用 `action: 'settings'` 打开已声明的设置页。多插件按目录顺序取首个样式和首个可用动作。插件不能替换正常正文、发送状态、引用与来源。
 - 保护提供者还能定义 `masked.placeholder` 和 `revealed`。只有服务端标记指向的活动提供者能显示它们。普通行、遮蔽行、临时查看行分别匹配 `normal / owned / visible`。动作引用 [interactions](../plugin-development/CHAT-INTERACTIONS.md) 中同槽同目标的自定义 ID。受保护行徽标需 `message.badge`。宿主按实际点击行绑定序号，验证仍由保护协议执行。只读、选择、发送中、撤回与系统行不提供这些快捷操作。无提供者时不绘制占位文案或图标，也不显示原文。
+- 保护标记只决定内容可见性。没有活动提供者时，受保护的原气泡保留至少一行高度，普通回复入口仍由宿主提供。另一条消息引用该行时，引用卡片和编辑器的预览复用目标提供者的 `masked.placeholder`。缺少提供者或占位文字时，卡片显示「预览不可用」。点击卡片只定位原消息，插件不能改写目标、取消引用或将临时显示的内容写回快照。
 - 消息区不运行作者脚本，不接受 HTML、样式表、外部地址、事件处理器和任意 React 节点。标签最多 48 字符。键盘聚焦和触屏可用，细指针允许设置 `hover:true`。徽标在气泡外侧，默认居中。`badge.align: "bottom"` 对齐底边，方向随气泡翻转，不嵌套进气泡的菜单或链接。
 - `client.feedback:true` 与 `ui.feedback.v1` 同时声明。激活时返回 `bubble.feedback`，包含账号布尔偏好键 preference 和 marked、displayed、cleared，另可声明 released。分别用于标记、临时展示、本地清除和移除标记。场景可先绘制，成功回执只能在操作生效后显示。
 - 默认的兼容格式为 240 至 900 ms、最多 6 个单色图层。路径限 64 × 64 坐标系中的 M/L/C/Q/Z 和短整数，最多 256 字符。每层最多 8 个横移、纵移、转角和透明度帧。遮罩不接收输入，系统减少动效时跳过。

@@ -17,6 +17,14 @@ export interface MessageReplyHeader {
   quote_text: string;
   sender_account_id: string;
   reply_media?: 'image';
+  /** The target is still addressable. Only its snapshot is withheld for this viewer. */
+  protected_by?: string;
+}
+
+/** Allow-list link metadata so future preview fields cannot escape a protected target. */
+export function maskedReply(reply: MessageReplyHeader, provider: string): MessageReplyHeader {
+  return { reply_to_msg_id: reply.reply_to_msg_id, sender_account_id: reply.sender_account_id,
+    quote_text: '', protected_by: provider };
 }
 
 export type SystemMessage =

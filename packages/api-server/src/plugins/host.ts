@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { messageContent, type StoredMessage } from '@closechat/shared/chat-store';
 import type { MessageContent } from '@closechat/shared/protocol';
-import { placedImages } from '@closechat/shared/protocol';
+import { maskedReply, placedImages } from '@closechat/shared/protocol';
 import { runIsolatedCommand } from './command-worker.ts';
 import { checkServerEntry, invokeHostedHook, validateMessage } from '../../../plugin-loader/isolate.ts';
 import type { HostCall } from '../../../plugin-loader/isolate.ts';
@@ -246,25 +246,20 @@ export class PluginHost extends PluginRegistry {
     const [rows] = await this.db.execute(`SELECT BIN_TO_UUID(g.conversation_id) id,g.seq,g.plugin_id FROM plugin_guards g
       JOIN devices d ON d.account_id=g.account_id WHERE d.device_id=UUID_TO_BIN(?) AND (g.conversation_id,g.seq) IN (`
       + keys.map(() => '(UUID_TO_BIN(?),?)').join(',') + ')', [device, ...keys.flat()]);
-    const guards = new Map<string, Set<string>>();
+    const guards = new Map<string, string>();
     for (const row of rows as { id: string; seq: number; plugin_id: string }[]) {
       const key = row.id.toLowerCase() + ':' + row.seq;
-      const set = guards.get(row.plugin_id) ?? new Set<string>();
-      set.add(key);
-      guards.set(row.plugin_id, set);
+      const current = guards.get(key);
+      if (!current || row.plugin_id < current) guards.set(key, row.plugin_id);
     }
     return messages.map(message => {
       const content = messageContent(message);
       if (content.is_recalled || content.system) return content;
       const prefix = message.conversation_id.toLowerCase()+':';
-      let hideReply=false;
-      for (const [pluginId, guarded] of guards) {
-        if (guarded.has(prefix+message.seq)) return { text:'', protected_by:pluginId };
-        if (content.reply_to && guarded.has(prefix+content.reply_to.reply_to_msg_id)) hideReply=true;
-      }
-      if (!hideReply) return content;
-      const {reply_to,...visible}=content;
-      return visible;
+      const owner = guards.get(prefix + message.seq);
+      if (owner) return { text: '', protected_by: owner };
+      const target = content.reply_to && guards.get(prefix + content.reply_to.reply_to_msg_id);
+      return target && content.reply_to ? { ...content, reply_to: maskedReply(content.reply_to, target) } : content;
     });
   }
 

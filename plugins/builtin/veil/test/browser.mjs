@@ -382,11 +382,19 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await click(dialog,'用通行密钥移除保护');
     await scene('confirm',1662,'已移除保护');
     await peerPresence('离线');
+    const composer=passkeyPage.locator('[data-chat-composer]');
+    await row.hover();
+    await click(row,'回复');
+    await composer.getByText(/\[图片\].*移动端文字在前/).waitFor();
     await openLock();
     await click(dialog,'上锁');
     await passkeyPage.locator('[data-plugin-feedback=lockConfirm][data-request=complete][data-playback=playing]').waitFor();
     await scene('lockConfirm',1570,'消息已上锁');
     await peerPresence('离线');
+    await composer.getByText('消息已上锁',{exact:true}).waitFor();
+    assert.ok(!(await composer.innerText()).includes('移动端文字在前'));
+    await click(composer,'取消回复');
+    mark('locking a draft target keeps its reply link without its media or text preview');
     mark('chat header retained live and offline presence across message changes');
     mark('all four theme motion scenes and acknowledgement after commit');
     await passkeyPage.emulateMedia({reducedMotion:'reduce'});
@@ -476,6 +484,16 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await history.locator('[data-seq="'+automatic+'"] [data-bubble-action=reveal]').waitFor();
     assert.equal(await incoming.count(),0);
     mark('automatic protection displays only during the original visit');
+    const protectedRow=history.locator('[data-seq="'+automatic+'"]');
+    const quoteCard=history.locator('[data-reply-to="'+automatic+'"]');
+    await protectedRow.hover();
+    await click(protectedRow,'回复');
+    await composer.getByText('消息已上锁',{exact:true}).waitFor();
+    await passkeyPage.getByRole('textbox',{name:'输入消息'}).fill('保留受保护的引用关系');
+    await click(passkeyPage,'发送');
+    await quoteCard.getByText('消息已上锁',{exact:true}).waitFor();
+    assert.ok(!(await quoteCard.innerText()).includes(phrase));
+    mark('reply to a protected target keeps the link and uses the provider preview');
     await passkeyPage.goto(localBase+'/plugins');
     const intro=passkeyPage.getByRole('button',{name:'我已了解，进入插件管理'});
     const toggle=passkeyPage.getByRole('switch',{name:'启用消息锁'});
@@ -488,6 +506,20 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     assert.equal(await row.locator('[data-bubble-action]').count(),0);
     assert.equal(await body.textContent(),'');
     assert.equal(await body.locator('img,video,a,button').count(),0);
+    assert.ok(await body.evaluate(node=>node.getBoundingClientRect().height>=32),'blank bubble must retain a line of height');
+    await passkeyPage.goto(chat);
+    await quoteCard.getByText('预览不可用',{exact:true}).waitFor();
+    await quoteCard.click();
+    await passkeyPage.waitForFunction(id=>document.activeElement?.getAttribute('data-seq')===id,automatic);
+    await protectedRow.hover();
+    await click(protectedRow,'更多消息操作');
+    await passkeyPage.getByRole('menuitem',{name:'回复',exact:true}).click();
+    await composer.getByText('预览不可用',{exact:true}).waitFor();
+    await passkeyPage.getByRole('textbox',{name:'输入消息'}).fill('客户端停用后仍能回复');
+    await click(passkeyPage,'发送');
+    await quoteCard.nth(1).getByText('预览不可用',{exact:true}).waitFor();
+    assert.equal(await incoming.count(),0);
+    mark('disabled provider preserves both quote cards, navigation and blank bubble height');
     mark('disabled client has neither protected content nor plugin UI');
   } finally { await passkeyContext.close(); }
 }

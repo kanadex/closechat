@@ -28,6 +28,17 @@ test('equal timestamps fall back to the stable local id so order is deterministi
   assert.equal(nextSendable(items, new Set(), 10)?.id, 'a');
 });
 
+test('a queued reply retains its target without duplicating the quoted text or media hint', async t => {
+  const queue = createOutbox('reply-account', () => {}, () => undefined);
+  t.after(() => queue.close());
+  const reply = { reply_to_msg_id: 9, sender_account_id: 'peer', quote_text: 'original private caption', reply_media: 'image' as const };
+  await queue.enqueue('reply-id', 'chat', { text: 'my reply', reply, images: [] });
+  assert.deepEqual(queue.snapshot()[0]?.content, {
+    text: 'my reply', reply_to: { reply_to_msg_id: 9, sender_account_id: 'peer', quote_text: '' },
+  });
+  assert.equal(reply.quote_text, 'original private caption');
+});
+
 test('a suspended upload owner loses its lease after takeover and the draft survives', async t => {
   let now = 100000;
   t.mock.method(Date, 'now', () => now);

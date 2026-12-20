@@ -1152,7 +1152,17 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(guardedPreview?.protected_by,'closechat.veil');
           assert.deepEqual((await command({...target,action:'reveal',secret})).rows,[{seq:sent.stored.seq,text:'墨与迹'}]);
           assert.equal((await store.projectedContent(sent.stored,device)).text,'');
+          const quoting = await store.append({...actor, conversationId:sourceConv, clientMsgId:'reply-while-guarded',
+            chatType:'cloud', body:'引用关系验证', replySeq:sent.stored.seq });
+          const link = { reply_to_msg_id:sent.stored.seq, sender_account_id:sent.stored.sender_account_id };
+          const withheld = { ...link, quote_text:'', protected_by:'closechat.veil' };
+          const readable = { ...link, quote_text:'墨与迹' };
+          const searchReply = async () => (await store.search.run(fwdA, {...hits,text:'引用关系验证'})).hits[0]?.content.reply_to;
+          assert.deepEqual((await store.projectedContent(quoting.stored,device)).reply_to,withheld);
+          assert.deepEqual((await store.projectedContent(quoting.stored,other)).reply_to,readable);
+          assert.deepEqual(await searchReply(),withheld);
           await command({...target,action:'release',secret});
+          assert.deepEqual(await searchReply(),readable);
           await assert.rejects(view({...pulse,ticket:reopened.ticket}),/plugin_expired/);
           await command({...original,action:'release',secret});
           assert.equal((await store.search.run(fwdA,hits)).hits[0]?.seq,sent.stored.seq);
@@ -1161,6 +1171,7 @@ test('schema source is replayable and supports registration transactions', async
           assert.ok((scan.scanned ?? 0) >= 1);
           assert.ok((scan.locked ?? 0) >= 1);
           assert.ok(scan.changes?.some((change:{conversation:string;seqs:number[]}) => change.conversation===sourceConv && change.seqs.includes(sent.stored.seq)));
+          assert.deepEqual(await searchReply(),withheld);
           assert.equal((await store.projectedContent(sent.stored,device)).text,'');
           const repeat=await command({action:'scan',secret,scope:sourceConv});
           assert.equal(repeat.locked,0,'an already guarded message is not counted twice');
@@ -1193,6 +1204,7 @@ test('schema source is replayable and supports registration transactions', async
           await command({action:'passkeyRelease',conversation:sourceConv,seqs:[sent.stored.seq],
             credential:passkey.assertion(passkeyReleaseStart.passkeyAssertion!.challenge,origin,2)},origin);
           assert.equal((await store.projectedContent(sent.stored,device)).text,'墨与迹');
+          assert.deepEqual((await store.projectedContent(quoting.stored,device)).reply_to,readable);
           const keySession=randomUUID();
           const authenticate=(input:unknown,session=keySession)=>plugins.command(fwdA,device,input,origin,'closechat.veil',session);
           const chatOnly=await authenticate({action:'passkeyUnlockStart'});

@@ -3,7 +3,7 @@
  * 一次性校正位置，滚动过程中不逐帧改写 scrollTop。
  */
 import { flushSync } from 'react-dom';
-import { MessageMenuSlot, useMessageBubble, useDisplayTicket, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
+import { MessageMenuSlot, ReplyPreview, useMessageBubble, useDisplayTicket, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
 import { ShortcutMessageItems } from '../plugins/shortcuts.tsx';
 import {
   Fragment, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
@@ -115,7 +115,9 @@ const useStyles = makeStyles({
   bubbleStack: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0, width: 'fit-content' },
   decorated:{display:'flex',alignItems:'center',gap:'6px',maxWidth:'100%',minWidth:0},
   decoratedOwn:{flexDirection:'row-reverse'},
-  protectedContent:{userSelect:'none'},
+  protectedContent: { userSelect: 'none', ':empty': {
+    display: 'inline-block', minWidth: '1em', minHeight: tokens.lineHeightBase300, verticalAlign: 'top',
+  } },
   bubbleStackOwn: { alignItems: 'flex-end' },
   avatarButton: { minWidth: '36px', width: '36px', height: '36px', padding: 0, flexShrink: 0 },
   avatarStatic: { minWidth: '36px', width: '36px', height: '36px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
@@ -284,7 +286,6 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       </Button>;
   const quote = message.reply_to;
   const quoteName = quote?.sender_account_id === accountId ? selfName : peerName;
-  const quoteText = quote ? (quote.reply_media ? '[图片] ' : '') + quote.quote_text : '';
   const images = placedImages(message);
   const bareImage = isBareImageMessage(message);
   const forwardSource = message.forward_source;
@@ -466,11 +467,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               <span className={styles.forwardLabel}>{message.forward_group.depth >= 3 ? '聊天记录 · 已达打开层级上限' : '聊天记录'}</span>
             </button>
           ) : <>
-            {quote ? <Button appearance="subtle" size="small" className={styles.quote}
+            {quote ? <Button appearance="subtle" size="small" className={styles.quote} data-reply-to={quote.reply_to_msg_id}
               disabled={selecting || Boolean(message.reply_recalled) || !props.onQuoteJump}
               onClick={() => props.onQuoteJump?.(message.seq, quote.reply_to_msg_id)}>
               <span className={styles.quoteName}>{quoteName}</span>
-              <span className={styles.ellipsis}>{message.reply_recalled ? '原消息已撤回 · ' : ''}{quoteText}</span>
+              <span className={styles.ellipsis}>{message.reply_recalled ? '原消息已撤回 ' : ''}<ReplyPreview reply={quote} /></span>
             </Button> : null}
             {images.map(({ attachment, offset }, index) => {
               const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
@@ -506,8 +507,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             {props.onDiscard ? <button type="button" className={styles.retry} onClick={() => props.onDiscard!(message)}>删除</button> : null}
           </> : null}
           {sent && !selecting && (props.onReply || hasMenuActions) ? <span className={mergeClasses(styles.messageActions, 'closechat-message-actions')}>
-            {!message.protected_by && props.onReply ? <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
-              disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)} /> : null}
+            {props.onReply ? <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
+              disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(source)} /> : null}
             {hasMenuActions ? <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" data-subtle-menu-trigger="true" size="small" icon={<MoreHorizontalRegular />} aria-label="更多消息操作"
                 onPointerDown={() => setMenuTarget(undefined)} onFocus={() => { if (!menuOpen) setMenuTarget(undefined); }} />
@@ -517,7 +518,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       </div>
     </div>
     <MenuPopover className={styles.menu} data-bubble-menu={menuTarget ? menuTarget instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}><MenuList>
-      {!message.protected_by && props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(message)}>回复</MenuItem> : null}
+      {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(source)}>回复</MenuItem> : null}
       {sent && !props.readOnly ? <MessageMenuSlot message={source} /> : null}
       {sent && !props.readOnly && !message.protected_by ? <ShortcutMessageItems text={message.text} /> : null}
       {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}

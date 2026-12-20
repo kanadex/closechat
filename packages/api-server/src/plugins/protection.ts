@@ -7,7 +7,8 @@ import { ActiveViews, DisplayGrants } from './display.ts';
 import { SettingsSessions } from './settings-session.ts';
 import { createHash,randomBytes,randomUUID } from 'node:crypto';
 import type { Pool,PoolConnection } from 'mysql2/promise';
-import type { MessageContent } from '@closechat/shared/protocol';
+import { maskedReply, type MessageContent } from '@closechat/shared/protocol';
+import { replyGuard } from './loader.ts';
 import { accessCommand, protectionResultSchema, type AccessResult, type AccessMode } from '@closechat/shared/plugins';
 import { invoke, invokeProtection } from '../../../plugin-loader/isolate.ts';
 import { pluginTableName, type Bundle } from '../../../plugin-loader/registry.ts';
@@ -151,16 +152,16 @@ export class ProtectionService {
           // No caller-specified sequence. Require the committed UUID, the original
           // provider, current visibility and no competing protection or hidden quote.
           const [found]=await db.execute(`SELECT m.seq,m.body_ciphertext,m.content_format,
-            EXISTS(SELECT 1 FROM plugin_guards g WHERE g.account_id=cm.account_id AND g.conversation_id=m.conversation_id AND g.seq=m.reply_seq) hide_reply,
+            ${replyGuard('cm.account_id')} reply_guard,
             (SELECT r.recalled_at FROM messages r WHERE r.conversation_id=m.conversation_id AND r.seq=m.reply_seq) reply_recalled ${visible}
             AND m.conversation_id=UUID_TO_BIN(?) AND (m.seq,m.message_id) IN (${[...batch].map(()=>'(?,UUID_TO_BIN(?))').join(',')})
             AND EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guardMatch} AND g.plugin_id=?)
             AND NOT EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guardMatch} AND g.plugin_id<>?) ORDER BY m.seq FOR SHARE`,
             [account,conversation,...[...batch].flat(),plugin,plugin]);
-          for(const m of found as (HistoryRow&{hide_reply:number;reply_recalled:unknown})[]){
+          for(const m of found as (HistoryRow&{reply_guard:string|null;reply_recalled:unknown})[]){
             const content=codec.content(m);
-            if(m.hide_reply)delete content.reply_to;
-            else if(content.reply_to&&m.reply_recalled)content.reply_recalled=true;
+            if(m.reply_guard && content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
+            if(content.reply_to&&m.reply_recalled)content.reply_recalled=true;
             selected.set(Number(m.seq),content);
           }
           count=selected.size;
@@ -319,20 +320,20 @@ export class ProtectionService {
             const revealing=kind==='view'||kind==='viewKey';
             if((releasing||revealing)&&!verified)throw Error('access_denied');
             const [result]=await db.execute(`SELECT m.seq,m.body_ciphertext,m.content_format,
-              EXISTS(SELECT 1 FROM plugin_guards g WHERE g.account_id=cm.account_id AND g.conversation_id=m.conversation_id AND g.seq=m.reply_seq) hide_reply,
+              ${replyGuard('cm.account_id')} reply_guard,
               (SELECT r.recalled_at FROM messages r WHERE r.conversation_id=m.conversation_id AND r.seq=m.reply_seq) reply_recalled,
               EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guardMatch} AND g.plugin_id=?) guarded ${visible}
               AND (? OR NOT EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guardMatch} AND g.plugin_id<>?))
               AND m.conversation_id=UUID_TO_BIN(?) AND m.seq IN (${command.seqs.map(()=>'?').join(',')}) ORDER BY m.seq FOR UPDATE`,
               [plugin,account,releasing,plugin,command.conversation,...command.seqs]);
-            return (result as (HistoryRow&{guarded:number; hide_reply:number; reply_recalled:unknown})[]).map(m=>{
+            return (result as (HistoryRow&{guarded:number; reply_guard:string|null; reply_recalled:unknown})[]).map(m=>{
               eligible.add(command.conversation+':'+m.seq);
               if(!m.guarded && kind!=='mark')throw Error('access_unavailable');
               if(!revealing)return {seq:Number(m.seq),guarded:Boolean(m.guarded),content:{text:''}};
               const content=codec.content(m);
               if(display){
-                if(m.hide_reply)delete content.reply_to;
-                else if(content.reply_to && m.reply_recalled)content.reply_recalled=true;
+                if(m.reply_guard && content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
+                if(content.reply_to && m.reply_recalled)content.reply_recalled=true;
                 selected.set(Number(m.seq),content);
                 // Only the host composes the device projection. No media descriptor crosses the guest boundary.
                 return {seq:Number(m.seq),guarded:true,content:{text:''}};

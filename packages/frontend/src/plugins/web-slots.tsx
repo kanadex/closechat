@@ -10,12 +10,12 @@ import {ApiError} from '../api.ts';
 import {useAppToast} from '../feedback.tsx';
 import {protectMessages,runPluginCommand} from '../secure-projection.ts';
 import {Feedback,Glyph,warmFeedback,useBubbleAppearance,type Effect} from './bubble.tsx';
-import {clientBindings,useContribution,usePluginEntries,trace,recordSuccess,type Entry} from './runtime.ts';
+import {clientBindings,useContribution,usePluginEntries,usePluginRuntime,trace,recordSuccess,type Entry} from './runtime.ts';
 import {getPasskeyAssertion,passkeysSupported} from './passkeys.ts';
 import {useExpiry,passkeyFailure} from '../plugin-web.tsx';
 import {interact,selectProtectedRows} from '../../../plugin-loader/isolate.ts';
 import type {TimelineMessage} from '../pages/chat-timeline.ts';
-import type {MessageContent} from '@closechat/shared/protocol';
+import type {MessageContent, MessageReplyHeader} from '@closechat/shared/protocol';
 
 import type {InteractionItem,Interactions,InteractionReply} from '@closechat/shared/plugins';
 import {usePluginLocal} from './preferences.ts';
@@ -255,6 +255,16 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
         </DialogActions>
       </DialogBody></DialogSurface>
     </AppDialog></>;
+}
+
+function WithheldPreview({provider}: {provider:string}) {
+  const binding = usePluginRuntime(provider);
+  return <>{binding?.bubble?.masked?.placeholder || '预览不可用'}</>;
+}
+
+export function ReplyPreview({reply}: {reply:MessageReplyHeader}) {
+  if (reply.protected_by) return <WithheldPreview provider={reply.protected_by} />;
+  return <>{reply.reply_media ? '[图片] ' : ''}{reply.quote_text}</>;
 }
 
 export function useDisplayTicket(message:TimelineMessage|undefined) {

@@ -473,13 +473,14 @@ test('only matching views are hidden, including quotes, without changing source 
   assert.equal(matchesRule(rule,'a','a','chat','猫咪'),false);
   assert.equal(matchesRule(rule,'a','b','else','猫咪'),false);
   assert.equal(matchesRule({...rule,match:'exact'},'a','b','chat','猫呀咪'),false);
-  const content={text:'reply',reply_to:{reply_to_msg_id:2,sender_account_id:'b',quote_text:'secret'}};
+  const content={text:'reply',reply_to:{reply_to_msg_id:2,sender_account_id:'b',quote_text:'secret',reply_media:'image',future_preview:'private'}};
   const row={conversation_id:'chat',seq:4,body:'reply',content};
   const project=async(id:string,seq:number)=>{
     const db={execute:async()=>[[{id,seq,plugin_id:veilId}]]};
     return (await new PluginHost(db as never,{} as never).project([row as never],'device'))[0]!;
   };
-  assert.deepEqual(await project('chat',2),{text:'reply'});
+  assert.deepEqual(await project('chat',2),{text:'reply',reply_to:{reply_to_msg_id:2,sender_account_id:'b',quote_text:'',protected_by:veilId}});
+  assert.deepEqual(await project('else',2),content);
   assert.deepEqual(await project('chat',4),{text:'',protected_by:veilId});
   assert.equal((await project('else',4)).text,'reply');
   const media={conversation_id:'chat',seq:5,body:'secret',content:{text:'secret',attachment:{id:'private'}}};

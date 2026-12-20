@@ -3,7 +3,7 @@
  * The composer owns the draft text so a keystroke re-renders the input area alone; the
  * list is a separate component that only mounts the rows near the viewport.
  */
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge, Button, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, MenuItem, MenuList,
   MenuPopover, MenuTrigger, Spinner, Input, Text, Tooltip, makeStyles, tokens,
@@ -12,7 +12,7 @@ import {
   ArrowDownRegular, ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatMultipleRegular, ChevronDownRegular, CopyRegular,
   DeleteRegular, DismissRegular,
 } from '@fluentui/react-icons';
-import { MAX_FORWARD_MESSAGES, placedImages, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { MAX_FORWARD_MESSAGES, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { ChatScopeSlot, ChatToolbarSlot, SelectionToolbarSlot } from '../plugins/web-slots.tsx';
 import { ShortcutToolbar, ShortcutSelectionActions } from '../plugins/shortcuts.tsx';
 import { api, type Conversation } from '../api.ts';
@@ -26,7 +26,7 @@ import { ConversationPicker } from './conversation-list.tsx';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
-import { useChatTimeline, type TimelineMessage } from './chat-timeline.ts';
+import { replyPreview, useChatTimeline, type TimelineMessage } from './chat-timeline.ts';
 import { sharedChat, subscribeOutbox, subscribeOutboxAck } from '../session-channel.ts';
 import { MessageListView, type MessageListHandle } from './message-list.tsx';
 import { randomUuid } from '../platform-crypto.ts';
@@ -80,7 +80,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const keys = sessionStore.get().device!;
   const self = useStore(sessionStore).profile;
   const status = useStore(socketStore);
-  const [reply, setReply] = useState<MessageReplyHeader>();
+  const [replyLink, setReply] = useState<MessageReplyHeader>();
   const [returnTo, setReturnTo] = useState<number>();
   const [blocking, setBlocking] = useState<string | null>(null);
   const [profileName, setProfileName] = useState<string | null>(null);
@@ -99,6 +99,9 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const canRecall = status.state === 'ready' && status.synced;
   const canDelete = status.state === 'ready' && status.synced;
   const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq);
+  // Keep only the link in the composer. Never retain text from a temporary display.
+  const target = replyLink && timeline.messages.find(row => row.seq === replyLink.reply_to_msg_id);
+  const reply = useMemo(() => replyLink && replyPreview(replyLink, target), [replyLink, target]);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
   const startSelection = useCallback((seq: number) => {
@@ -196,8 +199,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   }, [timeline, toast]);
 
   const startReply = useCallback((message: TimelineMessage) => {
-    setReply({ reply_to_msg_id: message.seq, sender_account_id: message.own ? accountId : conversation.peer_account_id,
-      quote_text: message.text.slice(0, 240), ...(placedImages(message).length ? { reply_media: 'image' as const } : {}) });
+    setReply({ reply_to_msg_id: message.seq, sender_account_id: message.own ? accountId : conversation.peer_account_id, quote_text: '' });
   }, [accountId, conversation.peer_account_id]);
 
   const openProfile = useCallback((username: string) => { if (username) setProfileName(username); }, []);
@@ -245,9 +247,6 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
   };
 
-  useEffect(() => {
-    if (reply && timeline.messages.some(m => m.seq === reply.reply_to_msg_id && m.protected_by)) setReply(undefined);
-  }, [reply, timeline.messages]);
   return <ChatScopeSlot key={conversationId} conversation={conversationId} messages={timeline.messages}>
     <PageHeader actions={<><ShortcutToolbar /><ChatToolbarSlot /></>}
       title={<span className={styles.headerTitle}>

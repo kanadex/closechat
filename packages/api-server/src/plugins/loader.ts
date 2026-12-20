@@ -48,10 +48,16 @@ export class PluginLogStore {
 }
 
 // The pool is marked only when the startup plan proves all extension tables absent
-export function readableBy(pool: Pool, viewer: 'viewer.account_id'|'me.account_id'|'u.account_id'|'member.account_id', quote = false) {
+export function readableBy(pool: Pool, viewer: 'viewer.account_id'|'me.account_id'|'u.account_id'|'member.account_id') {
   if (pending.has(pool)) return '';
   return ' AND NOT EXISTS (SELECT 1 FROM plugin_guards pg WHERE pg.account_id=' + viewer
-    + ' AND pg.conversation_id=m.conversation_id AND pg.seq=' + (quote ? 'm.reply_seq' : 'm.seq') + ')';
+    + ' AND pg.conversation_id=m.conversation_id AND pg.seq=m.seq)';
+}
+
+export function replyGuard(viewer: 'me.account_id' | 'cm.account_id', pool?: Pool) {
+  if (pool && pending.has(pool)) return 'NULL';
+  return '(SELECT MIN(pg.plugin_id) FROM plugin_guards pg WHERE pg.account_id=' + viewer
+    + ' AND pg.conversation_id=m.conversation_id AND pg.seq=m.reply_seq)';
 }
 
 export class PluginRegistry {

@@ -12,6 +12,7 @@ import { normalizeMessageEnding } from '../format.ts';
 import { randomUuid } from '../platform-crypto.ts';
 import { sharedChat } from '../session-channel.ts';
 import { AppMenu } from '../surface-motion.tsx';
+import { ReplyPreview } from '../plugins/web-slots.tsx';
 
 import { croppedPreviewImage, previewSize } from './chat-images.tsx';
 
@@ -198,8 +199,10 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
 
   // 引用消息是用户点的「回复」，下一步就是打字：把焦点还给编辑区，光标落在正文末尾。
   // 与「进入会话」「发送后」的静默聚焦不同，这里是一次明确的操作意图。
+  // 更新引用预览不代表用户重新点了回复，不能抢回焦点或移动正在输入的光标。
+  const replySeq = reply?.reply_to_msg_id;
   useEffect(() => {
-    if (!reply) return;
+    if (replySeq === undefined) return;
     const element = editor.current;
     if (!element) return;
     element.focus({ preventScroll: true });
@@ -210,7 +213,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     selection?.removeAllRanges();
     selection?.addRange(range);
     savedRange.current = range.cloneRange();
-  }, [reply]);
+  }, [replySeq]);
 
   const replyLatest = useRef(reply);
   replyLatest.current = reply;
@@ -370,7 +373,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     {blockedReason ? <Text size={200} className={styles.accessory}>{blockedReason}</Text> : null}
     {reply ? <div className={styles.accessory}>
       <span className={styles.quoteName}>{reply.sender_account_id === accountId ? selfName : peerName}</span>
-      <span className={styles.ellipsis}>{reply.reply_media ? '[图片] ' : ''}{reply.quote_text}</span>
+      <span className={styles.ellipsis}><ReplyPreview reply={reply} /></span>
       <Button appearance="subtle" size="small" icon={<DismissRegular />} aria-label="取消回复" onClick={onClearReply} />
     </div> : null}
     {draftImages.length ? <div className={styles.attachmentStrip} aria-label="待发送图片">
