@@ -9,7 +9,7 @@ import type { Browser, Page } from 'playwright';
 import { loadDistribution } from '../src/plugins/store.ts';
 import { bundleToPackage } from '../../plugin-loader/package-file.ts';
 
-type Context = { upgradeHosted:(reprompt?:boolean)=>Promise<void>;base:string; browser:Browser; sender:{name:string}; password:string; mark:(label:string)=>void };
+type Context = { disconnectPeer:()=>Promise<void>; upgradeHosted:(reprompt?:boolean)=>Promise<void>;base:string; browser:Browser; sender:{name:string}; password:string; mark:(label:string)=>void };
 export async function preparePlugins(survivor:Page, context:Context) {
   const started = Date.now();
   const root = new URL('../../../plugins/builtin/', import.meta.url);

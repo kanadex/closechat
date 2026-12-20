@@ -74,7 +74,7 @@ export class MemoryStore implements MessageStore {
 
   async friendsOf(accountId: string) {
     return [...(this.friendPairs.get(accountId) ?? [])].map(peer => ({
-      account_id: peer, username: peer, nickname: peer, avatar: null, shares_presence: true,
+      account_id: peer, username: peer, nickname: peer, avatar: null, shares_presence: true, owner_shares_presence: true,
     }));
   }
 

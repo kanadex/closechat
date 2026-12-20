@@ -42,8 +42,8 @@ pnpm check:frontend           # 前端专项类型与测试
 pnpm check:browser            # 同一组夹具契约在 Chromium 与 WebKit 各跑一遍
 pnpm check:release            # pnpm check 与真实跨包集成
 
-pnpm run env:init             # 创建 .env 或补齐缺失键，保留既有值
-pnpm run env:example          # 修改配置声明后重新生成 .env.example，模板入库，请勿手改
+pnpm run env:init             # 首次创建 env 或者同步新键值和注释喵(生产环境需要手动执行)
+pnpm run env:example          # 改完 schema 后重新生成 .env.example 模板，模板入库但请不要手动编辑喵
 pnpm run check:env            # 校验模板与 schema 一致（已含在 pnpm run check）
 
 pnpm run test:integration     # 使用已配置的隔离 MySQL、Redis 和浏览器

@@ -137,8 +137,10 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   async friendsOf(accountId: string) {
     const [rows] = await this.business.execute(
-      `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.avatar_base64, u.shares_presence
+      `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.avatar_base64, u.shares_presence,
+              me.shares_presence AS owner_shares_presence
          FROM friends f JOIN users u ON u.account_id = f.friend_id
+         JOIN users me ON me.account_id = f.account_id
         WHERE f.account_id = UUID_TO_BIN(?) AND f.status = 'accepted' AND u.status = 'active'
         ORDER BY u.username`,
       [accountId],
@@ -146,6 +148,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (rows as Array<Record<string, any>>).map(row => ({
       account_id: row.account_id, username: row.username, nickname: row.nickname,
       avatar: (row.avatar_base64 as string | null) ?? null, shares_presence: Boolean(row.shares_presence),
+      owner_shares_presence: Boolean(row.owner_shares_presence),
     }));
   }
 
@@ -1022,6 +1025,10 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const conn = await this.business.getConnection();
     let retiredDevice: string | null = null;
     try {
+      // The existing user row serializes device limits for this account. Locking the
+      // empty index gap for a new UUID would deadlock unrelated first-time logins.
+      // SET TRANSACTION applies only to the next transaction on this pooled connection.
+      await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
       await conn.beginTransaction();
       const [users] = await conn.execute('SELECT 1 AS present FROM users WHERE account_id = UUID_TO_BIN(?) FOR UPDATE', [accountId]);
       if (!(users as unknown[]).length) { await conn.rollback(); return false; }
@@ -1110,6 +1117,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
   async createSession(input: Parameters<SessionPorts['createSession']>[0]): Promise<void> {
     const db=await this.business.getConnection();
     try {
+      // Keep the user/device locks through revocation and insertion. An empty
+      // refresh history must not gap-lock the next account's first session.
+      await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
       await db.beginTransaction();
       const args=[input.accountId,input.deviceId];
       const [users]=await db.execute("SELECT 1 FROM users WHERE account_id=UUID_TO_BIN(?) AND status='active' FOR UPDATE",[input.accountId]);

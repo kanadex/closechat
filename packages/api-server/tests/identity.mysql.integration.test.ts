@@ -33,6 +33,7 @@ import type { ImageAttachment, ImageDownloadTicket } from '@closechat/shared/pro
 import sharp from 'sharp';
 import {listDevices,terminateDevice,deviceBus,loginEvents,loginProxies} from '../src/devices.ts';
 import { verifyChatBrowser } from './chat.browser-fixture.ts';
+import { RedisPresence } from '../src/presence.ts';
 import { webauthnFixture } from './webauthn-fixture.ts';
 import type { ImageUploadTicket } from '../../frontend/src/api.ts';
 import { encryptImageVariant, uploadImageVariants } from '../../frontend/src/image-upload.ts';
@@ -169,6 +170,27 @@ test('schema source is replayable and supports registration transactions', async
       const packageStore=new PluginPackageStore(pluginStoreDirectory);
       const store = new MySqlChatStore(business, pools[1]!, key, key,packageStore,new MediaStorage(new LocalMediaStore(join(cwd,'bucket-root'))));
       const sessions = new ChatSessions(key, Buffer.alloc(32, 34).toString('base64url'));
+      await mediaTest.test('concurrent first logins in the same index gap keep independent sessions', async () => {
+        // Adjacent fresh keys force unrelated devices into the same empty index
+        // range. Exercise the binding and first-session transactions separately.
+        const accounts = [randomUUID(), randomUUID()].map(id => 'ffffffff' + id.slice(8));
+        for (const account of accounts) {
+          await business.execute('INSERT INTO users (account_id, username, nickname, joined_at) VALUES (UUID_TO_BIN(?), ?, ?, UTC_TIMESTAMP(3))',
+            [account, 'concurrent-' + account.slice(-12), 'Concurrent login']);
+        }
+        for (let index = 0; index < 4; index++) {
+          const devices = accounts.map(() => 'fffffff' + index + randomUUID().slice(8));
+          const bound = await Promise.all(accounts.map((id, i) => store.ensureDevice(id, devices[i]!, 'web')));
+          assert.deepEqual(bound, [true, true]);
+          const started = await Promise.all(accounts.map((id, i) => sessions.start(store, id, devices[i]!)));
+          for (const [i, session] of started.entries()) assert.ok(await store.isSessionActive(session.sessionId, accounts[i]!, devices[i]!));
+        }
+        const device = randomUUID();
+        assert.ok(await store.ensureDevice(accounts[0]!, device, 'web'));
+        const sameDevice = await Promise.all([sessions.start(store, accounts[0]!, device), sessions.start(store, accounts[0]!, device)]);
+        const active = await Promise.all(sameDevice.map(s => store.isSessionActive(s.sessionId, accounts[0]!, device)));
+        assert.equal(active.filter(Boolean).length, 1);
+      });
       const credentials = new Map<string, { deviceId: string; token: string }>();
       for (const accountId of [owner, peer, outsider]) {
         const deviceId = randomUUID();
@@ -1544,6 +1566,8 @@ test('schema source is replayable and supports registration transactions', async
         assert.ok((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdA })).some(row => row.seq === srcMessage.stored.seq));
       });
       if (process.env.CLOSECHAT_TEST_BROWSER === '1') {
+        // Only the mobile peer opts in. The opposite direction must stay private.
+        await business.execute('UPDATE users SET shares_presence=(account_id=UUID_TO_BIN(?)) WHERE account_id IN (UUID_TO_BIN(?), UUID_TO_BIN(?))', [peer, owner, peer]);
         // The media phase spends the same two accounts' upload budget. Start the browser phase
         // with an empty window so fixture setup traffic cannot throttle the scenario. The
         // namespace is random per run, so this never touches counters of another run.
@@ -1586,7 +1610,7 @@ test('schema source is replayable and supports registration transactions', async
           assert.ok(!JSON.stringify(records).includes(traceSecret));
           assert.ok((await store.plugins.publicCatalog()).items.some(item => item.bundle.id === 'fixture.formui'));
           await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 220_000 }, browserTest =>
-            verifyChatBrowser(browserTest, { upgradeHosted:async(reprompt=false)=>{
+            verifyChatBrowser(browserTest, { presence: new RedisPresence(redis, 'browser:' + randomUUID() + ':'), upgradeHosted:async(reprompt=false)=>{
                 if(!reprompt)return publishHosted(true);
                 await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'configure',
                   policy:'recommended',reason:'',enabled:true,distribution:{automatic:true,defaultEnabled:true,prompt:1}},owner,formAudit);

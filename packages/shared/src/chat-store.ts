@@ -195,7 +195,8 @@ export interface MessageStore {
   projectedContent?(message: StoredMessage, device: string): Promise<MessageContent>;
   participants(conversationId: string): Promise<string[]>;
   devicesOf(accountId: string): Promise<string[]>;
-  friendsOf(accountId: string): Promise<Array<{ account_id: string; username: string; nickname: string; avatar: string | null; shares_presence: boolean }>>;
+  /** shares_presence governs reads of the peer. owner_shares_presence governs broadcasts in the reverse direction. */
+  friendsOf(accountId: string): Promise<Array<{ account_id: string; username: string; nickname: string; avatar: string | null; shares_presence: boolean; owner_shares_presence: boolean }>>;
   pendingRequests(accountId: string): Promise<Array<{ account_id: string; username: string; nickname: string; avatar: string | null; shares_presence: boolean; requested_at: number }>>;
   append(input: AppendInput): Promise<AppendResult>;
   recall(input: RecallInput): Promise<StoredMessage | null>;

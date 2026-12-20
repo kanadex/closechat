@@ -119,13 +119,14 @@ test('the chat-record detail route seals one level for members and refuses outsi
   const deps = {
     store,
     sealForDevice: async (_deviceId: string, plaintext: Buffer) => plaintext.toString('base64'),
-    projectConversation: async (state: unknown) => state,
+    presence: async () => ({ alice: 'offline' }),
   } as unknown as SocialDeps;
   const ctx: any = { path: EP.conversations.messages(conversationId), method: 'GET', query: { forward_group: groupId! },
     request: { body: {} }, state: { requestId: 'r1' } };
   assert.equal(await handleSocial(ctx, deps, { sub: 'bob', deviceId: 'dev-b' }), true);
   assert.equal(ctx.body.code, 0);
   assert.equal(ctx.body.data.messages.length, 2);
+  assert.equal(ctx.body.data.conversation.presence, 'offline');
   const decoded = ctx.body.data.messages.map((message: { ciphertext: string }) =>
     JSON.parse(Buffer.from(message.ciphertext, 'base64').toString('utf8')));
   assert.deepEqual(decoded.map((item: { text: string }) => item.text), ['one', 'two']);

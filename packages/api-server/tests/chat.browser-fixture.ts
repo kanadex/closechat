@@ -9,7 +9,8 @@ import type { TestContext } from 'node:test';
 import type { Pool } from 'mysql2/promise';
 import { chromium, type Page } from 'playwright';
 import { preparePlugins } from './plugins.browser-fixture.ts';
-import { projectAvatar, projectConversation } from '@closechat/shared/projection';
+import { projectAvatar } from '@closechat/shared/projection';
+import type { PresenceStore } from '@closechat/ws-server/src/presence.ts';
 import { EP } from '@closechat/shared/endpoints';
 import { loginEvents } from '../src/devices.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
@@ -23,6 +24,7 @@ import type { ChatSessions } from '../src/session.ts';
 import { handleProfileRead, handleSocial, type SocialDeps } from '../src/social.ts';
 
 export async function verifyChatBrowser(t: TestContext, fixture: {
+  presence: PresenceStore;
   upgradeHosted:(reprompt?:boolean)=>Promise<void>;
   pool: Pool; store: MySqlChatStore; sessions: ChatSessions; limiter: AdmissionLimiter; media: ChatImages;
   conversationId: string; users: [{ name: string; id: string; deviceId: string }, { name: string; id: string; deviceId: string }];
@@ -84,6 +86,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   let lastTransport:import('node:stream').Duplex|undefined;
   const socketStarts = new Map<string, number>();
   const gateway = new ChatGateway({
+    presence: fixture.presence,
     heartbeatMs:5000,logins:loginEvents(pool,store,async()=>{}), store, keys: store, auth: { async resolve(token, deviceId) {
     const claims = await authenticate(token);
     if(rejectHandshake&&claims?.sub===sender.id){rejectHandshake=false;return null;}
@@ -96,7 +99,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   store.onReplay=deviceChange;
   const social: SocialDeps = {
     deviceChange,deviceStatus:(account,device)=>gateway.deviceStatus(account,device),
-    pool, store, presence: async () => ({}),
+    pool, store, presence: ids => fixture.presence.statusOfMany(ids),
+    presenceChanged: account => gateway.broadcastPresence(account),
     pluginOperationLimit: (address,account,passkey) => limiter.pluginOperation(address,account,passkey),
     pluginTraffic: (address,account,presence) => limiter.pluginTraffic(address,account,presence),
     pluginLimit: (ip,account,packet) => limiter.pluginCommand(ip,account,packet),
@@ -108,7 +112,6 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
       publishMessage: message => gateway.publishCommitted(message),
     },
     sealForDevice: (deviceId, plaintext) => store.sealForDevice(deviceId, plaintext),
-    projectConversation: (state,device)=>projectConversation(state,'unknown',device,sealBytes),
     projectAvatar: (avatar,device)=>projectAvatar(sealBytes,avatar,device),
     history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
   };
@@ -126,6 +129,17 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     devPage: () => undefined,
   }).callback());
   server.on('upgrade',(_request,transport)=>{lastTransport=transport;});
+  // SharedWorker traffic is not reliably observable from a Page. Keep only
+  // fixed endpoint names and status codes, never bodies, cookies or query strings.
+  const stages = new Set([EP.auth.login, EP.auth.handshake, ...['start','dh','complete'].map(s => EP.auth.handshake + '/' + s), EP.profile.self]);
+  const responses: string[] = [];
+  server.on('request', (req, res) => {
+    const path = req.url?.split('?')[0];
+    if (path && stages.has(path)) res.once('finish', () => {
+      responses.push(path + ' ' + res.statusCode);
+      if (responses.length > 16) responses.shift();
+    });
+  });
   server.on('upgrade', gateway.handleUpgrade);
   server.listen(0, '127.0.0.1');
   let closeBrowser: (() => Promise<void>) | undefined;
@@ -167,7 +181,10 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     });
     const page = await context.newPage();
     await submitLogin(page, user.name, password);
-    await page.getByRole('button', { name: '稍后再说，先进入聊天' }).click();
+    await page.getByRole('button', { name: '稍后再说，先进入聊天' }).click().catch(async error=>{
+      mark('onboarding timeout, viewport ' + width + ', recent server responses across contexts: ' + responses.join(', '));
+      throw error;
+    });
     const name = users.find(entry => entry.id !== user.id)!.name;
     // 窄轨道里行中心落在头像上，点头像会打开资料卡；点昵称才是进入会话。
     await page.getByRole('region', { name: '会话列表' }).getByRole('button', { name, exact: true }).getByText(name, { exact: true }).click();
@@ -181,6 +198,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
 
   mark('login');
   const [firstDesktop, mobile] = await Promise.all([login(sender, 960), login(receiver, 320)]);
+  await firstDesktop.getByText('在线', { exact: true }).first().waitFor();
+  await mobile.getByText('未知', { exact: true }).first().waitFor();
   mark('login devices, live changes and remote logout');
   const owner=await login(sender,1024);
   await owner.goto(base+'/settings/profile/devices');
@@ -343,7 +362,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await survivor.goto(desktop.url());
   await survivor.getByLabel('消息历史').getByText('同一连接上的第二个标签', { exact: true }).waitFor();
   assert.equal(socketStarts.get(sender.id), originalConnections, 'closing or joining a tab keeps the physical connection');
-  const verifyPlugins = await preparePlugins(survivor, {base,browser,sender,password,mark,upgradeHosted:fixture.upgradeHosted});
+  const verifyPlugins = await preparePlugins(survivor, {base,browser,sender,password,mark,upgradeHosted:fixture.upgradeHosted,
+    disconnectPeer: () => mobile.context().close()});
   await survivor.close();
   mark('Web Locks fallback elects a new owner when the first tab closes');
   const fallback = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });

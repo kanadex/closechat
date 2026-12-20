@@ -14,7 +14,7 @@ import { readHistoryWindow, resolveHistoryQuery, type MessageStore, type StoredC
 import { parseSearchCommand } from './search/matching.ts';
 import { SearchRequestError } from './search/cloud-search.ts';
 import {listDevices,terminateDevice,type DeviceStatus} from './devices.ts';
-import { sealValue } from '@closechat/shared/projection';
+import { projectConversation, sealValue } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
 import { pluginCommandEnvelope,pluginProfileSchema,pluginResourceSchema } from '@closechat/shared/plugins';
 
@@ -32,13 +32,13 @@ export interface SocialDeps {
   pluginTraffic?: (address:string,account:string,presence:boolean)=>Promise<boolean>;
   deviceStatus?:DeviceStatus;
   deviceChange?:(account:string)=>Promise<void>;
+  presenceChanged?: (account: string) => Promise<void>;
   pluginLimit?: (address: string, account: string, packet: string) => Promise<boolean>;
   searchLimit?: (address: string, account: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   lookupLimit?: (remoteAddress: string, username: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   /** Daily rename budget; undefined disables renaming rather than allowing it unpoliced. */
   renameLimit?: (accountId: string, consume: boolean) => Promise<{ allowed: boolean; remaining: number }>;
   sealForDevice: (deviceId: string, plaintext: Buffer) => Promise<string>;
-  projectConversation: (state: StoredConversationState, deviceId: string) => Promise<ConversationState>;
   projectAvatar: (avatar: string | null, deviceId: string) => Promise<DeviceCiphertext | null>;
   history: (messages: StoredMessage[], deviceId: string) => Promise<Array<{ seq: number; ciphertext: string; sender: string; at: number; anchor_seq?: number }>>;
   presence: (accountIds: readonly string[]) => Promise<Record<string, Presence>>;
@@ -272,13 +272,15 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
             }
           });
         if (result.changes) {
+          const updated: StoredConversationState[] = [];
           for (const change of result.changes) {
             deps.events.toAccount(claims.sub,{ type:'plugins.changed', conversation_id:change.conversation, seqs:change.seqs,
               ...(pluginId ? { plugin_id: pluginId } : {}), locked: result.marked===true });
             const state = await deps.store.conversationFor(claims.sub,change.conversation);
-            if (state) await deps.events.toAccountDevices(claims.sub,async device => ({
-              type:'conversation.update',conversation:await deps.projectConversation(state,device),
-            }));
+            if (state) updated.push(state);
+          }
+          for (const state of await decorate(deps, claims.sub, updated)) {
+            await pushSummary(deps, claims.sub, state);
           }
         }
         payload = result;
@@ -410,6 +412,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
       [result.profile.nickname, result.profile.bio, normalized, result.profile.privacy.profile, result.profile.privacy.nickname,
         result.profile.privacy.bio, result.profile.privacy.joinedAt, result.profile.privacy.isSearchable, result.profile.privacy.sharesPresence, claims.sub],
     );
+    if (record.privacy.sharesPresence !== result.profile.privacy.sharesPresence) await deps.presenceChanged?.(claims.sub);
     ctx.body = { code: 0, message: 'Profile updated', data: { account_id: result.profile.accountId,
       username: renamed ?? result.profile.username, nickname: result.profile.nickname, bio: result.profile.bio,
       joined_at: result.profile.joinedAt, avatar: await deps.projectAvatar(normalized, claims.deviceId), privacy: result.profile.privacy,
@@ -436,7 +439,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const statuses = await deps.presence(friends.map(friend => friend.account_id)).catch((): Record<string, Presence> => ({}));
     const data: FriendState[] = await Promise.all(friends.map(async friend => ({
       account_id: friend.account_id, username: friend.username, nickname: friend.nickname, avatar: await deps.projectAvatar(friend.avatar, claims.deviceId),
-      presence: friend.shares_presence ? statuses[friend.account_id] ?? 'offline' : 'unknown',
+      presence: friend.shares_presence ? statuses[friend.account_id] ?? 'unknown' : 'unknown',
     })));
     ctx.body = { code: 0, message: 'ok', data: { friends: data } };
     return true;
@@ -512,7 +515,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
 
   if (path === EP.conversations.list && method === 'GET') {
     const conversations = await deps.store.listConversations(claims.sub);
-    ctx.body = { code: 0, message: 'ok', data: { conversations: await Promise.all((await decorate(deps, claims.sub, conversations)).map(state => deps.projectConversation(state, claims.deviceId))) } };
+    ctx.body = { code: 0, message: 'ok', data: { conversations: await Promise.all((await decorate(deps, claims.sub, conversations)).map(state => projectSummary(deps, state, claims.deviceId))) } };
     return true;
   }
 
@@ -597,7 +600,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     }
     const conversationId = await openConversation(deps.pool, claims.sub, peer.account_id);
     const state = await deps.store.conversationFor(claims.sub, conversationId);
-    ctx.body = { code: 0, message: 'ok', data: { conversation_id: conversationId, conversation: state ? await deps.projectConversation((await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId) : null } };
+    ctx.body = { code: 0, message: 'ok', data: { conversation_id: conversationId, conversation: state ? await projectSummary(deps, (await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId) : null } };
     return true;
   }
 
@@ -657,7 +660,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
         }), 'utf8'))
         : undefined;
       ctx.body = { code: 0, message: 'ok', data: {
-        messages, conversation: await deps.projectConversation(state, claims.deviceId),
+        messages, conversation: await projectSummary(deps, (await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId),
         ...(forwardMeta ? { forward_meta: forwardMeta } : {}),
         has_more: start > 0, next_before: messages[0]?.seq ?? null,
         has_newer: end < total, next_after: messages.at(-1)?.seq ?? null,
@@ -674,7 +677,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     if (!window) { write(404, 'not_found', 'Message is unavailable'); return true; }
     const messages = await deps.history(window.messages, claims.deviceId);
     ctx.body = { code: 0, message: 'ok', data: {
-      messages, conversation: await deps.projectConversation((await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId),
+      messages, conversation: await projectSummary(deps, (await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId),
       has_more: window.hasOlder, next_before: messages[0]?.seq ?? null,
       has_newer: window.hasNewer, next_after: messages.at(-1)?.seq ?? null,
     } };
@@ -688,8 +691,8 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const state = await deps.store.markRead(claims.sub, conversationId, seq).catch(() => null);
     if (!state) { write(403, 'not_a_member', 'Conversation is unavailable'); return true; }
     const decorated = (await decorate(deps, claims.sub, [state]))[0]!;
-    const projected = await deps.projectConversation(decorated, claims.deviceId);
-    deps.events.toAccount(claims.sub, { type: 'conversation.update', conversation: projected });
+    const projected = await projectSummary(deps, decorated, claims.deviceId);
+    await pushSummary(deps, claims.sub, decorated);
     ctx.body = { code: 0, message: 'ok', data: { conversation: projected } };
     return true;
   }
@@ -702,15 +705,27 @@ function fieldOf(error: string): string {
     : error.startsWith('invalid_privacy') ? 'privacy' : 'form';
 }
 
+// Resolve visibility once per viewer, then seal the same summary separately for each device.
+function projectSummary(deps: SocialDeps, state: StoredConversationState, device: string): Promise<ConversationState> {
+  return projectConversation(state, state.presence, device, (id, bytes) => deps.sealForDevice(id, Buffer.from(bytes)));
+}
+
+async function pushSummary(deps: SocialDeps, owner: string, state: StoredConversationState): Promise<void> {
+  await deps.events.toAccountDevices(owner, async device => ({
+    type: 'conversation.update', conversation: await projectSummary(deps, state, device),
+  }));
+}
+
 /** Presence is shown only for friends that opted in; everything else stays unknown. */
 export async function decorate(deps: SocialDeps, viewerId: string, conversations: StoredConversationState[]): Promise<StoredConversationState[]> {
+  if (!conversations.length) return [];
   const friends = await deps.store.friendsOf(viewerId);
+  const shared = new Set(friends.filter(friend => friend.shares_presence).map(friend => friend.account_id));
+  const peers = new Set(conversations.filter(c => c.is_friend && shared.has(c.peer_account_id)).map(c => c.peer_account_id));
   // Presence is a soft signal. Redis failure must not turn a readable history into 503.
-  const statuses = await deps.presence(conversations.map(conversation => conversation.peer_account_id))
-    .catch((): Record<string, Presence> => ({}));
+  const statuses: Record<string, Presence> = peers.size ? await deps.presence([...peers]).catch(() => ({})) : {};
   return conversations.map(conversation => {
-    const shared = friends.find(friend => friend.account_id === conversation.peer_account_id)?.shares_presence ?? false;
-    const status = shared ? statuses[conversation.peer_account_id] : undefined;
+    const status = conversation.is_friend && peers.has(conversation.peer_account_id) ? statuses[conversation.peer_account_id] : undefined;
     return { ...conversation, presence: status === 'online' ? 'online' : status === 'offline' ? 'offline' : 'unknown' };
   });
 }
@@ -725,9 +740,10 @@ async function pushAccepted(deps: SocialDeps, accountId: string, peerId: string)
     const info = (rows as Array<{ account_id: string; username: string; nickname: string; avatar_base64: string | null; shares_presence: number }>)[0];
     if (!info) continue;
     const avatar = info.avatar_base64;
+    const statuses: Record<string, Presence> = info.shares_presence ? await deps.presence([other]).catch(() => ({})) : {};
     await deps.events.toAccountDevices(owner, async deviceId => ({ type: 'friend.accepted', friend: {
       account_id: info.account_id, username: info.username, nickname: info.nickname,
-      avatar: await deps.projectAvatar(avatar, deviceId), presence: info.shares_presence ? 'online' : 'unknown',
+      avatar: await deps.projectAvatar(avatar, deviceId), presence: statuses[other] ?? 'unknown',
     } }));
   }
 }
@@ -738,8 +754,7 @@ async function pushConversations(deps: SocialDeps, accountId: string, peerId: st
     for (const conversation of await deps.store.listConversations(owner)) {
       if (conversation.peer_account_id !== (owner === accountId ? peerId : accountId)) continue;
       const state = (await decorate(deps, owner, [conversation]))[0]!;
-      await deps.events.toAccountDevices(owner, deviceId => deps.projectConversation(state, deviceId)
-        .then(conversation => ({ type: 'conversation.update', conversation }) as const));
+      await pushSummary(deps, owner, state);
     }
   }
 }

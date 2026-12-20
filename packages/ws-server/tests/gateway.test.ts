@@ -63,7 +63,7 @@ async function harness(historyPageSize?: number) {
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   return {
-    store, fixtures,
+    store, fixtures, gateway,
     url: 'ws://127.0.0.1:' + address.port + '/ws',
     async close() {
       await gateway.close();
@@ -426,6 +426,43 @@ test('presence is aggregated per account and reported to peers', async (t) => {
   b.close();
   const offline = await a.next((f) => f.type === 'presence.update' && f.account_id === 'acc-b' && f.status === 'offline', 'offline');
   assert.equal(offline.devices, 0);
+});
+
+test('presence respects the subject’s sharing choice in broadcasts, sync maps and conversation headers', async t => {
+  const h = await harness();
+  t.after(() => h.close());
+  const friends = h.store.friendsOf.bind(h.store);
+  const visible = new Set(['acc-a']);
+  h.store.friendsOf = async account => (await friends(account)).map(peer => ({
+    ...peer, owner_shares_presence: visible.has(account), shares_presence: visible.has(peer.account_id),
+  }));
+  const a = await Client.open(h.url);
+  const b = await Client.open(h.url);
+  t.after(() => { a.close(); b.close(); });
+  await a.auth('token-a', 'dev-a');
+  await b.auth('token-b', 'dev-b');
+  const hidden = await a.next(f => f.type === 'presence.update' && f.account_id === 'acc-b', 'hidden');
+  assert.equal(hidden.status, 'unknown');
+  assert.equal(hidden.devices, 0);
+  let sequence = 0;
+  async function snapshot(client: Client, peer: string, expected: string) {
+    const request_id = 'presence-' + ++sequence;
+    client.send({ type: 'sync.request', request_id, cursors: [] });
+    const sync = await client.next(f => f.type === 'sync.response' && f.request_id === request_id, 'presence snapshot');
+    assert.equal(sync.presence[peer], expected);
+    assert.equal(sync.friends[0].presence, expected);
+    assert.equal(sync.conversations[0].presence, expected);
+  }
+  await snapshot(a, 'acc-b', 'unknown');
+  await snapshot(b, 'acc-a', 'online');
+  visible.add('acc-b');
+  await h.gateway.broadcastPresence('acc-b');
+  await a.next(f => f.type === 'presence.update' && f.status === 'online', 'sharing enabled');
+  await snapshot(a, 'acc-b', 'online');
+  visible.delete('acc-b');
+  await h.gateway.broadcastPresence('acc-b');
+  await a.next(f => f !== hidden && f.type === 'presence.update' && f.status === 'unknown' && f.devices === 0, 'sharing disabled');
+  await snapshot(a, 'acc-b', 'unknown');
 });
 
 test('read position advances unread counts without inventing receipts', async (t) => {

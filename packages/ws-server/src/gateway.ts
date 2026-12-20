@@ -353,14 +353,15 @@ export class ChatGateway {
   }
 
   /** Presence is announced to friends only; an account never learns its own status this way. */
-  private async broadcastPresence(accountId: string): Promise<void> {
+  async broadcastPresence(accountId: string): Promise<void> {
     const friends = await this.options.store.friendsOf(accountId).catch(() => []);
     if (!friends.length) return;
-    const status = this.socketsOf(accountId).length > 0 ? 'online' : await this.presence.statusOf(accountId).catch(() => 'offline' as Presence);
     const devices = this.socketsOf(accountId).length;
+    const status = devices > 0 ? 'online' : await this.presence.statusOf(accountId).catch(() => 'unknown' as Presence);
     for (const friend of friends) {
-      const visible: Presence = friend.shares_presence ? status : 'unknown';
-      this.emit(friend.account_id, { type: 'presence.update', account_id: accountId, status: visible, devices });
+      const visible: Presence = friend.owner_shares_presence ? status : 'unknown';
+      this.emit(friend.account_id, { type: 'presence.update', account_id: accountId, status: visible,
+        devices: visible === 'unknown' ? 0 : devices });
     }
   }
 
@@ -376,7 +377,7 @@ export class ChatGateway {
     // Presence is visible only when the peer is a friend and shares it; the flag belongs to the viewer's friend row.
     const friends = await this.options.store.friendsOf(accountId).catch(() => []);
     const shares = friends.find(friend => friend.account_id === state.peer_account_id)?.shares_presence ?? false;
-    const presence: Presence = shares ? await this.presence.statusOf(state.peer_account_id).catch(() => 'unknown' as Presence) : 'unknown';
+    const presence: Presence = state.is_friend && shares ? await this.presence.statusOf(state.peer_account_id).catch(() => 'unknown' as Presence) : 'unknown';
     return projectWire(state, presence, deviceId, this.sealBytes);
   }
 
@@ -642,14 +643,20 @@ export class ChatGateway {
     messages.sort((a, b) => a.seq - b.seq);
     const friends = await this.options.store.friendsOf(session.accountId).catch(() => []);
     const requests = await this.options.store.pendingRequests(session.accountId).catch(() => []);
-    const statuses: Record<string, Presence> = await this.presence.statusOfMany(friends.map(friend => friend.account_id)).catch(() => ({}));
+    const shared = friends.filter(friend => friend.shares_presence).map(friend => friend.account_id);
+    const observed: Record<string, Presence> = await this.presence.statusOfMany(shared).catch(() => ({}));
+    // The client applies the presence map after the friend and conversation rows.
+    // Use the same filtered snapshot for all three, including explicit privacy resets.
+    const statuses: Record<string, Presence> = {};
+    for (const friend of friends) statuses[friend.account_id] = friend.shares_presence ? observed[friend.account_id] ?? 'unknown' : 'unknown';
     const friendStates: FriendState[] = await Promise.all(friends.map(async friend => ({
       account_id: friend.account_id, username: friend.username, nickname: friend.nickname,
       avatar: await projectAvatar(this.sealBytes, friend.avatar, session.deviceId),
-      presence: friend.shares_presence ? statuses[friend.account_id] ?? 'offline' : 'unknown',
+      presence: statuses[friend.account_id]!,
     })));
     const conversations = await Promise.all((await this.options.store.listConversations(session.accountId))
-      .map(conversation => this.projectConversation(session.accountId, conversation, session.deviceId)));
+      .map(conversation => projectWire(conversation, conversation.is_friend ? statuses[conversation.peer_account_id] ?? 'unknown' : 'unknown',
+        session.deviceId, this.sealBytes)));
     const deletedMessages = await this.options.store.deletedVisibility(session.accountId);
     this.send(session.socket, {
       type: 'sync.response', request_id: frame.request_id, messages, deleted_messages: deletedMessages,

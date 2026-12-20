@@ -11,7 +11,7 @@ import { createMediaStorage } from './media/storage.ts';
 import { mysqlPool, resolveDatabaseTargets } from './database.ts';
 import { loadEnvironment } from './config.ts';
 import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
-import { projectAvatar as projectAvatarWire, projectConversation } from '@closechat/shared/projection';
+import { projectAvatar as projectAvatarWire } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
 import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch,
   isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, planSchema } from './schema-reconcile.ts';
@@ -106,13 +106,13 @@ async function main(): Promise<void> {
       lookupLimit: (address, username) => limiter.lookup(address, username),
       renameLimit: (accountId, consume) => limiter.usernameChange(accountId, consume),
       presence: accountIds => presence.statusOfMany(accountIds),
+      presenceChanged: account => gateway.broadcastPresence(account),
       events: {
         toAccount: (accountId, frame) => gateway.emit(accountId, frame),
         toAccountDevices: (accountId, project) => gateway.emitForDevices(accountId, project),
         publishMessage: message => gateway.publishCommitted(message).catch(() => { log('ws', '系统消息已入队，等待设备同步'); }),
       },
       sealForDevice: (deviceId, plaintext) => store.sealForDevice(deviceId, plaintext),
-      projectConversation: (state, deviceId) => projectConversation(state, 'unknown', deviceId, sealBytes),
       projectAvatar: (avatar, deviceId) => projectAvatarWire(sealBytes, avatar, deviceId),
       history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
     };

@@ -72,7 +72,7 @@ export async function prepare({survivor,base,mark}) {
   mark('loopback switches to localhost without a referrer or session');
 }
 
-export async function verify({browser,base,sender,password,mark,conversationId,imageSeq,tallSeq}) {
+export async function verify({browser,base,sender,password,mark,conversationId,imageSeq,tallSeq,disconnectPeer}) {
   const passkeyContext=await browser.newContext({viewport:{width:960,height:780},reducedMotion:'reduce'});
   try {
     const passkeyPage=await passkeyContext.newPage();
@@ -313,11 +313,14 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
       await feedback.waitFor({state:'detached'});
     }
     await holdCommit(false);
+    const header = passkeyPage.getByRole('button', {name: /^查看 .* 的资料$/}).locator('..');
+    const peerPresence = text => header.getByText(text, {exact:true}).waitFor();
     await feedback.getByText('消息已上锁',{exact:true}).waitFor();
     await click(feedback,'确定');
     await feedback.waitFor({state:'detached'});
     mark('slow request holds the last frame until commit, then permits acknowledgement');
     await row.locator('[data-bubble-action=reveal]').waitFor();
+    await peerPresence('在线');
     assert.equal(await body.textContent(),'消息已上锁');
     const [bubbleRect,iconRect]=await Promise.all([body.boundingBox(),row.locator('[data-bubble-action=reveal]').boundingBox()]);
     assert.ok(bubbleRect && iconRect && Math.abs(bubbleRect.y+bubbleRect.height-iconRect.y-iconRect.height)<2);
@@ -355,6 +358,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
       mark('temporary attachment responses '+receipts.join(',')+' assertion '+asserted);
     }
     await scene('unlock',940);
+    await peerPresence('在线');
     await row.locator('[data-bubble-action=conceal]').waitFor();
     assert.match(await body.textContent(),/移动端文字在前/);
     assert.ok(await decode(preview)>0);
@@ -369,15 +373,21 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await feedback.waitFor({state:'attached',timeout:3000});
     assert.equal(await body.textContent(),'消息已上锁');
     await scene('lock',1020);
+    await peerPresence('在线');
+    await disconnectPeer();
+    await peerPresence('离线');
     await body.hover();
     await row.getByRole('button',{name:'更多消息操作'}).click();
     await passkeyPage.getByRole('menuitem',{name:'移除保护',exact:true}).click();
     await click(dialog,'用通行密钥移除保护');
     await scene('confirm',1662,'已移除保护');
+    await peerPresence('离线');
     await openLock();
     await click(dialog,'上锁');
     await passkeyPage.locator('[data-plugin-feedback=lockConfirm][data-request=complete][data-playback=playing]').waitFor();
     await scene('lockConfirm',1570,'消息已上锁');
+    await peerPresence('离线');
+    mark('chat header retained live and offline presence across message changes');
     mark('all four theme motion scenes and acknowledgement after commit');
     await passkeyPage.emulateMedia({reducedMotion:'reduce'});
     await passkeyPage.getByRole('link',{name:'日志',exact:true}).click();
