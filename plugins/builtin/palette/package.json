@@ -1,0 +1,24 @@
+{
+  "name": "@closechat-plugins/palette",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "packageManager": "pnpm@10.24.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "pnpm run typecheck && closechat-plugin",
+    "dev": "closechat-plugin --watch",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node sdk/browser.mjs",
+    "debug": "node --inspect-brk test/client.test.mjs",
+    "check": "pnpm run build && pnpm test"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2",
+    "@closechat/plugin-sdk": "file:../../sdk",
+    "typescript": "5.9.3"
+  }
+}

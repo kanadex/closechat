@@ -138,6 +138,23 @@ export function isDeferredCloudAction(action: SchemaAction): boolean {
   return action.table === 'media_objects' && /^CREATE INDEX `media_(usage|location)` ON `media_objects` /.test(action.sql);
 }
 
+export const pluginTableNames = ['plugin_registry', 'plugin_guards', 'plugin_storage', 'plugin_migrations'] as const;
+export const pluginLogTable = 'plugin_logs';
+
+/** Tables created from a plugin's declared storage schema, never core schema tables. */
+export function isPluginDataTable(table: string): boolean {
+  return /^plugin_[a-z0-9_]+__[a-z][a-z0-9_]*$/.test(table);
+}
+
+export function isPluginDataAction(action: SchemaAction): boolean {
+  return isPluginDataTable(action.table) && /^(?:CREATE TABLE IF NOT EXISTS|CREATE (?:UNIQUE )?INDEX|ALTER TABLE )/.test(action.sql);
+}
+
+export function isPendingPlugin(action: SchemaAction): boolean {
+  return ([...pluginTableNames, pluginLogTable] as readonly string[]).includes(action.table)
+    && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ' + quote('mysql', action.table) + ' ');
+}
+
 export function isPendingSearch(action: SchemaAction): boolean {
   if (action.table === 'search_terms' || action.table === 'search_accounts') {
     return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ' + quote('mysql', action.table) + ' ');
@@ -147,11 +164,40 @@ export function isPendingSearch(action: SchemaAction): boolean {
 }
 
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
-  if (isPendingSearch(action) || isDeferredCloudAction(action)) return true;
+  if (isPendingPlugin(action) || isPendingSearch(action) || isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
   if (action.table !== 'messages') return false;
   const columns = Object.keys(chatMessageExtensionColumns);
   return columns.some(column => action.sql.startsWith('ALTER TABLE ' + quote('mysql', 'messages') + ' ADD COLUMN ' + quote('mysql', column) + ' '));
+}
+
+/** A retry with the same schema cannot succeed. Keep raw DDL out of boot logs. */
+export class SchemaReviewRequired extends Error {
+  static readonly exitCode = 78;
+
+  constructor(role: string, actions: SchemaAction[], blockers: string[]) {
+    const missing = actions.map(({ table, sql }) => {
+      const column = / ADD COLUMN `([a-z][a-z0-9_]*)` /.exec(sql)?.[1];
+      const index = /^CREATE (?:UNIQUE )?INDEX `([a-z][a-z0-9_]*)` /.exec(sql)?.[1];
+      return column ? table + '.' + column : index ? table + '.' + index : table;
+    });
+    const details = [...blockers, ...missing];
+    super('数据库结构待审阅 · ' + role + ' · ' + details.slice(0, 5).join('、')
+      + (details.length > 5 ? ' 等 ' + details.length + ' 项' : '') + ' · 请运行 pnpm run db:plan');
+    this.name = 'SchemaReviewRequired';
+  }
+}
+
+/** Both processes must agree on required tables before announcing plugin readiness. */
+export function checkStartupSchema(role: string, plan: SchemaPlan) {
+  const pending = plan.actions.filter(isPendingPlugin);
+  const core = pending.filter(action => action.table !== pluginLogTable);
+  const partial = core.length > 0 && core.length !== pluginTableNames.length;
+  const required = plan.actions.filter(action => role !== 'business'
+    || (!isPendingChatMessageExtension(action) && !isPluginDataAction(action))
+    || (partial && core.includes(action)));
+  if (required.length || plan.blockers.length) throw new SchemaReviewRequired(role, required, plan.blockers);
+  return { pending, pluginsReady: core.length === 0 };
 }
 
 export function planDigest(plans: unknown): string {

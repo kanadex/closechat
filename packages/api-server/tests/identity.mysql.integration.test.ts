@@ -6,6 +6,10 @@ import { test } from 'node:test';
 import { createPool } from 'mysql2/promise';
 import { runSchemaCommand } from '../src/schema-cli.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {webProfile} from '../../plugin-loader/catalog.ts';
+import { packageToBundle } from '../../plugin-loader/package-file.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChatApi } from '../src/http.ts';
@@ -15,6 +19,11 @@ import { createCredentialVerifier, registerAccount } from '../src/registration.t
 import { ChatImages } from '../src/media/images.ts';
 import { LocalMediaStore, MediaStorage, S3MediaStore, multipartThreshold } from '../src/media/storage.ts';
 import { ChatSessions } from '../src/session.ts';
+import { AuditStore } from '../src/admin/audit-store.ts';
+import { PluginRegistry } from '../src/plugins/loader.ts';
+import { PluginPackageStore,loadDistribution } from '../src/plugins/store.ts';
+import { applyPluginStorage, planPluginStorage } from '../src/plugins/schema.ts';
+import { digest as pluginDigest, parseBundle, type Bundle } from '../../plugin-loader/registry.ts';
 import { MySqlChatStore } from '../src/mysql-store.ts';
 import { openConversation } from '../src/social.ts';
 import { readHistoryWindow, resolveHistoryQuery } from '@closechat/shared/chat-store';
@@ -22,7 +31,9 @@ import { openMessage } from '@closechat/shared/crypto';
 import { decodePlaintext } from '@closechat/shared/crypto';
 import type { ImageAttachment, ImageDownloadTicket } from '@closechat/shared/protocol';
 import sharp from 'sharp';
+import {listDevices,terminateDevice,deviceBus,loginEvents} from '../src/devices.ts';
 import { verifyChatBrowser } from './chat.browser-fixture.ts';
+import { webauthnFixture } from './webauthn-fixture.ts';
 import type { ImageUploadTicket } from '../../frontend/src/api.ts';
 import { encryptImageVariant, uploadImageVariants } from '../../frontend/src/image-upload.ts';
 
@@ -112,6 +123,19 @@ test('schema source is replayable and supports registration transactions', async
     assert.deepEqual(await (await createCredentialVerifier(business))(winner.username, 'correct horse battery staple'), { accountId: winner.accountId, username: winner.username });
     assert.equal(await (await createCredentialVerifier(business))(winner.username, 'incorrect password'), null);
 
+    if(process.argv.includes('--plugin-matrix')){
+      const script=new URL('./plugin-matrix.mjs',import.meta.url);
+      const {matrix}=await import(script.href);
+      await matrix({business,keys:pools[1],audit:new AuditStore(business,pools[2]!),winner,limiter,cwd});
+      return;
+    }
+
+    // Independent namespaces, identical per-account limits and one common packet budget.
+    const subject=randomUUID();
+    for(const passkey of [false,true]){
+      for(let i=0;i<8;i++)assert.equal(await limiter.pluginOperation('127.0.0.7',subject,passkey),true);
+      assert.equal(await limiter.pluginOperation('127.0.0.7',subject,passkey),false);
+    }
     const server = createChatApi({ pool: business, registrationLimiter: limiter }).listen(0, '127.0.0.1');
     t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
     await once(server, 'listening');
@@ -140,7 +164,9 @@ test('schema source is replayable and supports registration transactions', async
         [owner, peer, owner, peer, owner, owner]);
       const conversationId = await openConversation(business, owner, peer);
       const key = Buffer.alloc(32, 33).toString('base64url');
-      const store = new MySqlChatStore(business, pools[1]!, key, key);
+      const pluginStoreDirectory=join(cwd,'plugins');
+      const packageStore=new PluginPackageStore(pluginStoreDirectory);
+      const store = new MySqlChatStore(business, pools[1]!, key, key,packageStore,new MediaStorage(new LocalMediaStore(join(cwd,'bucket-root'))));
       const sessions = new ChatSessions(key, Buffer.alloc(32, 34).toString('base64url'));
       const credentials = new Map<string, { deviceId: string; token: string }>();
       for (const accountId of [owner, peer, outsider]) {
@@ -165,6 +191,93 @@ test('schema source is replayable and supports registration transactions', async
       const [reactivated] = await business.query('SELECT revoked_at FROM devices WHERE account_id = UUID_TO_BIN(?) AND device_id = UUID_TO_BIN(?)', [limitAccount, oldestDevice]) as [Array<{ revoked_at: unknown }>, unknown];
       assert.equal(reactivated[0]?.revoked_at, null);
 
+      await mediaTest.test('one rotation successor, scoped logout, replay and cross-process invalidation',async()=>{
+        const now=Date.now();
+        const one=await sessions.start(store,limitAccount,oldestDevice,now,{label:'Android|Pixel',loginIp:'::1'});
+        const two=await sessions.start(store,limitAccount,newestDevice,now);
+        const rotations=await Promise.all([0,1,2].map(offset=>sessions.refresh(store,one.sessionId,one.refreshToken,now+10+offset)));
+        assert.ok(rotations.every(r=>r&&r.refreshToken===rotations[0]!.refreshToken));
+        const rows=await listDevices(business,limitAccount,async(_,id)=>id===oldestDevice?'online':'offline');
+        const android=rows.find(row=>row.id===one.sessionId)!;
+        assert.equal(android.model,'Pixel');
+        assert.equal(android.location,'本机');
+        assert.equal(android.online,'online');
+        assert.equal(await terminateDevice(business,owner,two.sessionId,one.sessionId),false);
+        assert.equal(await terminateDevice(business,limitAccount,two.sessionId,two.sessionId),false);
+        assert.ok(await terminateDevice(business,limitAccount,two.sessionId,one.sessionId));
+        assert.equal(await sessions.refresh(store,two.sessionId,two.refreshToken),null);
+        const next=await sessions.refresh(store,one.sessionId,rotations[0]!.refreshToken,now+80);
+        assert.ok(next);
+        assert.equal(await sessions.refresh(store,one.sessionId,one.refreshToken,now+100),null);
+        assert.ok(await store.isSessionActive(one.sessionId,limitAccount,oldestDevice));
+        assert.equal(await sessions.refresh(store,one.sessionId,one.refreshToken,now+61000),null);
+        assert.equal(await store.isSessionActive(one.sessionId,limitAccount,oldestDevice),false);
+        const channel=randomUUID();
+        const sender=deviceBus(redis,channel);
+        let ready!:()=>void,delivered!:(account:string)=>void;
+        const subscribed=new Promise<void>(resolve=>{ready=resolve;});
+        const event=new Promise<string>(resolve=>{delivered=resolve;});
+        const listener=deviceBus(redis,channel,async account=>delivered(account));
+        try{
+          await listener.start(ready);
+          await subscribed;
+          await sender.notify(limitAccount);
+          assert.equal(await event,limitAccount);
+        }finally{listener.close();sender.close();}
+      });
+      await mediaTest.test('17 legacy logins resolve to ten devices and a superseded credential never revives',async()=>{
+        const [devices]=await business.execute('SELECT BIN_TO_UUID(device_id) id FROM devices WHERE account_id=UUID_TO_BIN(?) AND revoked_at IS NULL',[limitAccount]);
+        const ids=(devices as {id:string}[]).map(d=>d.id);
+        assert.equal(ids.length,10);
+        const active=[];
+        for(const id of ids)active.push(await sessions.start(store,limitAccount,id));
+        const stale=[];
+        for(let i=0;i<7;i++){
+          const id=randomUUID(),token=randomBytes(32).toString('base64url');
+          await business.execute(`INSERT INTO chat_refresh_sessions
+            (account_id,device_id,session_id,refresh_digest,created_at,expires_at)
+            VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),UNHEX(?),UTC_TIMESTAMP(3)-INTERVAL 1 DAY,UTC_TIMESTAMP(3)+INTERVAL 1 DAY)`,
+            [limitAccount,ids[i]!,id,sessions.digestRefresh(token)]);
+          stale.push({id,token});
+        }
+        const read=()=>listDevices(business,limitAccount,async()=>'offline');
+        const rows=await read();
+        assert.equal(rows.length,10);
+        assert.deepEqual(new Set(rows.map(r=>r.id)),new Set(active.map(r=>r.sessionId)));
+        assert.ok(rows.every(r=>r.lastSeen===null));
+        const old=stale[0]!;
+        assert.equal(await store.isSessionActive(old.id,limitAccount,ids[0]!),false);
+        assert.equal(await sessions.refresh(store,old.id,old.token),null);
+        assert.equal(await terminateDevice(business,limitAccount,active[1]!.sessionId,old.id),false);
+        assert.ok(await terminateDevice(business,limitAccount,active[0]!.sessionId,active[1]!.sessionId));
+        assert.equal((await read()).length,9);
+        assert.equal(await store.isSessionActive(old.id,limitAccount,ids[0]!),false);
+        assert.equal(await sessions.refresh(store,old.id,old.token),null);
+        const events=loginEvents(business,store,async()=>{},new Set(['127.0.0.1']));
+        const upgrade=(ip:string,ua:string)=>({socket:{remoteAddress:'127.0.0.1'},headers:{'x-real-ip':ip,'user-agent':ua}});
+        const current=active[1]!.sessionId;
+        assert.equal(await events.opened(stale[1]!.id,limitAccount,ids[1]!,upgrade('::1','Windows')),false);
+        assert.ok(await events.opened(current,limitAccount,ids[1]!,upgrade('10.2.3.4','Windows NT 10.0')));
+        const first=(await read()).find(r=>r.id===current)!;
+        assert.equal(first.ip,'10.2.3.4');
+        assert.equal(first.platform,'Windows');
+        assert.ok(first.lastSeen);
+        assert.ok(await events.opened(current,limitAccount,ids[1]!,upgrade('2400:3200::1','Linux; Android 15; Pixel 9 Build/A')));
+        const next=(await read()).find(r=>r.id===current)!;
+        assert.equal(next.ip,'2400:3200::1');
+        assert.equal(next.platform,'Android');
+        assert.equal(next.model,'Pixel 9');
+        assert.ok(next.location);
+        assert.ok(next.lastSeen!>=first.lastSeen);
+        assert.equal(next.loginAt,first.loginAt);
+        const [remaining]=await business.execute('SELECT 1 FROM chat_refresh_sessions WHERE session_id=UUID_TO_BIN(?) AND revoked_at IS NULL',[stale[1]!.id]);
+        assert.deepEqual(remaining,[]);
+        // The eleventh binding must select the logged-out slot even if a legacy
+        // credential for the same device has a future expiration.
+        assert.ok(await store.ensureDevice(limitAccount,randomUUID(),'web'));
+        assert.equal((await read()).length,9);
+        assert.ok(await store.isSessionActive(current,limitAccount,ids[1]!));
+      });
       const downloadKey = randomBytes(256);
       await store.saveDeviceKey({ accountId: peer, deviceId: credentials.get(peer)!.deviceId, authKey: downloadKey });
       const localStore = new LocalMediaStore(join(cwd, 'media-root'));
@@ -181,8 +294,8 @@ test('schema source is replayable and supports registration transactions', async
       await once(mediaServer, 'listening');
       const endpoint = mediaServer.address();
       assert.ok(endpoint && typeof endpoint === 'object');
-      const request = (path: string, accountId?: string, body?: Buffer) => fetch('http://127.0.0.1:' + endpoint.port + path, {
-        headers: { ...(accountId ? { authorization: 'Bearer ' + credentials.get(accountId)!.token } : {}), ...(body ? { 'content-type': 'application/octet-stream' } : {}) },
+      const request = (path: string, accountId?: string, body?: Buffer, display?:string) => fetch('http://127.0.0.1:' + endpoint.port + path, {
+        headers: { ...(display?{'x-closechat-display':display}:{}), ...(accountId ? { authorization: 'Bearer ' + credentials.get(accountId)!.token } : {}), ...(body ? { 'content-type': 'application/octet-stream' } : {}) },
         signal: AbortSignal.timeout(10_000), ...(body ? { method: 'POST', body: new Uint8Array(body) } : {}),
       });
       async function downloadTicket(id: string, variant: 'preview' | 'original'): Promise<ImageDownloadTicket> {
@@ -230,6 +343,8 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal(image.headers.get('cache-control'), 'no-store');
       const localTicket = await downloadTicket(localImage.id, 'preview');
       assert.equal(localTicket.direct_url, null);
+      assert.equal(localTicket.source?.conversation.toLowerCase(),conversationId.toLowerCase());
+      assert.equal(localTicket.source?.seq,localMessage.stored.seq);
       assert.equal((await sharp(await decodeImage(image, localTicket)).metadata()).width, 512);
       assert.equal((await sharp(await decodeImage(await request(original, peer), await downloadTicket(localImage.id, 'original'))).metadata()).width, 800);
       assert.equal((await request(EP.media.download(localImage.id, 'preview'), outsider)).status, 404);
@@ -632,6 +747,717 @@ test('schema source is replayable and supports registration transactions', async
           assert.deepEqual(tail.hits.map(item => item.seq), [overflow.stored.seq]);
           assert.deepEqual(tail.hits[0]?.ranges, [[520, 521], [522, 524]]);
         });
+        await forwardTest.test('registry commit, public projection and rejection of a stale manager', async () => {
+          const admin = new PluginRegistry(business,packageStore);
+          const audit = new AuditStore(business, pools[2]!);
+          const pending = await audit.pendingCount();
+          const { revision } = await admin.read();
+          const id = 'fixture.limits';
+          const limit = { id, name:'发送边界', version:'1.0.0', apiVersion:1 as const, author:'Fixture',
+            description:'限制长度', readme:'# 限制长度', engines:{server:'^1.0.0'}, platforms:[],
+            requires:[], optional:[], permissions:['message.limit.v1' as const], server:{maxLength:1} };
+          const install = { id, revision, enabled:true, policy:'optional' as const, reason:'', action:'install' as const, bundle:limit };
+          const next = await admin.change(install, fwdA, audit);
+          assert.ok((await admin.recentLogs()).some(entry => entry.source === id), 'plugin change is visible in the shared log');
+          try {
+            const client = await store.plugins.publicCatalog();
+            assert.equal(client.revision, revision+1);
+            const entry = client.items.find(item => item.bundle.id===id);
+            assert.equal(entry?.hasServer, true);
+            assert.equal(entry?.bundle.server, undefined);
+            await assert.rejects(admin.change(install, fwdA, audit), /plugin_stale/);
+            await assert.rejects(store.append({senderAccountId:fwdA,senderDeviceId:credentials.get(fwdA)!.deviceId,
+              conversationId:sourceConv,clientMsgId:'plugin-rejected',chatType:'cloud',body:'拒绝',now:Date.now()}),/plugin_limit/);
+            assert.equal((await admin.read()).revision,next.revision);
+          } finally {
+            await admin.change({id,revision:next.revision,action:'remove',enabled:false,policy:'optional',reason:''},fwdA,audit);
+          }
+          assert.ok(!(await store.plugins.publicCatalog()).items.some(item => item.bundle.id===id));
+          assert.equal(await audit.pendingCount(),pending+2);
+        });
+        await forwardTest.test('blank SDK project installs from archive, upgrades, rolls back and recovers account data',async()=>{
+          const admin=new PluginRegistry(business,packageStore);
+          const audit=new AuditStore(business,pools[2]!);
+          const dir=await mkdtemp(join(tmpdir(),'dispatch-'));
+          const root=join(import.meta.dirname,'../../..');
+          const id='paper.delivery',device=credentials.get(fwdA)!.deviceId,login=randomUUID(),secret=randomUUID();
+          const change=async(action:'install'|'rollback'|'remove',bundle?:Bundle)=>admin.change({
+            id,revision:(await admin.read()).revision,action,...(bundle?{bundle}:{}),enabled:action!=='remove',policy:'optional',reason:'',
+          },fwdA,audit);
+          const build=()=>{
+            execFileSync(process.execPath,[join(root,'plugins/sdk/cli.mjs')],{cwd:dir});
+            return packageToBundle(readFileSync(join(dir,'dist/closechat.plugin.ccplug')));
+          };
+          const run=(action:string,input:object={},actor=device)=>store.plugins.command(fwdA,actor,{action,...input},'',id,login);
+          try{
+            execFileSync(process.execPath,[join(root,'scripts/build/plugins.mjs'),'--create',dir,id],{cwd:root});
+            const original=build();
+            await change('install',original);
+            const plan=await planPluginStorage(business,[original]);
+            await applyPluginStorage(business,[original],plan.digest);
+            await run('enlist',{secret,tag:'收件'});
+            const grant=(await run('review',{secret,begin:true})).grant!;
+            await run('assign',{secret:{ticket:grant.ticket},tag:'待阅'});
+            await assert.rejects(run('assign',{secret:{ticket:grant.ticket},tag:'失效'}),/plugin_expired/);
+            const mail=await store.append({conversationId:sourceConv,senderAccountId:fwdB,senderDeviceId:credentials.get(fwdB)!.deviceId,
+              clientMsgId:'dispatch-mail',chatType:'cloud',body:'[待阅] 来信',now:Date.now()});
+            const target={secret,conversation:sourceConv,seqs:[mail.stored.seq]};
+            assert.equal((await store.projectedContent(mail.stored,device)).protected_by,id);
+            await assert.rejects(run('readMail',target,randomUUID()),/access_denied/);
+            assert.equal((await store.plugins.command(fwdB,credentials.get(fwdB)!.deviceId,{action:'exists'},'',id)).ready,false);
+            for(const name of ['manifest.json','package.json']){
+              const path=join(dir,name);
+              const source=JSON.parse(readFileSync(path,'utf8'));
+              writeFileSync(path,JSON.stringify({...source,version:'1.1.0'}));
+            }
+            const file=join(dir,'src/server.ts');
+            writeFileSync(file,readFileSync(file,'utf8').replace('return {ready:!!row}',"return {ready:row?'assigned':false}"));
+            const upgraded=build();
+            // A short write may leave an orphan archive but must never
+            // advance the live registry. Re-read the previous version and data.
+            const persist=packageStore.write;
+            try{
+              packageStore.write=function(bundle){
+                if(bundle.id===id&&bundle.version===upgraded.version)throw Error('plugin_store');
+                persist.call(this,bundle);
+              };
+              const revision=(await admin.read()).revision;
+              await assert.rejects(change('install',upgraded),/plugin_store/);
+              assert.equal((await admin.read()).revision,revision);
+              assert.equal((await run('exists')).ready,true);
+            }finally{packageStore.write=persist;}
+            await change('install',upgraded);
+            assert.equal((await run('exists')).ready,'assigned');
+            await assert.rejects(change('install',original),/plugin_conflict/);
+            await change('rollback');
+            assert.equal((await run('exists')).ready,true);
+            await change('remove');
+            await assert.rejects(run('exists'),/plugin_disabled/);
+            assert.equal((await store.projectedContent(mail.stored,device)).protected_by,id);
+            await change('install',original);
+            assert.equal((await run('review',{secret})).tag,'待阅');
+            assert.equal((await run('readMail',target)).rows?.[0]?.text,'[待阅] 来信');
+            await run('acceptMail',target);
+            assert.equal((await store.projectedContent(mail.stored,device)).text,'[待阅] 来信');
+          }finally{
+            if((await admin.read()).items.some(item=>item.bundle.id===id))await change('remove');
+            await rm(dir,{recursive:true,force:true});
+          }
+        });
+        await forwardTest.test('an installed guard runs from disk, keeps locks after denied requests and stops on removal',async()=>{
+          const admin=new PluginRegistry(business,packageStore);
+          const audit=new AuditStore(business,pools[2]!);
+          const id='fixture.guard';
+          const seed=loadDistribution().find(b=>b.server?.guard)!;
+          // Reuse a real provider under another identity with a different API, tables and ordinary entrypoints.
+          const program=seed.server!.program!+`
+            var provider=CloseChatExtension;
+            CloseChatExtension={beforeSend:function(facts){return {allow:facts.text!=="stop"}},inspect:provider.inspect,activeView:provider.activeView,protect:function(input,call){
+              if(input.command.action==="pin")input.command.action="lock";
+              return provider.protect(input,call);
+            },command:function(name,input,state,host){
+              if(name==="read")return {output:host.tables.query({table:input.table})};
+              if(name==="files")return {output:host.objects.request({op:"pending",bucket:"files"})};
+              if(name==="route")return {output:{status:200,body:"ok",contentType:"text/plain"}};
+              return {output:input.task};
+            }};`;
+          const guard=parseBundle({...seed,id,access:{...seed.access,table:'vault',
+              operations:seed.access!.operations.map(op=>op.kind==='mark'?{...op,name:'pin'}:op)},
+            storage:{data:true,tables:[{...seed.storage!.tables![0],name:'vault'},
+              {name:'notes',primary:['id'],columns:[{name:'id',type:'integer',nullable:false}]}],
+              buckets:[{name:'files',quotaBytes:70000}]},
+            permissions:[...seed.permissions,'storage.data.v1','storage.objects.v1','server.command.v1',
+              'server.task.v1','http.route.v1','server.rpc.provide.v1','network.fetch.v1','message.before_send.v1'],
+            server:{guard:true,program,hooks:['message.beforeSend'],commands:['read','files','route','tick'].map(name=>({name,label:name})),
+              routes:[{method:'GET',path:'ping',auth:'account',command:'route'}],
+              provides:[{service:'notes.v1',version:'1.0.0',command:'read'}],
+              network:['https://api.example.com'],tasks:[{name:'refresh',every:600,command:'tick'}]}});
+          const policy='recommended' as const;
+          const install=await admin.change({action:'install',id,bundle:guard,revision:(await admin.read()).revision,enabled:true,policy,reason:''},fwdA,audit);
+          const guardPlan=await planPluginStorage(business,[guard]);
+          await applyPluginStorage(business,[guard],guardPlan.digest);
+          const device=credentials.get(fwdA)!.deviceId,secret=randomUUID();
+          const request=(input:unknown)=>store.plugins.command(fwdA,device,input,'',id);
+          const target={conversation:sourceConv,seqs:[srcMessage.stored.seq]};
+          try {
+            const [rows]=await business.query('SELECT catalog FROM plugin_registry WHERE slot=1');
+            assert.ok(!JSON.stringify(rows).includes('CloseChatExtension'));
+            assert.equal((await request({action:'setup',secret})).configured,true);
+            const plain=(name:string,input:object={})=>store.plugins.runCommand(fwdA,device,id,name,input);
+            assert.deepEqual(await plain('read',{table:'notes'}),[]);
+            await assert.rejects(plain('read',{table:'vault'}),/plugin_invalid/);
+            assert.equal(await plain('files'),null);
+            assert.equal(await store.plugins.runTask(id,'refresh',Date.now()),'refresh');
+            const route=await store.plugins.serveRoute(id,'GET','ping',{query:{},body:null},{account:fwdA,device},async()=>true);
+            assert.equal(route?.body,'ok');
+            const connection=await business.getConnection();
+            try{
+              await assert.rejects(store.plugins.beforeSend(connection,sourceConv,fwdA,{text:'stop'}),/plugin_limit/);
+            }finally{connection.release();}
+            const consumer=parseBundle({id:'fixture.reader',version:'1.0.0',apiVersion:1,name:'读取测试',author:'Fixture',
+              description:'调用组合服务',readme:'# Reader',engines:{server:'^1.0.0'},platforms:[],requires:[id],optional:[],
+              permissions:['message.validate.v1','server.command.v1','server.rpc.v1'],
+              server:{uses:[{plugin:id,service:'notes.v1',version:'^1.0.0'}],
+                program:'var CloseChatExtension={command:function(name,input,state,host){return {output:input.table==="services"?host.rpc.discover():host.rpc.call("fixture.guard","notes.v1",input)}}};',
+                commands:[{name:'list',label:'读取'}]}});
+            const installed=await admin.change({id:consumer.id,revision:install.revision,action:'install',bundle:consumer,
+              enabled:true,policy:'optional',reason:''},fwdA,audit);
+            const rpc=(table:string)=>store.plugins.runCommand(fwdA,device,consumer.id,'list',{table});
+            try{
+              assert.deepEqual(await rpc('services'),[{plugin:id,service:'notes.v1',version:'1.0.0'}]);
+              assert.deepEqual(await rpc('notes'),[]);
+              await assert.rejects(rpc('vault'),/plugin_invalid/);
+              const traces=await store.plugins.recentLogs();
+              for(const label of ['rpc:fixture.reader:notes.v1','task:refresh','http:GET:ping','command:read'])
+                assert.ok(traces.some(e=>e.source===id&&e.message.includes(label)&&e.message.includes(' ms · #')),label);
+              assert.ok(traces.some(e=>e.source===consumer.id&&e.level==='warning'&&e.message.includes('command:list')));
+              assert.equal(traces.filter(e=>e.source===id&&e.message.includes('rpc:fixture.reader:notes.v1')).length,1);
+            }finally{
+              await admin.change({id:consumer.id,revision:installed.revision,action:'remove',enabled:false,policy,reason:''},fwdA,audit);
+            }
+            await assert.rejects(request({action:'lock',...target}),/plugin_invalid/);
+            await request({action:'pin',...target});
+            assert.equal((await store.projectedContent(srcMessage.stored,device)).protected_by,id);
+            await assert.rejects(request({action:'release',...target,secret:randomUUID()}),/access_denied/);
+            assert.equal((await store.projectedContent(srcMessage.stored,device)).protected_by,id);
+            assert.equal((await request({action:'reveal',secret,...target})).rows?.[0]?.text,'转发源图片');
+            await request({action:'release',...target,secret});
+            await admin.change({id,revision:(await admin.read()).revision,action:'configure',
+              enabled:true,policy:'forbidden',reason:'fixture policy'},fwdA,audit);
+            await assert.rejects(request({action:'status'}),/plugin_disabled/);
+            await assert.rejects(plain('files'),/plugin_disabled/);
+            await assert.rejects(store.plugins.runTask(id,'refresh',Date.now()),/plugin_disabled/);
+            assert.equal(await store.plugins.serveRoute(id,'GET','ping',{query:{},body:null},{account:fwdA,device},async()=>true),null);
+            const blocked=await business.getConnection();
+            try{await store.plugins.beforeSend(blocked,sourceConv,fwdA,{text:'stop'});}
+            finally{blocked.release();}
+          } finally {
+            await admin.change({id,revision:(await admin.read()).revision,action:'remove',enabled:false,policy,reason:''},fwdA,audit);
+          }
+          await assert.rejects(request({action:'status'}),/plugin_disabled/);
+        });
+        await forwardTest.test('viewer protection, keyword rules, revalidation, replay rejection and media accounting', async () => {
+          const plugins=store.plugins;
+          const device=credentials.get(fwdA)!.deviceId;
+          const other=credentials.get(fwdB)!.deviceId;
+          const actor={senderAccountId:fwdA,senderDeviceId:device,now:Date.now()};
+          const command=(input:unknown,origin='')=>plugins.command(fwdA,device,input,origin,'closechat.veil') as
+            Promise<import('@closechat/shared/plugins').AccessResult & import('../../../plugins/builtin/veil/src/protocol.ts').VeilResult>;
+          const secret=randomUUID();
+          const veilBundle=(await plugins.read()).items.find(item=>item.bundle.id==='closechat.veil')!.bundle;
+          const veilPlan=await planPluginStorage(business,[veilBundle]);
+          await applyPluginStorage(business,[veilBundle],veilPlan.digest);
+          await plugins.reportServerEntries();
+          const lifecycle=async()=>(await plugins.recentLogs()).filter(e=>e.source===veilBundle.id);
+          const loads=(await lifecycle()).filter(e=>e.message.includes('服务端加载成功'));
+          assert.ok(loads.length>0);
+          assert.match(loads.at(-1)!.message,/QuickJS · \d+ ms .*访问操作/);
+          assert.ok((await lifecycle()).some(e=>e.message===veilBundle.server!.journal!.loaded));
+          await plugins.reportServerEntries();
+          assert.equal((await lifecycle()).filter(e=>e.message.includes('服务端加载成功')).length,loads.length);
+          const original = {conversation:sourceConv,seqs:[srcMessage.stored.seq]};
+          assert.equal((await command({action:'status'})).configured,false);
+          await assert.rejects(command({action:'lock',...original}),/access_unconfigured/);
+          assert.ok(!(await lifecycle()).some(e=>e.message==='手动保护已提交'));
+          const setupResult = await command({action:'setup',secret});
+          assert.match(setupResult.recoveryCode ?? '', /^[a-f0-9]{32}$/);
+          assert.equal((await command({action:'status'})).recoveryAvailable, true);
+          const budget=await cloudFiles(business,fwdA,{scope:'sent'});
+          assert.ok(budget.items.some(i=>i.image.id===srcImage.id));
+          await command({action:'lock',...original});
+          const events=await lifecycle();
+          assert.ok(events.some(e=>e.message==='手动保护已提交'));
+          const denied=events.find(e=>e.level==='warning'&&e.message.includes('访问 lock · 未完成 · access_unconfigured'));
+          const success=events.find(e=>e.message.includes('访问 lock · 完成'));
+          for(const [event,outcome] of [[denied,'denied'],[success,'success']] as const){
+            const ref=event?.message.match(/#([a-f0-9-]{12})$/)?.[1];
+            assert.ok(ref);
+            const [found]=await business.execute("SELECT 1 FROM audit_outbox WHERE action='plugin.access' AND outcome=? AND BIN_TO_UUID(request_id) LIKE ?",[outcome,ref+'%']);
+            assert.equal((found as unknown[]).length,1);
+          }
+          assert.ok(!JSON.stringify(events).includes(secret)&&!JSON.stringify(events).includes(setupResult.recoveryCode!));
+          for(const variant of ['original','preview'] as const){
+            assert.equal((await request(EP.media.download(srcImage.id,variant),fwdA)).status,404);
+            assert.equal((await request(EP.media.object(srcImage.id,variant),fwdA)).status,404);
+            assert.equal((await request(EP.media.object(srcImage.id,variant),fwdB)).status,200);
+          }
+          const loginId=sessions.verifyAccess(credentials.get(fwdA)!.token)!.sessionId;
+          const view=(input:unknown)=>plugins.command(fwdA,device,input,'','closechat.veil',loginId);
+          const deviceKey=randomBytes(256);
+          await store.saveDeviceKey({accountId:fwdA,deviceId:device,authKey:deviceKey});
+          await assert.rejects(view({...original,action:'reveal',secret:randomUUID(),display:true}),/access_denied/);
+          const opened=await view({...original,action:'reveal',secret,display:true});
+          assert.deepEqual(opened.display?.rows,[{seq:srcMessage.stored.seq,content:srcMessage.stored.content}]);
+          const access=opened.display?.ticket;
+          assert.ok(access && !opened.rows);
+          for(const variant of ['original','preview'] as const){
+            const path=EP.media.download(srcImage.id,variant);
+            assert.equal((await request(path,fwdA,undefined,'0'.repeat(64))).status,404);
+            assert.equal((await request(path,fwdB,undefined,access)).status,404);
+            const response=await request(path,fwdA,undefined,access);
+            assert.equal(response.status,200);
+            const {data}=await response.json() as {data:{ciphertext:string}};
+            const ticket=JSON.parse(decodePlaintext(openMessage(deviceKey,Buffer.from(data.ciphertext,'base64'),'server-to-client')).payload.toString());
+            const bytes=await decodeImage(await request(EP.media.object(srcImage.id,variant),fwdA,undefined,access),ticket);
+            assert.equal((await sharp(bytes).metadata()).format,'webp');
+          }
+          await view({action:'closeDisplay',ticket:access});
+          assert.ok((await lifecycle()).some(e=>e.message.includes('访问 closeDisplay · 完成')));
+          for(const path of [EP.media.download(srcImage.id,'preview'),EP.media.object(srcImage.id,'original')])
+            assert.equal((await request(path,fwdA,undefined,access)).status,404);
+          const after=await cloudFiles(business,fwdA,{scope:'sent'});
+          assert.equal(after.used,budget.used);
+          assert.ok(!after.items.some(i=>i.image.id===srcImage.id));
+          const index=await plugins.clientCatalog(webProfile);
+          assert.ok('items' in index);
+          const entry=index.items.find(i=>i.bundle.id===veilBundle.id)!;
+          assert.ok(entry.asset);
+          assert.equal(entry.bundle.client?.program,undefined);
+          const ref={id:veilBundle.id,revision:index.revision,digest:entry.asset};
+          const reduced={...webProfile,features:webProfile.features.filter(f=>f!=='ui.interaction.v1')};
+          const fallback=await plugins.clientCatalog(reduced);
+          assert.ok('items' in fallback);
+          assert.equal(fallback.items.find(i=>i.bundle.id===veilBundle.id)?.asset,undefined);
+          assert.ok(fallback.items.some(i=>i.bundle.id!==veilBundle.id&&i.asset));
+          await assert.rejects(plugins.clientCatalog(reduced,ref),/plugin_stale/);
+          await assert.rejects(plugins.clientCatalog(webProfile,{...ref,revision:index.revision+1}),/plugin_stale/);
+          const restoredClient=await plugins.clientCatalog(webProfile,ref);
+          assert.ok('client' in restoredClient&&restoredClient.client?.program&&!restoredClient.server);
+          assert.deepEqual(await store.projectedContent(srcMessage.stored,device),{text:'',protected_by:'closechat.veil'});
+          assert.equal((await store.projectedContent(srcMessage.stored,other)).text,'转发源图片');
+          await assert.rejects(command({...original,action:'reveal',secret:randomUUID()}),/access_denied/);
+          await assert.rejects(command({...original,action:'release',secret:randomUUID()}),/access_denied/);
+          await assert.rejects(store.forward({...actor,sourceConversationId:sourceConv,conversationId:targetConv,mode:'single',
+            includeSource:false,clientMsgId:'blocked-copy',seqs:original.seqs}),/invalid_forward/);
+          const rules=[{keyword:'墨迹',sender:'self',conversation:sourceConv,match:'fuzzy'}];
+          const start={action:'activeView',phase:'open',conversation:sourceConv};
+          assert.equal((await view(start)).activeView,undefined);
+          await command({action:'configure',secret,rules,revision:1,timing:{[sourceConv]:'60'}});
+          const second=randomUUID();
+          assert.ok(await store.ensureDevice(fwdA,second,'second'));
+          const secondary=(input:unknown)=>plugins.command(fwdA,second,input,'','closechat.veil','second-login');
+          const primary=(await view(start)).activeView!;
+          const peerVisit=(await secondary(start)).activeView!;
+          assert.equal(primary.idleMs,60000);
+          assert.equal((await view({...start,conversation:targetConv})).activeView,undefined);
+          const pulse={...start,phase:'pulse',ticket:primary.ticket,activity:false};
+          await assert.rejects(secondary(pulse),/plugin_expired/);
+          await assert.rejects(view({...pulse,seqs:[srcMessage.stored.seq]}),/plugin_invalid/);
+          assert.equal((await view(pulse)).display,undefined);
+          await assert.rejects(command({action:'configure',secret,rules:[],revision:1}),/plugin_stale/);
+          const sent=await store.append({...actor,conversationId:sourceConv,clientMsgId:'protected-auto',chatType:'cloud',body:'墨与迹'});
+          const projection=await view(pulse);
+          assert.deepEqual(projection.display?.rows,[{seq:sent.stored.seq,content:{text:'墨与迹'}}]);
+          assert.equal((await view(pulse)).display,undefined);
+          await view({...start,phase:'close',ticket:primary.ticket});
+          await assert.rejects(view(pulse),/plugin_expired/);
+          assert.equal((await secondary({...pulse,ticket:peerVisit.ticket})).display?.rows[0]?.content.text,'墨与迹');
+          const reopened=(await view(start)).activeView!;
+          assert.equal((await view({...pulse,ticket:reopened.ticket})).display,undefined);
+          const inspection=(await lifecycle()).find(e=>e.message.startsWith('message.inspect · 命中 '));
+          assert.ok(inspection&&!inspection.message.includes('墨与迹'));
+          const target={conversation:sourceConv,seqs:[sent.stored.seq]};
+          const hits={action:'query' as const,scope:'hits' as const,conversation:sourceConv,text:'墨与迹'};
+          assert.equal((await store.search.run(fwdA,hits)).hits.length,0);
+          assert.equal((await store.search.run(fwdB,hits)).hits[0]?.seq,sent.stored.seq);
+          const guardedPreview=(await store.conversationFor(fwdA,sourceConv))?.last_message;
+          assert.equal(guardedPreview?.text,'');
+          assert.equal(guardedPreview?.protected_by,'closechat.veil');
+          assert.deepEqual((await command({...target,action:'reveal',secret})).rows,[{seq:sent.stored.seq,text:'墨与迹'}]);
+          assert.equal((await store.projectedContent(sent.stored,device)).text,'');
+          await command({...target,action:'release',secret});
+          await assert.rejects(view({...pulse,ticket:reopened.ticket}),/plugin_expired/);
+          await command({...original,action:'release',secret});
+          assert.equal((await store.search.run(fwdA,hits)).hits[0]?.seq,sent.stored.seq);
+          await assert.rejects(command({action:'scan',secret:randomUUID(),scope:'all'}),/access_denied/);
+          const scan=await command({action:'scan',secret,scope:'all'});
+          assert.ok((scan.scanned ?? 0) >= 1);
+          assert.ok((scan.locked ?? 0) >= 1);
+          assert.ok(scan.changes?.some((change:{conversation:string;seqs:number[]}) => change.conversation===sourceConv && change.seqs.includes(sent.stored.seq)));
+          assert.equal((await store.projectedContent(sent.stored,device)).text,'');
+          const repeat=await command({action:'scan',secret,scope:sourceConv});
+          assert.equal(repeat.locked,0,'an already guarded message is not counted twice');
+          assert.ok((await plugins.recentLogs()).some(entry => entry.source==='closechat.veil' && entry.message.includes('手动保护已提交')));
+          await command({...target,action:'release',secret});
+          const packet=randomUUID();
+          assert.equal(await limiter.pluginCommand('127.0.0.1',fwdA,packet),true);
+          assert.equal(await limiter.pluginCommand('127.0.0.1',fwdA,packet),false);
+          const budgetAccount=randomUUID();
+          for(let i=0;i<40;i++)assert.ok(await limiter.pluginTraffic('127.0.0.1',budgetAccount,true));
+          assert.equal(await limiter.pluginTraffic('127.0.0.1',budgetAccount,true),false);
+          assert.ok(await limiter.pluginTraffic('127.0.0.1',budgetAccount,false));
+          const origin='https://chat.example.test';
+          const passkey=webauthnFixture();
+          await command({action:'lock',conversation:sourceConv,seqs:[sent.stored.seq]});
+          const passkeyStart=await command({action:'passkeyRegisterStart',secret},origin);
+          assert.equal(passkeyStart.passkeyRegistration!.rp.id,'chat.example.test');
+          const registeredPasskey=await command({action:'passkeyRegisterFinish',
+            credential:passkey.registration(passkeyStart.passkeyRegistration!.challenge,origin)},origin);
+          assert.equal(registeredPasskey.passkeys?.length,1);
+          assert.equal((await command({action:'status'})).passkeys?.length,1);
+          const passkeyUnlock=await command({action:'passkeyUnlockStart'},origin);
+          const passkeyReveal=await command({action:'passkeyReveal',conversation:sourceConv,seqs:[sent.stored.seq],
+            credential:passkey.assertion(passkeyUnlock.passkeyAssertion!.challenge,origin,1)},origin);
+          assert.deepEqual(passkeyReveal.rows,[{seq:sent.stored.seq,text:'墨与迹'}]);
+          assert.equal((await command({action:'status'})).passkeys?.[0]?.signCount,1);
+          await assert.rejects(command({action:'passkeyReveal',conversation:sourceConv,seqs:[sent.stored.seq],
+            credential:passkey.assertion(passkeyUnlock.passkeyAssertion!.challenge,origin,1)},origin),/access_passkey/);
+          const passkeyReleaseStart=await command({action:'passkeyUnlockStart'},origin);
+          await command({action:'passkeyRelease',conversation:sourceConv,seqs:[sent.stored.seq],
+            credential:passkey.assertion(passkeyReleaseStart.passkeyAssertion!.challenge,origin,2)},origin);
+          assert.equal((await store.projectedContent(sent.stored,device)).text,'墨与迹');
+          const keySession=randomUUID();
+          const authenticate=(input:unknown,session=keySession)=>plugins.command(fwdA,device,input,origin,'closechat.veil',session);
+          const chatOnly=await authenticate({action:'passkeyUnlockStart'});
+          const settingsProof=(challenge:string)=>({action:'settingsKeyFinish',begin:true,
+            credential:passkey.assertion(challenge,origin,3)});
+          await assert.rejects(authenticate(settingsProof(chatOnly.passkeyAssertion!.challenge)),/access_passkey/);
+          const keyStart=await authenticate({action:'settingsKeyStart'});
+          const proofKey=settingsProof(keyStart.passkeyAssertion!.challenge);
+          await assert.rejects(authenticate(proofKey,randomUUID()),/access_passkey/);
+          await assert.rejects(authenticate({...proofKey,action:'passkeyReveal',begin:undefined,...target}),/plugin_invalid|access_passkey/);
+          const entered=await authenticate(proofKey);
+          assert.ok(entered.grant&&!entered.display);
+          await assert.rejects(authenticate(proofKey),/access_passkey/);
+          const continueKey={action:'settings',secret:{ticket:entered.grant.ticket}};
+          const continued=await authenticate(continueKey);
+          assert.ok(continued.grant&&continued.grant.ticket!==entered.grant.ticket);
+          await assert.rejects(authenticate(continueKey),/plugin_expired/);
+          await authenticate({action:'closeSettings',secret:{ticket:continued.grant.ticket}});
+          const cleanup=await lifecycle();
+          assert.ok(cleanup.some(e=>e.message.includes('访问 closeSettings · 完成')));
+          assert.ok(!cleanup.some(e=>e.message.includes('访问  ·')||e.message.includes(continued.grant!.ticket)));
+          const policy=await command({action:'devicePolicy',secret,restricted:true});
+          assert.equal(policy.restricted,true);
+          assert.deepEqual(policy.passkeys,[]);
+          await assert.rejects(command({action:'passkeyRegisterStart',secret},origin),/access_passkey/);
+          await assert.rejects(command({action:'passkeyUnlockStart'},origin),/access_passkey/);
+          assert.equal((await command({action:'status'})).restricted,true);
+          await command({action:'devicePolicy',secret,restricted:false});
+          assert.equal((await command({action:'status'})).restricted,false);
+          const recovered = await command({action:'recover',recovery:setupResult.recoveryCode,secret:'replacement-veil-secret'});
+          assert.match(recovered.recoveryCode ?? '', /^[a-f0-9]{32}$/);
+          assert.notEqual(recovered.recoveryCode,setupResult.recoveryCode);
+          await assert.rejects(command({action:'settings',secret}),/access_denied/);
+          assert.equal((await command({action:'settings',secret:'replacement-veil-secret'})).rules?.length,1);
+          await assert.rejects(command({action:'recover',recovery:setupResult.recoveryCode,secret:'another-veil-secret'}),/access_denied/);
+          const login=randomUUID();
+          const scopedCommand=(input:unknown,session=login,deviceId=device)=>plugins.command(fwdA,deviceId,input,origin,'closechat.veil',session);
+          const begin={action:'settings',begin:true,secret:'replacement-veil-secret'};
+          await assert.rejects(scopedCommand({...begin,secret:'wrong-settings-secret'}),/access_denied/);
+          const granted=await scopedCommand(begin);
+          assert.ok(granted.grant && granted.grant.ttlMs<=60_000);
+          const proof={ticket:granted.grant.ticket};
+          const read={action:'settings',secret:proof};
+          await assert.rejects(scopedCommand(read,randomUUID()),/plugin_expired/);
+          await assert.rejects(scopedCommand(read,login,randomUUID()),/plugin_expired/);
+          for (const action of ['reveal','release'])await assert.rejects(scopedCommand({...target,action,secret:proof}),/plugin_invalid/);
+          const competing=await Promise.allSettled([scopedCommand(read),scopedCommand(read)]);
+          assert.equal(competing.filter(item=>item.status==='fulfilled').length,1);
+          const once=competing.find(item=>item.status==='fulfilled');
+          assert.ok(once?.value.grant && once.value.grant.ticket!==proof.ticket);
+          await assert.rejects(scopedCommand(read),/plugin_expired/);
+          const saved=await scopedCommand({action:'configure',revision:once.value.revision,rules,secret:{ticket:once.value.grant.ticket}});
+          assert.ok(saved.grant);
+          const closing={action:'closeSettings',secret:{ticket:saved.grant.ticket}};
+          await scopedCommand(closing);
+          await assert.rejects(scopedCommand(closing),/plugin_expired/);
+          const invalidate=await scopedCommand(begin);
+          await command({action:'newRecovery',secret:begin.secret});
+          await assert.rejects(scopedCommand({action:'settings',secret:{ticket:invalidate.grant!.ticket}}),/plugin_expired/);
+          // The first thousand rows are tied on time and none match. The older match must stay reachable.
+          const sample=await store.append({...actor,conversationId:sourceConv,clientMsgId:'scan-base',chatType:'cloud',body:'无匹配'});
+          const seqs=Array.from({length:1001},(_,index)=>sample.stored.seq+index+1);
+          await business.execute(`INSERT INTO messages (conversation_id,seq,message_id,sender_account_id,sender_device_id,
+            client_msg_id,chat_type,body_ciphertext,content_format,key_version,created_at)
+            SELECT m.conversation_id,p.seq,UUID_TO_BIN(UUID()),m.sender_account_id,m.sender_device_id,
+            CONCAT('scan-',p.seq),'cloud',m.body_ciphertext,m.content_format,m.key_version,UTC_TIMESTAMP(3)
+            FROM messages m JOIN JSON_TABLE(?, '$[*]' COLUMNS(seq BIGINT PATH '$')) p ON TRUE
+            WHERE m.conversation_id=UUID_TO_BIN(?) AND m.seq=?`,[JSON.stringify(seqs),sourceConv,sample.stored.seq]);
+          await business.execute('UPDATE conversations SET seq=? WHERE conversation_id=UUID_TO_BIN(?)',[seqs.at(-1)!,sourceConv]);
+          const historyRequest={action:'scan',secret:'replacement-veil-secret',scope:sourceConv};
+          const first=await command(historyRequest);
+          assert.equal(first.scanned,1000);
+          assert.equal(first.locked,0);
+          assert.ok(first.cursor);
+          await assert.rejects(command({...historyRequest,cursor:first.cursor,scope:'all'}),/plugin_stale/);
+          const tail=await command({...historyRequest,cursor:first.cursor});
+          assert.equal(tail.limited,false);
+          assert.equal(tail.cursor,undefined);
+          assert.ok(tail.changes?.some(change=>change.seqs.includes(sent.stored.seq)));
+          await command({action:'newRecovery',secret:historyRequest.secret});
+          await assert.rejects(command({...historyRequest,cursor:first.cursor}),/plugin_stale/);
+          // Restore this fixture's small history window before the peer visibility assertions below.
+          await business.execute("DELETE FROM messages WHERE conversation_id=UUID_TO_BIN(?) AND seq>? AND client_msg_id LIKE 'scan-%'",
+            [sourceConv,sample.stored.seq]);
+          await business.execute('UPDATE conversations SET seq=? WHERE conversation_id=UUID_TO_BIN(?)',[sample.stored.seq,sourceConv]);
+        });
+        await forwardTest.test('private object bucket stages writes, checks account, mutation, quota and rollback',async()=>{
+          const admin=new PluginRegistry(business,packageStore);
+          const audit=new AuditStore(business,pools[2]!);
+          const id='fixture.objects';
+          const program='var CloseChatExtension={command:function(name,input,state,host){var output=host.objects.request(input);if(name==="fail")throw Error("fixture");return {output:output}}};';
+          const bundle=parseBundle({id,name:'对象夹具',author:'Fixture',description:'对象桶',version:'1.0.0',apiVersion:1,
+            readme:'# Bucket',engines:{server:'^1.0.0'},platforms:[],requires:[],optional:[],
+            permissions:['message.validate.v1','server.command.v1','storage.schema.v1','storage.objects.v1','server.rpc.provide.v1'],
+            server:{program,provides:[{service:'objects.v1',version:'1.0.0',command:'write'}],commands:['read','write','fail'].map(name=>({name,label:name,mutates:name!=='read'}))},
+            storage:{buckets:[{name:'files',quotaBytes:70000,maxObjectBytes:70000}]}});
+          const installed=await admin.change({id,revision:(await admin.read()).revision,action:'install',bundle,enabled:true,
+            policy:'optional',reason:''},fwdA,audit);
+          const run=(input:object,command='read',account=fwdA)=>store.plugins.runCommand(account,credentials.get(account)!.deviceId,
+            id,command,{bucket:'files',...input}) as Promise<any>;
+          try{
+            await assert.rejects(run({op:'list'}),/plugin_storage_missing/);
+            const plan=await planPluginStorage(business,[bundle]);
+            assert.ok(plan.plan.actions.some(action=>action.table.endsWith('__cc_buckets')));
+            await applyPluginStorage(business,[bundle],plan.digest);
+            const write={op:'write',key:'a',data:Buffer.alloc(5000,3).toString('base64'),offset:0,final:false};
+            await assert.rejects(run(write),/plugin_invalid/);
+            await assert.rejects(run({...write,key:'../x'},'write'),/plugin_input/);
+            await assert.rejects(run({...write,bucket:'private'},'write'),/plugin_invalid/);
+            const discarded=await run(write,'write');
+            assert.deepEqual(await run({op:'pending'}),{key:write.key,...discarded});
+            assert.equal(await run({op:'abort',upload:discarded.upload},'write'),true);
+            assert.equal(await run({op:'pending'}),null);
+            let part=await run(write,'write');
+            await assert.rejects(run(write,'write'),/plugin_stale/);
+            for(let i=1;i<13;i++)part=await run({...write,...part},'write');
+            assert.deepEqual(await run({op:'list'}),[]);
+            await assert.rejects(run({...write,...part,upload:randomUUID()},'write'),/plugin_stale/);
+            const info=await run({...write,...part,final:true},'write');
+            assert.equal(info.size,70000);
+            const consumer=parseBundle({id:'fixture.consumer',version:'1.0.0',apiVersion:1,name:'消费方',author:'Fixture',
+              description:'桶服务测试',readme:'# Consumer',engines:{server:'^1.0.0'},platforms:[],requires:[id],optional:[],
+              permissions:['message.validate.v1','server.command.v1','server.rpc.v1'],
+              server:{uses:[{plugin:id,service:'objects.v1',version:'^1.0.0'}],
+                program:'var CloseChatExtension={command:function(name,input,state,host){var output=host.rpc.call("fixture.objects","objects.v1",input);if(name==="fail")throw Error("fixture");return {output:output}}};',
+                commands:['read','write','fail'].map(name=>({name,label:name,mutates:name!=='read'}))}});
+            const service=await admin.change({id:consumer.id,revision:installed.revision,action:'install',bundle:consumer,
+              enabled:true,policy:'optional',reason:''},fwdA,audit);
+            const rpc=(input:object,command='read')=>store.plugins.runCommand(fwdA,credentials.get(fwdA)!.deviceId,consumer.id,command,
+              {bucket:'files',...input}) as Promise<any>;
+            try{
+              assert.deepEqual(await rpc({op:'list'}),[]);
+              await assert.rejects(rpc({...write,final:true}),/plugin_invalid/);
+              await assert.rejects(rpc({...write,final:true},'fail'),/plugin_execution/);
+              assert.deepEqual(await rpc({op:'list'}),[]);
+              const other=await rpc({...write,final:true},'write');
+              assert.deepEqual(await rpc({op:'list'}),[other]);
+              assert.deepEqual(await run({op:'list'}),[info]);
+              await rpc({op:'delete',key:'a',version:other.version},'write');
+            }finally{
+              await admin.change({id:consumer.id,revision:service.revision,action:'remove',enabled:false,policy:'optional',reason:''},fwdA,audit);
+            }
+            assert.deepEqual(await run({op:'list'},'read',fwdB),[]);
+            const read={op:'read',key:'a',offset:65536,version:info.version};
+            const cross=await run({...read,offset:62000});
+            assert.equal(cross.done,true);
+            assert.deepEqual(Buffer.from(cross.data,'base64'),Buffer.alloc(8000,3));
+            await assert.rejects(run(read,'read',fwdB),/plugin_stale/);
+            assert.deepEqual(Buffer.from((await run(read)).data,'base64'),Buffer.alloc(4464,3));
+            await assert.rejects(run({...write,key:'b',final:true},'write'),/plugin_limit/);
+            await assert.rejects(run({...write,final:true},'fail'),/plugin_execution/);
+            assert.deepEqual(await run({op:'list'}),[info]);
+            assert.equal(await run({op:'delete',key:'a',version:info.version},'write'),true);
+            await assert.rejects(run(read),/plugin_stale/);
+          }finally{
+            await admin.change({id,revision:(await admin.read()).revision,action:'remove',enabled:false,policy:'optional',reason:''},fwdA,audit);
+          }
+        });
+        await forwardTest.test('generic server command stores isolated account state and declared storage schema applies additively', async () => {
+          const admin = new PluginRegistry(business,packageStore);
+          const audit = new AuditStore(business, pools[2]!);
+          const current = await admin.read();
+          const id = 'fixture.state';
+          const program = 'var CloseChatExtension={activate:function(){return true},command:function(name,input,state){if(name!=="bump")throw Error("bad");var total=(state&&typeof state.total==="number"?state.total:0)+1;return {output:{total:total,text:input&&typeof input.text==="string"?input.text:""},state:{total:total}}}};';
+          const bundle: Bundle = parseBundle({ id, name:'状态夹具', author:'Fixture', description:'按账号保存命令状态', version:'1.0.0',
+            apiVersion:1, readme:'# 状态夹具', engines:{server:'^1.0.0'}, platforms:[], requires:[], optional:[],
+            permissions:['message.validate.v1','server.command.v1','storage.kv.v1'],
+            server:{program,commands:[{name:'bump',label:'累加',mutates:true}]}, storage:{kv:true} });
+          const installed = await admin.change({ id, revision:current.revision, action:'install', bundle, enabled:true,
+            policy:'optional', reason:'' }, fwdA, audit);
+          const packageDirectory = join(pluginStoreDirectory, 'store', id, bundle.version);
+          try {
+            const [catalogRows] = await business.query('SELECT catalog FROM plugin_registry WHERE slot=1');
+            const rawCatalog = (catalogRows as Array<{ catalog: unknown }>)[0]!.catalog;
+            const saved = (typeof rawCatalog === 'string' ? JSON.parse(rawCatalog) : rawCatalog) as Array<{ bundle: { id: string; server?: { program?: string } } }>;
+            assert.equal(saved.find(item => item.bundle.id === id)?.bundle.server?.program, undefined);
+            assert.ok(existsSync(join(packageDirectory, 'closechat.plugin.ccplug')));
+            assert.deepEqual(packageStore.read(id, bundle.version), bundle);
+            const deviceA = credentials.get(fwdA)!.deviceId;
+            const deviceB = credentials.get(fwdB)!.deviceId;
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, id, 'bump', {text:'a'}), {total:1,text:'a'});
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, id, 'bump', {text:'b'}), {total:2,text:'b'});
+            assert.deepEqual(await store.plugins.runCommand(fwdB, deviceB, id, 'bump', {}), {total:1,text:''});
+            await assert.rejects(store.plugins.runCommand(fwdA, deviceA, id, 'bump', {text:'x'.repeat(9000)}), /plugin_input/);
+            await assert.rejects(store.plugins.runCommand(fwdA, deviceA, id, 'other', {}), /plugin_invalid/);
+            const [stored] = await business.query('SELECT BIN_TO_UUID(account_id) account_id, bytes, revision FROM plugin_storage WHERE plugin_id=?', [id]);
+            const stateRows = stored as Array<{account_id:string;bytes:number;revision:number}>;
+            assert.equal(stateRows.length, 2);
+            assert.deepEqual(stateRows.find(row => row.account_id === fwdA), {account_id:fwdA,bytes:11,revision:2});
+            assert.deepEqual(stateRows.find(row => row.account_id === fwdB), {account_id:fwdB,bytes:11,revision:1});
+          } finally {
+            await admin.change({ id, revision:installed.revision, action:'remove', enabled:false, policy:'optional', reason:'' }, fwdA, audit);
+          }
+          assert.equal(existsSync(packageDirectory), false);
+
+          const tableId = 'fixture.commandtables';
+          const tableProgram = 'var CloseChatExtension={activate:function(){return true},command:function(name,input,state,host){'
+            + 'if(name==="add"){var r=host.tables.insert({table:"notes",rows:[{id:input.id,body:input.body}]});host.log("info","note added");return {output:r}}'
+            + 'if(name==="list")return {output:host.tables.query({table:"notes"})};'
+            + 'if(name==="replace")return {output:host.tables.update({table:"notes",where:[{column:"id",op:"eq",value:input.id}],values:{body:input.body}})};'
+            + 'if(name==="remove")return {output:host.tables.delete({table:"notes",where:[{column:"id",op:"eq",value:input.id}]})};'
+            + 'if(name==="sneak")return {output:host.tables.insert({table:"notes",rows:[{id:"x",body:"x"}]})};'
+            + 'if(name==="evil")return {output:host.tables.query({table:"passwords"})};'
+            + 'throw Error("unknown_command")}};';
+          const tableBundle: Bundle = parseBundle({ id:tableId, name:'数据表夹具', author:'Fixture', description:'使用声明式插件数据表',
+            version:'1.0.0', apiVersion:1, readme:'# 数据表夹具', engines:{server:'^1.0.0'}, platforms:[], requires:[], optional:[],
+            permissions:['message.validate.v1','server.command.v1','storage.schema.v1','storage.data.v1'],
+            server:{program:tableProgram,commands:[
+              {name:'add',label:'添加',mutates:true},{name:'list',label:'列出'},{name:'replace',label:'修改',mutates:true},
+              {name:'remove',label:'删除',mutates:true},{name:'sneak',label:'越权写入'},{name:'evil',label:'越权读取'}]},
+            storage:{data:true,tables:[{name:'notes',columns:[{name:'id',type:'string',nullable:false},{name:'body',type:'text',nullable:true}],
+              primary:['id']}]} });
+          const beforeTable = await admin.read();
+          const installedTable = await admin.change({ id:tableId, revision:beforeTable.revision, action:'install', bundle:tableBundle,
+            enabled:true, policy:'optional', reason:'' }, fwdA, audit);
+          try {
+            const deviceA = credentials.get(fwdA)!.deviceId;
+            const deviceB = credentials.get(fwdB)!.deviceId;
+            await assert.rejects(store.plugins.runCommand(fwdA, deviceA, tableId, 'list', {}), /plugin_storage_missing/);
+            const allBundles = (await admin.read()).items.map(item => item.bundle);
+            const tablePlan = await planPluginStorage(business, allBundles);
+            assert.ok(tablePlan.plan.actions.some(action => action.table === 'plugin_fixture_commandtables__notes'));
+            const tablePlanSql = tablePlan.plan.actions.find(action => action.table === 'plugin_fixture_commandtables__notes')!.sql;
+            assert.match(tablePlanSql, /PRIMARY KEY \(plugin_account_id, id\)/);
+            await applyPluginStorage(business, allBundles, tablePlan.digest);
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, tableId, 'add', {id:'one',body:'第一条'}), {inserted:1});
+            assert.deepEqual(await store.plugins.runCommand(fwdB, deviceB, tableId, 'add', {id:'one',body:'另一账号'}), {inserted:1});
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, tableId, 'list', {}), [{id:'one',body:'第一条'}]);
+            assert.deepEqual(await store.plugins.runCommand(fwdB, deviceB, tableId, 'list', {}), [{id:'one',body:'另一账号'}]);
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, tableId, 'replace', {id:'one',body:'已修改'}), {updated:1});
+            assert.deepEqual(await store.plugins.runCommand(fwdB, deviceB, tableId, 'list', {}), [{id:'one',body:'另一账号'}]);
+            await assert.rejects(store.plugins.runCommand(fwdA, deviceA, tableId, 'add', {id:'one',body:'冲突'}), /plugin_duplicate/);
+            await assert.rejects(store.plugins.runCommand(fwdA, deviceA, tableId, 'sneak', {}), /plugin_invalid/);
+            await assert.rejects(store.plugins.runCommand(fwdA, deviceA, tableId, 'evil', {}), /plugin_invalid/);
+            assert.ok((await store.plugins.recentLogs()).some(entry => entry.source === tableId && entry.message === 'note added'));
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, tableId, 'remove', {id:'one'}), {deleted:1});
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, tableId, 'list', {}), []);
+          } finally {
+            await admin.change({ id:tableId, revision:installedTable.revision, action:'remove', enabled:false, policy:'optional', reason:'' }, fwdA, audit);
+          }
+
+          const hookId = 'fixture.hooks';
+          const hookProgram = 'var CloseChatExtension={activate:function(){return true},'
+            + 'beforeSend:function(facts,host){if(facts.text.indexOf("拦截")>=0)return {allow:false};host.log("info","before hook");return {text:facts.text+"（钩子）"}}, '
+            + 'afterSend:function(facts,host){host.log("info","after hook "+facts.seq);if(facts.text.indexOf("坏观察")>=0)throw new Error("observer")}};';
+          const hookBundle: Bundle = parseBundle({ id:hookId, name:'钩子夹具', author:'Fixture', description:'消息发送前后钩子',
+            version:'1.0.0', apiVersion:1, readme:'# 钩子夹具', engines:{server:'^1.0.0'}, platforms:[], requires:[], optional:[],
+            permissions:['message.validate.v1','message.before_send.v1','message.after_send.v1'],
+            server:{program:hookProgram,hooks:['message.beforeSend','message.afterSend']} });
+          const beforeHooks = await admin.read();
+          const installedHooks = await admin.change({ id:hookId, revision:beforeHooks.revision, action:'install', bundle:hookBundle,
+            enabled:true, policy:'optional', reason:'' }, fwdA, audit);
+          try {
+            const appended = await store.append({ senderAccountId:fwdA, senderDeviceId:credentials.get(fwdA)!.deviceId,
+              conversationId:sourceConv, clientMsgId:'hook-rewrite', chatType:'cloud', body:'原消息', now:Date.now() });
+            assert.equal(appended.stored.content?.text,'原消息（钩子）');
+            assert.ok((await store.plugins.recentLogs()).some(entry => entry.source === hookId && entry.message === 'after hook ' + appended.stored.seq));
+            const seqBefore = (await store.conversationFor(fwdA, sourceConv))?.last_seq;
+            await assert.rejects(store.append({ senderAccountId:fwdA, senderDeviceId:credentials.get(fwdA)!.deviceId,
+              conversationId:sourceConv, clientMsgId:'hook-block', chatType:'cloud', body:'需要拦截', now:Date.now() }), /plugin_limit/);
+            assert.equal((await store.conversationFor(fwdA, sourceConv))?.last_seq, seqBefore);
+            const observed = await store.append({ senderAccountId:fwdA, senderDeviceId:credentials.get(fwdA)!.deviceId,
+              conversationId:sourceConv, clientMsgId:'hook-observer', chatType:'cloud', body:'坏观察', now:Date.now() });
+            assert.equal(observed.stored.content?.text,'坏观察（钩子）');
+            const observedLogs=(await store.plugins.recentLogs()).filter(entry=>entry.source===hookId);
+            const failure=observedLogs.find(entry=>entry.level==='error'&&/^消息发送后钩子运行失败 · #[a-f0-9-]{12}$/.test(entry.message));
+            assert.ok(failure);
+            const traceId=failure.message.slice(-13);
+            assert.ok(observedLogs.some(entry=>entry.level==='error'&&entry.message.startsWith(traceId+' · v1.0.0 · 1 at afterSend (server.js:1:')));
+            assert.ok(!observedLogs.some(entry=>entry.message.includes('坏观察')||entry.message.includes('observer')));
+            assert.ok(!observedLogs.some(entry=>entry.message==='after hook '+observed.stored.seq));
+          } finally {
+            await admin.change({ id:hookId, revision:installedHooks.revision, action:'remove', enabled:false, policy:'optional', reason:'' }, fwdA, audit);
+          }
+
+          const schemaId = 'fixture.notes';
+          const schemaBundle: Bundle = parseBundle({ id:schemaId, name:'结构夹具', author:'Fixture', description:'声明插件数据表',
+            version:'1.0.0', apiVersion:1, readme:'# 结构夹具', engines:{server:'^1.0.0'}, platforms:[], requires:[], optional:[],
+            permissions:['message.limit.v1','storage.schema.v1'], server:{maxLength:4096},
+            storage:{tables:[{name:'notes',columns:[{name:'id',type:'string',nullable:false},{name:'body',type:'text',nullable:true}],primary:['id']}]} });
+          const beforeSchema = await admin.read();
+          const installedSchema = await admin.change({ id:schemaId, revision:beforeSchema.revision, action:'install', bundle:schemaBundle,
+            enabled:true, policy:'optional', reason:'' }, fwdA, audit);
+          try {
+            const bundles = (await admin.read()).items.map(item => item.bundle);
+            const planned = await planPluginStorage(business, bundles);
+            assert.ok(planned.plan.actions.some(action => action.table === 'plugin_fixture_notes__notes'));
+            const applied = await applyPluginStorage(business, bundles, planned.digest);
+            assert.ok(applied.applied >= 1);
+            const verified = await planPluginStorage(business, bundles);
+            assert.equal(verified.plan.actions.length, 0);
+            assert.equal(verified.plan.blockers.length, 0);
+            const [migrated] = await business.query('SELECT digest FROM plugin_migrations WHERE plugin_id=?', [schemaId]);
+            assert.equal((migrated as unknown[]).length, 1);
+            await assert.rejects(applyPluginStorage(business, bundles, planned.digest), /plugin_schema_stale/);
+          } finally {
+            await admin.change({ id:schemaId, revision:installedSchema.revision, action:'remove', enabled:false, policy:'optional', reason:'' }, fwdA, audit);
+          }
+        });
+        await forwardTest.test('server plugins serve declared HTTP routes and scheduled tasks with global tables', async () => {
+          const extAdmin = new PluginRegistry(business, packageStore);
+          const extAudit = new AuditStore(business, pools[2]!);
+          const id = 'fixture.extensions';
+          const program = 'var CloseChatExtension={activate:function(){return true},command:function(name,input,state,host){'
+            + 'if(name==="echo")return {output:{status:200,body:{method:input.method,path:input.path,query:input.query,body:input.body}}};'
+            + 'if(name==="tick")return {output:host.tables.insert({table:"events",rows:[{id:"task-1",at:input.scheduledAt}]})};'
+            + 'if(name==="list")return {output:host.tables.query({table:"events"})};'
+            + 'throw Error("bad")}};';
+          const bundle: Bundle = parseBundle({ id, name:'服务端扩展夹具', author:'Fixture', description:'声明 HTTP 路由、定时任务与全局表',
+            version:'1.0.0', apiVersion:1, readme:'# 服务端扩展夹具', engines:{server:'^1.0.0'}, platforms:[], requires:[], optional:[],
+            permissions:['message.validate.v1','server.command.v1','http.route.v1','http.public.v1','server.task.v1','storage.schema.v1','storage.data.v1'],
+            server:{ program, commands:[{name:'echo',label:'回显'},{name:'tick',label:'周期写入',mutates:true},{name:'list',label:'列出'}],
+              routes:[{method:'POST',path:'hooks/echo',auth:'public',command:'echo'},
+                {method:'GET',path:'me/status',auth:'account',command:'echo'}],
+              tasks:[{name:'tick',every:60,command:'tick'}] },
+            storage:{ data:true, tables:[{name:'events',scope:'global',columns:[{name:'id',type:'string',nullable:false},{name:'at',type:'timestamp',nullable:false}],primary:['id']}] } });
+          const installed = await extAdmin.change({ id, revision:(await extAdmin.read()).revision, action:'install', bundle, enabled:true,
+            policy:'optional', reason:'' }, fwdA, extAudit);
+          try {
+            const bundles = (await extAdmin.read()).items.map(item => item.bundle);
+            const plan = await planPluginStorage(business, bundles);
+            await applyPluginStorage(business, bundles, plan.digest);
+            const routed = await store.plugins.serveRoute(id, 'POST', 'hooks/echo', { query:{x:'1'}, body:{hello:'world'} }, null, async () => true);
+            assert.deepEqual(routed, { status:200, contentType:'application/json', body:{ method:'POST', path:'hooks/echo', query:{x:'1'}, body:{hello:'world'} } });
+            await assert.rejects(store.plugins.serveRoute(id, 'GET', 'me/status', { query:{}, body:null }, null, async () => true), /auth_required/);
+            const deviceA = credentials.get(fwdA)!.deviceId;
+            const accountRoute = await store.plugins.serveRoute(id, 'GET', 'me/status', { query:{}, body:null },
+              { account:fwdA, device:deviceA }, async () => true);
+            assert.equal((accountRoute?.body as { method?: string } | undefined)?.method, 'GET');
+            await assert.rejects(store.plugins.serveRoute(id, 'POST', 'hooks/echo', { query:{}, body:{} }, null, async () => false), /rate_limited/);
+            assert.equal(await store.plugins.serveRoute(id, 'GET', 'missing', { query:{}, body:null }, null, async () => true), null);
+            const controller=new AbortController();
+            controller.abort();
+            await assert.rejects(store.plugins.runTask(id,'tick',123456,controller.signal),/plugin_disabled/);
+            const locker=await business.getConnection();
+            const lock='cc.task.'+(await pluginDigest([id,'tick'])).slice(0,48);
+            try{
+              await locker.execute('SELECT GET_LOCK(?,0)',[lock]);
+              await assert.rejects(store.plugins.runTask(id,'tick',123456),/plugin_task_busy/);
+            }finally{
+              await locker.execute('SELECT RELEASE_LOCK(?)',[lock]);
+              locker.release();
+            }
+            await store.plugins.runTask(id, 'tick', 123456);
+            assert.deepEqual(await store.plugins.runCommand(fwdA, deviceA, id, 'list', {}), [{ id:'task-1', at:123456 }]);
+            const [auditRows] = await business.query("SELECT BIN_TO_UUID(actor_id) actor, metadata FROM audit_outbox WHERE action='plugin.access'");
+            assert.ok((auditRows as Array<{actor:string|null;metadata:unknown}>).some(row => row.actor === null
+              && (typeof row.metadata === 'string' ? row.metadata : JSON.stringify(row.metadata)).includes('task:tick')));
+          } finally {
+            await extAdmin.change({ id, revision:installed.revision, action:'remove', enabled:false, policy:'optional', reason:'' }, fwdA, extAudit);
+          }
+        });
         const deletedAt = Date.now();
         await store.deleteMessages({ conversationId: sourceConv, accountId: fwdA, seqs: [srcMessage.stored.seq], now: deletedAt });
         assert.equal((await store.history(sourceConv, { ...resolveHistoryQuery({}), viewerId: fwdA })).some(row => row.seq === srcMessage.stored.seq), false);
@@ -658,11 +1484,57 @@ test('schema source is replayable and supports registration transactions', async
         // namespace is random per run, so this never touches counters of another run.
         const spent = await redis.keys('*{mediaUpload}:*');
         if (spent.length) await redis.del(...spent);
-        await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 180_000 }, browserTest =>
-          verifyChatBrowser(browserTest, { pool: business, store, sessions, limiter, media: active, conversationId, image: source,
-            users: [{ name: winner.username, id: owner, deviceId: credentials.get(owner)!.deviceId },
-              { name: 'peer-' + suffix, id: peer, deviceId: credentials.get(peer)!.deviceId }],
-          }));
+        const formAdmin = new PluginRegistry(business,packageStore);
+        const formAudit = new AuditStore(business, pools[2]!);
+        const formProgram = 'var CloseChatExtension={activate:function(){return true},command:function(name,input,state,host){'
+          + 'if(name==="load"&&input.secret){function crashServer(data){throw Error(data.secret)}crashServer(input)}'
+          + 'if(name==="load")return {output:{text:"预填文字",count:2,enabled:true,mode:"b"}};'
+          + 'if(name==="save"){host.log("info","form saved");return {output:"已保存 "+input.values.text+" 模式 "+input.values.mode+" 启用 "+input.values.enabled+" 数量 "+input.values.count}}'
+          + 'throw Error("bad")}};';
+        const formBundle = parseBundle({ id:'fixture.formui', version:'1.0.0', apiVersion:1, name:'插件表单', author:'Fixture',
+          description:'声明式设置表单夹具', readme:'# 插件表单\n\n使用宿主渲染的设置表单。',
+          engines:{client:'^1.0.0',server:'^1.0.0'}, platforms:['web'], requires:[], optional:[],
+          permissions:['settings.page.v1','message.validate.v1','server.command.v1'],
+          server:{program:formProgram,commands:[{name:'load',label:'读取'},{name:'save',label:'保存',mutates:true}]},
+          client:{program:'var CloseChatExtension={activate:function(){return {page:"双端工具"}},run:function crashDual(input){throw Error(input)}};',page:'双端工具',slots:['settings.page'],
+            forms:[{id:'settings',title:'表单设置',description:'填写后保存。',action:'save',load:'load',submitLabel:'保存表单',fields:[
+              {name:'text',label:'文字',type:'text',required:true,maxLength:80},{name:'count',label:'数量',type:'number'},
+              {name:'enabled',label:'启用',type:'boolean'},{name:'mode',label:'模式',type:'select',options:[{value:'a',label:'甲'},{value:'b',label:'乙'}]}]}]} });
+        await formAdmin.change({ id:'fixture.formui', revision:(await formAdmin.read()).revision, action:'install',
+          bundle:formBundle, enabled:true, policy:'recommended', reason:'' }, owner, formAudit);
+        const hostedId='fixture.hosted';
+        const publishHosted=async(upgrade:boolean)=>{
+          const client=parseBundle({id:hostedId,version:upgrade?'1.1.0':'1.0.0',apiVersion:1,name:'托管界面',author:'Fixture',
+            description:'验证按需分发与增权审批',readme:'# 客户端',engines:{client:'^1.0.0'},platforms:['web'],requires:[],optional:[],
+            permissions:upgrade?['settings.page.v1','ui.shortcut.v1']:['settings.page.v1'],
+            client:{slots:upgrade?['settings.page','chat.toolbar']:['settings.page'],page:'测试页面',
+              program:'var CloseChatExtension={activate:function(){return {page:"测试页面"}},run:function(){return ""}};'}});
+          await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'install',bundle:client,
+            policy:'optional',reason:'',enabled:true,distribution:{automatic:false,defaultEnabled:false,prompt:0}},owner,formAudit);
+        };
+        try {
+          await publishHosted(false);
+          const traceSecret=randomUUID();
+          await assert.rejects(store.plugins.runCommand(owner,credentials.get(owner)!.deviceId,'fixture.formui','load',{secret:traceSecret}));
+          const [records]=await business.query("SELECT message FROM plugin_logs WHERE source='fixture.formui'");
+          assert.match(JSON.stringify(records),/at crashServer \(server\.js:1:/);
+          assert.ok(!JSON.stringify(records).includes(traceSecret));
+          assert.ok((await store.plugins.publicCatalog()).items.some(item => item.bundle.id === 'fixture.formui'));
+          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 220_000 }, browserTest =>
+            verifyChatBrowser(browserTest, { upgradeHosted:async(reprompt=false)=>{
+                if(!reprompt)return publishHosted(true);
+                await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'configure',
+                  policy:'recommended',reason:'',enabled:true,distribution:{automatic:true,defaultEnabled:true,prompt:1}},owner,formAudit);
+              },pool: business, store, sessions, limiter, media: active, conversationId, image: source,
+              users: [{ name: winner.username, id: owner, deviceId: credentials.get(owner)!.deviceId },
+                { name: 'peer-' + suffix, id: peer, deviceId: credentials.get(peer)!.deviceId }],
+            }));
+        } finally {
+          const snapshot=await formAdmin.read();
+          if(snapshot.items.some(i=>i.bundle.id===hostedId))await formAdmin.change({id:hostedId,revision:snapshot.revision,action:'remove',
+            enabled:false,policy:'optional',reason:''},owner,formAudit);
+          await formAdmin.change({ id:'fixture.formui', revision:(await formAdmin.read()).revision, action:'remove', enabled:false, policy:'recommended', reason:'' }, owner, formAudit);
+        }
       }
     });
     redis.disconnect();

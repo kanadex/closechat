@@ -3,7 +3,8 @@
  * state views, confirmation dialog and presence indicator. Every page composes these
  * instead of defining one-off chrome, so width, spacing and theme stay consistent.
  */
-import { AppDialog, AppMenu } from './surface-motion.tsx';
+import { LockClosedRegular, PaintBrushRegular, PuzzlePieceRegular, ShieldRegular, TextBulletListSquareRegular, WrenchRegular } from '@fluentui/react-icons';
+import { AppDialog, AppMenu, useDialogContent, pendingAccentStyle } from './surface-motion.tsx';
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import type { AvatarSize } from '@fluentui/react-components';
 import {
@@ -19,6 +20,7 @@ import { initials } from './format.ts';
 import { accountBarHeight, desktopLayout, useLayoutPreference } from './ui-preferences/layout.ts';
 import { outboxStore, useStore } from './stores.ts';
 import { pendingAttachmentCount } from './queue-model.ts';
+import { useContribution } from './plugins/runtime.ts';
 
 const useSettingsStyles = makeStyles({
   body: { flexGrow: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '24px',
@@ -209,19 +211,23 @@ export interface ConfirmOptions {
   secondary?: { label: string; onClick: () => void };
   danger?: boolean;
   busy?: boolean;
+  tintPendingActions?: boolean;
 }
 
-export function ConfirmDialog({ open, options, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, options: live, onConfirm, onCancel }: {
   open: boolean; options: ConfirmOptions; onConfirm: () => void; onCancel: () => void;
 }) {
+  const { content, onExited } = useDialogContent(open ? live : null);
+  const options = content ?? live;
+  const pending = options.tintPendingActions && options.busy ? pendingAccentStyle : undefined;
   return (
-    <AppDialog open={open} onOpenChange={(_, data) => { if (!data.open) onCancel(); }}>
-      <DialogSurface>
+    <AppDialog open={open} onExited={onExited} onOpenChange={(_, data) => { if (open && !data.open && !live.busy) onCancel(); }}>
+      <DialogSurface ref={(node: HTMLDivElement | null)=>{if(node)node.inert=!open;}}>
         <DialogBody>
           <DialogTitle>{options.title}</DialogTitle>
           <DialogContent>{options.message}</DialogContent>
           <DialogActions>
-            <Button appearance="secondary" onClick={onCancel} disabled={options.busy ?? false}>取消</Button>
+            <Button appearance="secondary" onClick={onCancel} style={pending} disabled={options.busy ?? false}>取消</Button>
             {options.secondary ? (
               <Button appearance="secondary" onClick={options.secondary.onClick} disabled={options.busy ?? false}>
                 {options.secondary.label}
@@ -232,7 +238,7 @@ export function ConfirmDialog({ open, options, onConfirm, onCancel }: {
               onClick={onConfirm}
               disabled={options.busy ?? false}
               icon={options.busy ? <Spinner size="tiny" /> : null}
-              style={options.danger ? { backgroundColor: tokens.colorPaletteRedBackground3 } : {}}
+              style={options.danger ? { backgroundColor: tokens.colorPaletteRedBackground3 } : pending}
             >
               {options.confirmLabel ?? '确认'}
             </Button>
@@ -329,7 +335,7 @@ const useShellStyles = makeStyles({
     '@media (max-width: 720px)': { borderRight: 'none', borderBottom: '1px solid ' + tokens.colorNeutralStroke2 },
   },
   brand: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '12px 16px' },
-  nav: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '0 8px 8px' },
+  nav: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '0 8px 8px', minHeight: 0, flexShrink: 1, overflowY: 'auto' },
   navItem: {
     display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
     minHeight: '36px', padding: '0 12px', borderRadius: tokens.borderRadiusMedium,
@@ -351,10 +357,10 @@ const useShellStyles = makeStyles({
   accountText: { display: 'flex', flexDirection: 'column', minWidth: 0 },
   accountName: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   main: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' },
-  narrowNav: { '@media (max-width: 720px)': { flexDirection: 'row', padding: '0 8px 8px' } },
+  narrowNav: { '@media (max-width: 720px)': { flexDirection: 'row', overflowX: 'auto', overflowY: 'hidden', flexShrink: 0, '& > a': { flexShrink: 0 }, padding: '0 8px 8px' } },
 });
 
-export type Section = 'messages' | 'friends' | 'settings' | 'queue' | 'files';
+export type Section = 'plugins' | 'logs' | 'messages' | 'friends' | 'settings' | 'queue' | 'files' | `plugin:${string}:${string}`;
 
 
 export function AppShell({ section, unread, pendingRequests, account, onSignOut, children }: {
@@ -369,10 +375,22 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
   const [collapsed, setCollapsed] = useLayoutPreference('sidebarCollapsed');
   const pendingUploads = pendingAttachmentCount(useStore(outboxStore));
   const collapseLabel = collapsed ? '展开侧栏' : '折叠侧栏';
+  const pluginPages = useContribution('primary.navigation').flatMap(entry =>
+    (entry.bundle.client?.surfaces ?? []).filter(surface => surface.slot === 'primary.navigation')
+      .map(surface => ({
+        key: `plugin:${entry.bundle.id}:${surface.id}` as const,
+        to: '/plugins/' + entry.bundle.id + '/view/' + surface.id,
+        label: surface.title,
+        icon: surface.icon === 'palette' ? <PaintBrushRegular /> : surface.icon === 'lock' ? <LockClosedRegular />
+          : surface.icon === 'shield' ? <ShieldRegular /> : surface.icon === 'wrench' ? <WrenchRegular /> : <PuzzlePieceRegular />,
+      })));
   const items: Array<{ key: Section; to: string; label: string; icon: ReactNode; badge?: number }> = [
     { key: 'messages', to: '/messages', label: '消息', icon: <ChatRegular />, badge: unread },
     { key: 'friends', to: '/friends', label: '好友', icon: <PeopleRegular />, badge: pendingRequests },
     { key: 'settings', to: '/settings', label: '设置', icon: <SettingsRegular /> },
+    { key: 'plugins', to: '/plugins', label: '插件', icon: <PuzzlePieceRegular /> },
+    { key: 'logs', to: '/logs', label: '日志', icon: <TextBulletListSquareRegular /> },
+    ...pluginPages,
   ];
   return (
     <div className={mergeClasses(styles.root, styles.desktopMotion, collapsed && styles.railRoot)}>
@@ -417,7 +435,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         </div>
         <nav className={mergeClasses(styles.nav, styles.narrowNav)} aria-label="主导航">
           {items.map(item => (
-            <Link key={item.key} to={tabResume.destination(item.to)} label={item.label} current={section === item.key}
+            <Link key={item.key} to={item.key.startsWith('plugin:') ? item.to : tabResume.destination(item.to)} label={item.label} current={section === item.key}
               className={mergeClasses(styles.navItem, section === item.key && styles.navItemActive, collapsed && styles.railLink)}>
               <span className={styles.navLabel}>
                 {item.icon}

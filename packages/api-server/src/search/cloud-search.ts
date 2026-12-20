@@ -2,6 +2,7 @@
  * 只在当前账号可见的云聊中检索。发送事务负责新消息倒排，旧数据在读取前
  * 分批补齐。命中按父消息去重，返回一个设备的投影，不保存查询词或结果集。
  */
+import { readableBy } from '../plugins/loader.ts';
 import { createHmac } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { defaultSearchPreferences, type MessageContent, type SearchCommand, type SearchHit,
@@ -12,7 +13,7 @@ type State = { preferences: SearchPreferences; recent: string[] };
 type Rank = { score: number; at: number; id: string };
 type Peer = RowDataPacket & { id: string; username: string; nickname: string; accepted: number };
 type Candidate = RowDataPacket & { id: string; seq: number; body_ciphertext: Buffer; content_format: number;
-  snapshot: Buffer | null; sender: string; at_ms: number; reply_recalled: number | null };
+  snapshot: Buffer | null; sender: string; at_ms: number; reply_hidden?: number; reply_recalled: number | null };
 type Query = Extract<SearchCommand, { action: 'query' }>;
 type Codec = {
   seal: (data: Buffer) => Buffer;
@@ -154,9 +155,9 @@ export class CloudSearch {
     let last: Candidate | undefined;
     while (true) {
       if (cancelled()) throw new Error('search_cancelled');
-      const sql = `SELECT ${columns} FROM search_terms t
+      const sql = `SELECT ${columns}, NOT (TRUE ${readableBy(this.pool,'me.account_id',true)}) reply_hidden FROM search_terms t
         JOIN messages m ON m.conversation_id=t.conversation_id AND m.seq=t.seq ${visible}
-        WHERE ${readable} AND t.term_digest IN (?, ?)
+        WHERE ${readable}${readableBy(this.pool,'me.account_id')} AND t.term_digest IN (?, ?)
         ${checks.length ? 'AND (t.term_digest=? OR (' + checks.join(' AND ') + '))' : ''}
         ${groups ? '' : 'AND fg.seq IS NULL'}
         ${query.conversation ? 'AND t.conversation_id=UUID_TO_BIN(?)' : ''}
@@ -221,6 +222,7 @@ export class CloudSearch {
       const peer = peers.get(row.id);
       if (!peer) continue;
       const content = this.codec.content(row);
+      if (row.reply_hidden) delete content.reply_to;
       if (row.reply_recalled && content.reply_to) content.reply_recalled = true;
       const tree = this.tree(row);
       const nested = tree && matchSnapshot(tree, letters, preferences.gap);

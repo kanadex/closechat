@@ -6,6 +6,9 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
+import { currentDeviceLogin } from './devices.ts';
+import { PluginHost } from './plugins/host.ts';
+import { readableBy } from './plugins/loader.ts';
 import { CloudSearch } from './search/cloud-search.ts';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
 import { forwardCardPreview, messageSummary, placedImages, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
@@ -77,6 +80,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   private readonly keys: Pool;
 
+  readonly plugins: PluginHost;
+
   readonly search: CloudSearch;
 
   private extensionReady = true;
@@ -96,12 +101,15 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return messageColumns + ', ' + extensionColumns + (this.anchorReady ? ', m.anchor_seq' : '');
   }
 
-  constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string) {
+  constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string, packageStore?: import('./plugins/store.ts').PluginPackageStore, objectStorage?: import('./media/storage.ts').MediaStorage) {
     this.business = business;
     this.keys = keys;
     this.bodyKey = Buffer.from(messageKey, 'base64url');
     this.mediaKey = deriveMediaKey(messageKey);
     this.kek = Buffer.from(kekKey, 'base64url');
+    this.plugins = new PluginHost(business, {
+      seal: data => seal(this.bodyKey,data), open: data => open(this.bodyKey,data), content: row => this.readContent(row),
+    },packageStore,objectStorage);
     this.search = new CloudSearch(business, this.bodyKey, {
       seal: data => seal(this.bodyKey, data), open: data => open(this.bodyKey, data),
       content: row => this.readContent(row),
@@ -180,7 +188,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       const content: MessageContent = { text: input.body };
       if (input.replySeq !== undefined) {
         const target = await this.findBySequence(connection, input.conversationId, input.replySeq);
-        if (!target || target.system_kind || target.recalled_at) throw new Error('invalid_reply');
+        if (!target || target.system_kind || target.recalled_at || await this.plugins.blocked(connection,input.senderAccountId,input.conversationId,[input.replySeq])) throw new Error('invalid_reply');
         const original = this.readContent(target);
         content.reply_to = {
           reply_to_msg_id: input.replySeq, quote_text: original.text.slice(0, 240), sender_account_id: target.sender_account_id,
@@ -298,7 +306,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const depth = parsed.path.length + 1;
     if (depth > MAX_FORWARD_DEPTH) return null;
     const [rows] = await this.business.execute(
-      "SELECT fg.body_ciphertext FROM forward_groups fg JOIN messages m ON m.conversation_id = fg.conversation_id AND m.seq = fg.seq JOIN conversation_members member ON member.conversation_id = fg.conversation_id JOIN users viewer ON viewer.account_id = member.account_id WHERE fg.group_id = UUID_TO_BIN(?) AND fg.conversation_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id) AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = member.account_id AND mv.conversation_id = fg.conversation_id AND mv.seq = fg.seq AND mv.deleted_at IS NOT NULL) LIMIT 1",
+      "SELECT fg.body_ciphertext FROM forward_groups fg JOIN messages m ON m.conversation_id = fg.conversation_id AND m.seq = fg.seq JOIN conversation_members member ON member.conversation_id = fg.conversation_id JOIN users viewer ON viewer.account_id = member.account_id WHERE fg.group_id = UUID_TO_BIN(?) AND fg.conversation_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id) AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = member.account_id AND mv.conversation_id = fg.conversation_id AND mv.seq = fg.seq AND mv.deleted_at IS NOT NULL)" + readableBy(this.business,'member.account_id') + " LIMIT 1",
       [parsed.root, conversationId, accountId],
     );
     const row = (rows as Array<{ body_ciphertext: Buffer }>)[0];
@@ -548,6 +556,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         await connection.commit();
         return { messages: previous, duplicate: true };
       }
+      if (await this.plugins.blocked(connection,input.senderAccountId,input.sourceConversationId,input.seqs)) throw Error('invalid_forward');
       const [sourceRows] = await connection.execute(
         'SELECT ' + this.selectedMessageColumns + ' FROM messages m WHERE m.conversation_id = UUID_TO_BIN(?) AND m.seq IN ('
         + input.seqs.map(() => '?').join(',') + ')',
@@ -719,6 +728,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const [nextRows] = await connection.query('SELECT LAST_INSERT_ID() AS next_seq');
     const seq = Number((nextRows as Array<{ next_seq: number }>)[0]!.next_seq);
     const messageId = randomUUID();
+    if (!content.system && input.chatType === 'cloud') {
+      content = await this.plugins.beforeSend(connection, input.conversationId, input.senderAccountId, content);
+    }
     const rich = Boolean(placedImages(content).length || content.reply_to || content.system || content.forward_group || content.forward_source);
     const body = seal(this.bodyKey, Buffer.from(rich ? JSON.stringify(content) : content.text, 'utf8'));
     // 锚点列可以晚于其他扩展列补齐：缺列时只让系统消息退回自己的序号，不让整条发送失败。
@@ -752,6 +764,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       [input.conversationId, seq, messageId, input.senderAccountId, input.senderDeviceId, input.clientMsgId, input.chatType,
         body, input.now, ...extraParams],
     );
+    await this.plugins.onInsert(connection,input.conversationId,seq,input.senderAccountId,content,messageId);
     if (!content.system && !content.forward_group && input.chatType === 'cloud') {
       await this.search.index(connection, input.conversationId, seq, content.text);
     }
@@ -848,11 +861,14 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const row = (rows as Record<string, any>[])[0];
     if (!row?.peer_id) return null;
     let preview = null as StoredConversationState['last_message'];
+    const protectedLast = row.last_recalled ? undefined
+      : await this.plugins.guardOwner(this.business,accountId,conversationId,[Number(row.seq)]);
     if (row.last_body) {
       try {
         const text = row.last_recalled ? messageSummary({ text: '', is_recalled: true })
-          : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
+          : protectedLast ? '' : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
         preview = {
+          ...(protectedLast ? { protected_by: protectedLast } : {}),
           seq: Number(row.seq), text: text.length > PREVIEW_LIMIT ? text.slice(0, PREVIEW_LIMIT) + '…' : text,
           at: Number(row.last_at ?? 0), sender_account_id: row.last_sender,
         };
@@ -946,14 +962,19 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     finally { key.fill(0); }
   }
 
+  async projectedContent(message: StoredMessage, device: string) {
+    return (await this.plugins.project([message],device))[0]!;
+  }
+
   async sealHistoryForDevice(messages: readonly StoredMessage[], deviceId: string) {
     if (!messages.length) return [];
     const key = await this.deviceKey(deviceId);
     try {
-      return messages.map(message => ({
+      const values = await this.plugins.project(messages,deviceId);
+      return messages.map((message,index) => ({
         seq: message.seq, sender: message.sender_account_id, at: message.created_at,
         ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),
-        ciphertext: this.sealWithDeviceKey(key, Buffer.from(JSON.stringify(messageContent(message)), 'utf8')),
+        ciphertext: this.sealWithDeviceKey(key, Buffer.from(JSON.stringify(values[index]), 'utf8')),
       }));
     } finally { key.fill(0); }
   }
@@ -982,7 +1003,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   async isSessionActive(sessionId: string, accountId: string, deviceId: string): Promise<boolean> {
     const [rows] = await this.business.execute(
-      'SELECT 1 AS active FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND s.account_id = UUID_TO_BIN(?) AND s.device_id = UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND d.revoked_at IS NULL AND u.status = \'active\' LIMIT 1',
+      'SELECT 1 AS active FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND s.account_id = UUID_TO_BIN(?) AND s.device_id = UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND d.revoked_at IS NULL AND u.status = \'active\' AND '+currentDeviceLogin+' LIMIT 1',
       [sessionId, accountId, deviceId],
     );
     return (rows as unknown[]).length === 1;
@@ -1020,7 +1041,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           'SELECT BIN_TO_UUID(d.device_id) AS device_id FROM devices d ' +
           'WHERE d.account_id = UUID_TO_BIN(?) AND d.revoked_at IS NULL AND d.device_id <> UUID_TO_BIN(?) ' +
           'AND NOT EXISTS (SELECT 1 FROM chat_refresh_sessions s WHERE s.account_id = d.account_id AND s.device_id = d.device_id ' +
-          'AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3)) ' +
+          'AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND ' + currentDeviceLogin + ') ' +
           'ORDER BY d.created_at ASC, d.device_id ASC LIMIT 1 FOR UPDATE',
           [accountId, deviceId],
         );
@@ -1085,11 +1106,26 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return { authKeyId: authKeyId.toString('hex') };
   }
 
-  async createSession(input: { sessionId: string; accountId: string; deviceId: string; refreshDigest: string; expiresAt: number }): Promise<void> {
-    await this.business.execute(
-      'INSERT INTO chat_refresh_sessions (session_id, account_id, device_id, refresh_digest, expires_at, created_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), UNHEX(?), FROM_UNIXTIME(? / 1000), NOW(3))',
-      [input.sessionId, input.accountId, input.deviceId, input.refreshDigest, input.expiresAt],
-    );
+  onReplay?:(account:string)=>Promise<void>;
+  async createSession(input: Parameters<SessionPorts['createSession']>[0]): Promise<void> {
+    const db=await this.business.getConnection();
+    try {
+      await db.beginTransaction();
+      const args=[input.accountId,input.deviceId];
+      const [users]=await db.execute("SELECT 1 FROM users WHERE account_id=UUID_TO_BIN(?) AND status='active' FOR UPDATE",[input.accountId]);
+      const [devices]=await db.execute('SELECT 1 FROM devices WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?) AND revoked_at IS NULL FOR UPDATE',args);
+      if(!(users as unknown[]).length||!(devices as unknown[]).length)throw Error('device_unavailable');
+      if(input.label)await db.execute('UPDATE devices SET label=? WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?)',[input.label,...args]);
+      await db.execute('UPDATE chat_refresh_sessions SET revoked_at=UTC_TIMESTAMP(3) WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?) AND revoked_at IS NULL',args);
+      await db.execute(
+        `INSERT INTO chat_refresh_sessions (session_id,account_id,device_id,refresh_digest,expires_at,created_at,login_ip)
+         SELECT UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),UNHEX(?),FROM_UNIXTIME(? / 1000),
+           GREATEST(UTC_TIMESTAMP(3),COALESCE(MAX(created_at)+INTERVAL 1000 MICROSECOND,UTC_TIMESTAMP(3))),?
+         FROM chat_refresh_sessions WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?)`,
+        [input.sessionId,...args,input.refreshDigest,input.expiresAt,input.loginIp??null,...args]);
+      await db.commit();
+    }catch(error){await db.rollback();throw error;}
+    finally{db.release();}
   }
 
   async rotateSession(input: { sessionId: string; presentedDigest: string; nextDigest: string; rotatedAt: number }): ReturnType<SessionPorts['rotateSession']> {
@@ -1097,7 +1133,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     try {
       await connection.beginTransaction();
       const [rows] = await connection.execute(
-        'SELECT BIN_TO_UUID(s.account_id) AS account_id, BIN_TO_UUID(s.device_id) AS device_id, u.username, s.refresh_digest, s.revoked_at, UNIX_TIMESTAMP(s.expires_at) * 1000 AS expires_at_ms FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id WHERE s.session_id = UUID_TO_BIN(?) FOR UPDATE',
+        'SELECT BIN_TO_UUID(s.account_id) AS account_id, BIN_TO_UUID(s.device_id) AS device_id, u.username, s.refresh_digest, s.revoked_at, UNIX_TIMESTAMP(s.expires_at) * 1000 AS expires_at_ms FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id=s.account_id AND d.device_id=s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND d.revoked_at IS NULL AND u.status=\'active\' AND '+currentDeviceLogin+' FOR UPDATE',
         [input.sessionId],
       );
       const row = (rows as Record<string, any>[])[0];
@@ -1117,19 +1153,17 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           await connection.rollback();
           return { status: 'missing' };
         }
-        // Two tabs, a retried request or a second page load can present the token that was
-        // just rotated. Inside the grace window that is a race, not a replay: rotate again
-        // instead of revoking the whole family and signing the user out.
+        // Only the direct successor of the consumed token can be returned.
         const consumedAt = Number(consumedRows[0]!.consumed_at_ms);
         if (input.rotatedAt - consumedAt > refreshGraceMs) {
           await connection.execute('UPDATE chat_refresh_sessions SET revoked_at = NOW(3) WHERE session_id = UUID_TO_BIN(?)', [input.sessionId]);
           await connection.commit();
-          return { status: 'reused' };
+          return { status: 'reused',accountId:row.account_id };
         }
-        await connection.execute(
-          'UPDATE chat_refresh_sessions SET refresh_digest = UNHEX(?), rotated_at = FROM_UNIXTIME(? / 1000) WHERE session_id = UUID_TO_BIN(?)',
-          [input.nextDigest, input.rotatedAt, input.sessionId],
-        );
+        if (!timingSafeEqual(stored,Buffer.from(input.nextDigest,'hex'))) {
+          await connection.rollback();
+          return {status:'missing'};
+        }
         await connection.commit();
         return { status: 'rotated', accountId: row.account_id, deviceId: row.device_id, username: row.username };
       }

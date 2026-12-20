@@ -87,6 +87,15 @@ function useResults(enabled: boolean, text: string, scope: Scope, conversation?:
   const [page, setPage] = useState<Page>({});
   const [rev, setRev] = useState(0);
   const task = useRef<AbortController>();
+  useEffect(() => {
+    const invalidate = () => {
+      task.current?.abort();
+      setPage({});
+      setRev(n => n + 1);
+    };
+    window.addEventListener('closechat:invalidate', invalidate);
+    return () => window.removeEventListener('closechat:invalidate', invalidate);
+  }, []);
   const term = text.trim();
   async function request(previous?: SearchResult) {
     task.current?.abort();

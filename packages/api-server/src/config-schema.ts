@@ -68,6 +68,14 @@ export const envSections: readonly EnvSection[] = [
         "comments": []
       },
       {
+        "key": "CLOSECHAT_LOGIN_PROXY_IPS",
+        "value": "",
+        "comments": [
+          "# 可选。登录来源只信任这些直接相连的代理 IP，多个地址用逗号分隔。",
+          "# 代理必须覆盖 X-Real-IP 并阻止客户端绕过代理直连。留空只记录连接对端。"
+        ]
+      },
+      {
         "key": "CLOSECHAT_PUBLIC_ORIGINS",
         "value": "self",
         "comments": [

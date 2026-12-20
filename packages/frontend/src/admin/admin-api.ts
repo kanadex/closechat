@@ -95,6 +95,13 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
 export const adminApi = {
+  plugins: () => call<import('@closechat/shared/plugins').Registry & {ready:boolean}>(ADMIN_EP.plugins,{cache:'no-store'}),
+  pluginSchema: (id:string) => call<import('@closechat/shared/plugins').PluginSchemaStatus>(ADMIN_EP.pluginSchema+'?plugin_id='+encodeURIComponent(id),{cache:'no-store'}),
+  applyPluginSchema: (plugin_id:string,digest:string,action_token:string) =>
+    post<import('@closechat/shared/plugins').PluginSchemaStatus>(ADMIN_EP.pluginSchema,{plugin_id,digest,action_token}),
+  pluginLogs: () => call<{ready:boolean;events:import('@closechat/shared/plugins').PluginLog[]}>(ADMIN_EP.pluginLogs,{cache:'no-store'}),
+  changePlugin: (change: import('@closechat/shared/plugins').Change) =>
+    post<import('@closechat/shared/plugins').Registry>(ADMIN_EP.plugins,{change}),
   bootstrapState: () => call<{ initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number }>(ADMIN_EP.bootstrapState),
   bootstrap: (input: { token: string; username: string; password: string; mfa_secret: string; mfa_code: string }) =>
     post<{ account_id: string; username: string; otpauth: string }>(ADMIN_EP.bootstrapRedeem, input),
@@ -108,6 +115,8 @@ export const adminApi = {
     post<{ token: string; expires_at: number; action: string }>(ADMIN_EP.reauth, input),
   users: (query: string, limit = 20, offset = 0) =>
     call<{ users: AdminUserRow[]; total: number }>(ADMIN_EP.users + '?query=' + encodeURIComponent(query) + '&limit=' + limit + '&offset=' + offset),
+  devices:(account:string)=>call<{devices:import('@closechat/shared/protocol').LoginDevice[]}>(ADMIN_EP.userDevices(account),{cache:'no-store'}),
+  revokeDevice:(account:string,login:string,token:string)=>post(ADMIN_EP.userDevices(account),{login,action_token:token}),
   setUserStatus: (accountId: string, status: string, actionToken: string) =>
     post<null>(ADMIN_EP.userStatus(accountId), { status, action_token: actionToken }),
   updateUserProfile: (accountId: string, input: { nickname: string; avatar: string | null; action_token: string }) =>

@@ -11,12 +11,16 @@ import type { DatabaseSync as SqliteDatabase } from 'node:sqlite';
 import { databaseSchema } from './schema.ts';
 import { mysqlPool, resolveDatabaseTargets } from './database.ts';
 import type { DatabaseClient, DatabaseTarget } from './database.ts';
-import { collect, planDigest, planSchema, readMySqlSchema, type Row, type SchemaAction, type Snapshot } from './schema-reconcile.ts';
+import { collect, planDigest, planSchema, readMySqlSchema, type Row, type SchemaAction, type SchemaPlan, type Snapshot } from './schema-reconcile.ts';
+import { type Installation } from '../../plugin-loader/registry.ts';
+import { pluginStorageBlueprint } from './plugins/schema.ts';
+import { PluginPackageStore, loadInstalled, loadDistribution } from './plugins/store.ts';
 
 interface Driver {
   client: DatabaseClient;
   snapshot(): Promise<Snapshot>;
   execute(sql: string): Promise<void>;
+  query?<T>(sql: string, params: unknown[]): Promise<T[]>;
   close(): Promise<void>;
   commit(): Promise<void>;
 }
@@ -63,6 +67,7 @@ async function makeDriver(target: DatabaseTarget, writing: boolean): Promise<Dri
         client: 'mysql',
         snapshot: () => readMySqlSchema(connection, target.name),
         async execute(sql) { await connection.query(sql); }, async commit() {},
+        async query<T>(sql: string, params: unknown[]) { return (await connection.query(sql, params))[0] as T[]; },
         async close() { connection.destroy(); await pool.end(); },
       };
     } catch (error) { await pool.end(); throw error; }
@@ -93,6 +98,27 @@ async function makeDriver(target: DatabaseTarget, writing: boolean): Promise<Dri
   };
 }
 
+async function planWithPlugins(target: DatabaseTarget, driver: Driver, snapshot: Snapshot): Promise<SchemaPlan> {
+  const base = planSchema(target.client, databaseSchema[target.role], snapshot);
+  if (target.role !== 'business' || target.client !== 'mysql' || !driver.query) return base;
+  try {
+    const rows = snapshot.has('plugin_registry')
+      ? await driver.query<{ catalog: Installation[] | string }>('SELECT catalog FROM plugin_registry WHERE slot=1', [])
+      : [];
+    const saved = rows[0]?.catalog;
+    const items = !saved ? [] : typeof saved === 'string' ? JSON.parse(saved) as Installation[] : saved;
+    const packages = new PluginPackageStore();
+    const bundles = loadDistribution();
+    for (const item of items) {
+      if (!item.preinstalled && !bundles.some(b => b.id === item.bundle.id)) bundles.push(loadInstalled(item,packages));
+    }
+    const pluginPlan = planSchema('mysql', pluginStorageBlueprint(bundles).tables, snapshot);
+    return { actions: [...base.actions, ...pluginPlan.actions], blockers: [...base.blockers, ...pluginPlan.blockers] };
+  } catch (error) {
+    return { actions: base.actions, blockers: [...base.blockers, 'plugin storage declarations: ' + (error instanceof Error ? error.message : 'invalid')] };
+  }
+}
+
 export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.ProcessEnv, output = console.log): Promise<void> {
   const command = args[0];
   if (!['check', 'plan', 'sync'].includes(command ?? '')) throw new Error('用法: pnpm db:check | db:plan | db:sync --digest=<plan sha256>');
@@ -104,7 +130,7 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
       const driver = await makeDriver(target, command === 'sync');
       drivers.push(driver);
       const snapshot = await driver.snapshot();
-      const plan = planSchema(target.client, databaseSchema[target.role], snapshot);
+      const plan = await planWithPlugins(target, driver, snapshot);
       plans.push({ role: target.role, client: target.client, name: 'name' in target ? JSON.stringify([target.host, target.port, target.name]) : target.file, actions: plan.actions, blockers: plan.blockers });
     }
     const digest = planDigest(plans);
@@ -138,7 +164,7 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
       }
     }
     for (const [index, target] of targets.entries()) {
-      const remaining = planSchema(target.client, databaseSchema[target.role], await drivers[index]!.snapshot());
+      const remaining = await planWithPlugins(target, drivers[index]!, await drivers[index]!.snapshot());
       if (remaining.actions.length || remaining.blockers.length) {
         throw new Error('结构应用后复查失败 · role=' + target.role + ' · ' + remaining.blockers.join(', '));
       }

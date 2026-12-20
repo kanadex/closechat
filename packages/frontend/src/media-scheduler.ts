@@ -2,8 +2,8 @@
  * are separate: the authenticated ticket is the first trustworthy size estimate. */
 type Variant = 'preview' | 'original';
 type Consumer = (blob: Blob | null) => void;
-type Download = (id: string, variant: Variant, signal: AbortSignal, reserve: (bytes: number) => Promise<void>) => Promise<Blob>;
-type Task = { id: string; variant: Variant; controller: AbortController; listeners: Map<Consumer, () => boolean>;
+type Download = (id: string, variant: Variant, signal: AbortSignal, reserve: (bytes: number) => Promise<void>, display?:string) => Promise<Blob>;
+type Task = { name:string; display:string|undefined; id: string; variant: Variant; controller: AbortController; listeners: Map<Consumer, () => boolean>;
   running: boolean; retries: number; bytes: number; grant?: () => void; reject?: () => void };
 const MiB = 1024 ** 2;
 const PREVIEW_CACHE_ENTRIES = 512;
@@ -38,10 +38,10 @@ export class MediaScheduler {
     this.cooldown = cooldown;
   }
 
-  subscribe(id: string, variant: Variant, listener: Consumer, visible: () => boolean) {
-    const name = variant + id;
+  subscribe(id: string, variant: Variant, listener: Consumer, visible: () => boolean, display?:string) {
+    const name = variant + id + (display ?? '');
     const bucket = this.caches[variant];
-    const cached = bucket.entries.get(id);
+    const cached = !display && bucket.entries.get(id);
     if (cached) {
       bucket.entries.delete(id);
       bucket.entries.set(id, cached);
@@ -50,7 +50,7 @@ export class MediaScheduler {
     }
     let task = this.tasks.get(name);
     if (!task) {
-      task = { id, variant, controller: new AbortController(), listeners: new Map(), running: false, retries: 0, bytes: 0 };
+      task = { name, display, id, variant, controller: new AbortController(), listeners: new Map(), running: false, retries: 0, bytes: 0 };
       this.tasks.set(name, task);
     }
     const current = task;
@@ -64,6 +64,17 @@ export class MediaScheduler {
       current.reject?.();
       this.pump();
     };
+  }
+
+  dispose() {
+    clearTimeout(this.wake);
+    for(const task of this.tasks.values()){
+      task.listeners.clear();
+      task.controller.abort();
+      task.reject?.();
+    }
+    this.tasks.clear();
+    for(const bucket of Object.values(this.caches)){bucket.entries.clear();bucket.bytes=0;}
   }
 
   private rank(task: Task) {
@@ -146,8 +157,8 @@ export class MediaScheduler {
     let blob: Blob | null = null;
     let retry = false;
     try {
-      blob = await this.download(id, variant, controller.signal, bytes => this.reserve(task, bytes));
-      if (blob && !controller.signal.aborted) this.remember(variant, id, blob);
+      blob = await this.download(id, variant, controller.signal, bytes => this.reserve(task, bytes),task.display);
+      if (blob && !task.display && !controller.signal.aborted) this.remember(variant, id, blob);
       if (!controller.signal.aborted && ++lane.successes >= lane.limit) {
         lane.limit = Math.min(lane.limit + 1, lane.max);
         lane.successes = 0;
@@ -172,7 +183,7 @@ export class MediaScheduler {
       task.bytes = 0;
       task.running = false;
       if (!controller.signal.aborted && !retry) {
-        if (this.tasks.get(variant + id) === task) this.tasks.delete(variant + id);
+        if (this.tasks.get(task.name) === task) this.tasks.delete(task.name);
         for (const notify of listeners.keys()) notify(blob);
       }
       this.pump();

@@ -39,6 +39,8 @@ export interface TimeOptions {
   timeZone?: string;
   /** Reference instant for the ladder; defaults to now. */
   now?: number;
+  /** Keep existing chat labels at minute precision unless explicitly requested. */
+  seconds?: boolean;
 }
 
 export interface SeparatorOptions extends TimeOptions {
@@ -114,7 +116,8 @@ export function formatRelativeTime(value: number, options: TimeOptions = {}): Re
   const target = zonedDate(value, options.timeZone);
   const today = zonedDate(options.now ?? Date.now(), options.timeZone);
   if (!target || !today) return { kind: 'invalid', date: '', clock: '', text: '—' };
-  const clock = pad(target.hour) + ':' + pad(target.minute);
+  const clock = pad(target.hour) + ':' + pad(target.minute)
+    + (options.seconds ? ':' + pad(new Date(value).getUTCSeconds()) : '');
   const difference = dayIndex(today) - dayIndex(target);
   let kind: RelativeKind;
   let date: string;

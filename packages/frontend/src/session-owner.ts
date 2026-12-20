@@ -11,16 +11,17 @@ import type { ImageAttachment } from '@closechat/shared/protocol';
 export interface BrowserSession { identity: SessionIdentity; device: DeviceSession; profile: UserProfile; fingerprint: string }
 export type OwnerRequest = { id: string } & (
   | { type: 'boot'; fingerprint: string | null }
-  | { type: 'login'; fingerprint: string | null; username: string; password: string; deviceId: string }
-  | { type: 'logout' | 'reconnect' }
+  | { type: 'login'; device?:unknown; fingerprint: string | null; username: string; password: string; deviceId: string }
+  | { type: 'logout' | 'reconnect' | 'renew' }
   | { type: 'send'; conversationId: string; command: SendMessageBody; clientMsgId: string }
   | { type: 'enqueue'; conversationId: string; clientMsgId: string; draft: DraftToSend }
-  | { type: 'entry-bytes'; clientMsgId: string }
-  | { type: 'upload-progress'; clientMsgId: string; index: number; progress: number }
-  | { type: 'uploaded'; clientMsgId: string; index: number; attachment: ImageAttachment }
-  | { type: 'upload-failed'; clientMsgId: string; code: string }
+  | { type: 'entry-bytes'; lease:string; clientMsgId: string }
+  | { type: 'upload-progress'; lease:string; clientMsgId: string; index: number; progress: number }
+  | { type: 'uploaded'; lease:string; clientMsgId: string; index: number; attachment: ImageAttachment }
+  | { type: 'upload-failed'; lease:string; clientMsgId: string; code: string }
   | { type: 'upload-claim'; clientMsgId: string }
-  | { type: 'upload-release'; clientMsgId: string }
+  | { type: 'upload-renew'; lease:string; clientMsgId:string }
+  | { type: 'upload-release'; lease:string; clientMsgId: string }
   | { type: 'outbox-retry'; clientMsgId: string }
   | { type: 'outbox-discard'; clientMsgId: string }
   | { type: 'recall'; conversationId: string; seq: number }
@@ -129,31 +130,44 @@ export function createSessionOwner() {
     broadcast({ type: 'session', session: null, ...(problem ? { problem } : {}) });
   }
 
-  function scheduleRefresh(delay: number) {
+  let renewing:Promise<void>|undefined;
+  let refreshAt=0;
+  function scheduleRefresh(delay:number){
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      serial = serial.then(async () => {
-        if (!session || disposed) return;
-        try {
-          const identity = await api.refresh();
-          if (disposed || !session) return;
-          if (identity.session_id !== session.identity.session_id || identity.device_id !== session.identity.device_id) {
-            clear('登录状态已失效，请重新登录');
-            return;
-          }
-          session.identity = identity;
-          broadcast({ type: 'token', token: identity.access_token });
-          scheduleRefresh(refreshMs);
-        } catch (error) {
-          if (disposed) return;
-          if (error instanceof ApiError && (error.status === 400 || error.status === 401)) clear('登录状态已过期，请重新登录');
-          else scheduleRefresh(retryMs);
+    refreshAt=Date.now()+delay;
+    timer=setTimeout(()=>void renew(),delay);
+  }
+  function renew(){
+    if(renewing)return renewing;
+    const expected=session;
+    const next=serial.then(async()=>{
+      if(!expected||disposed||expected!==session)return;
+      try{
+        const identity=await api.refresh();
+        if(disposed||expected!==session)return;
+        if(identity.session_id!==expected.identity.session_id||identity.device_id!==expected.identity.device_id){
+          clear('登录设备已变更，请重新登录');
+          return;
         }
-      });
-    }, delay);
+        expected.identity=identity;
+        setAccessToken(identity.access_token);
+        broadcast({type:'token',token:identity.access_token});
+        scheduleRefresh(refreshMs);
+        socket?.reconnectNow();
+      }catch(error){
+        if(disposed||expected!==session)return;
+        if(error instanceof ApiError&&error.code==='invalid_refresh'&&(error.status===400||error.status===401)){
+          clear('登录状态已过期，请重新登录');
+        }else scheduleRefresh(retryMs);
+      }
+    });
+    serial=next.catch(()=>undefined);
+    renewing=next.finally(()=>{renewing=undefined;});
+    return renewing;
   }
 
   async function enter(identity: SessionIdentity, fingerprint: string | null) {
+    setAccessToken(identity.access_token);
     const material = await api.handshakeFingerprint();
     if (disposed) return;
     if (evaluateFingerprint(fingerprint, material.fingerprint) === 'changed') {
@@ -189,7 +203,8 @@ export function createSessionOwner() {
           if (socket === connection) connection.ackSync(ids.filter(id => id !== null));
         });
       },
-      authFailed() { if (socket === connection) clear('登录状态已失效，请重新登录'); },
+      authFailed(){if(socket===connection)void renew();},
+      revoked(){if(socket===connection)clear('此设备已退出登录');},
     });
     socket = connection;
     outbox = createOutbox(identity.account_id + ':' + identity.device_id,
@@ -205,6 +220,7 @@ export function createSessionOwner() {
     async function run() {
       if (disposed) return;
       try {
+        if('lease' in message&&!(await requireOutbox()).holds(message.clientMsgId,message.lease))throw Error('上传租约已转移');
         switch (message.type) {
           case 'boot':
             if (!session) {
@@ -221,15 +237,30 @@ export function createSessionOwner() {
             }
             break;
           case 'login': {
-            const identity = await api.login(message.username, message.password, message.deviceId);
+            const identity = await api.login(message.username, message.password, message.deviceId,message.device);
             clear();
             setAccessToken(identity.access_token);
             try { await enter(identity, message.fingerprint); }
             catch (error) { clear(); throw error; }
             break;
           }
-          case 'logout': try { await api.logout(); } finally { clear(); } break;
-          case 'reconnect': socket?.reconnectNow(); break;
+          case 'logout': {
+            const previous=session;
+            try{
+              try{await api.logout();}
+              catch(error){
+                if(!(error instanceof ApiError)||error.status!==401||!previous||session!==previous)throw error;
+                // Already inside the serial queue. Calling renew() here would wait on ourselves.
+                const fresh=await api.refresh();
+                if(previous!==session||fresh.session_id!==previous.identity.session_id)break;
+                setAccessToken(fresh.access_token);
+                await api.logout();
+              }
+            }finally{clear();}
+            break;
+          }
+          case 'renew': await renew();break;
+          case 'reconnect': if(Date.now()>=refreshAt)await renew();else socket?.reconnectNow();break;
           case 'read': socket?.markRead(message.conversationId, message.seq); break;
           case 'send':
             if (!socket) throw new Error('连接尚未就绪，请重试');
@@ -245,12 +276,14 @@ export function createSessionOwner() {
           }
           case 'upload-claim': {
             const queue = await requireOutbox();
-            reply({ type: 'outbox-claim', id: message.id, granted: queue.claim(message.clientMsgId) });
+            reply({ type: 'outbox-claim', id: message.id, granted: queue.claim(message.clientMsgId,message.id) });
             break;
           }
+          case 'upload-renew':
           case 'upload-release': {
             const queue = await requireOutbox();
-            queue.releaseClaim(message.clientMsgId);
+            if(message.type==='upload-renew')queue.renewClaim(message.clientMsgId);
+            else queue.releaseClaim(message.clientMsgId);
             break;
           }
           case 'upload-progress': {

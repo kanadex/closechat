@@ -373,3 +373,39 @@ test('sticker assets use the independent stickers/ storage prefix', async () => 
     assert.equal(await store.get(key, bytes.length), null);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('temporary media shares the scheduler but never reads or populates its ordinary plaintext cache',async()=>{
+  const calls:(string|undefined)[]=[];
+  const scheduler=new MediaScheduler(async (_id,_variant,_signal,_reserve,access)=>{
+    calls.push(access);
+    return new Blob([access??'ordinary']);
+  },()=>0);
+  const read=async(access?:string)=>{
+    const blob=await new Promise<Blob|null>(resolve=>scheduler.subscribe('media','preview',resolve,()=>true,access));
+    return blob?.text();
+  };
+  assert.equal(await read(),'ordinary');
+  assert.equal(await read('a'),'a');
+  assert.equal(await read('a'),'a');
+  assert.equal(await read('b'),'b');
+  assert.equal(await read(),'ordinary');
+  assert.deepEqual(calls,[undefined,'a','a','b']);
+  scheduler.dispose();
+});
+
+test('media invalidation cancels downloads, ignores late results and drops memory cache',async()=>{
+  let calls=0;
+  let complete!:(blob:Blob)=>void;
+  let active!:AbortSignal;
+  const scheduler=new MediaScheduler(async (_id,_variant,signal)=>{
+    calls++;active=signal;
+    return new Promise<Blob>(resolve=>{complete=resolve;});
+  },()=>0);
+  let hits=0;
+  const load=()=>scheduler.subscribe('media','preview',()=>{hits++;},()=>true);
+  load();scheduler.dispose();assert.ok(active.aborted);complete(new Blob(['old']));
+  await new Promise(resolve=>setTimeout(resolve,0));assert.equal(hits,0);
+  load();complete(new Blob(['new']));await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(hits,1);scheduler.dispose();load();assert.equal(calls,3);
+  scheduler.dispose();complete(new Blob());
+});

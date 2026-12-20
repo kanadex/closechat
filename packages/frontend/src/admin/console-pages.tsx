@@ -8,7 +8,7 @@ import {
   Avatar, Badge, Button, Field, Input, ProgressBar, Spinner, Text, makeStyles, tokens,
 } from '@fluentui/react-components';
 import {
-  adminAuditActions, adminRolesForDisplay, auditActionLabel, userStatusLabels,
+  can, adminAuditActions, adminRolesForDisplay, auditActionLabel, userStatusLabels,
   type AdminActor, type AdminRole, type AdminAuditAction,
 } from '@closechat/shared/admin';
 import {
@@ -127,6 +127,15 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
       {token.dialog}
       <UserDetailDialog user={detail} onClose={() => setDetail(null)} busy={busyId === detail?.account_id}
         statusLabels={userStatusLabels} formatDateTime={formatDateTime}
+        manageDevices={(actor.is_root||can(actor.role,'users.devices'))&&(!detail?.is_root||actor.is_root)}
+        onRevoke={async(user,login)=>{
+          setBusyId(user.account_id);
+          try{
+            const proof=await token.ask('user.device.revoke',login);
+            if(proof)await adminApi.revokeDevice(user.account_id,login,proof);
+          }catch(error){toast.error('退出设备失败',errorText(error));}
+          finally{setBusyId('');}
+        }}
         onChangeStatus={(user, status) => { void changeStatus(user, status); }}
         onSaveProfile={async (user, patch) => {
           setBusyId(user.account_id);

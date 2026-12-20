@@ -3,6 +3,7 @@
  * writes, HttpOnly session cookie and a single error envelope. The console is served
  * from its own origin; the chat ingress never mounts these routes.
  */
+import { isPluginPage } from '@closechat/shared/endpoints';
 import Koa from 'koa';
 import { bodyParser } from '@koa/bodyparser';
 import { randomUUID } from 'node:crypto';
@@ -40,7 +41,7 @@ const offsetOf = (value: unknown): number => {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 };
 
-function cookieValue(header: string | undefined, name: string): string {
+export function cookieValue(header: string | undefined, name: string): string {
   if (!header) return '';
   for (const part of header.split(';')) {
     const index = part.indexOf('=');
@@ -119,6 +120,20 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     return service.reauth(actor, { password: body.password, totp: body.totp, action: body.action, target_id: body.target_id });
   }));
 
+  route('GET', ADMIN_EP.pluginLogs, wrap(async ({ session }) =>
+    service.pluginLogs(await service.actorFor(session!.accountId))));
+
+  for (const method of ['GET','POST']) {
+    route(method, ADMIN_EP.plugins, wrap(async ({ session, body }) =>
+      service.plugins(await service.actorFor(session!.accountId), method === 'POST' ? body : undefined)));
+  }
+
+  for (const method of ['GET','POST']) {
+    route(method, ADMIN_EP.pluginSchema, wrap(async ({ ctx,session, body }) =>
+      service.pluginSchema(await service.actorFor(session!.accountId),method==='POST'?body.plugin_id:ctx.query.plugin_id,
+        method === 'POST' ? body : undefined)));
+  }
+
   route('GET', ADMIN_EP.users, wrap(async ({ session, ctx }) => {
     const actor = await service.actorFor(session!.accountId);
     const query = typeof ctx.query.query === 'string' ? ctx.query.query.trim().toLowerCase() : '';
@@ -134,6 +149,15 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     });
     return null;
   }));
+
+  for(const method of ['GET','POST']){
+    route(method,ADMIN_EP.users+'/:id/devices',wrap(async({session,body,params,ctx})=>{
+      ctx.set('cache-control','no-store');
+      const actor=await service.actorFor(session!.accountId);
+      return method==='GET'?service.userDevices(actor,params.id!):
+        service.userDevices(actor,params.id!,String(body.login??''),String(body.action_token??''));
+    }));
+  }
 
   route('POST', ADMIN_EP.users + '/:id/status', wrap(async ({ session, body, params }) => {
     const actor = await service.actorFor(session!.accountId);
@@ -245,6 +269,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     }
   });
 
+  const parsePlugin = bodyParser({ enableTypes:['json'], jsonLimit:'2mb', jsonStrict:true, encoding:'utf-8' });
   const parseJson = bodyParser({ enableTypes: ['json'], jsonLimit: '32kb', jsonStrict: true, encoding: 'utf-8' });
 
   app.use(async (ctx) => {
@@ -275,7 +300,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
           ctx.body = { code: 'unsupported_media_type', message: '需要 application/json', data: null, request_id: ctx.state.requestId };
           return;
         }
-        await parseJson(ctx, async () => {});
+        await (ctx.path===ADMIN_EP.plugins ? parsePlugin : parseJson)(ctx, async () => {});
       }
       const match = routes.find(entry => entry.method === ctx.method && entry.pattern.test(ctx.path));
       if (!match) {
@@ -325,7 +350,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
         await send(ctx, 'admin.html', { root: webRoot });
         return;
       }
-      if (relative.includes('.')) {
+      if (relative.includes('.') && !isPluginPage(ctx.path, adminPath)) {
         await send(ctx, relative, { root: webRoot });
         return;
       }

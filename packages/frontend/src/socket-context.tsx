@@ -5,12 +5,14 @@
  */
 import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 import type { ServerFrame } from '@closechat/shared/protocol';
-import { socketStore } from './socket.ts';
+import { deliverDevices } from './secure-projection.ts';
 import { sessionStore } from './stores.ts';
+import { record } from './plugins/runtime.ts';
 import { sharedChat } from './session-channel.ts';
 import {
   applyPresence, conversationsStore, friendsStore, removeFriend, setConversations, upsertConversation, upsertFriend,
 } from './stores.ts';
+import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
 import { openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
 import { subscribeOutbox } from './session-channel.ts';
@@ -32,7 +34,24 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     async function deliver(frame: ServerFrame): Promise<void> {
       const authKey = sessionStore.get().device?.authKey;
       if (!authKey) return;
+      if(frame.type==='devices.changed'){
+        await deliverDevices(frame.packet);
+        return;
+      }
+      if (frame.type === 'plugins.changed') {
+        if (!frame.conversation_id) window.dispatchEvent(new Event('closechat:plugins'));
+        else {
+          if(frame.locked!==false && frame.seqs)void mediaCache.revoke(frame.conversation_id,frame.seqs);
+          window.dispatchEvent(new Event('closechat:invalidate'));
+        }
+        return;
+      }
+      if (frame.type === 'error') record('连接','请求未完成，错误码 '+frame.code,'warning');
       if (frame.type === 'sync.response') {
+        await deliverDevices();
+        record('连接','会话同步成功');
+        window.dispatchEvent(new Event('closechat:invalidate'));
+        window.dispatchEvent(new Event('closechat:plugins'));
         const [conversations, friends, requests] = await Promise.all([
           openConversations(authKey, frame.conversations),
           Promise.all(frame.friends.map(friend => openFriend(authKey, friend))),
@@ -72,8 +91,10 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       // Frames carry distinct projections; open them in arrival order so updates never reorder.
       queue.current = queue.current.then(() => deliver(frame)).catch(() => undefined);
     });
-    const reconnect = () => { if (socketStore.get().state !== 'ready') sharedChat.reconnectNow(); };
+    const reconnect = () => { if (!document.hidden) sharedChat.reconnectNow(); };
     window.addEventListener('online', reconnect);
+    window.addEventListener('pageshow',reconnect);
+    document.addEventListener('visibilitychange',reconnect);
     const stopUploader = startOutboxUploader();
     const stopOutbox = subscribeOutbox(items => {
       // 一个页面可能先加载，而持有队列的 worker 还在跑旧版本：把缺字段的快照补齐，
@@ -85,6 +106,8 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       stopOutbox();
       stopUploader();
       window.removeEventListener('online', reconnect);
+      window.removeEventListener('pageshow',reconnect);
+      document.removeEventListener('visibilitychange',reconnect);
     };
   }, []);
 

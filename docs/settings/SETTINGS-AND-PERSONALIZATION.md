@@ -12,6 +12,7 @@
 | --- | --- | --- | --- |
 | `/settings` | 设置 | 桌面显示设置总览；移动显示设置列表 | 无 |
 | `/settings/profile` | 资料与账户 | 头像、昵称、用户名、简介与加入时间概要 | 设置 |
+| `/settings/profile/devices` | [登录设备](LOGIN-DEVICES.md) | 单独分组在隐私之前。按登录或最后在线分日，当前设备只标识，其他设备可确认退出 | 资料与账户 |
 | `/settings/profile/edit` | 编辑资料 | 修改头像、用户名、昵称与简介 | 资料与账户 |
 | `/settings/privacy` | 隐私与可见范围 | 主页、昵称、简介、加入时间的可见范围，以及可搜索性与在线状态开关 | 设置 |
 | `/settings/security` | 安全与密码学指纹 | 服务器公钥指纹入口、当前设备与会话标识、传输边界说明 | 设置 |
@@ -117,7 +118,7 @@ flowchart TD
 
 个性化页提供三张可视化外观卡片：浅色、深色、跟随系统。卡片包含缩略的侧栏、消息气泡与背景预览，使用单选语义 `role="radiogroup"` 与 `role="radio"`，选中项有明确边框，宽组额外展示「当前」标签；点击立即生效，无需保存按钮。浅色与深色卡片不显示额外描述文案，外观模式卡片下方也不显示本机保存提示。右上角既有 ThemeToggle 同步更新，并保留相同三项。
 
-强调色提供六种本地色板：海洋蓝、松石青、紫罗兰、莓果红、琥珀橙、森林绿。每个色板用 `aria-pressed` 表明选择状态，点击立即生效。默认的海洋蓝直接使用原来的 `webLightTheme` / `webDarkTheme`，消息气泡等既有配色不变；只有其他强调色才通过 Fluent `createLightTheme` / `createDarkTheme` 从选中的主题色派生品牌色阶。品牌色阶必须沿用 Fluent 方向：低编号槽位偏深、高编号槽位偏浅，浅色主题的 `colorBrandBackground2` 取高槽位、深色主题取低槽位；反过来会让非默认强调色的自己消息气泡在深浅模式下背景反色。生成逻辑独立在 `theme-ramp.ts` 并由单测锁定方向。浅色、深色与强调色共同决定 FluentProvider 主题；不会改变服务器数据，也不上传到服务端。
+内置的[调色板插件](../../plugins/builtin/palette/README.md)提供六种本地色板：海洋蓝、松石青、紫罗兰、莓果红、琥珀橙、森林绿。色板界面由插件自己的 `ui/accent/index.html` 提供，在宿主隔离 iframe 中渲染，每个色板用 `aria-pressed` 表明选择状态，点击后经 `window.closechat.theme.setAccent` 交给宿主生效。没有界面文档的旧色板插件继续使用宿主原生色块降级。默认的海洋蓝直接使用原来的 `webLightTheme` / `webDarkTheme`，消息气泡等既有配色不变；只有其他强调色才通过 Fluent `createLightTheme` / `createDarkTheme` 从选中的主题色派生品牌色阶。品牌色阶必须沿用 Fluent 方向：低编号槽位偏深、高编号槽位偏浅，浅色主题的 `colorBrandBackground2` 取高槽位、深色主题取低槽位；反过来会让非默认强调色的自己消息气泡在深浅模式下背景反色。色阶计算位于[调色板入口](../../plugins/builtin/palette/src/client.ts)，宿主选择对应的 Fluent 主题。插件关闭后回到默认色并保留原始选择，重新启用时恢复。第三方色板按插件标识区分。浅色、深色与强调色共同决定 FluentProvider 主题；不会改变服务器数据，也不上传到服务端。
 
 | 偏好 | 存储键 | 读取方 | 刷新后 |
 | --- | --- | --- | --- |

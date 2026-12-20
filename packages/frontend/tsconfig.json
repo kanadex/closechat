@@ -17,6 +17,9 @@
     ],
     "baseUrl": "../..",
     "paths": {
+      "@closechat/plugin-sdk": ["plugins/sdk/index.d.ts"],
+      "react/jsx-runtime": ["packages/frontend/node_modules/@types/react/jsx-runtime.d.ts"],
+      "react/jsx-dev-runtime": ["packages/frontend/node_modules/@types/react/jsx-dev-runtime.d.ts"],
       "@closechat/shared/*": [
         "packages/shared/src/*"
       ]

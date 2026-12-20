@@ -4,6 +4,7 @@
  * media_objects row (the same contract as an uploaded image), so message storage, download
  * authorization, recall and cleanup keep their existing rules.
  */
+import { readableBy } from '../plugins/loader.ts';
 import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Context } from 'koa';
 import type { Pool, PoolConnection, ResultSetHeader } from 'mysql2/promise';
@@ -519,7 +520,7 @@ export class ChatStickers {
       'JOIN users viewer ON viewer.account_id = member.account_id ' +
       'WHERE o.media_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) ' +
       "AND viewer.status = 'active' AND m.recalled_at IS NULL " +
-      'AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id) LIMIT 1',
+      'AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id)' + readableBy(this.pool,'viewer.account_id') + ' LIMIT 1',
       [mediaId, claims.sub],
     );
     const row = (rows as Location[])[0];

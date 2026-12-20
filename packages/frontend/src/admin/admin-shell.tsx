@@ -16,13 +16,13 @@ import {
 import { adminRolesForDisplay, type AdminActor } from '@closechat/shared/admin';
 import { AppMenu } from '../surface-motion.tsx';
 import { AvatarView, ThemeToggle } from '../ui.tsx';
-import { navigate, usePath } from '../router.tsx';
+import { navigate, tabResume, usePath } from '../router.tsx';
 
 export const SIDEBAR_WIDTH = 260;
 export const SIDEBAR_COLLAPSED_WIDTH = 68;
 const COLLAPSE_KEY = 'closechat-admin-nav-collapsed';
 const DESKTOP_QUERY = '(min-width: 960px)';
-const TAB_SEGMENTS = ['users', 'invitations', 'grants', 'audit'] as const;
+const TAB_SEGMENTS = ['users', 'invitations', 'grants', 'audit', 'plugins', 'logs'] as const;
 
 export type AdminTab = (typeof TAB_SEGMENTS)[number];
 
@@ -40,11 +40,14 @@ function isAdminTab(value: unknown): value is AdminTab {
 /** Drops a trailing tab segment, so /admin/grants resolves to the mounted base path. */
 export function adminBasePath(pathname: string): string {
   const segments = pathname.split('/').filter(Boolean);
+  const plugins = segments.lastIndexOf('plugins');
+  if (plugins >= 0) return '/' + segments.slice(0,plugins).join('/');
   if (segments.length > 0 && isAdminTab(segments[segments.length - 1])) segments.pop();
   return '/' + segments.join('/');
 }
 
 export function tabFromPath(pathname: string): AdminTab | null {
+  if (pathname.split('/').includes('plugins')) return 'plugins';
   const last = pathname.split('/').filter(Boolean).pop();
   return isAdminTab(last) ? last : null;
 }
@@ -131,6 +134,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
   const styles = useStyles();
   const path = usePath();
   const base = adminBasePath((path.split('?')[0] ?? '/'));
+  useEffect(() => { tabResume.save('admin:tab:'+tab,path); },[path,tab]);
   const isDesktop = useMediaQuery(DESKTOP_QUERY);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -147,7 +151,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
   });
 
   const go = (key: AdminTab) => {
-    navigate(tabHref(base, key));
+    navigate(tabResume.read<string>('admin:tab:'+key) ?? tabHref(base, key));
     setDrawerOpen(false);
   };
 

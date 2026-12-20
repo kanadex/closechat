@@ -8,7 +8,8 @@ import { test } from 'node:test';
 
 import { resolveDatabaseTargets } from '../src/database.ts';
 import { chatMessageExtensionColumns, databaseSchema } from '../src/schema.ts';
-import { isDeferredMessageColumn, isPendingChatMessageExtension, planSchema } from '../src/schema-reconcile.ts';
+import { checkStartupSchema, SchemaReviewRequired, isDeferredMessageColumn, isPendingChatMessageExtension,
+  planSchema, pluginTableNames } from '../src/schema-reconcile.ts';
 import type { TableDefinition } from '../src/schema.ts';
 
 
@@ -45,6 +46,26 @@ test('the anchor column degrades one display rule instead of the whole media upg
   assert.equal(isPendingChatMessageExtension(anchor), true);
   assert.equal(isDeferredMessageColumn({ table: 'messages', sql: 'ALTER TABLE `messages` ADD COLUMN `content_format` TINYINT UNSIGNED NOT NULL DEFAULT 0' }), false);
   assert.equal(isDeferredMessageColumn({ table: 'media_objects', sql: 'CREATE TABLE IF NOT EXISTS media_objects' }), false);
+});
+
+test('startup identifies mandatory session columns and keeps optional upgrades separate', () => {
+  const table = 'chat_refresh_sessions';
+  const columns = ['login_ip', 'last_seen_at'];
+  const actions = columns.map(column => ({ table, sql: 'ALTER TABLE `chat_refresh_sessions` ADD COLUMN `' + column + '` VARCHAR(45) NULL' }));
+  const optional = { table: 'messages', sql: 'ALTER TABLE `messages` ADD COLUMN `anchor_seq` BIGINT UNSIGNED NULL' };
+  assert.throws(() => checkStartupSchema('business', { actions: [...actions, optional], blockers: [] }), error => {
+    assert.ok(error instanceof SchemaReviewRequired);
+    for (const column of columns) assert.ok(error.message.includes(table + '.' + column));
+    assert.match(error.message, /pnpm run db:plan/);
+    assert.doesNotMatch(error.message, /ALTER TABLE|anchor_seq/);
+    return true;
+  });
+  assert.equal(checkStartupSchema('business', { actions: [optional], blockers: [] }).pluginsReady, true);
+  assert.throws(() => checkStartupSchema('keys', { actions: [optional], blockers: [] }), SchemaReviewRequired);
+  assert.throws(() => checkStartupSchema('audit', { actions: [], blockers: ['incompatible index'] }), SchemaReviewRequired);
+  const core = pluginTableNames.map(table => ({ table, sql: 'CREATE TABLE IF NOT EXISTS `' + table + '` (id INT)' }));
+  assert.equal(checkStartupSchema('business', { actions: core, blockers: [] }).pluginsReady, false);
+  assert.throws(() => checkStartupSchema('business', { actions: core.slice(1), blockers: [] }), SchemaReviewRequired);
 });
 
 test('incremental planner keeps existing rows and flags unsafe additions', () => {

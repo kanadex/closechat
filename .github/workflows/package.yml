@@ -4,7 +4,7 @@ name: package
 
 on:
   push:
-    branches: [main, master]
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,16 @@ jobs:
           test -f unpacked/packages/api-server/dist/server.js
           test -f unpacked/packages/api-server/dist/admin-server.js
           test -f unpacked/start.sh
+          test -s unpacked/plugins/dist/index.json
+          python3 - <<'PY'
+          import json, pathlib, zipfile
+          for p in json.load(open('unpacked/plugins/dist/index.json')):
+              path = pathlib.Path('unpacked/plugins/dist/store') / p['id'] / p['version'] / 'closechat.plugin.ccplug'
+              with zipfile.ZipFile(path) as archive:
+                  manifest = json.loads(archive.read('manifest.json'))
+                  assert manifest['id'] == p['id'] and manifest['version'] == p['version']
+                  assert 'client.js' in archive.namelist() or 'server.js' in archive.namelist()
+          PY
           if [ -d unpacked/packages/api-server/src ]; then echo "归档不得包含服务端源码"; exit 1; fi
           node --check unpacked/packages/api-server/dist/server.js
       - uses: actions/upload-artifact@v4

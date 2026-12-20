@@ -8,7 +8,7 @@ import { placedImages, type ChatType, type MediaPlacement, type MessageContent, 
 
 export type StoredConversationState = Omit<ConversationState, 'peer_avatar' | 'last_message'> & {
   peer_avatar: string | null;
-  last_message: Omit<MessagePreview, 'ciphertext'> & { text: string } | null;
+  last_message: Omit<MessagePreview, 'ciphertext'> & { text: string; protected_by?: string } | null;
 };
 
 export interface AppendInput {
@@ -192,6 +192,7 @@ export async function readHistoryWindow(
 }
 
 export interface MessageStore {
+  projectedContent?(message: StoredMessage, device: string): Promise<MessageContent>;
   participants(conversationId: string): Promise<string[]>;
   devicesOf(accountId: string): Promise<string[]>;
   friendsOf(accountId: string): Promise<Array<{ account_id: string; username: string; nickname: string; avatar: string | null; shares_presence: boolean }>>;

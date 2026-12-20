@@ -110,7 +110,7 @@ test('overlapping history pages read each device key once and seal each row for 
     const key = sealed.get(id);
     return [key ? [{ sealed_key: key }] : []];
   } } as unknown as Pool;
-  const business = { execute: async () => [[{ present: 1 }]] } as unknown as Pool;
+  const business = { execute: async (sql:string) => sql.includes('FROM plugin_guards') ? [[]] : [[{ present: 1 }]] } as unknown as Pool;
   const store = new MySqlChatStore(business, keys, keyMaterial, keyMaterial);
   for (const [deviceId, authKey] of deviceKeys) await store.saveDeviceKey({ accountId: deviceId, deviceId, authKey });
   const rows = Array.from({ length: 50 }, (_, index) => ({

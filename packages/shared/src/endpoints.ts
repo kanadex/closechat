@@ -7,11 +7,23 @@ export const API_NAMESPACE = '/api';
 export const DEFAULT_WS_PATH = '/ws';
 export const DEFAULT_ADMIN_PATH = '/admin';
 
+// Only mounted document routes may contain a dotted plugin ID. Vite source files can have the same basename.
+export function isPluginPage(path: string, mount = ''): boolean {
+  if (!mount && /^\/messages\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+\/?$/.test(path)) return true;
+  if (!mount && /^\/settings\/plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+\/?$/.test(path)) return true;
+  if (!path.startsWith(mount + '/plugins/')) return false;
+  const relative = path.slice(mount.length);
+  return mount
+    ? /^\/plugins\/(?:policy\/)?[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+\/?$/.test(relative)
+    : /^\/plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+(?:\/page)?\/?$/.test(relative);
+}
+
 export const EP = {
   auth: {
     register: API_BASE_PATH + '/auth/register',
     login: API_BASE_PATH + '/auth/login',
     refresh: API_BASE_PATH + '/auth/refresh',
+    devices: API_BASE_PATH + '/auth/devices',
     logout: API_BASE_PATH + '/auth/logout',
     handshake: API_BASE_PATH + '/auth/handshake',
   },
@@ -52,6 +64,9 @@ export const EP = {
     object: (mediaId: string, variant: 'preview' | 'original') => API_BASE_PATH + '/media/' + encodeURIComponent(mediaId) + '/' + variant,
   },
   messageTrash: API_BASE_PATH + '/message-trash',
+  plugins: API_BASE_PATH + '/plugins',
+  pluginRoutes: API_BASE_PATH + '/plugin',
+  pluginRoute: (pluginId: string, path: string) => API_BASE_PATH + '/plugin/' + encodeURIComponent(pluginId) + '/' + path,
   search: API_BASE_PATH + '/search',
   messageSettings: API_BASE_PATH + '/settings/messages',
   conversations: {

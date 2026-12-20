@@ -6,12 +6,13 @@
  * built trees instead.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { watch, existsSync, readdirSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostForUrl, localAdapters, primaryUrl, readListenerConfig, readRequiredEnv } from '../packages/api-server/src/listener.ts';
 import { resolveEnvironment } from '../packages/api-server/src/config.ts';
+import { SchemaReviewRequired } from '../packages/api-server/src/schema-reconcile.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const frontend = join(root, 'packages', 'frontend');
@@ -31,8 +32,8 @@ const chat = readListenerConfig('chat', true, environment);
 const admin = readListenerConfig('admin', true, environment);
 const adminPath = readRequiredEnv('CLOSECHAT_ADMIN_PATH', environment);
 const services = [
-  { name: 'chat', ...chat, path: '/', hostKey: 'CLOSECHAT_HOST', portKey: 'CLOSECHAT_DEV_HTTP_PORT', script: 'packages/api-server/src/server.ts', dirs: ['packages/api-server/src', 'packages/ws-server/src', 'packages/shared/src'] },
-  { name: 'admin', ...admin, path: adminPath + '/', hostKey: 'CLOSECHAT_ADMIN_HOST', portKey: 'CLOSECHAT_DEV_ADMIN_PORT', script: 'packages/api-server/src/admin/admin-server.ts', dirs: ['packages/api-server/src', 'packages/shared/src'] },
+  { name: 'chat', ...chat, path: '/', hostKey: 'CLOSECHAT_HOST', portKey: 'CLOSECHAT_DEV_HTTP_PORT', script: 'packages/api-server/src/server.ts', dirs: ['packages/plugin-loader', 'packages/api-server/src', 'packages/ws-server/src', 'packages/shared/src'] },
+  { name: 'admin', ...admin, path: adminPath + '/', hostKey: 'CLOSECHAT_ADMIN_HOST', portKey: 'CLOSECHAT_DEV_ADMIN_PORT', script: 'packages/api-server/src/admin/admin-server.ts', dirs: ['packages/plugin-loader', 'packages/api-server/src', 'packages/shared/src'] },
 ];
 const viteBin = join(frontend, 'node_modules', 'vite', 'bin', 'vite.js');
 const children = new Map();
@@ -90,7 +91,7 @@ async function checkPort(entry) {
 }
 
 function sourceSnapshot(dirs) {
-  const rows = [];
+  const rows = [String(statSync(join(root,'plugins/dist/index.json')).mtimeMs)];
   for (const dir of dirs.map(dir => join(root, dir))) {
     const walk = (current) => {
       for (const entry of readdirSync(current, { withFileTypes: true })) {
@@ -105,6 +106,8 @@ function sourceSnapshot(dirs) {
   }
   return rows.sort().join('|');
 }
+
+let ready = false;
 
 /**
  * Supervises one process: a source change replaces it, an unexpected exit is retried a few
@@ -136,6 +139,12 @@ function startService(entry) {
     });
     child.once('exit', (code, signal) => {
       if (stopping || restarting) return;
+      if (code === SchemaReviewRequired.exitCode) {
+        console.error('[dev] ' + entry.name + ' 等待数据库结构审阅，已停止自动重试。完成同步后重新运行 pnpm run dev');
+        // A failed hot reload must not take the other, healthy listener down.
+        if (!ready) void stopAll(1);
+        return;
+      }
       console.error('[dev] ' + entry.name + ' 意外退出（' + (signal ?? code) + '）');
       retryLater();
     });
@@ -240,7 +249,12 @@ function build() {
 function printPlan(started) {
   for (const entry of services) {
     const url = primaryUrl(entry.host, entry.port, entry.path, localAdapters()) || '没有可访问地址';
-    console.log('[dev] ' + (entry.name === 'chat' ? '聊天' : '管理') + ' ' + url);
+    if (entry.name === 'chat' && ['127.0.0.1','0.0.0.0','::','::1'].includes(entry.host)) {
+      console.log('[dev] 聊天 http://localhost:' + entry.port + '/');
+      console.log('[dev] 聊天 IP ' + url);
+    } else {
+      console.log('[dev] ' + (entry.name === 'chat' ? '聊天' : '管理') + ' ' + url);
+    }
   }
   console.log('[dev] ' + (started ? '就绪' : dryRun ? '启动预览' : '端口检查通过') + ' · 令牌 .local/admin-bootstrap.txt');
 }
@@ -253,9 +267,25 @@ async function main() {
     printPlan(false);
     return;
   }
+  function compilePlugins() {
+    const task=spawnSync(process.execPath,[join(root,'scripts/build/plugins.mjs')],{cwd:root,stdio:'inherit'});
+    if (task.status!==0) throw Error('插件构建失败');
+  }
+  compilePlugins();
+  let pending;
+  const watcher=watch(join(root,'plugins'),{recursive:true},(_,file)=>{
+    if(!file || !/^(builtin|sdk)[\\/]/.test(file) || /[\\/](dist|node_modules)[\\/]/.test(file))return;
+    clearTimeout(pending);
+    pending=setTimeout(()=>{
+      try { compilePlugins(); }
+      catch { console.error('[dev] 插件构建失败，修正后保存源码重试'); }
+    },250);
+  });
+  watcher.unref();
   if (serveBuilt) build();
   for (const entry of services) startService(entry);
   await Promise.all(services.map(entry => waitForService(entry, 60_000)));
+  ready = true;
   printPlan(true);
 }
 

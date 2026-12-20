@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { brandRamp } from '../src/theme-ramp.ts';
+import { brandRamp } from '../../../plugins/builtin/palette/src/client.ts';
 
 const bases = ['#0f6cbd', '#038387', '#8764b8', '#c2397d', '#bc4b09', '#2e8b57'];
 const luma = (hex: string) => {

@@ -3,8 +3,10 @@
  * the same avatar, summary and unread markup. Selection in dialogs uses Fluent List's own
  * single-selection checkmark instead of a second custom set of choice buttons.
  */
-import { memo } from 'react';
-import { List, ListItem, Badge, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { memo, useState } from 'react';
+import { SearchRegular } from '@fluentui/react-icons';
+import { AppDialog, dialogAnchor, type Anchor } from '../surface-motion.tsx';
+import { Button, DialogSurface, DialogBody, DialogTitle, DialogActions, DialogContent, Input, List, ListItem, Badge, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import type { Conversation } from '../api.ts';
 import { formatListTime } from '../format.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
@@ -31,20 +33,24 @@ export const useConversationListStyles = makeStyles({
   rowMainNarrow: { '@container conversation-list (max-width: 160px)': { alignItems: 'center', width: '100%' } },
   rowTitleNarrow: { '@container conversation-list (max-width: 160px)': { justifyContent: 'center', width: '100%' } },
   pickerList: { display: 'flex', flexDirection: 'column', width: '100%', maxHeight: '50vh', overflowY: 'auto' },
-  pickerItem: { cursor: 'pointer' },
+  search: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 },
 });
 
-export function summaryOf(conversation: Conversation, accountId: string): string {
+export function summaryOf(conversation: Conversation, accountId: string, placeholder = ''): string {
   const last = conversation.last_message;
   if (!last) return conversation.is_friend ? '还没有消息' : '非好友，历史保留';
+  if (last.protected_by) return placeholder;
   const prefix = last.sender_account_id === accountId ? '我：' : '';
   return prefix + last.text.replace(/\s+/g, ' ');
 }
+
+import {usePluginRuntime} from '../plugins/runtime.ts';
 
 function ConversationIdentity({ conversation, accountId, now, avatarButton, onProfile }: {
   conversation: Conversation; accountId: string; now: number; avatarButton: boolean; onProfile?: (name: string) => void;
 }) {
   const styles = useConversationListStyles();
+  const binding=usePluginRuntime(conversation.last_message?.protected_by ?? '');
   const avatar = <AvatarView name={conversation.peer_nickname || conversation.peer_username} src={conversation.peer_avatar} size={40} />;
   return <>
     {avatarButton
@@ -57,7 +63,7 @@ function ConversationIdentity({ conversation, accountId, now, avatarButton, onPr
         {conversation.is_friend ? null : <Badge size="small" className={styles.compactHidden} appearance="outline" color="warning">非好友</Badge>}
       </span>
       <Text size={200} className={mergeClasses(styles.ellipsis, styles.compactHidden)} style={{ color: tokens.colorNeutralForeground3 }}>
-        {summaryOf(conversation, accountId)}
+        {summaryOf(conversation, accountId, binding?.bubble?.masked?.placeholder)}
       </Text>
     </span>
     <span className={mergeClasses(styles.rowMeta, styles.rowMetaNarrow)}>
@@ -86,16 +92,56 @@ export const ConversationRow = memo(function ConversationRow({ conversation, acc
   </div>;
 });
 
-export function ConversationPicker({ conversations, value, accountId, onChange }: {
+type PickerProps = {
   conversations: readonly Conversation[]; value: string; accountId: string; onChange: (conversationId: string) => void;
+  disabled?: boolean; empty?: string;
+};
+
+export function ConversationPicker({ conversations, disabled, empty, ...props }: PickerProps) {
+  const [query, setQuery] = useState('');
+  const styles = useConversationListStyles();
+  const term = query.trim().toLocaleLowerCase();
+  const filtered = conversations.filter(item => [item.peer_nickname, item.peer_username].some(name =>
+    name?.toLocaleLowerCase().includes(term)));
+  return <div className={styles.search}>
+    <Input aria-label="搜索会话" placeholder="搜索会话" contentBefore={<SearchRegular />} type="search"
+      value={query} disabled={disabled} onChange={(_, data) => setQuery(data.value)} />
+    <Text weight="semibold">{term ? '搜索结果' : '最近会话'}</Text>
+    {filtered.length ? <ConversationChoices {...props} conversations={filtered} /> :
+      <Text role="status">{term ? '没有匹配的会话' : empty ?? '暂无会话'}</Text>}
+  </div>;
+}
+
+export function ConversationPickerDialog({ conversations, accountId, onResult, anchor }: Pick<PickerProps, 'conversations' | 'accountId'> & {
+  anchor?:Anchor|null;
+  onResult: (value: string | null) => void;
 }) {
+  const [value, select] = useState('');
+  const [result, close] = useState<string | null>();
+  const selected = conversations.find(item => item.conversation_id === value);
+  return <AppDialog open={result === undefined} onExited={() => onResult(result ?? null)}
+    onOpenChange={(_, data) => { if (!data.open) close(null); }}>
+    <DialogSurface ref={node=>dialogAnchor(node,anchor)}><DialogBody>
+      <DialogTitle>选择会话</DialogTitle>
+      <DialogContent>
+        <ConversationPicker conversations={conversations} accountId={accountId} value={value} onChange={select} />
+        <Text aria-live="polite">{selected && '已选 ' + (selected.peer_nickname || selected.peer_username)}</Text>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => close(null)}>取消</Button>
+        <Button appearance="primary" disabled={!selected} onClick={() => close(value)}>确定</Button>
+      </DialogActions>
+    </DialogBody></DialogSurface>
+  </AppDialog>;
+}
+
+function ConversationChoices({ conversations, value, accountId, onChange }: PickerProps) {
   const styles = useConversationListStyles();
   const now = useCalendarClock();
-  if (!conversations.length) return <Text size={200}>暂无可转发的会话</Text>;
   return <List className={styles.pickerList} aria-label="选择目标会话" selectionMode="single"
     selectedItems={value ? [value] : []} onSelectionChange={(_, data) => {
       const selected = data.selectedItems[0];
-      if (typeof selected === 'string') onChange(selected);
+      onChange(typeof selected === 'string' ? selected : '');
     }}>
     {conversations.map(conversation => <ListItem key={conversation.conversation_id} value={conversation.conversation_id}
       data-conversation-choice={conversation.conversation_id} className={mergeClasses(styles.row, value === conversation.conversation_id ? styles.rowActive : '')}>

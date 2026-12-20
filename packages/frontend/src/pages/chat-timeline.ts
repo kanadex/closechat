@@ -116,6 +116,8 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   const deleteAction = useRef<{ id: string; timer: number; batch: boolean }>();
   const deletedSeqs = useRef(new Set<number>());
   const active = useRef<AbortController>();
+  const commitOlder=useRef<(signal:AbortSignal,commit:()=>void)=>Promise<void>>();
+  const intent = useRef<{direction:Direction; seq:number|undefined}>();
   const bounds = useRef({ first: 0, last: 0, older: false, newer: false, loaded: false });
   const live = useRef(new Map<number, TimelineMessage>());
   const recalled = useRef(new Set<number>());
@@ -165,6 +167,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
+    intent.current = {direction,seq};
     setBusy(direction);
     setPageError(undefined);
     if (direction === 'latest' && !window.loaded) setPhase('loading');
@@ -175,22 +178,26 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       const page = await api.history(conversationId, opts, controller.signal);
       const rows = await Promise.all(page.messages.map(decode));
       if (controller.signal.aborted) return;
-      const replace = direction === 'latest' || direction === 'around';
-      if (direction === 'around') follow(false);
-      else if (direction === 'latest') follow(true);
-      const older = direction === 'newer' ? window.older : page.has_more;
-      const newer = direction === 'older' ? window.newer : page.has_newer;
-      bounds.current = {
-        first: direction === 'newer' ? window.first : page.next_before ?? (replace ? 0 : window.first),
-        last: direction === 'older' ? window.last : page.next_after ?? (replace ? 0 : window.last),
-        older, newer, loaded: true,
+      const commit=()=>{
+        const replace = direction === 'latest' || direction === 'around';
+        if (direction === 'around') follow(false);
+        else if (direction === 'latest') follow(true);
+        const older = direction === 'newer' ? window.older : page.has_more;
+        const newer = direction === 'older' ? window.newer : page.has_newer;
+        bounds.current = {
+          first: direction === 'newer' ? window.first : page.next_before ?? (replace ? 0 : window.first),
+          last: direction === 'older' ? window.last : page.next_after ?? (replace ? 0 : window.last),
+          older, newer, loaded: true,
+        };
+        apply(rows, replace);
+        flushLive();
+        setHasOlder(older);
+        setHasNewer(newer);
+        setPhase('ready');
+        if (direction === 'latest') reportProblem('');
       };
-      apply(rows, replace);
-      flushLive();
-      setHasOlder(older);
-      setHasNewer(newer);
-      setPhase('ready');
-      if (direction === 'latest') reportProblem('');
+      if(direction==='older'&&commitOlder.current)await commitOlder.current(controller.signal,commit);
+      else commit();
     } catch (error) {
       if (controller.signal.aborted) return;
       const message = describeError(error);
@@ -233,7 +240,75 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   useEffect(() => {
     let disposed = false;
     let receiving = Promise.resolve();
-    const unsubscribe = socket.subscribe((frame: ServerFrame) => {
+    let epoch = 0;
+    // Refresh visibility *inside* the reading window. A policy notification
+    // isn't a jump: never replace the window, reset its cursors or change follow.
+    const refresh = new Set<number>();
+    let updating:AbortController|undefined;
+    async function refreshRows(controller:AbortController){
+      const {signal}=controller;
+      while(refresh.size&&!signal.aborted){
+        const seq=refresh.values().next().value!;
+        try{
+          const page=await api.history(conversationId,{around_seq:seq},signal);
+          if(signal.aborted)return;
+          const affected=page.messages.filter(row=>refresh.has(row.seq));
+          const decoded=await Promise.all(affected.map(decode));
+          if(signal.aborted)return;
+          refresh.delete(seq);
+          for(const row of decoded)refresh.delete(row.seq);
+          setRows(previous=>{
+            const present=new Set(previous.map(row=>row.seq));
+            const changes=decoded.filter(row=>present.has(row.seq)&&!deletedSeqs.current.has(row.seq));
+            return changes.length?mergeTimeline(previous,changes,recalled.current):previous;
+          });
+        }catch(error){
+          if(!signal.aborted)reportProblem(describeError(error));
+          return;
+        }
+      }
+    }
+    const receive = (frame: ServerFrame) => {
+      if (frame.type === 'plugins.changed' && frame.conversation_id === conversationId) {
+        epoch++;
+        const changed = new Set(frame.seqs);
+        updating?.abort();
+        for(const seq of changed){
+          if(frame.locked===true)refresh.delete(seq);
+          else if(seq>=bounds.current.first&&seq<=bounds.current.last)refresh.add(seq);
+        }
+        // A page already being decrypted could still contain a superseded
+        // projection. Restart that exact request, including pagination intent.
+        if(active.current&&intent.current){
+          active.current.abort();
+          active.current=undefined;
+          void load(intent.current.direction,intent.current.seq);
+        }
+        live.current.clear();
+        if(frame.locked!==false)setRows(rows => {
+          // The local receipt and the socket notification can describe the
+          // same change. Preserve identity for the entire list on a repeat.
+          let next:TimelineMessage[]|undefined;
+          rows.forEach((row,index)=>{
+            if (changed.has(row.seq)) {
+              if(row.is_recalled || row.system || (row.protected_by && row.protected_by===frame.plugin_id))return;
+              const { key, seq, own, from, at, status } = row;
+              next??=rows.slice();
+              next[index]={key,seq,own,from,at,status,protected_by:frame.plugin_id??row.protected_by??'plugin',text:''};
+            } else if (row.reply_to && changed.has(row.reply_to.reply_to_msg_id)) {
+              const {reply_to,...rest}=row;
+              next??=rows.slice();
+              next[index]=rest;
+            }
+          });
+          return next??rows;
+        });
+        if(refresh.size){
+          updating=new AbortController();
+          void refreshRows(updating);
+        }
+        return;
+      }
       if (frame.type === 'message.deleted' && frame.conversation_id === conversationId) {
         for (const seq of frame.seqs) deletedSeqs.current.add(seq);
         removeRows(frame.seqs);
@@ -250,18 +325,28 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           .filter(mark => mark.conversation_id === conversationId).map(mark => mark.seq));
         removeRows([...deletedSeqs.current]);
         const restored = [...previous].filter(seq => !deletedSeqs.current.has(seq));
-        if (restored.length) void load('latest');
+        if (bounds.current.loaded) {
+          updating?.abort();
+          refresh.clear();
+          // A reconnect can miss protection changes for rows older than the sync window.
+          epoch++;
+          live.current.clear();
+          setRows([]);
+          if (bounds.current.newer) void load('around', bounds.current.first);
+          else void load('latest');
+        } else if (restored.length) void load('latest');
       }
       if (frame.type === 'message.new' || frame.type === 'sync.response') {
         const incoming = (frame.type === 'message.new' ? [frame.message] : frame.messages)
           .filter(message => message.conversation_id === conversationId);
+        const before = epoch;
         receiving = receiving.then(async () => {
           if (disposed) return;
           for (const message of incoming) {
             try {
               const row = await decode({ seq: message.seq, sender: message.sender_account_id, at: message.created_at,
                 ciphertext: message.ciphertext, ...(message.anchor_seq === undefined ? {} : { anchor_seq: message.anchor_seq }) });
-              if (disposed) return;
+              if (disposed || epoch !== before) return;
               if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
               if (row.is_recalled) recalled.current.add(row.seq);
               let committed = row;
@@ -325,9 +410,17 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         else setNotice('已移入消息回收站');
         return;
       }
-    });
+    };
+    const unsubscribe = socket.subscribe(receive);
+    const local = (event: Event) => {
+      const {conversation,seqs,pluginId,locked} = (event as CustomEvent).detail;
+      receive({ type:'plugins.changed',conversation_id:conversation,seqs,plugin_id:pluginId,locked });
+    };
+    window.addEventListener('closechat:protection',local);
     return () => {
       disposed = true;
+      updating?.abort();
+      window.removeEventListener('closechat:protection',local);
       unsubscribe();
       window.clearTimeout(recallAction.current?.timer);
       window.clearTimeout(recallBatch.current?.timer);
@@ -460,7 +553,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
   return { resume, resumeKey, messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
-    pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
+    commitOlder, pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
     pinTick, requestRecall, recallPending, requestRecallMany, recallBatchPending,
     requestDelete, deletePending, deleteBatchPending };
 }

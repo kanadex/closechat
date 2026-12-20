@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDisplayRows, rowSequence, type DisplayRow } from '../../packages/frontend/src/pages/timeline-rows.ts';
+import { readingShift, buildDisplayRows, rowSequence, type DisplayRow } from '../../packages/frontend/src/pages/timeline-rows.ts';
 import { timelineGapMs } from '../../packages/shared/src/time-format.ts';
 import { mergeTimeline, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
 
@@ -123,4 +123,17 @@ test('a committed row is never duplicated by a later history delivery', () => {
   const rows = mergeTimeline([committed], [fromHistory], new Set());
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.key, 'local:client-1');
+});
+
+test('reading anchor follows the next surviving row across reflows, removals and page boundaries',()=>{
+  const sizes=(...rows:[string,number][])=>rows.map(([key,height])=>({key,height,message:key!=='day'}));
+  const before=sizes(['a',64],['day',30],['b',1800],['c',60],['d',52]);
+  const short=sizes(['a',64],['day',30],['b',40],['c',60],['d',52]);
+  assert.equal(readingShift(before,short,1910),-1760);
+  assert.equal(readingShift(short,before,120),1760);
+  assert.equal(readingShift(before,short,60),0);
+  assert.equal(readingShift(before,sizes(['a',64],['d',52]),1900),-1890);
+  assert.equal(readingShift(before,[...sizes(['older',72]),...before,...sizes(['later',77])],1300),72);
+  assert.equal(readingShift(before,sizes(['other',120]),120),0);
+  assert.equal(readingShift(before,[...before,...sizes(['later',77])],2400),0);
 });

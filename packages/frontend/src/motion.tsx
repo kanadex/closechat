@@ -61,7 +61,7 @@ const useTransitionStyles = makeStyles({
   surface: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 },
 });
 
-export function PageTransition({ path, children }: { path: string; children: ReactNode }) {
+export function PageTransition({ path, children, preserve = false }: { path: string; children: ReactNode; preserve?: boolean }) {
   const styles = useTransitionStyles();
   const surface = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(path);
@@ -106,6 +106,6 @@ export function PageTransition({ path, children }: { path: string; children: Rea
   useLayoutEffect(() => () => { active.current?.cancel(); }, []);
 
   return <div ref={surface} className={styles.surface} data-route-state={leaving ? 'leaving' : 'current'}>
-    <div key={shown} className={styles.surface}>{leaving ? displayed.current : children}</div>
+    <div key={preserve ? undefined : shown} className={styles.surface}>{leaving ? displayed.current : children}</div>
   </div>;
 }

@@ -32,9 +32,12 @@ export class RedisPresence implements PresenceStore {
   }
 
   async refresh(accountId: string, deviceId: string): Promise<void> {
-    await this.redis.expire(this.deviceKey(deviceId), presenceLeaseSeconds);
+    if(!await this.redis.expire(this.deviceKey(deviceId), presenceLeaseSeconds))await this.markOnline(accountId,deviceId);
   }
 
+  async deviceStatus(_account:string,deviceId:string):Promise<Presence>{
+    return await this.redis.exists(this.deviceKey(deviceId))?'online':'offline';
+  }
   async statusOf(accountId: string): Promise<Presence> {
     const devices = await this.redis.smembers(this.accountKey(accountId));
     if (devices.length === 0) return 'offline';

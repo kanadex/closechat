@@ -1,0 +1,74 @@
+{
+  "id": "closechat.palette",
+  "name": "调色板",
+  "description": "为个性化页添加六种强调色，跟随浅色或深色外观调整品牌色阶。",
+  "icon": "palette",
+  "category": "appearance",
+  "client": {
+    "journal": {
+      "loaded":"强调色色阶已就绪",
+      "events": {
+        "saved":{"level":"info","message":"已切换强调色"},
+        "failed":{"level":"warning","message":"无法保存强调色"}
+      }
+    },
+    "slots": [
+      "appearance.accent"
+    ],
+    "surfaces": [
+      {
+        "id": "accent",
+        "title": "强调色",
+        "slot": "appearance.accent",
+        "entry": "ui/accent/index.html"
+      }
+    ],
+    "colors": [
+      [
+        "ocean",
+        "海洋蓝",
+        "#0f6cbd"
+      ],
+      [
+        "teal",
+        "松石青",
+        "#038387"
+      ],
+      [
+        "violet",
+        "紫罗兰",
+        "#8764b8"
+      ],
+      [
+        "rose",
+        "莓果红",
+        "#c2397d"
+      ],
+      [
+        "amber",
+        "琥珀橙",
+        "#bc4b09"
+      ],
+      [
+        "forest",
+        "森林绿",
+        "#2e8b57"
+      ]
+    ]
+  },
+  "permissions": [
+    "theme.palette.v1",
+    "ui.surface.v1"
+  ],
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "CloseChat",
+  "engines": {
+    "client": "^1.0.0"
+  },
+  "platforms": [
+    "web"
+  ],
+  "requires": [],
+  "optional": []
+}

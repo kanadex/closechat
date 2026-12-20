@@ -8,6 +8,15 @@ Node 24、pnpm 10.x。本文所有命令都在仓库根目录执行，路径不�
 pnpm install --frozen-lockfile
 ```
 
+## 开发启动报数据库结构待审阅
+
+聊天和管理进程在启动 Vite 前检查必需结构。缺列时日志列出角色及字段，例如 `chat_refresh_sessions.login_ip`、`chat_refresh_sessions.last_seen_at`。首次启动遇到该错误会停止本次启动，不再自动重试。开发中热重载遇到相同错误时保留另一个健康进程。临时崩溃仍按原策略重试。
+
+1. 在工作区根运行 `pnpm run db:plan`，检查目标库、每条变更和阻塞项。启动不会自动修改表结构。
+2. 维护者确认备份并审核计划后，按下方命令传入本次摘要。若摘要已变化，重新审阅计划。
+3. 运行 `pnpm run db:check`，核对各角色的 `add=0 blockers=0`。仅看到命令退出成功不足以判断缺列已补齐。
+4. 重新执行 `pnpm run dev`。如果原开发进程仍在运行，先从它所在的终端按 Ctrl+C 停止。检查两个服务的 `/health/live` 和页面入口。
+
 ## 命令
 
 发布门禁是 `pnpm run check`：工作区契约、三个包的类型检查、全部离线测试，以及需要本机浏览器的夹具契约。真实数据库与浏览器业务链由 `pnpm run check:release` 或 CI 的 integration 任务执行，后者依赖 check 与 frontend 两个任务同时通过。
@@ -118,7 +127,7 @@ WS 来源策略（本来源 101、外来来源 403）、聊天页与管理页真
 
 ## 构建与发布包
 
-CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。归档只由 `package.yml` 负责，`release.yml` 负责打标签发布，同一职责不在两个 workflow 里重复。
+CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。归档只由 `package.yml` 负责，`release.yml` 负责打标签发布，同一职责不在两个 workflow 里重复。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
 
 本地构建：
 
@@ -263,3 +272,11 @@ node scripts/check-browser-fixture.mjs
 ## CI
 
 [CI 工作流](../../.github/workflows/ci.yml) 运行工作区检查、无输出类型检查、聊天与管理双入口构建，以及隔离集成。集成任务下载同一次 workflow 的前端产物，启动三个 MySQL 实例、Redis 和两个 S3 夹具桶，并在 Chromium 验证远距引用、图片占位和实时撤回。下载夹具要求大图直接命中隔离 S3 GET，不能由中转掩盖失败；缩略图直连主动阻断后必须走密文中转，并由浏览器解密。HTTP 集成检查非成员、封禁与撤回拒绝下载，离线夹具检查密文损坏不出图。
+
+## 独立插件与开发入口
+
+`pnpm run check` 先独立编译插件，回读目录中的包校验摘要并执行插件工程测试。工作流还单独导出三个工程到运行器临时目录，逐个安装、类型检查、编译和执行测试，防止工作区依赖遮住发布缺项。独立源码制品和编译后的安装包用途见[发版与验收](../plugin-development/RELEASE.md)。
+
+插件专项测试还覆盖 `ui.shortcut.v1` 的清单约束、`scan` 命令字段、消息锁规则匹配与历史扫描逻辑、插件日志表计划和 SQLite 结构计划。`build:server` 检查 QuickJS 隔离运行时只进入聊天服务打包，管理端与 CLI 包不得携带，避免生产 `--prod` 安装缺少动态依赖或扩大管理面。隔离集成在真实 MySQL 上验证目录变更、共享日志、历史扫描、搜索与投影；浏览器夹具在独立实例上验证插件安装、调色板 QuickJS 执行、消息菜单快捷入口打开工具页并运行，以及聊天日志隔离。
+
+当 Vite 指向 `index.html` 的 title 并报告无效 JavaScript 时，先检查失败请求的原始 URL、请求目的和响应类型。`/src/plugins/runtime.ts` 等脚本必须直接进入 Vite，包含点号的插件详情及 `/settings/plugins/<id>` 只在应用挂载点按文档请求处理。`node --test tests/s0/dev-frontend.test.ts` 覆盖聊天、管理自定义路径和带时间戳的热更新。将 HTML 注册成资源或关闭错误浮层都不能恢复错误的模块响应。

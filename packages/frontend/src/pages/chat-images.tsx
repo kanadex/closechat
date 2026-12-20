@@ -1,5 +1,5 @@
 /* Chat image frames reserve space before loading. The full-screen viewer fetches and scales the uncropped image. */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Button, DialogSurface, Spinner, makeStyles, tokens } from '@fluentui/react-components';
 import { AddRegular, DismissRegular, SubtractRegular } from '@fluentui/react-icons';
 import type { ImageAttachment } from '@closechat/shared/protocol';
@@ -36,9 +36,21 @@ export function previewSize(width: number, height: number, scale = 1) {
 }
 
 type Variant = 'preview' | 'original';
+export const MediaAccess=createContext<string|undefined>(undefined);
 const imageReads = new WeakMap<Uint8Array, MediaScheduler>();
 
+// Reopen encrypted cache entries through a fresh server ticket after visibility changes.
+export function invalidateImageReads() {
+  const key = sessionStore.get().device?.authKey;
+  if (key) {
+    imageReads.get(key)?.dispose();
+    imageReads.delete(key);
+    window.dispatchEvent(new Event('closechat:media-reset'));
+  }
+}
+
 function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => void, visible = true) {
+  const display=useContext(MediaAccess);
   const authKey = useStore(sessionStore).device?.authKey;
   const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
@@ -48,15 +60,15 @@ function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => vo
     priority.current = visible;
     if (authKey) imageReads.get(authKey)?.pump();
   }, [visible, authKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     let objectUrl = '';
     setUrl('');
     setFailed(false);
     if (!authKey) return;
     let reads = imageReads.get(authKey);
     if (!reads) {
-      reads = new MediaScheduler((mediaId, kind, signal, reserve) =>
-        api.image(mediaId, kind, authKey, signal, reserve), mediaReadDelay);
+      reads = new MediaScheduler((mediaId, kind, signal, reserve, access) =>
+        api.image(mediaId, kind, authKey, signal, reserve,access), mediaReadDelay);
       imageReads.set(authKey, reads);
     }
     const release = reads.subscribe(id, variant, image => {
@@ -64,9 +76,12 @@ function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => vo
       objectUrl = URL.createObjectURL(image);
       onSize?.(image.size);
       setUrl(objectUrl);
-    }, () => priority.current);
-    return () => { release(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [attempt, authKey, id, variant, onSize]);
+    }, () => priority.current,display);
+    const clear=()=>{release(); if(objectUrl) URL.revokeObjectURL(objectUrl);objectUrl='';};
+    const invalidate=()=>{clear();setUrl('');setAttempt(value=>value+1);};
+    window.addEventListener('closechat:media-reset',invalidate);
+    return () => { window.removeEventListener('closechat:media-reset',invalidate);clear(); };
+  }, [attempt, authKey, id, variant, onSize, display]);
   return { url, failed, retry: () => setAttempt(value => value + 1) };
 }
 

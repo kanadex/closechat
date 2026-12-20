@@ -8,7 +8,8 @@ import type { ImageAttachment } from '@closechat/shared/protocol';
 import {
   Badge, Button, Field, Input, Spinner, Text, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
-import { ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
+import { LoginDevices } from './devices.tsx';
+import { PhoneLaptopRegular, ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
   ShieldCheckmarkRegular, SignOutRegular, WeatherSunnyRegular } from '@fluentui/react-icons';
 import { ApiError, api, type PrivacySettings, type UserProfile } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
@@ -22,7 +23,10 @@ import { AvatarField, BioField, NicknameField, PrivacyFields, draftFrom, type Pr
 import { ChoiceMenu } from '../surface-motion.tsx';
 import { SettingsBody, SettingsGroup, SettingRow, AvatarView, ConfirmDialog, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
 import { accountBarHeight, desktopLayout, settingsPaneWidthBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
-import { useThemeMode, accentOptions, type AccentId, type ThemeMode } from '../theme.tsx';
+import { PuzzlePieceRegular } from '@fluentui/react-icons';
+import { useContribution, clientBindings } from '../plugins/runtime.ts';
+import { PluginSurface, PluginSettingsEntry } from '../plugins/surface.tsx';
+import { useThemeMode, type ThemeMode } from '../theme.tsx';
 import { mediaCache } from '../media-cache.ts';
 import { AboutPage } from './about.tsx';
 import { PageTransition } from '../motion.tsx';
@@ -112,13 +116,6 @@ const useStyles = makeStyles({
   previewBubbleAlt: { width: '54%', height: '14px', borderRadius: '8px', backgroundColor: '#0f6cbd', opacity: 0.82, alignSelf: 'flex-end' },
   themeLabel: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
     '@container setting-group (max-width: 480px)': { '& .fui-Badge': { display: 'none' }, '& .fui-Text': { fontSize: tokens.fontSizeBase200 } } },
-  swatches: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
-  swatch: { display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', cursor: 'pointer', borderRadius: tokens.borderRadiusLarge,
-    border: '1px solid ' + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground1,
-    color: tokens.colorNeutralForeground1, ':hover': { backgroundColor: tokens.colorNeutralBackground1Hover },
-    ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1 } },
-  swatchSelected: { border: '1px solid ' + tokens.colorBrandStroke1, boxShadow: '0 0 0 1px ' + tokens.colorBrandStroke1 + ' inset' },
-  swatchDot: { width: '22px', height: '22px', borderRadius: tokens.borderRadiusCircular, flexShrink: 0 },
   input: { width: '100%', maxWidth: '420px' },
 });
 
@@ -127,7 +124,7 @@ function PageBody({ children, bodyRef }: { children: ReactNode; bodyRef?: RefObj
   return <div ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
 }
 
-const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'messages/trash'>;
+const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/devices' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'messages/trash'>;
   label: string; icon: ReactNode }> = [
   { key: 'profile', label: '资料与账户', icon: <PeopleRegular /> },
   { key: 'privacy', label: '隐私与可见范围', icon: <ShieldCheckmarkRegular /> },
@@ -157,6 +154,9 @@ function ProfileSummary() {
         <div className={styles.actions}>
           <Button appearance="primary" onClick={() => navigate('/settings/profile/edit')}>编辑资料</Button>
         </div>
+      </SettingsGroup>
+      <SettingsGroup title="设备" rows>
+        <SettingRow to="/settings/profile/devices" title="登录设备" icon={<PhoneLaptopRegular />} hint="查看或退出其他设备上的登录" />
       </SettingsGroup>
       <SettingsGroup title="隐私" rows>
         <SettingRow to="/settings/privacy" title="管理可见范围" icon={<ShieldCheckmarkRegular />}
@@ -465,13 +465,13 @@ function ThemePreview({ kind }: { kind: ThemeMode }) {
 
 function AppearancePage() {
   const styles = useStyles();
-  const { mode, accent, setMode, setAccent } = useThemeMode();
+  const palettes = useContribution('appearance.accent');
+  const { mode, accent, accentOptions, setMode, setAccent } = useThemeMode();
   const themes: Array<{ id: ThemeMode; label: string }> = [
     { id: 'light', label: '浅色' },
     { id: 'dark', label: '深色' },
     { id: 'system', label: '跟随系统' },
   ];
-  const accentStyles = useAccentStyles();
   return <>
     <PageHeader title="个性化" ancestors={[{ label: '设置', to: '/settings' }]} />
     <SettingsBody>
@@ -484,25 +484,21 @@ function AppearancePage() {
           </button>)}
         </div>
       </SettingsGroup>
-      <SettingsGroup title="强调色">
-        <div className={styles.swatches} role="group" aria-label="强调色">
-          {accentOptions.map(option => <button key={option.id} type="button" aria-pressed={accent === option.id}
-            aria-label={option.label + (accent === option.id ? '（已选择）' : '')}
-            className={mergeClasses(styles.swatch, accent === option.id && styles.swatchSelected)} onClick={() => setAccent(option.id as AccentId)}>
-            <span className={mergeClasses(styles.swatchDot, accentStyles[option.id as AccentId])} />
-            <Text size={200}>{option.label}</Text>
-          </button>)}
-        </div>
-        <Text size={200} className={styles.muted}>强调色会应用于按钮、开关、链接和选中状态，与浅色或深色模式一起即时生效。所有选择只写入本机浏览器。</Text>
-      </SettingsGroup>
+      {palettes.map(entry => {
+        const appearance = clientBindings(entry.bundle).appearance;
+        const surfaces = entry.bundle.client?.surfaces?.filter(surface => surface.slot === 'appearance.accent') ?? [];
+        const options = accentOptions.filter(option => option.id.startsWith(entry.bundle.id + '/'));
+        if (!options.length) return null;
+        return <SettingsGroup key={entry.bundle.id} title={appearance?.title ?? entry.bundle.name} rows={!surfaces.length}>
+          {surfaces.length ? surfaces.map(surface => <PluginSurface key={surface.id}
+            entry={entry} surface={surface} minHeight={104} />) :
+            <SettingRow title={entry.bundle.name} stack><ChoiceMenu label={entry.bundle.name}
+              value={accent} selectedLabel={options.find(item => item.id === accent)?.label ?? entry.bundle.name} options={options.map(option => ({ value: option.id, label: option.label }))} onChange={setAccent} /></SettingRow>}
+        </SettingsGroup>;
+      })}
     </SettingsBody>
   </>;
 }
-
-const useAccentStyles = makeStyles({
-  ocean: { backgroundColor: '#0f6cbd' }, teal: { backgroundColor: '#038387' }, violet: { backgroundColor: '#8764b8' },
-  rose: { backgroundColor: '#c2397d' }, amber: { backgroundColor: '#bc4b09' }, forest: { backgroundColor: '#2e8b57' },
-});
 
 function RootOverview() {
   const styles = useStyles();
@@ -530,6 +526,11 @@ function RootOverview() {
 function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; onSignOut: () => void }) {
   const styles = useStyles();
   const profile = useStore(sessionStore).profile!;
+  const pluginEntries = useContribution('settings.page').filter(e=>e.bundle.client?.view);
+  const surfacePages = useContribution('settings.page').flatMap(entry =>
+    (entry.bundle.client?.surfaces ?? []).filter(surface => surface.slot === 'settings.page')
+      .map(surface => ({ entry, surface })));
+  const pages = useContribution('settings.page').filter(e => e.bundle.client?.page || e.bundle.client?.forms?.length);
   return <>
     <PageHeader title="设置" />
     <div className={styles.navScroll}>
@@ -548,6 +549,14 @@ function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; 
             <span className={styles.navIcon}>{item.icon}</span><span className={styles.navLabel}>{item.label}</span>
           </Link>;
         })}
+        {pluginEntries.map(({bundle}) => <Link key={bundle.id} to={'/settings/plugins/'+bundle.id}
+          className={mergeClasses(styles.navItem,section==='plugins/'+bundle.id && styles.navItemActive)}>
+          <PuzzlePieceRegular/>{bundle.name}</Link>)}
+        {surfacePages.map(({entry,surface}) => { const to='/settings/plugins/'+entry.bundle.id+'/'+surface.id;
+          return <Link key={to} to={to} current={section==='plugins/'+entry.bundle.id+'/'+surface.id}
+            className={mergeClasses(styles.navItem,section==='plugins/'+entry.bundle.id+'/'+surface.id && styles.navItemActive)}>
+            <PuzzlePieceRegular/>{entry.bundle.name === surface.title ? surface.title : entry.bundle.name+'（'+surface.title+'）'}</Link>; })}
+        {pages.map(e => <Link key={e.bundle.id} to={'/plugins/'+e.bundle.id+'/page'} className={styles.navItem}><PuzzlePieceRegular />{e.bundle.name}</Link>)}
       </nav>
     </div>
     <div className={styles.navFooter} data-settings-footer="">
@@ -595,6 +604,7 @@ export function SettingsPage() {
               <div className={styles.mobileRoot} data-settings-mobile-root=""><SettingsNavigation section={section} onSignOut={() => setSignOutOpen(true)} /></div>
             </>
             : section === 'profile' ? <ProfileSummary />
+              : section === 'profile/devices' ? <LoginDevices />
               : section === 'profile/edit' ? <ProfileEditor />
                 : section === 'privacy' ? <PrivacyPage />
                   : section === 'security' ? <SecurityPage fingerprint={fingerprint} onClear={() => setClearFingerprintOpen(true)} />
@@ -603,6 +613,7 @@ export function SettingsPage() {
                         : section === 'data/cache-content' ? <CacheContentPage />
                           : section === 'messages' ? <MessageSettingsPage />
                             : section === 'messages/trash' ? <MessageTrashPage />
+                              : section.startsWith('plugins/') ? <PluginSettingsEntry key={section} section={section} />
                               : section === 'appearance' ? <AppearancePage />
                             : <AboutPage />}
         </PageTransition>

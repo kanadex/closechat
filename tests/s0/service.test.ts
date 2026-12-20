@@ -1,3 +1,4 @@
+import {deviceLabel,canonicalIp,locateIp,loginAddress,loginProxies} from '../../packages/api-server/src/devices.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomBytes } from 'node:crypto';
@@ -229,4 +230,64 @@ test('root-only actions are refused for granted administrators', async () => {
     targetUsername: 'alice', confirmation: 'TRANSFER', actionToken: 'x',
   }), 403, 'forbidden');
   assert.equal(context.store.grants.size, 1);
+});
+
+
+test('failed plugin changes retain the registry request id and only verified metadata',async()=>{
+  const {store,audit,service,secret}=await setup();
+  const login=await service.login({username:'alice',password,totp:codeFor(secret),ip:'127.0.0.1'});
+  assert.ok('token' in login);
+  let received='';
+  const plugins={change:async(_change:unknown,_id:string,_audit:unknown,id:string)=>{
+    received=id;
+    throw Error('plugin_untrusted');
+  }} as unknown as import('../../packages/api-server/src/plugins/loader.ts').PluginRegistry;
+  const admin=new AdminService({store,audit,plugins,adminSecret,kek,now:()=>fixedNow});
+  const change={revision:1,id:'example.trial',action:'configure',policy:'optional',enabled:true,reason:'private reason'};
+  await expectFailure(admin.plugins(login.actor,{change}),403,'forbidden');
+  assert.deepEqual(audit.events.at(-1)?.metadata,{});
+  assert.equal(received,'');
+  await expectFailure(admin.plugins({...login.actor,role:'superadmin'},{change}),409,'plugin_untrusted');
+  assert.ok(received);
+  assert.equal(audit.events.at(-1)?.requestId,received);
+  assert.deepEqual(audit.events.at(-1)?.metadata,{plugin:change.id,operation:'configure'});
+});
+
+test('device access requires admin permission and revocation consumes a session-bound token',async()=>{
+  const {store,audit,secret}=await setup();
+  const target='00000000-0000-4000-8000-000000000001';
+  const login='00000000-0000-4000-8000-000000000002';
+  const calls:string[]=[];
+  const service=new AdminService({store,audit,adminSecret,kek,now:()=>fixedNow,devices:{
+    list:async()=>[],revoke:async(a,id)=>{calls.push(a,id);return true;},changed:async a=>{calls.push(a);},
+  }});
+  const session=await service.login({username:'alice',password,totp:codeFor(secret)});
+  assert.ok('actor' in session);
+  const actor=session.actor;
+  await expectFailure(service.userDevices({...actor,role:'moderator'},target),403);
+  await service.userDevices(actor,target);
+  await expectFailure(service.userDevices(actor,target,login),428);
+  const action=await service.reauth(actor,{password,totp:codeFor(secret,1),action:'user.device.revoke',target_id:login});
+  await expectFailure(service.userDevices(actor,target,target,action.token),401);
+  await service.userDevices(actor,target,login,action.token);
+  assert.equal(audit.events.at(-1)?.action,'user.device.revoke');
+  await expectFailure(service.userDevices(actor,target,login,action.token),401);
+  assert.deepEqual(calls,[target,login,target]);
+});
+
+test('Web login hints preserve mobile precedence and IP lookup uses both bundled address families',async()=>{
+  assert.equal(deviceLabel('Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/ABC)',{}),'Android|Pixel 9');
+  assert.equal(deviceLabel('Mozilla/5.0 (Linux; Android 10; K)',{model:'OnePlus 13'}),'Android|OnePlus 13');
+  assert.equal(deviceLabel('Mozilla/5.0 (iPhone; CPU iPhone OS 18 like Mac OS X)',{}),'iOS|iPhone');
+  assert.equal(deviceLabel('Mozilla/5.0 (Macintosh; Intel Mac OS X)',{touch:true}),'iOS|iPad');
+  assert.equal(canonicalIp('::ffff:127.0.0.1'),'127.0.0.1');
+  const peers=loginProxies('10.1.0.1,::1');
+  assert.equal(loginAddress('10.1.0.2','1.2.3.4',peers),'10.1.0.2');
+  assert.equal(loginAddress('::ffff:10.1.0.1','2400:3200::1',peers),'2400:3200::1');
+  assert.equal(loginAddress('::1','1.2.3.4, 1.2.3.5',peers),'');
+  assert.throws(()=>loginProxies('127.0.0.1,0.0.0.0/0'));
+  assert.equal(await locateIp('fd00::1'),'局域网');
+  assert.equal(await locateIp('invalid'),null);
+  assert.ok(await locateIp('8.8.8.8'));
+  assert.ok(await locateIp('2400:3200::1'));
 });

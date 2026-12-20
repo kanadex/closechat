@@ -4,7 +4,7 @@
  * administration console. Only whitelisted metadata crosses the boundary.
  */
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'mysql2/promise';
+import type { Pool, PoolConnection } from 'mysql2/promise';
 import type { AuditOutcome } from '@closechat/shared/admin';
 
 export interface AuditAppendInput {
@@ -60,9 +60,9 @@ export class AuditStore {
     this.audit = audit;
   }
 
-  async append(input: AuditAppendInput): Promise<string> {
+  async append(input: AuditAppendInput, db: Pool | PoolConnection = this.business): Promise<string> {
     const eventId = randomUUID();
-    await this.business.execute(
+    await db.execute(
       'INSERT INTO audit_outbox (event_id, request_id, actor_id, action, target_type, target_id, outcome, metadata, occurred_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, UUID_TO_BIN(?), ?, ?, FROM_UNIXTIME(? / 1000))',
       [eventId, input.requestId, input.actorId, input.action, input.targetType, input.targetId, input.outcome, JSON.stringify(input.metadata), input.occurredAt],
     );

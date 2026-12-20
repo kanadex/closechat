@@ -37,4 +37,4 @@ export function evaluateFingerprint(stored: string | null, received: string): 'f
 }
 
 export const insecureOriginMessage =
-  '当前地址不是安全上下文，浏览器不提供加密接口。请用 https:// 打开，或在服务器本机用 localhost 打开。';
+  '当前地址不是安全上下文，浏览器不提供加密接口。请用 https://、localhost 或 127.0.0.1 打开。';

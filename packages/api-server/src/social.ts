@@ -13,8 +13,10 @@ import type { ConversationState, DeviceCiphertext, FriendState, MessageContent, 
 import { readHistoryWindow, resolveHistoryQuery, type MessageStore, type StoredConversationState, type StoredMessage } from '@closechat/shared/chat-store';
 import { parseSearchCommand } from './search/matching.ts';
 import { SearchRequestError } from './search/cloud-search.ts';
+import {listDevices,terminateDevice,type DeviceStatus} from './devices.ts';
 import { sealValue } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
+import { pluginCommandEnvelope,pluginProfileSchema,pluginResourceSchema } from '@closechat/shared/plugins';
 
 export interface SocialEvents {
   toAccount(accountId: string, frame: ServerFrame): void;
@@ -24,7 +26,13 @@ export interface SocialEvents {
 
 export interface SocialDeps {
   pool: Pool;
-  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice'>>;
+  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice' | 'plugins'>>;
+  passkeyOrigins?:readonly string[] | undefined;
+  pluginOperationLimit?: (address: string, account: string, passkey?: boolean) => Promise<boolean>;
+  pluginTraffic?: (address:string,account:string,presence:boolean)=>Promise<boolean>;
+  deviceStatus?:DeviceStatus;
+  deviceChange?:(account:string)=>Promise<void>;
+  pluginLimit?: (address: string, account: string, packet: string) => Promise<boolean>;
   searchLimit?: (address: string, account: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   lookupLimit?: (remoteAddress: string, username: string) => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   /** Daily rename budget; undefined disables renaming rather than allowing it unpoliced. */
@@ -140,14 +148,157 @@ export async function handleProfileRead(ctx: any, deps: SocialDeps, reader: { su
   ctx.body = { code: 0, message: 'ok', data: { ...view, avatar: reader ? await deps.projectAvatar(view.avatar?.base64 ?? null, reader.deviceId) : null, relationship, homepageAvailable: Boolean(homepage) } };
 }
 
-export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: string; deviceId: string }): Promise<boolean> {
+export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: string; deviceId: string; sessionId?: string }): Promise<boolean> {
   const path = ctx.path as string;
   const method = ctx.method as string;
   const body = (ctx.request.body ?? {}) as Record<string, unknown>;
-  const write = (status: number, code: string, message: string, data: unknown = null) => {
+  const write = (status: number, code: string | number, message: string, data: unknown = null) => {
     ctx.status = status;
     ctx.body = { code, message, data, request_id: ctx.state.requestId };
   };
+
+  if(path===EP.auth.devices&&(method==='GET'||method==='POST')){
+    ctx.set('cache-control','no-store');
+    if(!claims.sessionId||!deps.deviceStatus||!deps.deviceChange||!deps.store.openFromDevice){
+      write(503,'devices_unavailable','Unavailable');return true;
+    }
+    if(method==='POST'){
+      if(typeof body.ciphertext!=='string'||body.ciphertext.length>4096||Object.keys(body).length!==1){
+        write(400,'invalid_device','Invalid packet');return true;
+      }
+      let id:string;
+      try{
+        const packet=await deps.store.openFromDevice(claims.deviceId,Buffer.from(body.ciphertext,'base64'));
+        const command=JSON.parse(packet.payload.toString('utf8'));
+        if(Math.abs(Date.now()/1000-packet.header.timestamp)>60||command.type!=='devices.terminate'||
+          command.login!==claims.sessionId||typeof command.id!=='string'||command.id.toLowerCase()===claims.sessionId.toLowerCase())throw Error();
+        id=command.id;
+      }catch{write(403,'invalid_device','Invalid request');return true;}
+      if(!await terminateDevice(deps.pool,claims.sub,id,claims.sessionId)){
+        write(409,'device_gone','Session no longer active');return true;
+      }
+      await deps.deviceChange(claims.sub);
+    }
+    const devices=await listDevices(deps.pool,claims.sub,deps.deviceStatus);
+    const data=await sealValue((id,bytes)=>deps.sealForDevice(id,Buffer.from(bytes)),claims.deviceId,{devices});
+    write(200,0,'ok',data);return true;
+  }
+
+  if (path === EP.plugins && (method === 'GET' || method === 'POST')) {
+    ctx.set('cache-control','no-store');
+    const host = deps.store.plugins;
+    if (!host) { write(503,'plugin_pending','Unavailable'); return true; }
+    if (method === 'GET') {
+      const parse=(key:string,max:number)=>{
+        const value=ctx.get(key);
+        if(!value)return undefined;
+        if(value.length>max)return null;
+        try{return JSON.parse(value);}catch{return null;}
+      };
+      const profile=pluginProfileSchema.optional().safeParse(parse('x-closechat-plugins',4096));
+      const resource=pluginResourceSchema.optional().safeParse(parse('x-closechat-resource',512));
+      if(!profile.success||!resource.success||(!profile.data&&resource.data)){
+        write(400,'plugin_invalid','Invalid plugin profile');return true;
+      }
+      try { write(200,0,'ok',await host.clientCatalog(profile.data,resource.data)); }
+      catch (error) {
+        if(error instanceof Error&&error.message==='plugin_stale')write(409,'plugin_stale','Catalog changed');
+        else if (error instanceof Error && error.message.startsWith('plugin_store')) write(503,error.message,'Unavailable');
+        else throw error;
+      }
+      return true;
+    }
+    if (!host.ready || !deps.store.openFromDevice || !deps.pluginLimit || !deps.pluginTraffic || !deps.pluginOperationLimit) { write(503,'plugin_pending','Unavailable'); return true; }
+    let command;
+    let pluginId='';
+    let portable: { pluginId: string; command: string; input: unknown } | undefined;
+    const packet = body.ciphertext;
+    if (typeof packet !== 'string' || packet.length > 32768 || Object.keys(body).length !== 1
+      || Buffer.from(packet,'base64').toString('base64') !== packet) {
+      write(400,'plugin_invalid','Invalid request'); return true;
+    }
+    try {
+      if (!await deps.pluginLimit(ctx.request.ip,claims.sub,packet)) { write(429,'rate_limited','Try later'); return true; }
+    } catch {
+      write(503,'plugin_admission_unavailable','Plugin admission unavailable');
+      return true;
+    }
+    try {
+      const decoded = await deps.store.openFromDevice(claims.deviceId,Buffer.from(packet,'base64'));
+      const envelope = JSON.parse(decoded.payload.toString('utf8'));
+      if (Math.abs(Date.now()/1000-decoded.header.timestamp)>300) throw Error('plugin_invalid');
+      if (envelope.type === 'plugin.command.v1') {
+        const parsed = pluginCommandEnvelope.safeParse({ plugin_id: envelope.plugin_id, command: envelope.command, input: envelope.input });
+        if (!parsed.success) throw Error('plugin_invalid');
+        portable = { pluginId: parsed.data.plugin_id, command: parsed.data.command, input: parsed.data.input };
+      } else if (envelope.type === 'message.protect.v1') {
+        if (typeof envelope.plugin_id!=='string') throw Error('plugin_invalid');
+        pluginId=envelope.plugin_id;
+        command = envelope.command;
+      } else throw Error('plugin_invalid');
+    } catch (error) {
+      if (error instanceof Error && ('errno' in error || error.message === 'device_unknown')) throw error;
+      write(400,'plugin_invalid','Invalid request'); return true;
+    }
+    // Classify only after opening the authenticated envelope. Ordinary
+    // commands cannot choose the heartbeat budget, even with the same name.
+    const presence=!portable && command?.action==='activeView';
+    try{
+      if(!await deps.pluginTraffic(ctx.request.ip,claims.sub,presence)){write(429,'rate_limited','Try later');return true;}
+    }catch{write(503,'plugin_admission_unavailable','Plugin admission unavailable');return true;}
+    if (portable) {
+      try {
+        if (!await deps.pluginOperationLimit(ctx.request.ip,claims.sub)) { write(429,'rate_limited','Try later'); return true; }
+      } catch { write(503,'plugin_admission_unavailable','Plugin admission unavailable'); return true; }
+    }
+    try {
+      let payload: unknown;
+      if (portable) {
+        payload = { output: await host.runCommand(claims.sub, claims.deviceId, portable.pluginId, portable.command, portable.input) };
+      } else {
+        const origin=ctx.get('origin');
+        const result = await host.command(claims.sub,claims.deviceId,command,origin || ctx.origin,pluginId,claims.sessionId,
+          async (mode,continuation)=>{
+            if(['enroll','attest','openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode)
+              && (!origin || !(deps.passkeyOrigins ?? [ctx.origin]).includes(origin)))throw Error('access_passkey');
+            // Only host-resolved action kinds can enter the WebAuthn budget.
+            // A single platform assertion uses both a challenge and a proof.
+            const passkey=['openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode);
+            if(!continuation && !['status','closeDisplay','activeView','mark'].includes(mode)){
+              let ok;
+              try { ok=await deps.pluginOperationLimit!(ctx.request.ip,claims.sub,passkey); }
+              catch {throw Error('plugin_admission_unavailable');}
+              if(!ok)throw Error('rate_limited');
+            }
+          });
+        if (result.changes) {
+          for (const change of result.changes) {
+            deps.events.toAccount(claims.sub,{ type:'plugins.changed', conversation_id:change.conversation, seqs:change.seqs,
+              ...(pluginId ? { plugin_id: pluginId } : {}), locked: result.marked===true });
+            const state = await deps.store.conversationFor(claims.sub,change.conversation);
+            if (state) await deps.events.toAccountDevices(claims.sub,async device => ({
+              type:'conversation.update',conversation:await deps.projectConversation(state,device),
+            }));
+          }
+        }
+        payload = result;
+      }
+      const data = await sealValue((id,bytes) => deps.sealForDevice(id,Buffer.from(bytes)),claims.deviceId,payload);
+      write(200,0,'ok',data);
+    } catch (error) {
+      const statuses: Record<string, number> = {
+    rate_limited:429, plugin_admission_unavailable:503, plugin_expired: 403, access_denied: 403, access_passkey: 403, access_unconfigured: 409, access_unavailable: 409, plugin_disabled: 403, plugin_invalid: 400,
+        plugin_capacity: 503, plugin_conflict: 409, plugin_stale: 409, plugin_input: 400, plugin_size: 400, plugin_pending: 503,
+    plugin_execution: 500, plugin_response: 500, plugin_suspended: 503, plugin_host_limit: 429, plugin_limit: 409,
+    plugin_storage_missing: 409, plugin_storage: 500, plugin_duplicate: 409, plugin_network: 502,
+    plugin_rpc_denied: 403, plugin_rpc_unavailable: 409, plugin_rpc_depth: 429,
+      };
+      const status = error instanceof Error ? statuses[error.message] : undefined;
+      if (!status) throw error;
+      write(status, error instanceof Error ? error.message : 'plugin_invalid', 'Request denied');
+    }
+    return true;
+  }
 
   if (path === EP.search && method === 'POST') {
     ctx.set('cache-control', 'no-store');

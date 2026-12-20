@@ -69,7 +69,7 @@ const rolesOf = (value: unknown): AdminRole[] =>
 
 /** Structural port used by the service; a test double only needs these methods. */
 export type AdminStorePort = Pick<AdminStore,
-  | 'readRootState' | 'redeemBootstrap' | 'findCredential' | 'activeRoles' | 'saveMfa'
+  | 'readRootState' | 'redeemBootstrap' | 'findCredential' | 'activeRoles' | 'saveMfa' | 'replaceMfa'
   | 'createSession' | 'readSession' | 'touchSession' | 'revokeSession' | 'revokeAllSessions'
   | 'issueActionToken' | 'consumeActionToken' | 'consumeEnrollmentTicket'
   | 'searchUsers' | 'setUserStatus' | 'updateUserProfile' | 'listInvitations' | 'createInvitation' | 'revokeInvitation'
@@ -183,6 +183,14 @@ export class AdminStore {
       [accountId, now],
     );
     return (rows as Array<{ role: AdminRole }>).map(row => row.role);
+  }
+
+  /** Never overwrite a concurrent TOTP use, passkey removal or MFA reset. */
+  async replaceMfa(accountId:string,previous:Buffer,next:Buffer):Promise<boolean>{
+    const [result]=await this.business.execute(
+      'UPDATE admin_mfa_credentials SET credential_ciphertext=? WHERE account_id=UUID_TO_BIN(?) AND credential_ciphertext=?',
+      [next,accountId,previous]);
+    return (result as {affectedRows:number}).affectedRows===1;
   }
 
   async saveMfa(accountId: string, ciphertext: Buffer): Promise<void> {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { nextSendable, type QueueCandidate } from '../../packages/frontend/src/outbox.ts';
+import { createOutbox, nextSendable, type QueueCandidate } from '../../packages/frontend/src/outbox.ts';
 
 const entry = (id: string, conversationId: string, at: number, extra: Partial<QueueCandidate> = {}): QueueCandidate =>
   ({ id, conversationId, at, ready: true, due: 0, ...extra });
@@ -26,4 +26,27 @@ test('failed and backoff entries stay out of the queue until they are due again'
 test('equal timestamps fall back to the stable local id so order is deterministic', () => {
   const items = [entry('b', 'chat-a', 7), entry('a', 'chat-a', 7)];
   assert.equal(nextSendable(items, new Set(), 10)?.id, 'a');
+});
+
+test('a suspended upload owner loses its lease after takeover and the draft survives', async t => {
+  let now = 100000;
+  t.mock.method(Date, 'now', () => now);
+  const queue = createOutbox('test-account', () => {}, () => undefined);
+  t.after(() => queue.close());
+  await queue.enqueue('message', 'chat', { text: 'draft', images: [
+    { name: 'image.png', data: new Uint8Array([5, 8]).buffer, width: 1, height: 1, offset: 0 },
+  ] });
+  assert.equal(queue.claim('message', 'tab-a'), true);
+  now += 14000;
+  queue.renewClaim('message');
+  now += 2000;
+  assert.equal(queue.claim('message', 'tab-b'), false);
+  now += 14000;
+  assert.equal(queue.claim('message', 'tab-b'), true);
+  assert.equal(queue.holds('message', 'tab-a'), false);
+  assert.equal(queue.holds('message', 'tab-b'), true);
+  assert.equal(queue.snapshot()[0]?.content.text, 'draft');
+  assert.equal(queue.snapshot()[0]?.status, 'uploading');
+  queue.releaseClaim('message');
+  assert.equal(queue.claim('message', 'tab-c'), true);
 });

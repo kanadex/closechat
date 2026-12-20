@@ -1,0 +1,48 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "noUncheckedIndexedAccess": true,
+    "types": [],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "jsx": "react-jsx",
+    "baseUrl": "../..",
+    "paths": {
+      "@closechat/plugin-sdk": [
+        "plugins/sdk/index.d.ts"
+      ],
+      "@closechat/plugin-sdk/ui": [
+        "plugins/sdk/ui.d.ts"
+      ],
+      "react": [
+        "packages/frontend/node_modules/@types/react/index.d.ts"
+      ],
+      "react/*": [
+        "packages/frontend/node_modules/@types/react/*"
+      ],
+      "react-dom/*": [
+        "packages/frontend/node_modules/@types/react-dom/*"
+      ],
+      "@fluentui/*": [
+        "packages/frontend/node_modules/@fluentui/*"
+      ]
+    }
+  },
+  "include": [
+    "../../plugins/examples/dispatch/src/**/*.ts",
+    "../../plugins/examples/dispatch/ui/**/*.ts",
+    "../../plugins/builtin/*/src/**/*.ts",
+    "../../plugins/builtin/*/ui/**/*.ts",
+    "../../plugins/builtin/*/ui/**/*.tsx"
+  ]
+}

@@ -3,6 +3,11 @@
  * checks the business and audit schemas, stages a one-time bootstrap token and keeps
  * the audit outbox draining; it never loads chat, message or handshake modules.
  */
+import { adminEvents } from '@closechat/ws-server/src/admin-events.ts';
+import { ADMIN_API_BASE,ADMIN_SESSION_COOKIE } from '@closechat/shared/admin';
+import { cookieValue } from './admin-app.ts';
+import { deviceBus,listDevices,terminateDevice } from '../devices.ts';
+import { RedisPresence } from '../presence.ts';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -12,8 +17,8 @@ import { createServer } from 'node:http';
 import { mysqlPool, resolveDatabaseTargets } from '../database.ts';
 import { loadEnvironment, workspaceRoot } from '../config.ts';
 import { databaseSchema } from '../schema.ts';
-import { isPendingChatMessageExtension, planSchema } from '../schema-reconcile.ts';
-import { readMySqlSchema } from '../schema-reconcile.ts';
+import { PluginRegistry } from '../plugins/loader.ts';
+import { checkStartupSchema, planSchema, readMySqlSchema, SchemaReviewRequired } from '../schema-reconcile.ts';
 import { createAdmissionRedis, AdmissionLimiter } from '../rate-limit.ts';
 import { AdminStore } from './admin-store.ts';
 import { AuditStore } from './audit-store.ts';
@@ -48,24 +53,33 @@ async function main(): Promise<void> {
   const business = mysqlPool(targets[0]!, 8);
   const audit = mysqlPool(targets[1]!, 4);
 
+  const plugins = new PluginRegistry(business);
   const checked: string[] = [];
   let schemaVersion = '';
-  for (const [role, target, pool] of [['business', targets[0]!, business], ['audit', targets[1]!, audit]] as const) {
-    if (target.client !== 'mysql') throw new Error('Invalid runtime database dialect');
-    const connection = await pool.getConnection();
-    try {
-      const [rows] = await connection.query('SELECT DATABASE() AS name, VERSION() AS version');
-      const info = (rows as Array<{ name: string; version: string }>)[0];
-      if (!info || info.name !== target.name) throw new Error('Unexpected database for ' + role);
-      const plan = planSchema('mysql', databaseSchema[role], await readMySqlSchema(connection, target.name));
-      if (plan.actions.some(action => !isPendingChatMessageExtension(action)) || plan.blockers.length) {
-        throw new Error('Database schema requires review: ' + role + ' · run pnpm db:plan');
+  try {
+    for (const [role, target, pool] of [['business', targets[0]!, business], ['audit', targets[1]!, audit]] as const) {
+      if (target.client !== 'mysql') throw new Error('Invalid runtime database dialect');
+      const connection = await pool.getConnection();
+      try {
+        const [rows] = await connection.query('SELECT DATABASE() AS name, VERSION() AS version');
+        const info = (rows as Array<{ name: string; version: string }>)[0];
+        if (!info || info.name !== target.name) throw new Error('Unexpected database for ' + role);
+        const plan = planSchema('mysql', databaseSchema[role], await readMySqlSchema(connection, target.name));
+        const { pending: missing, pluginsReady } = checkStartupSchema(role, plan);
+        if (role === 'business') {
+          plugins.setReady(pluginsReady);
+          await plugins.note('host', !pluginsReady ? '插件管理等待结构升级'
+            : missing.length ? '管理插件目录已装载，日志表待同步' : '管理插件目录已装载');
+        }
+        checked.push(role + '=' + info.name + '@' + target.host + ':' + target.port);
+        schemaVersion = info.version;
+      } finally {
+        connection.release();
       }
-      checked.push(role + '=' + info.name + '@' + target.host + ':' + target.port);
-      schemaVersion = info.version;
-    } finally {
-      connection.release();
     }
+  } catch (error) {
+    await Promise.allSettled([business.end(), audit.end()]);
+    throw error;
   }
   log('db', '← 管理端所需结构一致', { target: checked.join(' · '), version: schemaVersion });
 
@@ -84,12 +98,22 @@ async function main(): Promise<void> {
   const limiter = new AdmissionLimiter(redis, readRequiredEnv('CLOSECHAT_RATE_LIMIT_HMAC_KEY'), readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const store = new AdminStore(business);
   const auditStore = new AuditStore(business, audit);
+  const prefix=readRequiredEnv('CLOSECHAT_REDIS_PREFIX');
+  const presence=new RedisPresence(redis,prefix);
+  let events:ReturnType<typeof adminEvents>;
+  const bus=deviceBus(redis,prefix,account=>events.notify(account));
   const service = new AdminService({
-    store, audit: auditStore, adminSecret, kek,
+    devices:{
+      list:account=>listDevices(business,account,(a,d)=>presence.deviceStatus(a,d)),
+      revoke:(account,id)=>terminateDevice(business,account,id),
+      async changed(account){await events.notify(account);await bus.notify(account);},
+    },
+    plugins, store, audit: auditStore, adminSecret, kek,
     limiter: { adminLogin: (address, username) => limiter.adminLogin(address, username) },
     auditBacklogLimit: 500,
   });
 
+  await plugins.note('host', (plugins.ready ? '管理目录已载入，修订号 ' : '管理目录等待结构升级，修订号 ') + (await plugins.read()).revision);
   await store.ensureRootRow();
   const state = await store.readRootState();
   if (!state.initialized) {
@@ -127,11 +151,20 @@ async function main(): Promise<void> {
     devPage: () => devPage.current,
   });
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 15_000 }, app.callback());
+  events=adminEvents(server,ADMIN_API_BASE,async(req,account)=>{
+    const origin=req.headers.origin;
+    if(!origin||!(development?['http://'+req.headers.host,'https://'+req.headers.host]:adminOrigins??[]).includes(origin))throw Error();
+    const session=await service.readSession(cookieValue(req.headers.cookie,ADMIN_SESSION_COOKIE),false);
+    if(!session)throw Error();
+    await service.authorizeDevices(await service.actorFor(session.accountId),account);
+  });
+  if(redis.status==='ready')await bus.start(()=>void events.notify());
   if (!serveBuilt) {
     devPage.current = await startDevPage({
       workspaceRoot,
       frontendRoot: join(workspaceRoot, 'packages', 'frontend'),
       entry: 'admin.html',
+      mount: adminPath,
       configFile: join(workspaceRoot, 'packages', 'frontend', 'vite.admin.config.ts'),
       server,
       port: listenPort,
@@ -158,6 +191,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     clearInterval(drainTimer);
+    events.close();bus.close();
     clearInterval(sweepTimer);
     await service.drainAudit().catch(() => undefined);
     await devPage.current?.close().catch(() => undefined);
@@ -172,5 +206,5 @@ async function main(): Promise<void> {
 
 main().catch((error) => {
   log('error', '管理端启动失败', { reason: error instanceof Error ? error.message : 'unknown error' });
-  process.exitCode = 1;
+  process.exitCode = error instanceof SchemaReviewRequired ? SchemaReviewRequired.exitCode : 1;
 });

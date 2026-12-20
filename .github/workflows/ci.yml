@@ -27,6 +27,30 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: 独立插件工程
+        run: |
+          for plugin in palette veil workbench dispatch; do
+            if [ "$plugin" = dispatch ]; then
+              pnpm run create-plugin .local/plugin-projects/dispatch paper.delivery
+            else
+              node scripts/build/plugins.mjs --export "$plugin"
+            fi
+            cp -R ".local/plugin-projects/$plugin" "$RUNNER_TEMP/$plugin"
+            (
+              cd "$RUNNER_TEMP/$plugin"
+              pnpm install --ignore-scripts
+              pnpm run check
+              test -s dist/closechat.plugin.ccplug
+            )
+          done
+          node scripts/build/plugins.mjs --compat "$RUNNER_TEMP/dispatch/dist/closechat.plugin.ccplug" > .local/plugin-projects/dispatch/compatibility.json
+      - name: 独立开发包
+        uses: actions/upload-artifact@v4
+        with:
+          name: closechat-plugin-sources
+          path: .local/plugin-projects/
+          include-hidden-files: true
+          if-no-files-found: error
       - name: 浏览器契约运行时
         run: |
           pnpm --filter @closechat/api-server exec playwright install --with-deps chromium
@@ -59,11 +83,13 @@ jobs:
         run: |
           test -f packages/frontend/dist/index.html
           test -f packages/frontend/dist-admin/admin.html
+          test -s plugins/dist/index.json
           test -f packages/api-server/dist/server.js
           test -f packages/api-server/dist/admin-server.js
           for entry in server admin-server schema-cli reset-mfa-cli; do
             node --check "packages/api-server/dist/$entry.js"
           done
+          if grep -r -F 'CloseChatExtension=' packages/frontend/dist*/assets --include='*.js'; then exit 1; fi
           du -sh packages/frontend/dist packages/frontend/dist-admin packages/api-server/dist
       - uses: actions/upload-artifact@v4
         with:

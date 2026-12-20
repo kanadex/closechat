@@ -2,6 +2,7 @@
  * Accepts bounded raster images, strips source metadata and stores authenticated variants.
  * Uploads are scoped to a conversation and become readable only after a message claims them.
  */
+import { readableBy } from '../plugins/loader.ts';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Context } from 'koa';
 import type { Pool, ResultSetHeader } from 'mysql2/promise';
@@ -37,6 +38,8 @@ export function fingerprint(bytes: Buffer) {
   };
 }
 interface Location {
+  conversation?: string;
+  seq?: number;
   backend_id: string;
   key_prefix: string;
   descriptor: Descriptor;
@@ -139,9 +142,12 @@ export async function readUpload(ctx: Context): Promise<Buffer> {
   return bytes;
 }
 
+type ImageStore = Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice'>
+  & {plugins?:{displays:Pick<import('../plugins/display.ts').DisplayGrants,'resolve'>}};
+
 export class ChatImages {
   private readonly pool: Pool;
-  private readonly chat: Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice'>;
+  private readonly chat: ImageStore;
   private readonly storage: MediaStorage;
   private readonly admission: Pick<AdmissionLimiter, 'mediaUpload' | 'mediaDownload'>;
   private readonly key: Buffer;
@@ -152,7 +158,7 @@ export class ChatImages {
   private cleanupTask?: Promise<void>;
   private cursor = '00000000-0000-0000-0000-000000000000';
 
-  constructor(pool: Pool, chat: Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice'>, storage: MediaStorage,
+  constructor(pool: Pool, chat: ImageStore, storage: MediaStorage,
     admission: Pick<AdmissionLimiter, 'mediaUpload' | 'mediaDownload'>, messageKey: string, downloadMode: 'direct' | 'relay' = 'direct') {
     this.pool = pool;
     this.chat = chat;
@@ -267,10 +273,11 @@ export class ChatImages {
       }
       if (ctx.method === 'GET' && uploadPattern.test(first) && (second === 'preview' || second === 'original')
           && (parts.length === 2 || (parts.length === 3 && third === 'ticket'))) {
-        const media = await this.authorizeDownload(claims.sub, first);
+        const display=ctx.get('x-closechat-display');
+        const media = await this.authorizeDownload(claims, first, display);
         if (third === 'ticket') {
           await this.admitDownload(ctx, claims.sub, false);
-          ctx.body = { code: 0, message: 'ok', data: { ciphertext: await this.downloadTicket(claims, first, second, media) } };
+          ctx.body = { code: 0, message: 'ok', data: { ciphertext: await this.downloadTicket(claims, first, second, media, display) } };
           return true;
         }
         await this.admitDownload(ctx, claims.sub, true);
@@ -280,7 +287,7 @@ export class ChatImages {
           const info = media.descriptor.variants[second];
           const ciphertext = await this.storage.get(media.backend_id, keyFor(media.key_prefix, second), info.size, info.sha256);
           if (!ciphertext) throw new UploadError(404, 'not_found');
-          await this.authorizeDownload(claims.sub, first);
+          await this.authorizeDownload(claims, first, display);
           ctx.body = ciphertext;
         } finally { this.activeReads--; }
         ctx.type = 'application/octet-stream';
@@ -535,33 +542,45 @@ export class ChatImages {
     throw new UploadError(429, 'rate_limited');
   }
 
-  private async authorizeDownload(accountId: string, mediaId: string): Promise<Location> {
+  private async authorizeDownload(claims: AccessClaims, mediaId: string, display:string): Promise<Location> {
+    const grant=display ? this.chat.plugins?.displays.resolve(claims,display,mediaId) : undefined;
+    if(display && !grant)throw new UploadError(404,'not_found');
+    // An explicit grant never falls back to ambient access. Recheck the exact row and all guards.
+    const guard='g.account_id=viewer.account_id AND g.conversation_id=m.conversation_id AND g.seq=m.seq';
+    const access=grant ? ` AND m.conversation_id=UUID_TO_BIN(?) AND m.seq=?
+      AND COALESCE((SELECT revision FROM plugin_registry WHERE slot=1),0)=?
+      AND EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guard} AND g.plugin_id=?)
+      AND NOT EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guard} AND g.plugin_id<>?)
+      AND NOT EXISTS(SELECT 1 FROM message_visibility v WHERE v.account_id=viewer.account_id
+        AND v.conversation_id=m.conversation_id AND v.seq=m.seq AND v.deleted_at IS NOT NULL)`
+      : readableBy(this.pool,'viewer.account_id');
     const [rows] = await this.pool.execute(
-      'SELECT o.backend_id, o.key_prefix, o.descriptor FROM media_objects o ' +
+      'SELECT BIN_TO_UUID(o.conversation_id) conversation,o.message_seq seq,o.backend_id, o.key_prefix, o.descriptor FROM media_objects o ' +
       'JOIN messages m ON m.conversation_id = o.conversation_id AND m.seq = o.message_seq ' +
       'JOIN conversation_members member ON member.conversation_id = o.conversation_id ' +
       'JOIN users viewer ON viewer.account_id = member.account_id ' +
-      "WHERE o.media_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id)",
-      [mediaId, accountId],
+      "WHERE o.media_id = UUID_TO_BIN(?) AND member.account_id = UUID_TO_BIN(?) AND viewer.status = 'active' AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id = viewer.account_id)" + access,
+      [mediaId, claims.sub, ...(grant?[grant.conversation,grant.seq,grant.catalog,grant.plugin,grant.plugin]:[])],
     );
     const row = (rows as Location[])[0];
-    if (!row) throw new UploadError(404, 'not_found');
+    if (!row || (display && !this.chat.plugins?.displays.resolve(claims,display,mediaId))) throw new UploadError(404, 'not_found');
     row.descriptor = typeof row.descriptor === 'string' ? JSON.parse(row.descriptor) as Descriptor : row.descriptor;
     if (!row.descriptor.key) throw new UploadError(409, 'media_rekey_required');
     return row;
   }
 
-  private async downloadTicket(claims: AccessClaims, mediaId: string, variant: Variant, row: Location): Promise<string> {
+  private async downloadTicket(claims: AccessClaims, mediaId: string, variant: Variant, row: Location, display:string): Promise<string> {
     const objectKey = keyFor(row.key_prefix, variant);
     const info = row.descriptor.variants[variant];
     const directUrl = this.downloadMode === 'direct'
       ? await this.storage.signDownload(row.backend_id, objectKey).catch(() => null) : null;
     const key = openVariant(this.key, 'media-key/' + mediaId, Buffer.from(row.descriptor.key!, 'base64'));
     try {
-      const ticket: ImageDownloadTicket = { media_id: mediaId, variant, key: key.toString('base64'),
+      const ticket: ImageDownloadTicket = { media_id: mediaId, variant,
+        ...(row.conversation && row.seq ? {source:{conversation:row.conversation,seq:Number(row.seq)}} : {}), key: key.toString('base64'),
         object_key: objectKey, size: info.size, sha256: info.sha256, direct_url: directUrl };
       const sealed = await this.chat.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(ticket)));
-      await this.authorizeDownload(claims.sub, mediaId);
+      await this.authorizeDownload(claims, mediaId, display);
       return sealed;
     } finally { key.fill(0); }
   }

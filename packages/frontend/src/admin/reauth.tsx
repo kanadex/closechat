@@ -3,12 +3,12 @@
  * password again plus a fresh TOTP code; the server binds the token to one action and
  * one target so it cannot be replayed elsewhere.
  */
-import { AppDialog } from '../surface-motion.tsx';
+import { AppDialog, useDialogContent, pendingAccentStyle } from '../surface-motion.tsx';
 import { useState, type ReactNode } from 'react';
 import {
   Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Spinner, Text, tokens,
 } from '@fluentui/react-components';
-import { auditActionLabel, reauthNeedsPassword, type SensitiveAction } from '@closechat/shared/admin';
+import { reauthNeedsPassword, sensitiveActionLabel, type SensitiveAction } from '@closechat/shared/admin';
 import { AdminError, adminApi } from './admin-api.ts';
 import { CredentialInput } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
@@ -21,6 +21,7 @@ export interface ActionTokenControl {
 /** Opens the reauthentication dialog and resolves with the single-use action token. */
 export function useActionToken(): ActionTokenControl {
   const [request, setRequest] = useState<{ action: SensitiveAction; targetId: string | null; resolve: (token: string) => void } | null>(null);
+  const { content: action, onExited } = useDialogContent(request?.action ?? null);
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
   const [busy, setBusy] = useState(false);
@@ -33,15 +34,15 @@ export function useActionToken(): ActionTokenControl {
 
   const close = (token: string) => {
     request?.resolve(token);
-    setRequest(null);
+    setPassword(''); setTotp(''); setRequest(null);
     setBusy(false);
   };
 
   const dialog = (
-    <AppDialog open={request !== null} onOpenChange={(_, data) => { if (!data.open && request) close(''); }}>
-      <DialogSurface>
+    <AppDialog onExited={onExited} open={request !== null} onOpenChange={(_, data) => { if (!data.open && request) close(''); }}>
+      <DialogSurface ref={(node: HTMLDivElement | null)=>{if(node)node.inert=!request;}}>
         <DialogBody>
-          <DialogTitle>再认证：{request ? auditActionLabel(request.action) : ''}</DialogTitle>
+          <DialogTitle>再认证：{action ? sensitiveActionLabel(action) : ''}</DialogTitle>
           <DialogContent>
             <form onSubmit={(event) => {
               event.preventDefault();
@@ -50,13 +51,13 @@ export function useActionToken(): ActionTokenControl {
               void adminApi.reauth({ password: reauthNeedsPassword(request.action) ? password : '', totp, action: request.action, target_id: request.targetId })
                 .then(result => close(result.token))
                 .catch((error: unknown) => {
-                  toast.error('再认证失败', error instanceof AdminError && error.status === 401
-                    ? '口令或动态码不正确' : error);
+                  if(error instanceof AdminError && error.status===401)toast.notify('error','再认证失败','请检查口令，使用尚未用过的新动态码。');
+                  else toast.error('再认证失败',error);
                   setBusy(false);
                 });
             }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {request && reauthNeedsPassword(request.action) ? (
+                {action && reauthNeedsPassword(action) ? (
                   <Field label="口令" required>
                     <CredentialInput value={password} autoComplete="current-password" onChange={(_, data) => setPassword(data.value)} />
                   </Field>
@@ -69,7 +70,7 @@ export function useActionToken(): ActionTokenControl {
                 </Text>
                 <DialogActions>
                   <Button appearance="secondary" type="button" onClick={() => close('')} disabled={busy}>取消</Button>
-                  <Button appearance="primary" type="submit" disabled={busy} icon={busy ? <Spinner size="tiny" /> : null}>确认</Button>
+                  <Button appearance="primary" type="submit" style={busy?pendingAccentStyle:undefined} disabled={busy} icon={busy ? <Spinner size="tiny" /> : null}>确认</Button>
                 </DialogActions>
               </div>
             </form>
@@ -81,5 +82,4 @@ export function useActionToken(): ActionTokenControl {
 
   return { ask, dialog };
 }
-
 

@@ -1,9 +1,6 @@
 /*
  * Turns the loaded history window into the rows the chat actually renders, and decides
- * which slice of those rows is mounted. Anchored system rows occupy the slot of the
- * message they refer to, so a recall line appears where the bubble was rather than at the
- * end of the list. Height estimates exist only until a row is measured; the measured
- * value wins and the list corrects the scroll offset from it.
+ * where system rows appear. The scroll controller consumes measured sizes only.
  *
  * Separators are decided here, not in the renderer: a calendar change always opens a new
  * block, and inside one day only a real silence does. System rows ride the same decision,
@@ -19,6 +16,38 @@ export type DisplayRow = (
   | { kind: 'message'; message: TimelineMessage }
   | { kind: 'notice'; seq: number; own: boolean; from: string; system: NonNullable<TimelineMessage['system']> }
 ) & { key: string; at: number };
+
+export type RowExtent = {key:string; height:number; message:boolean};
+
+/**
+ * Compare the same row's two content offsets. Prefer the last surviving
+ * visible message, moving to its successor if that last message itself changed.
+ * This includes adjacent date markers but excludes new rows after the anchor.
+ */
+export function readingShift(before: readonly RowExtent[], after: readonly RowExtent[], bottom: number): number {
+  if (!before.length || !after.length || bottom <= 0) return 0;
+  const positions = new Map<string,{top:number; height:number}>();
+  let top = 0;
+  for (const row of after) {
+    positions.set(row.key,{top,height:row.height});
+    top += row.height;
+  }
+  top = 0;
+  let shift = 0, successor = false;
+  for (const row of before) {
+    if (top >= bottom && !successor) break;
+    const next = positions.get(row.key);
+    if (row.message && next) {
+      shift = next.top - top;
+      if (top >= bottom) break;
+      successor = Math.abs(row.height - next.height) > 0.01;
+    } else if (!next && row.message) {
+      successor = true;
+    }
+    top += row.height;
+  }
+  return shift;
+}
 
 export interface RowOptions {
   /** IANA zone used for calendar boundaries; defaults to the host zone. */

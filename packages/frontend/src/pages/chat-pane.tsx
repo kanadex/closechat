@@ -6,13 +6,15 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Badge, Button, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, MenuItem, MenuList,
-  MenuPopover, MenuTrigger, Spinner, Text, Tooltip, makeStyles, tokens,
+  MenuPopover, MenuTrigger, Spinner, Input, Text, Tooltip, makeStyles, tokens,
 } from '@fluentui/react-components';
 import {
   ArrowDownRegular, ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatMultipleRegular, ChevronDownRegular, CopyRegular,
   DeleteRegular, DismissRegular,
 } from '@fluentui/react-icons';
 import { MAX_FORWARD_MESSAGES, placedImages, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { ChatScopeSlot, ChatToolbarSlot, SelectionToolbarSlot } from '../plugins/web-slots.tsx';
+import { ShortcutToolbar, ShortcutSelectionActions } from '../plugins/shortcuts.tsx';
 import { api, type Conversation } from '../api.ts';
 import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
@@ -27,6 +29,7 @@ import { ProfileDialog } from './profile.tsx';
 import { useChatTimeline, type TimelineMessage } from './chat-timeline.ts';
 import { sharedChat, subscribeOutbox, subscribeOutboxAck } from '../session-channel.ts';
 import { MessageListView, type MessageListHandle } from './message-list.tsx';
+import { randomUuid } from '../platform-crypto.ts';
 import { normalizeMessageEnding } from '../format.ts';
 
 const useStyles = makeStyles({
@@ -38,7 +41,13 @@ const useStyles = makeStyles({
     padding: '8px 16px', backgroundColor: tokens.colorNeutralBackground3, borderBottom: '1px solid ' + tokens.colorNeutralStroke2,
   },
   onlyNarrow: { display: 'none', '@media (max-width: 767px)': { display: 'flex' } },
-  forwardOption: { display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '10px' },
+  forwardGrid: { display: 'grid', gap: '16px', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+    '@media (max-width: 640px)': { gridTemplateColumns: 'minmax(0, 1fr)', gap: '12px',
+      '& [aria-label="选择目标会话"]': { maxHeight: '26dvh' } } },
+  column: { display: 'flex', minWidth: 0, flexDirection: 'column', gap: '10px' },
+  preview: { padding: '12px', borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground3,
+    overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
+  recipient: { display: 'flex', alignItems: 'center', gap: '8px', minHeight: '36px', minWidth: 0 },
   headerTitle: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   avatarButton: { minWidth: '36px', width: '36px', height: '36px', padding: 0, flexShrink: 0 },
@@ -224,7 +233,8 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const showNewer = timeline.hasNewer;
   const showBottom = !timeline.following || timeline.hasNewer;
   const selectedMessages = timeline.messages.filter(message => selectedSeqs.has(message.seq));
-  const selectedCopyable = selectedMessages.some(message => Boolean(message.text));
+  const protectedSelection = selectedMessages.some(m => m.protected_by);
+  const selectedCopyable = !protectedSelection && selectedMessages.some(message => Boolean(message.text));
   const canRecallSelected = selectedSeqs.size > 0 && selectedMessages.length === selectedSeqs.size
     && selectedMessages.every(message => message.own && message.status === 'sent' && !message.is_recalled && !message.system);
   const selectedForwardSeqs = [...selectedSeqs].sort((left, right) => left - right);
@@ -235,8 +245,11 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
   };
 
-  return <>
-    <PageHeader
+  useEffect(() => {
+    if (reply && timeline.messages.some(m => m.seq === reply.reply_to_msg_id && m.protected_by)) setReply(undefined);
+  }, [reply, timeline.messages]);
+  return <ChatScopeSlot key={conversationId} conversation={conversationId} messages={timeline.messages}>
+    <PageHeader actions={<><ShortcutToolbar /><ChatToolbarSlot /></>}
       title={<span className={styles.headerTitle}>
         <Button className={styles.onlyNarrow} appearance="secondary" size="small"
           style={{ color: tokens.colorNeutralForeground1, textDecoration: 'none' }}
@@ -296,10 +309,12 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       selection={selecting ? <div className={styles.selectionBar} role="toolbar" aria-label="已选消息操作" data-selection-bar>
       <Text aria-live="polite" className={styles.selectionCount} weight="semibold">已选择 {selectedSeqs.size} 条消息</Text>
       <div className={styles.selectionActions}>
+        <SelectionToolbarSlot selection={selectedMessages} />
+        <ShortcutSelectionActions rows={selectedMessages} />
         <AppMenu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" shape="circular" icon={<ArrowForwardRegular />} aria-label="转发"
-              title="转发" disabled={!canDelete || selectedSeqs.size === 0} />
+              title="转发" disabled={protectedSelection || !canDelete || selectedSeqs.size === 0} />
           </MenuTrigger>
           <MenuPopover>
             <MenuList>
@@ -326,22 +341,30 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     }} onCancel={() => setMultiDeleteOpen(false)}
       onConfirm={() => { setMultiDeleteOpen(false); timeline.requestDelete(selectedForwardSeqs); }} />
     {forwardRequest ? <ForwardTargetDialog mode={forwardRequest.mode} sourceConversationId={conversationId}
-      seqs={forwardRequest.seqs} onClose={() => setForwardRequest(null)}
+      seqs={forwardRequest.seqs} messages={timeline.messages} onClose={() => setForwardRequest(null)}
       onDone={() => { setForwardRequest(null); if (selecting) exitSelection(); }} /> : null}
-  </>;
+  </ChatScopeSlot>;
 });
-function ForwardTargetDialog({ mode, sourceConversationId, seqs, onClose, onDone }: {
+function ForwardTargetDialog({ mode, sourceConversationId, seqs, messages, onClose, onDone }: {
+  messages: readonly TimelineMessage[];
   mode: 'single' | 'group'; sourceConversationId: string; seqs: number[]; onClose: () => void; onDone: () => void;
 }) {
   const styles = useStyles();
   const toast = useAppToast();
   const conversations = useStore(conversationsStore).conversations.filter(conversation => conversation.is_friend);
   const [target, setTarget] = useState('');
+  const [note, setNote] = useState('');
+  const [open, setOpen] = useState(true);
+  const done = useRef(false);
+  const recipient = conversations.find(item => item.conversation_id === target);
+  const selected = messages.filter(item => seqs.includes(item.seq));
+  const available = selected.length === seqs.length && selected.every(item => !item.protected_by && !item.is_recalled);
+  const preview = available ? selected.map(item => item.text || (item.forward_group ? '聊天记录' : '图片')).join('、').slice(0, 180) : '所选消息已不可转发';
   const accountId = sessionStore.get().identity?.account_id ?? '';
   const [busy, setBusy] = useState(false);
   const [includeSource, setIncludeSource] = useState(true);
   const send = () => {
-    if (!target || busy) return;
+    if (!recipient || !available || busy || !open) return;
     setBusy(true);
     let id = '';
     const sourceAttribution = mode === 'group' ? true : includeSource;
@@ -374,25 +397,43 @@ function ForwardTargetDialog({ mode, sourceConversationId, seqs, onClose, onDone
         return;
       }
       toast.success(mode === 'single' ? '已逐条转发' : '已合并转发');
-      onDone();
+      // The note is a separate outbox message and must never be queued on a rejected forward.
+      if (note.trim()) void sharedChat.enqueue(target, randomUuid(), { text: note.trim(), images: [] })
+        .catch(error => toast.error('转发已完成，留言未加入发件箱', error));
+      done.current = true;
+      setOpen(false);
     });
   };
-  return <AppDialog open onOpenChange={(_, data) => { if (!data.open && !busy) onClose(); }}>
+  return <AppDialog open={open} onExited={() => done.current ? onDone() : onClose()}
+    onOpenChange={(_, data) => { if (!data.open && !busy) setOpen(false); }}>
     <DialogSurface>
       <DialogBody>
         <DialogTitle>{mode === 'group' ? '合并转发' : '逐条转发'} {seqs.length} 条消息</DialogTitle>
         <DialogContent>
-          <ConversationPicker conversations={conversations} value={target} accountId={accountId} onChange={setTarget} />
-          {mode === 'single' ? <div className={styles.forwardOption}>
-            <Checkbox checked={includeSource} disabled={busy} label="附带原作者"
-              onChange={(_, data) => setIncludeSource(Boolean(data.checked))} />
-            <Text size={200} className={styles.muted}>开启后将在转发的消息上附带原作者</Text>
-          </div> : null}
-          {mode === 'group' ? <Text size={200} className={styles.muted}>合并为一条聊天记录卡片，不复制图片字节。</Text> : null}
+          <div className={styles.forwardGrid}>
+            <div className={styles.column}>
+              <ConversationPicker conversations={conversations} value={target} accountId={accountId}
+                disabled={busy} empty="暂无可转发的会话" onChange={value => { if (!busy) setTarget(value); }} />
+            </div>
+            <div className={styles.column}>
+              <Text weight="semibold">发送给</Text>
+              <div className={styles.recipient} aria-live="polite">{recipient ? <>
+                <AvatarView size={32} name={recipient.peer_nickname || recipient.peer_username} src={recipient.peer_avatar} />
+                <span className={styles.ellipsis}>{recipient.peer_nickname || recipient.peer_username}</span>
+                <Button appearance="subtle" size="small" aria-label="取消选择" icon={<DismissRegular />}
+                  disabled={busy} onClick={() => setTarget('')} />
+              </> : <Text className={styles.muted}>请选择会话</Text>}</div>
+              <Text className={styles.preview}>{preview}</Text>
+              <Input aria-label="留言" placeholder="留言（可选）" maxLength={500} value={note} disabled={busy}
+                onChange={(_, data) => setNote(data.value)} />
+              {mode === 'single' && <Checkbox checked={includeSource} disabled={busy} label="附带原作者"
+                onChange={(_, data) => setIncludeSource(Boolean(data.checked))} />}
+            </div>
+          </div>
         </DialogContent>
         <DialogActions>
-          <Button appearance="secondary" disabled={busy} onClick={onClose}>取消</Button>
-          <Button appearance="primary" disabled={!target || busy} icon={busy ? <Spinner size="tiny" /> : null} onClick={send}>转发</Button>
+          <Button appearance="secondary" disabled={busy} onClick={() => setOpen(false)}>取消</Button>
+          <Button appearance="primary" disabled={!recipient || !available || busy || !open} icon={busy ? <Spinner size="tiny" /> : null} onClick={send}>转发</Button>
         </DialogActions>
       </DialogBody>
     </DialogSurface>

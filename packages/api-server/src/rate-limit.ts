@@ -37,11 +37,19 @@ export const mediaDownloadBudget = { global: 6000, source: 600, pair: 360 } as c
 
 const budgets = {
   registration: { global: 120, source: 12, pair: 5 },
+  plugin: { global: 120, source: 24, pair: 8 },
+  pluginPasskey: { global: 120, source: 24, pair: 8 },
+  // Pre-decryption admission bounds the sum of the two independent classes.
+  pluginEnvelope: { global: 1200, source: 240, pair: 80 },
+  pluginPresence: { global: 600, source: 120, pair: 40 },
+  pluginPacket: { global: 600, source: 120, pair: 40 },
+  pluginRoute: { global: 2400, source: 360, pair: 180 },
   search: { global: 2400, source: 360, pair: 180 },
   lookup: { global: 600, source: 60, pair: 20 },
   mediaUpload: { global: 120, source: 24, pair: 12 },
   mediaDownload: mediaDownloadBudget,
   mediaRelay: mediaDownloadBudget,
+  chatLogin: { global: 600, source: 60, pair: 12 },
   adminLogin: { global: 60, source: 10, pair: 5 },
 } as const;
 
@@ -104,9 +112,27 @@ export class AdmissionLimiter implements AdmissionBudget {
   }
 
   registration(remoteAddress: string, inviteCode: string): Promise<RateLimitDecision> {
-    // 注册是唯一的失败关闭通道：降级时宁可拒绝新账号，也不放开无全局配额的注册。
+    // 注册和敏感插件命令在限流后端不可用时拒绝执行。
     if (this.mode === 'memory') return Promise.reject(new Error('admission_degraded'));
     return this.consume('registration', remoteAddress, inviteCode);
+  }
+
+  async pluginOperation(address: string, account: string, passkey = false) {
+    if (!this.redis || this.mode !== 'redis') throw Error('admission_unavailable');
+    return (await this.consume(passkey?'pluginPasskey':'plugin',address,account)).allowed;
+  }
+
+  async pluginTraffic(address:string,account:string,presence:boolean){
+    if(!this.redis||this.mode!=='redis')throw Error('admission_unavailable');
+    return (await this.consume(presence?'pluginPresence':'pluginPacket',address,account)).allowed;
+  }
+
+  async pluginCommand(address: string, account: string, packet: string) {
+    if (!this.redis || this.mode !== 'redis') throw Error('admission_unavailable');
+    const budget = await this.consume('pluginEnvelope',address,account);
+    if (!budget.allowed) return false;
+    const key = this.prefix + 'plugin:once:' + createHmac('sha256',this.key).update(packet).digest('hex');
+    return Number(await this.redis.eval("return redis.call('SET',KEYS[1],'1','NX','EX',610) and 1 or 0",1,key)) === 1;
   }
 
   search(remoteAddress: string, accountId: string): Promise<RateLimitDecision> {
@@ -117,6 +143,10 @@ export class AdmissionLimiter implements AdmissionBudget {
     return this.consume('lookup', remoteAddress, username);
   }
 
+  pluginRoute(remoteAddress: string, subject: string): Promise<RateLimitDecision> {
+    return this.consume('pluginRoute', remoteAddress, subject);
+  }
+
   mediaUpload(remoteAddress: string, accountId: string): Promise<RateLimitDecision> {
     return this.consume('mediaUpload', remoteAddress, accountId);
   }
@@ -125,6 +155,9 @@ export class AdmissionLimiter implements AdmissionBudget {
     return this.consume(relay ? 'mediaRelay' : 'mediaDownload', remoteAddress, accountId);
   }
 
+  chatLogin(address:string,username:string){
+    return this.consume('chatLogin',address,username.trim().toLowerCase());
+  }
   adminLogin(remoteAddress: string, username: string): Promise<RateLimitDecision> {
     return this.consume('adminLogin', remoteAddress, username);
   }

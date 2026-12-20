@@ -6,6 +6,10 @@
 export type ChatType = 'cloud' | 'secret';
 export type Presence = 'online' | 'offline' | 'unknown';
 
+export type LoginDevice = {
+  id:string; platform:string; model:string; ip:string|null; location:string|null;
+  loginAt:number; lastSeen:number|null; online:'online'|'offline'|'unknown';
+};
 export interface DeviceCiphertext { ciphertext: string }
 
 export interface MessageReplyHeader {
@@ -21,6 +25,7 @@ export type SystemMessage =
   | { kind: 'not_friends' };
 
 export interface MessageContent {
+  protected_by?: string;
   text: string;
   attachment?: ImageAttachment;
   inline_media?: Array<{ offset: number; attachment: ImageAttachment }>;
@@ -229,6 +234,7 @@ export const PROTOCOL_VERSION = 1;
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 export interface ImageDownloadTicket {
+  source?: {conversation:string;seq:number};
   media_id: string;
   variant: 'preview' | 'original';
   key: string;
@@ -307,6 +313,8 @@ export type ServerFrame =
   | { type: 'message.delete.ack'; request_id: string; conversation_id: string; seqs: number[] }
   | { type: 'message.restore.ack'; request_id: string; conversation_id: string; seqs: number[] }
   /** 删除/恢复只属于执行账号自己的可见性变化，仅同步给同账号其他设备，绝不通知会话另一方。 */
+  | { type:'devices.changed'; packet:DeviceCiphertext }
+  | { type: 'plugins.changed'; conversation_id?: string; seqs?: number[]; plugin_id?: string; locked?: boolean }
   | { type: 'message.deleted'; conversation_id: string; seqs: number[] }
   | { type: 'message.restored'; conversation_id: string; seqs: number[] }
   | { type: 'message.new'; message: DeliveredMessage }
@@ -322,7 +330,7 @@ export type ServerFrame =
 export type ErrorCode =
   | 'auth_required' | 'auth_failed' | 'protocol_mismatch' | 'invalid_frame'
   | 'not_a_member' | 'not_friends' | 'secret_unsupported' | 'duplicate_conflict' | 'rate_limited'
-  | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal'
+  | 'plugin_limit' | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal'
   | 'invalid_forward' | 'forward_too_deep' | 'invalid_selection' | 'delete_forbidden';
 
 export interface DeletedMessageMark {

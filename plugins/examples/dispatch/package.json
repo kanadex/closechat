@@ -1,0 +1,23 @@
+{
+  "name": "example.dispatch",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "packageManager": "pnpm@10.24.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "pnpm run typecheck && closechat-plugin",
+    "dev": "closechat-plugin --watch",
+    "test:browser": "node sdk/browser.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "pnpm run build && pnpm test"
+  },
+  "devDependencies": {
+    "@closechat/plugin-sdk": "file:../../sdk",
+    "playwright": "1.65.2",
+    "typescript": "5.9.3"
+  }
+}
