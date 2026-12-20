@@ -41,12 +41,9 @@ export function resolveDatabaseTargets(env: Environment, operator = false, roles
     const host = read(base + '_HOST');
     const port = Number(read(base + '_PORT'));
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('数据库端口无效 ' + base + '_PORT');
-    const roleDefault = single || role === 'business' ? 'qzx_croom' : role === 'keys' ? 'qzx_croom_keys' : 'qzx_croom_audit';
-    const name = read(base + '_DATABASE', roleDefault);
+    // An omitted role name must never select a different deployment's database.
+    const name = read(base + '_DATABASE');
     if (!/^[a-z][a-z0-9_]{0,62}$/.test(name) || name === 'cloud_notes') throw new Error('数据库名称不在允许范围');
-    if (role === 'business' && env.NODE_ENV === 'development' && client === 'mysql' && name !== 'qzx_croom') {
-      throw new Error('本项目业务库必须是 qzx_croom（唯一部署库，不是测试库）');
-    }
     const ca = env[base + '_SSL_CA_FILE']?.trim();
     const tls = resolveTls({ base, host, ca, env });
     if (tls === 'required' && !ca) throw new Error('缺少数据库 CA 文件 ' + base + '_SSL_CA_FILE');
@@ -82,7 +79,7 @@ export function mysqlPool(target: DatabaseTarget, limit = 16): Pool {
     waitForConnections: true, connectionLimit: limit, queueLimit: 64, connectTimeout: 3000,
     enableKeepAlive: true, multipleStatements: false,
     // MySQL 8 默认走 caching_sha2_password：没有 TLS 时客户端要取服务器公钥才能完成认证。
-    // 只在明确不验证 TLS 的连接上放开，且这条路径本身已被限制在回环或私有网段。
+    // 回环连接或显式关闭 TLS 时才走此路径。
     ...(verifiesTls && ca
       ? { ssl: { ca: readFileSync(ca, 'utf8'), rejectUnauthorized: true, verifyIdentity: true, minVersion: 'TLSv1.2' as const } }
       : { allowPublicKeyRetrieval: true }),
@@ -90,16 +87,13 @@ export function mysqlPool(target: DatabaseTarget, limit = 16): Pool {
 }
 
 /**
- * TLS policy for a database connection. Loopback may run without TLS because the socket
- * never leaves the host. Any other address must verify a CA, except when development
- * explicitly opts out for a private network (lab machines without certificates).
+ * A configured CA always wins. Non-loopback opt-outs are logged once per target.
  */
 export function resolveTls(input: { base: string; host: string; ca: string | undefined; env: Environment }): 'required' | 'disabled' {
   if (input.ca) return 'required';
   if (['127.0.0.1', '::1', 'localhost'].includes(input.host)) return 'disabled';
   const setting = (input.env[input.base + '_TLS'] ?? '').trim().toLowerCase();
   if (setting === 'off') {
-    // 显式关闭就照办，只留一句警告；把运维的明确配置挡在启动之前，等于让人无路可走。
     warnOnce(input.base, input.host, input.env.NODE_ENV === 'production');
     return 'disabled';
   }

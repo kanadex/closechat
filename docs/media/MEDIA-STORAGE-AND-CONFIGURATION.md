@@ -8,18 +8,20 @@
 | --- | --- | --- |
 | `CLOSECHAT_MEDIA_DOWNLOAD_MODE` | `direct` 优先 S3 直连；`relay` 强制密文中转 | `direct` |
 | `CLOSECHAT_DATA_ROOT` | 本地媒体数据根。相对路径以部署根为基准 | `.local/data` |
-| `CLOSECHAT_S3_ENDPOINT` | 服务端签名所用的 S3 API 源站 | `https://cn-nb2.rains3.com` |
-| `CLOSECHAT_S3_BASE_URL` | 浏览器直传的外显地址回退 | `https://s3.geometryos.cn` |
-| `CLOSECHAT_S3_ACCESS_URL` | 浏览器实际访问的外显地址，优先于 BASE_URL | `https://s3.geometryos.cn` |
-| `CLOSECHAT_S3_REGION` | SigV4 区域 | `cn-nb2` |
+| `CLOSECHAT_S3_ENDPOINT` | 服务端签名所用的 S3 API 源站 | 留空，启用 S3 时必填 |
+| `CLOSECHAT_S3_BASE_URL` | 浏览器直传的外显地址回退 | 留空 |
+| `CLOSECHAT_S3_ACCESS_URL` | 浏览器实际访问的外显地址，优先于 BASE_URL | 留空 |
+| `CLOSECHAT_S3_REGION` | SigV4 区域 | 留空，启用 S3 时必填 |
 | `CLOSECHAT_S3_FORCE_PATH_STYLE` | `1` 使用桶路径，`0` 使用虚拟主机地址 | `1` |
 | `CLOSECHAT_S3_BUCKET` | 首选写入的私有桶 | 空值 |
 | `CLOSECHAT_S3_ACCESS_KEY`、`CLOSECHAT_S3_SECRET_KEY` | 首选桶凭据，由运维从对象存储提供方签发 | 空值 |
 | `CLOSECHAT_S3_READ_BACKENDS` | 旧桶的访问配置，保留历史读取 | 空值 |
 
-非环回端点使用 HTTPS。模板保留源站、外显地址、区域与路径风格，桶名和对象凭据由部署者填写；访问密钥与旧桶配置由部署者写入本机 `.env`（不入库）或服务进程的秘密注入机制，模板只保留空键名。桶策略限制到 CloseChat 的媒体对象前缀，保持私有访问。首选桶授予对象读、写、删，历史桶仅授对象读取。桶级探测若返回 403，日志会将状态记为待对象写入确认。对象清单与迁移均可依据数据库，连接不依赖列桶权限。聊天 API 负责同源交付，管理域、静态网站、SFTP 和 WebDAV 不参与此链路。浏览器直传要求桶 CORS 允许聊天 origin 的 PUT、GET、HEAD，并允许 `content-type`。
+非环回端点使用 HTTPS。按服务商说明填写源站、区域、桶名、对象凭据与路径风格。外显地址只在使用自有域名或代理时填写。访问密钥与旧桶配置由部署者写入本机 `.env`（不入库）或服务进程的秘密注入机制，模板只保留空键名。桶策略限制到 CloseChat 的媒体对象前缀，保持私有访问。首选桶授予对象读、写、删，历史桶仅授对象读取。桶级探测若返回 403，日志会将状态记为待对象写入确认。对象清单与迁移均可依据数据库，连接不依赖列桶权限。聊天 API 负责同源交付，管理域、静态网站、SFTP 和 WebDAV 不参与此链路。浏览器直传要求桶 CORS 允许聊天 origin 的 PUT、GET、HEAD，并允许 `content-type`。
 
 旧桶配置是 JSON 数组，至多八项。每项键名为 `endpoint`、`baseUrl`、`accessUrl`、`bucket`、`region`、`forcePathStyle`、`accessKeyId`、`secretAccessKey`。外显地址缺失时按空值处理。端点和桶名是位置身份的输入。保留旧配置时沿用原端点和桶名，凭据可以轮换。历史桶只参加读取。生产可将数据根指到独立卷，例如 `/var/lib/closechat`。在 Windows 以运行账号的文件 ACL 限制访问。Unix 新目录和文件分别使用 0700 与 0600。
+
+升级前核对旧实例的源站、区域与外显域名。新版不再推测服务商端点和区域，`env:init` 也不会清除旧模板中已有的外显地址。缺项会导致首选桶配置无效，服务记录错误并使用本地存储。发现该日志时先核对配置并验证旧媒体回读，再开放上传。不要通过换桶或清空目录排障。
 
 ## 接入与切换
 
@@ -58,7 +60,7 @@ s3://<bucket>/media/<yyyy-mm>/<shard>/<media_id>/preview.enc
 
 ### 签名与外显地址
 
-SigV4 签的是源站主机与 `/桶名/键`。`CLOSECHAT_S3_ACCESS_URL` 只负责交付，不参与签名；没有它时用 `CLOSECHAT_S3_BASE_URL`，两者都为空才直接交付源站签名。外显地址不带路径时去掉 `/桶名/` 前缀；带 `/桶名` 路径时按该路径替换桶前缀。查询串里的签名参数原样保留。这样自定义域名和透明反代都不会再出现 `SignatureDoesNotMatch`。
+SigV4 签的是源站主机与 `/桶名/键`。`CLOSECHAT_S3_ACCESS_URL` 只负责交付，不参与签名；没有它时用 `CLOSECHAT_S3_BASE_URL`，两者都为空才直接交付源站签名。外显地址不带路径时去掉 `/桶名/` 前缀；带 `/桶名` 路径时按该路径替换桶前缀。查询串里的签名参数原样保留。反向代理须将源站收到的主机和路径还原为签名时的值。出现 `SignatureDoesNotMatch` 时逐项核对主机、桶路径和查询串。
 
 1. 先启用本地存储时保留数据卷。启用 S3 后，旧消息按数据库里的 `local` 位置读取，新消息优先写桶。
 2. 切桶前将原桶登记到历史后端。切换首选桶后，数据库继续按原位置读旧图。发生缺失或读失败时，仅从已配置位置接受大小与 SHA-256 一致的副本。

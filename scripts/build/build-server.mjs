@@ -6,7 +6,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -54,9 +55,22 @@ const { metafile, outputFiles } = await build({
 
 });
 
+// The release launcher checks the actual external entry points (including
+// subpaths such as ip2region/node) before loading any application module.
+const runtimeImports = new Map();
 // 用构建依赖图检查进程边界，不在压缩产物中猜测函数名
 for (const [output, metadata] of Object.entries(metafile.outputs)) {
   if (!metadata.entryPoint) continue;
+  for (const item of metadata.imports) {
+    if (!item.external || isBuiltin(item.path)) continue;
+    // ws probes these optional native accelerators in try/catch.
+    if (item.kind === 'require-call' && ['bufferutil', 'utf-8-validate'].includes(item.path)) continue;
+    const mode = item.kind === 'require-call' ? 'require' : 'import';
+    if (!external.some(name => item.path === name || item.path.startsWith(name + '/'))) {
+      throw Error('undeclared runtime dependency: ' + item.path);
+    }
+    runtimeImports.set(mode + ':' + item.path, [mode, item.path]);
+  }
   const inputs = Object.keys(metadata.inputs);
   const chatPlugins = inputs.includes('packages/api-server/src/plugins/host.ts');
   if (chatPlugins !== (metadata.entryPoint === entries.server)) throw new Error('unexpected chat plugin host dependency: ' + output);
@@ -82,4 +96,6 @@ for (const [index, source] of verify.entries()) {
     throw new Error('bundle still imports relative sources: ' + Object.keys(entries)[index]);
   }
 }
+if (!checkOnly) writeFileSync(join(root, 'packages/api-server/dist/runtime-imports.json'),
+  JSON.stringify([...runtimeImports.values()].sort(), null, 2) + '\n');
 console.log('[build:server] ' + (checkOnly ? 'verified in memory: ' : 'dist ready: ') + Object.keys(entries).join(', '));

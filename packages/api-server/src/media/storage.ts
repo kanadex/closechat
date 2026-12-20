@@ -46,8 +46,6 @@ const validKey = /^(?:media|stickers|avatar|export|plugins)\/[0-9]{4}-(?:0[1-9]|
 const cloudTimeout = 8_000;
 const retryAfter = 30_000;
 const failureThreshold = 3;
-const s3DefaultEndpoint = 'https://cn-nb2.rains3.com';
-const s3DefaultRegion = 'cn-nb2';
 const uploadTtlSeconds = 900;
 export const downloadTtlSeconds = 60;
 
@@ -506,10 +504,10 @@ export function createMediaStorage(env: NodeJS.ProcessEnv): MediaStorage {
     try {
       if (style !== '0' && style !== '1') throw new Error('invalid_s3_path_style');
       primary = new S3MediaStore(s3Location({
-        endpoint: env.CLOSECHAT_S3_ENDPOINT?.trim() || s3DefaultEndpoint,
+        endpoint: env.CLOSECHAT_S3_ENDPOINT?.trim(),
         baseUrl: env.CLOSECHAT_S3_BASE_URL?.trim() || '',
         accessUrl: env.CLOSECHAT_S3_ACCESS_URL?.trim() || '',
-        region: env.CLOSECHAT_S3_REGION?.trim() || s3DefaultRegion,
+        region: env.CLOSECHAT_S3_REGION?.trim(),
         forcePathStyle: style === '1', bucket, accessKeyId, secretAccessKey,
       }));
     } catch {

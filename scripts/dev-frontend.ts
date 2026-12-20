@@ -3,7 +3,7 @@
  * WebSocket path to an existing CloseChat server, so UI changes need no local MySQL or Redis.
  * Backend changes still need `pnpm run dev`.
  *
- *   pnpm run dev:frontend -- --target=http://192.168.1.185:17880
+ *   pnpm run dev:frontend -- --target=https://chat.example.org
  *
  * The proxy presents the target's origin (and Host) so the target's same-origin checks pass, and
  * strips the Secure flag from Set-Cookie so the refresh cookie is kept on the local http origin.
@@ -18,7 +18,7 @@ const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const frontendRoot = join(workspaceRoot, 'packages', 'frontend');
 
 export interface DevFrontendOptions {
-  /** Target origin without trailing slash, e.g. http://192.168.1.185:17880 */
+  /** Target origin without trailing slash, e.g. https://chat.example.org */
   target: string;
   /** Origin presented to the target in the Origin/Referer headers. */
   origin: string;
@@ -63,7 +63,7 @@ export function parseDevFrontendArgs(argv: string[]): DevFrontendOptions {
     else values.wsPath = value;
   }
   if (!values.target) {
-    throw new Error('缺少 --target=<已有服务器地址>，例如 --target=http://192.168.1.185:17880');
+    throw new Error('缺少 --target=<已有服务器地址>，例如 --target=https://chat.example.org');
   }
   let target: URL;
   try { target = new URL(values.target); } catch { throw new Error('目标地址不是合法 URL：' + values.target); }

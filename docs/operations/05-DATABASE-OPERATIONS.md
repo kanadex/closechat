@@ -1,32 +1,28 @@
 # 数据库结构与运维
 
-表结构的唯一真源是 [schema.ts](../../packages/api-server/src/schema.ts)。它声明三组表：业务（账号、关系、会话、消息密文、管理会话与授权）、
-密钥（封装后的设备与账号密钥）、审计（审计事件元数据）。默认要求三组表位于不同数据库，连接工厂会拒绝共用。
+CloseChat 的运行时使用 MySQL。表结构由 [schema.ts](../../packages/api-server/src/schema.ts) 声明，连接由 [database.ts](../../packages/api-server/src/database.ts) 解析。业务、密钥和审计是三个逻辑角色。先选部署布局，再为每个实际使用的连接配置主机、端口、库名与身份。
 
-只有一个既有数据库的安装可以显式设置 `CLOSECHAT_DB_LAYOUT=single`：三组表进入同一数据库（表名不冲突），
-只需配置 `CLOSECHAT_DB_MYSQL_*` 一套连接，密钥与审计库前缀被忽略，结构命令使用同一部署账号。
-代价是应用账号能同时读写密钥表与审计表，库级隔离消失；这是运维选择，不是默认。
+[生成模板](../../.env.example)显式写入 `CLOSECHAT_DB_LAYOUT=single`，三组表共用一套业务连接。适用于只有一个可用库的实例，代价是同一账号可能访问三类表，失去库级隔离。需要按库收窄权限时选 `separate`，配置三套独立连接。直接调用连接解析器且未提供布局时，解析器按 `separate` 处理。部署时显式指定布局，避免依赖缺项行为。
 
-| 范围 | 环境变量前缀 | 库名 |
+| 范围 | MySQL 变量前缀 | 示例库名 |
 | --- | --- | --- |
-| 业务 | CLOSECHAT_DB_ | qzx_croom |
-| 密钥 | CLOSECHAT_KEY_DB_ | qzx_croom_keys（单库布局下忽略） |
-| 审计 | CLOSECHAT_AUDIT_DB_ | qzx_croom_audit（单库布局下忽略） |
+| 业务、身份和插件 | `CLOSECHAT_DB_MYSQL_` | `closechat` |
+| 设备及账号密钥材料 | `CLOSECHAT_KEY_DB_MYSQL_` | `closechat_keys`（仅分库） |
+| 审计事件 | `CLOSECHAT_AUDIT_DB_MYSQL_` | `closechat_audit`（仅分库） |
 
-部署只需要一套 MySQL 连接：`CLOSECHAT_DB_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE`，
-单库布局下三组表都放在这里。完整键名见 [.env.example](../../.env.example)：模板里没有方言切换、
-没有打包路径，也没有各角色的镜像变量。远程库必须配置校验服务端身份的 TLS CA（`CLOSECHAT_DB_MYSQL_SSL_CA_FILE`）。
+每个前缀都要配齐 `HOST`、`PORT`、`USER`、`PASSWORD`、`DATABASE`。例如业务库名写在 `CLOSECHAT_DB_MYSQL_DATABASE`。分库时自行添加另外两组键，库名必须各不相同。库名以小写字母开头，后续可含小写字母、数字和下划线，总长最多 63 个字符。端口取自实际 MySQL 监听配置。远程连接给相应前缀配置 `SSL_CA_FILE`。
+
+聊天进程读取业务与密钥连接，管理进程读取业务与审计连接，结构工具读取三组。按进程分别注入业务账号和所需角色凭据。单库布局仍要按表授权并隔离进程环境。结构工具可额外配置每组的 `SCHEMA_USER`、`SCHEMA_PASSWORD`，未设置时使用该组运行身份。不要把结构写入凭据常驻到服务进程。
 
 ## 一次性准备
 
-数据库本身由运维创建（只建空库，不建表），表结构只来自 schema.ts。用 root 或有建库权限的账号执行：
+已有空库可直接配置。需要建库时让数据库管理员审阅[建库示例](../../scripts/provision-databases.sql)，按所选布局替换示例名称、确认字符集和账号权限。脚本只创建空库，分库语句默认注释，不读取 `.env`，不会创建用户或授权。以下命令在能访问 MySQL 的 Bash 终端执行，先设置示例中引用的三个变量。
 
-```powershell
-mysql -h 192.168.1.185 -P 7777 -u root -p < scripts/provision-databases.sql
+```bash
+mysql --host="$MYSQL_HOST" --port="$MYSQL_PORT" --user="$MYSQL_OPERATOR" --password < scripts/provision-databases.sql
 ```
 
-脚本默认把三套库的权限授予 `croom@'%'`；用别的账号连接服务时，先改脚本顶部的 `@app_user` / `@app_host`。
-只建库不授权会出现 `Access denied for user ... to database 'qzx_croom_keys'`，这一步不是结构同步能修复的。
+使用实际服务身份执行 `SHOW GRANTS FOR CURRENT_USER();` 核对授权。出现 `Access denied` 时先核对来源主机、账户和授权范围。表结构同步无法修复授权问题。升级时保留原有库名，曾依赖隐式选库的实例须先填入原库名。切换布局不会自动搬迁数据。
 
 然后生成部署密钥（只在本机生成一次，不覆盖已有材料）：
 
@@ -35,21 +31,22 @@ pnpm run secrets:init
 ```
 
 它写入 .local/secrets.env（0600）与 .local/keys/server-rsa.pem，服务启动时自动载入；
-**不需要手工把密钥敲进 .env**。公钥由服务在 `GET /api/v1/auth/handshake` 运行时下发，客户端首次连接后记住指纹并拒绝后续替换，所以部署者换钥不需要重新编译前端。
+**不需要手工把密钥敲进 .env**。公钥由服务在 `GET /api/v1/auth/handshake` 运行时下发，客户端首次连接后记住指纹并拒绝后续替换，轮换前应规划客户端对新指纹的信任迁移。
 
 ## 管理端新增结构
 
 管理端使用同一业务库中的 `admin_sessions`、`admin_root_state`、`admin_mfa_credentials`、`admin_action_tokens`、`admin_grants`，
 审计写入 `audit_outbox`（业务库，事务内）并由管理进程投递到审计库的 `admin_audit_events`。
-升级到含 `admin_sessions` 的版本时必须重新执行下面的 check → plan → sync，脚本只会新增表与可安全补齐的列。
+升级时先检查现有表。仅在计划含新增结构且没有阻断项时执行同步。
 
 ## 结构检查、计划、同步
 
 ```powershell
 pnpm run db:check     # 只读：列出缺表/缺列/缺索引/阻断项
 pnpm run db:plan      # 生成待执行 SQL 与摘要，写入 .local/db-plan.json
+# 仅当有新增结构，已备份且审阅通过，才在单独步骤执行
 pnpm run db:sync "--digest=<db:plan 输出的 sha256>"
-pnpm run db:check     # 期望三套库 add=0 blockers=0
+pnpm run db:check     # 期望各角色 add=0 blockers=0
 ```
 
 规则：只允许建表、可安全补齐的列（可空或带默认值）、缺失的普通索引。类型、空值规则、主键、唯一键、
@@ -58,7 +55,7 @@ pnpm run db:check     # 期望三套库 add=0 blockers=0
 
 ## 云聊搜索升级
 
-[全局搜索](../chat/GLOBAL-SEARCH.md)只扩展业务库。相对上一轮完整结构，计划应包含 `messages.search_indexed`、普通索引 `messages_search_backlog`、`search_terms` 和 `search_accounts`。若出现其他差异或阻断项，先查清基线，禁止直接套用预期摘要。管理进程没有搜索入口，构建依赖图也不得引入聊天检索模块。
+[全局搜索](../chat/GLOBAL-SEARCH.md)只扩展业务库。从未启用搜索且其他结构已齐的版本升级时，计划应包含 `messages.search_indexed`、普通索引 `messages_search_backlog`、`search_terms` 和 `search_accounts`。若出现其他差异或阻断项，先查清基线，禁止直接套用预期摘要。管理进程没有搜索入口，构建依赖图也不得引入聊天检索模块。
 
 新增列默认关闭，旧消息不在 DDL 期间解密。计划经维护者核准并同步，复查收敛后按部署流程重新加载聊天进程。首轮查询分批整理旧消息，后续发送在写事务中维护索引。只缺这四项扩展时可继续聊天，检索和偏好返回待升级。备份须包含两表和原消息密钥，恢复后用可见历史、撤回与本人删除的对照组验证结果。
 
@@ -66,9 +63,9 @@ pnpm run db:check     # 期望三套库 add=0 blockers=0
 
 图片、引用和系统消息新增 `media_objects` 表及 `messages` 扩展列。旧消息保持原格式。只缺这批新增结构时服务保留原有文本链路，审阅并应用结构计划后重新加载聊天进程。媒体卷、私有桶和备份与回读见 [媒体运维](../media/MEDIA-STORAGE-AND-CONFIGURATION.md)。
 
-合并转发新增 `forward_groups` 正文快照表与 `messages.forward_batch_id` 扩展列。卡片正文密文按需读取，结构同步前聊天进程会拒绝启动；部署前必须执行 `pnpm run db:plan` 审阅摘要，再由维护者执行 `pnpm run db:sync -- --digest=<摘要>`。本轮没有执行任何数据库命令。
+合并转发新增 `forward_groups` 正文快照表与 `messages.forward_batch_id` 扩展列。卡片正文密文按需读取，结构同步前聊天进程会拒绝启动；部署前必须执行 `pnpm run db:plan` 审阅摘要，再由维护者执行 `pnpm run db:sync -- --digest=<摘要>`。
 
-消息删除与回收站新增 `message_visibility` 表，按账号保存 `deleted_at` 与执行删除的账号；不修改消息正文、不释放媒体引用或配额。删除只给当前账号写一行，服务端不得替对方写入删除状态；恢复只清当前账号自己的删除状态。该表同样需要先审阅 `db:plan` 再同步，本轮没有执行数据库命令。
+消息删除与回收站新增 `message_visibility` 表，按账号保存 `deleted_at` 与执行删除的账号；不修改消息正文、不释放媒体引用或配额。删除只给当前账号写一行，服务端不得替对方写入删除状态；恢复只清当前账号自己的删除状态。该表同样需要先审阅 `db:plan` 再同步。
 
 转发来源隐私设置使用 `users.forward_privacy` 布尔列。原作者在消息设置中选择实时资料或快照，逐条转发可关闭来源显示。该列也须经结构计划审阅后同步，启动不执行 DDL。
 

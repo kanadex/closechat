@@ -59,7 +59,7 @@ export const envSections: readonly EnvSection[] = [
         "key": "CLOSECHAT_PUBLIC_URL",
         "value": "",
         "comments": [
-          "# 对外地址只在生产生效，origin 必须写规范：例如 https://closechat.geometryos.cn(是的不带尾斜杠与路径）",
+          "# 生产环境填写浏览器实际访问的 HTTPS 来源，例如 https://chat.example.org，不带路径或尾斜杠。",
         ]
       },
       {
@@ -153,7 +153,7 @@ export const envSections: readonly EnvSection[] = [
       },
       {
         "key": "CLOSECHAT_DB_MYSQL_USER",
-        "value": "croom",
+        "value": "closechat",
         "comments": []
       },
       {
@@ -163,8 +163,10 @@ export const envSections: readonly EnvSection[] = [
       },
       {
         "key": "CLOSECHAT_DB_MYSQL_DATABASE",
-        "value": "qzx_croom",
-        "comments": []
+        "value": "",
+        "comments": [
+          "# 填写已创建的业务库名，例如 closechat。升级时沿用原库名，缺失时不会自动选库。"
+        ]
       },
       {
         "key": "CLOSECHAT_DB_MYSQL_TLS",
@@ -207,24 +209,24 @@ export const envSections: readonly EnvSection[] = [
       },
       {
         "key": "CLOSECHAT_S3_ENDPOINT",
-        "value": "https://cn-nb2.rains3.com",
+        "value": "",
         "comments": [
-          "# 未配置桶名和凭据时写入本地。源站只用于 SigV4 签名与后端对象操作。"
+          "# 本地存储无需配置 S3。启用私有桶时填写服务商提供的源站、区域、桶名和凭据。"
         ]
       },
       {
         "key": "CLOSECHAT_S3_BASE_URL",
-        "value": "https://s3.geometryos.cn",
+        "value": "",
         "comments": []
       },
       {
         "key": "CLOSECHAT_S3_ACCESS_URL",
-        "value": "https://s3.geometryos.cn",
+        "value": "",
         "comments": []
       },
       {
         "key": "CLOSECHAT_S3_REGION",
-        "value": "cn-nb2",
+        "value": "",
         "comments": []
       },
       {
@@ -258,9 +260,6 @@ export const envSections: readonly EnvSection[] = [
         "key": "CLOSECHAT_MEDIA_DOWNLOAD_MODE",
         "value": "direct",
         "comments": [
-          "#   direct且对象存储正常时，图片优先从 S3 直接下载密文，速度更快",
-          "#  (这是因为源站也就是你部署这个项目的服务器只用于 SigV4 签名与后端对象操作，真正的带宽走桶)；",
-          "#   内网桶或者只是想走源站可设置为 relay(中继)(奶奶的这些注释都是我亲自写的)",
           "#   direct  私有桶签发 60 秒 GET，浏览器直连取密文后自行解密(默认)",
           "#   relay   一律走同源密文中转，适合内网桶或桶不允许跨域读取"
         ]

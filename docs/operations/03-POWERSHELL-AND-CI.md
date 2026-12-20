@@ -2,7 +2,7 @@
 
 ## 环境
 
-Node 24、pnpm 10.x。本文所有命令都在仓库根目录执行，路径不写死具体机器。国内网络已在 [.npmrc](../../.npmrc) 配镜像与有界重试。
+使用 Node.js 22.18 至 24 和 pnpm 10.x，CI 使用 Node.js 24。除归档内命令外，在源码仓库根目录运行。仓库在 [.npmrc](../../.npmrc) 配镜像与有界重试。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -41,12 +41,13 @@ pnpm run test:local -- --no-wsl         # 不探测 WSL，缺 URL 直接报错
 
 # ---- 环境与密钥 ----
 pnpm run check:workspace      # 模板与环境契约（可离线）
-pnpm run check:local          # 用本机真实 .env 再校验一次
+pnpm run env:init             # 创建 .env 或补齐缺失键
+pnpm run check:local          # 只读检查开发环境 .env
 pnpm run secrets:init         # 生成本机密钥材料
 
 # ---- 数据库（真源是 schema.ts）----
 pnpm run db:plan              # 只读计划与摘要
-pnpm run db:sync -- --digest=<sha256>   # 按审阅过的计划执行
+pnpm run db:sync "--digest=<本次审阅的摘要>"   # 按审阅过的计划执行
 pnpm run db:check             # 只读校验
 
 # ---- 开发与构建 ----
@@ -88,46 +89,41 @@ Vite 以 middleware 模式挂在对应进程里，热更新走该端口自己的
 
 ### 仅前端改动：代理到已有服务器
 
-只改前端时不需要本机数据库：Vite 单独监听 `127.0.0.1`，把 `/api` 与 WS 路径代理到已有服务器。
+将下面的示例域名替换成获准使用的独立开发服务地址。只改前端时不需要本机数据库。Vite 单独监听 `127.0.0.1`，把 `/api` 与 WS 路径代理到已有服务器。
 
 ```powershell
-pnpm run dev:frontend -- --target=http://192.168.1.185:17880
+pnpm run dev:frontend -- --target=https://chat.example.org
 ```
 
-- 页面在 <http://127.0.0.1:17880/>（`--port` 可改），热更新来自本地 Vite；登录、设备握手与 WS 都由目标服务器处理，**账号、消息与在线状态是目标服务器的真实数据**，别在生产上给真人发测试消息。
+- 页面在 <http://127.0.0.1:17880/>（`--port` 可改），热更新来自本地 Vite；登录、设备握手与 WS 都由目标服务器处理，请求会读写目标实例的真实数据，请使用隔离开发实例和测试账号。
 - 代理把发往目标的 `Origin`/`Host` 改写成目标 origin（`--origin` 可覆盖，例如目标是独立公网域名时），并把本地响应里 `Set-Cookie` 的 `Secure` 去掉，让刷新 Cookie 能在本机 http 上保存。`--insecure` 接受 https 目标的自签证书。
 - 只用于前端改动；后端改动仍用 `pnpm run dev`。`--target` 必须只写到 origin，不能带路径；WS 路径用 `--ws-path` 覆盖（同时传给前端）。
 
 ### 让内网其他设备访问
 
-默认只在本机访问。绑定 `CLOSECHAT_HOST=0.0.0.0` 后，**Windows 防火墙默认仍会拦掉入站**，
-表现为"只有 127.0.0.1 能开"：端口确实在监听，包进不来。管理员 PowerShell 执行一次：
+开发模板将两个监听地址设为 `0.0.0.0`。只在本机调试时将 `CLOSECHAT_HOST` 和 `CLOSECHAT_ADMIN_HOST` 都设为 `127.0.0.1`。跨设备调试优先让受控 HTTPS 代理访问聊天回环端口，管理端保持私有。不要为了调试手机同时开放两个应用端口。
 
 ```powershell
-New-NetFirewallRule -DisplayName "CloseChat" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 17880,17883
+Get-NetIPAddress -AddressFamily IPv4
+Get-NetTCPConnection -State Listen | Where-Object LocalPort -In 17880,17883
 ```
 
-验证：在另一台设备打开 `http://<本机 IPv4>:17880/`。本机 `Get-NetIPAddress -AddressFamily IPv4`
-里挑非 169.254 的那个（无线网卡通常形如 192.168.x.x）。
+端口按开发配置替换。核对监听地址、代理回源、证书和防火墙范围。由另一台设备打开实际聊天 HTTPS 地址并验证 WS、登录和收发，避免把本机可达当成跨设备验收。
 
 ### 开发栈验收
 
-> `_bin/` 是本机工具目录，刻意不入库；克隆仓库后没有它属正常状态，跳过本节即可。
-
-`_bin/verify-dev.mjs` 端到端核对上面每一条，失败即"改了看不见"：
+从仓库执行下列检查，另在两个浏览器页面验证热更新。独立归档的启动检查见下一节。
 
 ```powershell
-node _bin/verify-dev.mjs --with-dev          # 自起开发栈、核对、收栈
-node _bin/verify-dev.mjs --with-dev --full   # 追加"单进程崩溃被隔离、修好即恢复"
+Invoke-WebRequest http://127.0.0.1:17880/health/live
+Invoke-WebRequest http://127.0.0.1:17883/health/live
 ```
 
-已跑通的 14 项：两个监听者身份、两个页面同端口由 Vite 提供（含 HMR 客户端）、`/api/v1` 同端口、
-WS 来源策略（本来源 101、外来来源 403）、聊天页与管理页真实渲染、聊天 HMR（113 ms）与管理 HMR（127 ms，
-均不整页重载且可还原）、后端改动重启（3.4 s）与还原、崩溃被隔离在单进程、修正后页面自动恢复。
+分别确认两个监听者身份、页面与 Vite 热更新同源、API 路径正确。已获准的 WS 来源应能升级，未获准来源应被拒绝。修改两个前端入口时只更新对应页面，改后端时检查进程重启与恢复。故障隔离在独立开发实例上验证，记录实测环境与耗时。
 
 ## 构建与发布包
 
-CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。归档只由 `package.yml` 负责，`release.yml` 负责打标签发布，同一职责不在两个 workflow 里重复。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
+CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`package.yml` 验证平台归档，`release.yml` 在标签发布时重新打包并验证，同一职责不在两个 workflow 里重复。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
 
 本地构建：
 
@@ -136,7 +132,8 @@ pnpm run build:server                   # 只编译后端：源 → packages/api
 pnpm run build:frontend                 # 只构建聊天与管理前端
 pnpm run package                        # 当前平台：构建后端与前端 → 组装 → 归档
 pnpm run package -- --platform linux    # 指定平台（linux / macos / windows）
-pnpm run package -- --skip-build        # 复用已构建的前端产物
+pnpm run package -- --skip-build        # 复用前后端产物，配置命令仍重新编译
+node scripts/check-package.mjs windows  # 验证标准路径下的 Windows 包，也可传完整归档路径
 ```
 
 产物落在 `release/`：
@@ -152,70 +149,75 @@ release/closechat-<版本>-<平台>.zip         windows
   pnpm-workspace.yaml、pnpm-lock.yaml、.npmrc
   .env.example
   start.sh / start.command / start.cmd          聊天入口（三个平台）
-  admin.sh / admin.cmd                          管理端入口
+  admin.sh / admin.command / admin.cmd          管理端入口
+  scripts/                                    配置、密钥工具与建库 SQL
 ```
 
-归档里不再套一层同版本目录：解压到部署目录即可直接启动，不会出现 `closechat-0.0.0-linux/closechat-0.0.0-linux` 这种多一层的路径。
+归档里不再套一层同版本目录：解压后在该目录配置并启动，不会出现 `closechat-0.0.0-linux/closechat-0.0.0-linux` 这种多一层的路径。
 
 后端在打包时由 esbuild 编译为 ESM 包：`@closechat/shared` 与 `@closechat/ws-server` 内联进产物，
 npm 依赖（含原生 `argon2`、`sharp`）保持外部，由目标机安装。开发环境仍直接运行 TypeScript 源码。
 
-归档内不含 `node_modules`：`argon2` 与 `sharp` 是原生模块，必须按目标平台编译，所以归档按平台分开，
-首次启动脚本会在目标机上安装生产依赖。换平台请用对应归档，不要跨平台搬运。
+归档不含 `node_modules`。原生模块在目标机按平台安装。部署阶段运行 `pnpm run deps:ensure`，然后用 `pnpm run deps:check` 只读复核。首次运行、覆盖升级和直接启动 Node 的行为见 [Ubuntu 部署](07-UBUNTU-DEPLOYMENT.md)。
 
-归档里的服务端是编译后的 `packages/api-server/dist`，由 Node 直接运行；仓库开发态仍直接执行 TypeScript 源码。
+| 发布包命令 | 运行条件 |
+| --- | --- |
+| `env:init`、`env:example`、`check:env`、`secrets:init` | 只用 Node 内置模块，不依赖源码或安装目录 |
+| `deps:ensure`、`deps:check` | 发布包专用，分别负责按需安装和只读检查 |
+| `start`、`admin`、`db:plan`、`db:check`、`db:sync`、`admin:reset-mfa` | 先检查生产依赖，再把参数交给已编译入口 |
 
-## 生产库与服务器
+以上命令从发布根或 `packages/api-server` 执行均指向发布根。开发、构建、插件制作、测试及要求源码目录和开发配置的 `check:workspace`、`check:local` 留在源码仓库。
 
-业务库 `qzx_croom` 在 Ubuntu 生产服务器 `192.168.1.185:7777`，不是测试库。建库、授权、结构同步、
-密钥与服务的完整 bash 步骤见 [07-生产部署（Ubuntu）](07-UBUNTU-DEPLOYMENT.md)。工作站请走 SSH 隧道，
-不要把 `TLS=off` 用在公网地址上。
+`package.yml` 与 `release.yml` 在上传前都运行 `scripts/check-package.mjs`。它在独立临时目录解压归档，用真实 pnpm 安装，验证配置补齐、密钥保留、聊天和管理并发首启、保留旧依赖升级、入口丢失、普通重启、冻结锁文件失败及运维命令参数。测试故意缺少生产配置或指定无效数据库布局，不连接数据库、不执行 DDL。可用 `pnpm run package -- --isolated` 在 `release/verify-*/` 单独打包，再把输出路径传给检查脚本。
+
+## 部署环境和开发环境
+
+开发、集成与生产使用各自的连接和凭据。开发连接由本机配置决定，集成测试只允许下文的固定回环夹具。使用发布包请按 [Ubuntu 安装与升级](07-UBUNTU-DEPLOYMENT.md) 核对服务身份、监听地址和备份。
 
 ## 常见阻塞与处置
 
 | 现象 | 原因 | 处置 |
 | --- | --- | --- |
-| 远程数据库需要 CLOSECHAT_DB_MYSQL_SSL_CA_FILE | 库不在回环且未配 CA | 显式写 `CLOSECHAT_DB_MYSQL_TLS=off`；照常启动，只打印一行警告，不再拒绝启动 |
-| 缺少数据库配置 CLOSECHAT_KEY_DB_* | 按三库布局解析但只配了业务库 | 要么补齐两套连接，要么设置 `CLOSECHAT_DB_LAYOUT=single` 只用业务库 |
-| 缺少数据库配置 CLOSECHAT_DB_MYSQL_SCHEMA_USER | 旧版本要求独立 schema 账号 | 已改为缺省回退到部署账号；仍报错说明 `.env` 里显式留空且无运行账号 |
-| Access denied ... 'qzx_croom_keys' | 仅出现在三库布局且未授权 | 用 root 重跑 scripts/provision-databases.sql；单库布局不会出现 |
-| Unsupported engine ... node v22 | 本机 Node 低于要求的 22.18 或高于 24 | 升级到 22.18–24；当前工作区下限已调整为 22.18 |
+| 缺少 `SSL_CA_FILE` | 非回环连接没有可信 CA | 配置该连接的 CA 并核对证书身份。显式设置 `TLS=off` 会关闭校验并告警，不用于生产排障 |
+| 缺少 `CLOSECHAT_KEY_DB_*` | 解析器选择了分库布局 | 核对实际布局，分库补齐各角色配置，单库显式写 `CLOSECHAT_DB_LAYOUT=single` |
+| 缺少 `CLOSECHAT_DB_MYSQL_DATABASE` | 未指定目标库 | 填入该开发实例的真实库名。升级时先确认原库，不要换成示例库名 |
+| `Access denied` | 登录身份、来源或库权限不匹配 | 用对应账号核对当前库和授权。结构同步不会创建用户或授予权限 |
+| `Unsupported engine` | Node 版本不在支持范围 | 检查终端和进程管理器实际使用的 Node 路径和版本 |
 
-## 首次启动顺序
+## 源码工作区首次启动顺序
+
+先按[数据库运维](05-DATABASE-OPERATIONS.md)准备独立开发库和 Redis。下列命令只用于源码环境。
 
 ```powershell
-mysql -h 192.168.1.185 -P 7777 -u root -p < scripts/provision-databases.sql
+pnpm install --frozen-lockfile
+pnpm run env:init
+# 编辑 .env，填写开发库名、连接凭据和 Redis 地址，确认两端的监听范围
+pnpm run check:local
 pnpm run secrets:init
 pnpm run db:plan
-pnpm run db:sync "--digest=<上一步输出的 sha256>"
-pnpm run db:check
-pnpm --filter @closechat/api-server dev
 ```
 
-.env 里必须至少有 CLOSECHAT_DB_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE=qzx_croom，
-以及 CLOSECHAT_KEY_DB_MYSQL_* 与 CLOSECHAT_AUDIT_DB_MYSQL_* 三套连接。数据库为空时服务会拒绝启动并提示先跑 db:plan。
+核对目标、待应用 SQL 和摘要。有新增结构时先备份并按[结构同步步骤](05-DATABASE-OPERATIONS.md)处理阻断项和审阅。已就绪的实例跳过同步。
+
+```powershell
+pnpm run db:check
+pnpm run dev
+```
 
 ## 注册第一个账号
 
-注册需要邀请码，由管理面板创建。先启动管理端完成根初始化，再在“邀请码”页创建。
-
-以下 SQL 仅作为无管理端时的应急手段，正常流程不使用：
-
-```powershell
-node -e "const c=require('crypto');console.log(c.createHash('sha256').update('demo-invite-code-0001').digest('hex'))"
-mysql -h 192.168.1.185 -P 7777 -u croom -p qzx_croom -e "INSERT INTO invitations (invitation_id,code_digest,max_uses,used_count,created_by) VALUES (UUID_TO_BIN(UUID()),UNHEX('<上一步的十六进制>'),5,0,UUID_TO_BIN(UUID()))"
-```
+在开发管理页完成根账号初始化。进入“邀请码”创建限次邀请码，在聊天入口注册。核对邀请码使用次数、用户列表与管理审计，避免用手写 SQL 绕过授权和审计。无法访问管理页时先排查管理监听与初始化状态，验证器丢失按[恢复步骤](06-ADMIN-CONSOLE.md)处理。
 
 ## 管理端
 
 开发阶段不用单独起管理端：`pnpm run dev` 已经让 17883 同时提供管理页面、管理 API 与热更新，
 入口就是 <http://127.0.0.1:17883/admin/>，没有第二个页面地址，也不会出现只有 API 的裸端口。
 
-首次启动会打印一次性初始化令牌并写入 `.local/admin-bootstrap.txt`（60 分钟内有效、用后即焚）。
+根账号未初始化时，管理进程会打印一次性初始化令牌并写入 `.local/admin-bootstrap.txt`（60 分钟内有效、用后即焚）。
 用它在页面完成根管理员初始化（口令 + 绑定验证器），之后邀请码、用户状态、授权与审计都在管理端操作，
 不再手写 SQL。管理端与聊天端端口、会话、页面产物完全分离。
 
-生产或 `dev:build` 下才由进程自己提供静态产物：
+源码环境下单独验证管理端静态构建可运行以下命令。发布包直接运行 `pnpm run admin`。
 
 ```powershell
 pnpm --filter @closechat/frontend build:admin          # 产物在 packages/frontend/dist-admin

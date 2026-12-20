@@ -35,6 +35,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run package -- --platform ${{ matrix.platform }}
+      - name: 独立解压验证运维命令、首次启动和覆盖升级
+        run: node scripts/check-package.mjs ${{ matrix.platform }}
       - name: 归档存在
         shell: bash
         run: |

@@ -60,9 +60,20 @@ test('rejects invalid ports and a bind value that is not an address', () => {
   assert.deepEqual(validateEnvironment(publicBind), []);
 });
 
-test('rejects wrong database and populated example secrets', () => {
+test('a local installation can choose its database and omit object storage', () => {
+  const env = { ...fixture(), CLOSECHAT_DB_MYSQL_DATABASE: 'team_7', CLOSECHAT_DB_MYSQL_PASSWORD: 'fixture-only' };
+  assert.deepEqual(validateEnvironment(env, true), []);
+  const bucket = { ...env, CLOSECHAT_S3_BUCKET: 'private-files' };
+  assert.equal(validateEnvironment(bucket, true).filter(message => message.includes('S3_')).length, 2);
+  for (const key of ['ENDPOINT', 'BASE_URL', 'ACCESS_URL', 'REGION']) {
+    const name = 'CLOSECHAT_S3_' + key;
+    assert.ok(validateEnvironment({ ...fixture(), [name]: 'https://storage.example.org' }).some(message => message.includes(name)));
+  }
+});
+
+test('rejects invalid database names and populated example secrets', () => {
   const env = fixture();
-  env.CLOSECHAT_DB_MYSQL_DATABASE = 'other_fixture';
+  env.CLOSECHAT_DB_MYSQL_DATABASE = 'invalid-name';
   env.CLOSECHAT_DB_MYSQL_PASSWORD = 'fixture-only';
   env.CLOSECHAT_REDIS_URL = 'redis://fixture:fixture@localhost:6379';
   env.CLOSECHAT_AUDIT_DSN = 'fixture-only';
@@ -89,8 +100,12 @@ test('environment reconcile appends missing keys with their schema comments', ()
   assert.ok(again.commented.includes('CLOSECHAT_REDIS_PREFIX'), 'a commented key is reported as not in effect');
 });
 
-test('local configuration requires a database password', () => {
+test('the template cannot select a deployment database, and local configuration requires a database and password', () => {
   const env = fixture();
+  assert.equal(env.CLOSECHAT_DB_MYSQL_DATABASE, '');
+  assert.equal(validateEnvironment(env, true).length, 2);
+  env.CLOSECHAT_DB_MYSQL_DATABASE = 'team_7';
+  assert.ok(validateEnvironment(env).some(message => message.includes('DB_MYSQL_DATABASE')));
   assert.equal(validateEnvironment(env, true).length, 1);
   env.CLOSECHAT_DB_MYSQL_PASSWORD = 'fixture-only';
   assert.deepEqual(validateEnvironment(env, true), []);

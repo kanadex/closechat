@@ -95,7 +95,7 @@ test('configuration rejects shared role databases unless the single layout is ch
 test('schema commands fall back to the deployment account instead of demanding a second one', () => {
   const operator = resolveDatabaseTargets({
     CLOSECHAT_DB_MYSQL_HOST: '127.0.0.1', CLOSECHAT_DB_MYSQL_PORT: '3306',
-    CLOSECHAT_DB_MYSQL_USER: 'runtime', CLOSECHAT_DB_MYSQL_PASSWORD: 'fixture',
+    CLOSECHAT_DB_MYSQL_USER: 'runtime', CLOSECHAT_DB_MYSQL_PASSWORD: 'fixture', CLOSECHAT_DB_MYSQL_DATABASE: 'tenant_chat',
   }, true, ['business']);
   assert.equal(operator[0]!.client === 'mysql' && operator[0]!.user, 'runtime');
   assert.equal(operator[0]!.client === 'mysql' && operator[0]!.password, 'fixture');

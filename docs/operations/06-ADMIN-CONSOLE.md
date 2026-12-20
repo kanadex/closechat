@@ -1,6 +1,6 @@
 # 06 管理面板
 
-管理端是独立应用：独立进程、独立端口、独立前端产物、独立会话，只访问业务库中的身份/授权/邀请码元数据与独立审计库。它没有任何消息正文、设备密钥或解密路径。
+管理端是独立应用：独立进程、独立端口、独立前端产物、独立会话，只访问业务库中的身份/授权/邀请码元数据与审计表。它没有任何消息正文、设备密钥或解密路径。
 
 ## 指定账号的登录设备
 
@@ -27,7 +27,7 @@
 
 1. 首次启动时若根槽位未初始化，管理进程生成 32 字节一次性令牌，摘要写入 `admin_root_state.bootstrap_digest`，
    明文打印到控制台并写入 `.local/admin-bootstrap.txt`（0600），60 分钟内有效。
-2. 打开 `http://127.0.0.1:17883/admin/`，页面进入初始化：令牌 + 根用户名 + 强口令（≥16 位、四类字符中至少三类）+ 验证器密钥与动态码。
+2. 开发环境打开 `http://127.0.0.1:17883/admin/`，生产环境使用与 `CLOSECHAT_ADMIN_URL` 一致的受限 HTTPS 入口和配置的管理路径。页面进入初始化：令牌 + 根用户名 + 强口令（≥16 位、四类字符中至少三类）+ 验证器密钥与动态码。
 3. 初始化成功后根身份写入 `admin_root_state.account_id`，令牌立即作废；再次提交返回 `bootstrap_already_initialized`。
 4. 日常登录：口令（Argon2id）+ 验证器动态码，独立 cookie `closechat_admin_session`，HttpOnly、SameSite=Strict、生产 Secure，绝对 30 分钟、闲置 10 分钟。
 5. 新授权账号首次登录先进入 MFA 登记（10 分钟一次性票据），绑定后才签发会话。
@@ -99,10 +99,10 @@
 
 ```powershell
 # 先预演，不写任何数据
-pnpm run admin:reset-mfa -- qzx
+pnpm run admin:reset-mfa -- example_admin
 
 # 确认后执行；--reason 会进审计
-pnpm run admin:reset-mfa -- qzx --reason="手机更换" --confirm
+pnpm run admin:reset-mfa -- example_admin --reason="手机更换" --confirm
 ```
 
 命令做的事：删除该账号的 TOTP 凭据、撤销它所有未失效的管理会话、写一条
@@ -124,12 +124,14 @@ pnpm run admin:reset-mfa -- qzx --reason="手机更换" --confirm
 
 ## 运维命令
 
+以下命令从源码仓库根目录执行。使用编译归档时，在发布根运行 `pnpm run admin` 或 `node packages/api-server/dist/admin-server.js`。生产入口、证书和访问控制见 [Ubuntu 部署](07-UBUNTU-DEPLOYMENT.md)。
+
 ```powershell
 pnpm --filter @closechat/frontend build:admin
 node packages/api-server/src/admin/admin-server.ts
 ```
 
-数据库新增了 `admin_sessions` 表，首次升级需重新执行 `pnpm run db:plan` → `pnpm run db:sync "--digest=<sha256>"`。
+首次升级先用 `pnpm run db:plan` 核对 `admin_sessions` 等表。仅在发现新增结构且完成备份与审阅后，按[数据库运维](05-DATABASE-OPERATIONS.md)应用本次摘要。
 
 ## 插件管理与运行日志
 

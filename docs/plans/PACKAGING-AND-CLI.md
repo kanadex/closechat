@@ -1,12 +1,12 @@
 # 打包分发与命令行
 
-> 状态：计划（S1）。当前 S0 只有仓库内脚本，本文不描述已实现行为。实现后，命令契约以本页为准。
+> 状态：计划（S1）。当前已有源码脚本和带运维命令的预编译归档。下文的全局 `closechat` 命令尚未发布。交付顺序与恢复要求见[社区发布与验收](COMMUNITY-RELEASE.md)。
 
 ## 1 目标与非目标
 
-目标：把仓库里的 pnpm 脚本收敛成一套可安装的命令行，让服务器用一条命令完成“装好、初始化、起进程”。
+原生安装器负责一次完成程序、运行环境和依赖安装，注册可从任意目录调用的 `closechat`。实例初始化和进程启动分别执行，部署者可在启动前核对配置、权限和结构。
 
-非目标：不改变任何业务语义；不引入守护进程或自带更新器；不做多实例编排（systemd 或容器负责）。
+保持原有业务语义。进程由 systemd、面板或容器托管。升级可以调用原安装工具，不在聊天进程中常驻更新器。
 
 ## 2 命令语法
 
@@ -24,6 +24,8 @@
 | `closechat db check` | 只读结构校验 | 是 |
 | `closechat db sync --digest=<sha256>` | 按审阅过的计划执行 | 否 |
 | `closechat admin reset-mfa -- <用户名> [--reason=…] [--confirm]` | 清除验证器并撤销管理会话 | 否 |
+| `closechat doctor` | 只读检查实例、配置、依赖、端口、密钥可读性和数据库结构 | 是 |
+| `closechat update` | 识别安装来源，准备新版本和依赖，遇到需审阅的数据库变更时暂停 | 同版本跳过 |
 | `closechat version` / `closechat help` | 版本与用法 | 是 |
 
 规则：
@@ -40,7 +42,8 @@
 
 ```text
 CLOSECHAT_ROOT 有值 → 用它
-否则 → 模块位置上推三层（仓库开发布局）
+已安装版本 → 按安装登记的实例目录定位，无法确定时报告错误
+仓库开发 → 模块位置上推三层（仅现有仓库布局）
 ```
 
 解析集中在单一模块，`config.ts`、`local-paths.ts`、`env-reconcile`、`init-env`、`schema-cli` 全部调用它。`.env`、`.local/secrets.env`、`.local/keys/`、媒体数据根都以该根为基准。
@@ -62,12 +65,13 @@ closechat init
 | 仓库内（S0） | 安装后（S1） |
 | --- | --- |
 | `pnpm run env:init` | `closechat env init` |
-| `pnpm run env:example` | 仅仓库使用，不随包分发 |
+| `pnpm run env:example` | 现有归档和仓库均提供，全局 CLI 暂不另设模板生成命令 |
 | `pnpm run check:workspace` | `closechat env check` |
 | `pnpm run secrets:init` | `closechat secrets init` |
 | `pnpm run dev` / `dev:build` | 仅仓库使用 |
 | `node packages/api-server/dist/server.js` | `closechat run serve` |
-| `pnpm run db:plan|check|sync` | `closechat db plan|check|sync` |
+| `pnpm run db:plan`、`db:check`、`db:sync` | `closechat db plan`、`closechat db check`、`closechat db sync` |
+| 归档的 `deps:ensure` 与 `deps:check` | 安装和升级自动处理依赖，`doctor` 只读核对 |
 | `pnpm run admin:reset-mfa` | `closechat admin reset-mfa` |
 
 仓库开发继续用 pnpm 脚本：它依赖工作区与源码，安装包不带这些。两套入口指向同一批函数，不复制逻辑。
@@ -75,9 +79,9 @@ closechat init
 ## 6 打包内容
 
 - `bin` 指向编译后的 CLI 入口；进程入口仍是 `dist/server.js` 与 `dist/admin-server.js`。
-- 自带 `config-schema` 编译产物，因此 `env init` 不依赖 `.env.example`；模板文件不随包分发。
+- 自带 `config-schema` 编译产物，因此 `env init` 不依赖 `.env.example`；现有归档继续携带模板。
 - `argon2`、`sharp` 是原生模块，必须由目标机的包管理器按平台编译；文档禁止跨平台拷贝 `node_modules`。
-- 归档与全局安装二选一：归档给离线部署，npm 包给有网络的服务器。两者共用同一套命令。
+- 预编译归档继续支持现有启动命令。全局安装、归档、容器复用同一套运维逻辑，按安装来源区分升级方式。
 
 ## 7 测试与门禁（S1 进入条件）
 
@@ -94,8 +98,8 @@ CI 需要一条“装包 → `init` → `run serve --check`”的黑盒任务，
 ## 8 未决问题
 
 1. 根目录默认值：`/var/lib/closechat`（Linux）与 `%ProgramData%\\closechat`（Windows）是否需要平台分支，还是统一要求显式 `CLOSECHAT_ROOT`。
-2. 是否提供 `closechat doctor`：把 `env check`、`db check`、端口占用、密钥可读性合成一次只读体检。
-3. 升级策略：包管理器升级后是否需要重跑 `init`（按当前设计，补键与补密钥都是幂等的，可以要求重跑）。
+2. `closechat doctor` 如何区分离线检查和需要连接已授权服务的检查，如何导出脱敏结果。
+3. `closechat update` 如何委托系统包管理器，如何在断网或版本不兼容时保留旧程序与实例数据。
 
 ## 9 判据
 

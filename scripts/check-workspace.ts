@@ -70,7 +70,10 @@ export function validateEnvironment(env: Record<string, string>, local = false):
 
   if (!read('DB_MYSQL_HOST') || !validPort(read('DB_MYSQL_PORT')) || !read('DB_MYSQL_USER')) errors.push('Invalid MySQL endpoint or identity');
   if (read('DB_LAYOUT') !== 'single' && read('DB_LAYOUT') !== 'separate') errors.push('CLOSECHAT_DB_LAYOUT must be single or separate');
-  if (read('DB_MYSQL_DATABASE') !== 'qzx_croom') errors.push('The business database must be qzx_croom (single deployment database)');
+  const database = read('DB_MYSQL_DATABASE');
+  if (local ? !/^[a-z][a-z0-9_]{0,62}$/.test(database) || database === 'cloud_notes' : database !== '') {
+    errors.push(local ? 'Invalid CLOSECHAT_DB_MYSQL_DATABASE' : 'The example must leave CLOSECHAT_DB_MYSQL_DATABASE blank');
+  }
   if (local ? !read('DB_MYSQL_PASSWORD').trim() : read('DB_MYSQL_PASSWORD') !== '') errors.push(local ? 'MySQL password is missing' : 'The example must not contain a MySQL password');
   try {
     const redis = new URL(read('REDIS_URL'));
@@ -79,12 +82,16 @@ export function validateEnvironment(env: Record<string, string>, local = false):
   } catch { errors.push('Invalid Redis URL'); }
   if (!/^closechat:[a-zA-Z0-9:_-]*$/.test(read('REDIS_PREFIX'))) errors.push('Invalid Redis namespace');
 
-  try {
-    const endpoint = new URL(read('S3_ENDPOINT'));
-    const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(endpoint.hostname);
-    if (!(endpoint.protocol === 'https:' || (loopback && endpoint.protocol === 'http:')) || endpoint.username
-      || endpoint.password || endpoint.search || endpoint.hash || endpoint.pathname !== '/') throw new Error();
-  } catch { errors.push('Expected an HTTPS S3 source endpoint, or HTTP on loopback, in CLOSECHAT_S3_ENDPOINT'); }
+  const useBucket = ['S3_BUCKET', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'].some(key => read(key).trim());
+  if (useBucket && !read('S3_REGION').trim()) errors.push('Missing CLOSECHAT_S3_REGION');
+  if (useBucket || read('S3_ENDPOINT')) {
+    try {
+      const endpoint = new URL(read('S3_ENDPOINT'));
+      const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(endpoint.hostname);
+      if (!(endpoint.protocol === 'https:' || (loopback && endpoint.protocol === 'http:')) || endpoint.username
+        || endpoint.password || endpoint.search || endpoint.hash || endpoint.pathname !== '/') throw new Error();
+    } catch { errors.push('Expected an HTTPS S3 source endpoint, or HTTP on loopback, in CLOSECHAT_S3_ENDPOINT'); }
+  }
   for (const key of ['S3_BASE_URL', 'S3_ACCESS_URL']) {
     const value = read(key).trim();
     if (!value) continue;
@@ -110,8 +117,8 @@ export function validateEnvironment(env: Record<string, string>, local = false):
     for (const key of ['S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_READ_BACKENDS']) {
       if ((prefix + key in env) && read(key) !== '') errors.push('The example must leave S3 credentials blank: ' + key);
     }
-    for (const key of ['DATA_ROOT', 'S3_BUCKET', 'DB_MYSQL_SCHEMA_USER', 'DB_MYSQL_SCHEMA_PASSWORD', 'DB_MYSQL_SSL_CA_FILE']) {
-      if ((prefix + key in env) && read(key) !== '') errors.push('Expected a blank template entry: ' + key);
+    for (const key of ['DATA_ROOT', 'S3_ENDPOINT', 'S3_REGION', 'S3_BASE_URL', 'S3_ACCESS_URL', 'S3_BUCKET', 'DB_MYSQL_SCHEMA_USER', 'DB_MYSQL_SCHEMA_PASSWORD', 'DB_MYSQL_SSL_CA_FILE']) {
+      if ((prefix + key in env) && read(key) !== '') errors.push('Expected a blank template entry: ' + prefix + key);
     }
   }
   return errors;

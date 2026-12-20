@@ -61,7 +61,7 @@ const key = 'media/2026-12/42/019adbbe-5100-7000-8000-000000000042/original.enc'
 const previewKey = key.replace('original', 'preview');
 const bytes = Buffer.from('encrypted bytes');
 const digest = createHash('sha256').update(bytes).digest('hex');
-const s3 = { endpoint: 'https://cn-nb2.rains3.com', region: 'cn-nb2', forcePathStyle: true,
+const s3 = { endpoint: 'https://storage.example.org', region: 'test-region', forcePathStyle: true,
   accessKeyId: 'fixture', secretAccessKey: 'fixture-only' };
 
 test('image initialization sends both ciphertext sizes under variants', async t => {
@@ -76,24 +76,24 @@ test('image initialization sends both ciphertext sizes under variants', async t 
 });
 
 test('signed delivery swaps only the public host and bucket prefix', () => {
-  const signed = 'https://cn-nb2.rains3.com/eee111111/media/2026-12/42/id/original.enc?X-Amz-Signature=abc';
-  assert.equal(deliverOnPublicBase(signed, 'https://s3.geometryos.cn', 'eee111111'),
-    'https://s3.geometryos.cn/media/2026-12/42/id/original.enc?X-Amz-Signature=abc');
-  assert.equal(deliverOnPublicBase(signed, 'https://edge.example.com/eee111111', 'eee111111'),
-    'https://edge.example.com/eee111111/media/2026-12/42/id/original.enc?X-Amz-Signature=abc');
-  assert.equal(deliverOnPublicBase(signed, '', 'eee111111'), signed);
-  assert.equal(deliverOnPublicBase(signed, 'https://cn-nb2.rains3.com', 'eee111111'), signed);
-  assert.equal(deliverOnPublicBase(signed, 'ftp://s3.geometryos.cn', 'eee111111'), signed);
+  const signed = 'https://storage.example.org/fixture-bucket/media/2026-12/42/id/original.enc?X-Amz-Signature=abc';
+  assert.equal(deliverOnPublicBase(signed, 'https://cdn.example.org', 'fixture-bucket'),
+    'https://cdn.example.org/media/2026-12/42/id/original.enc?X-Amz-Signature=abc');
+  assert.equal(deliverOnPublicBase(signed, 'https://edge.example.com/fixture-bucket', 'fixture-bucket'),
+    'https://edge.example.com/fixture-bucket/media/2026-12/42/id/original.enc?X-Amz-Signature=abc');
+  assert.equal(deliverOnPublicBase(signed, '', 'fixture-bucket'), signed);
+  assert.equal(deliverOnPublicBase(signed, 'https://storage.example.org', 'fixture-bucket'), signed);
+  assert.equal(deliverOnPublicBase(signed, 'ftp://cdn.example.org', 'fixture-bucket'), signed);
 });
 
 test('presigned PUT signs the source endpoint and delivers the custom domain', async () => {
-  const store = new S3MediaStore({ ...s3, bucket: 'eee111111', baseUrl: '', accessUrl: 'https://s3.geometryos.cn' });
+  const store = new S3MediaStore({ ...s3, bucket: 'fixture-bucket', baseUrl: '', accessUrl: 'https://cdn.example.org' });
   const url = new URL(await store.presignPut(key, 128));
-  assert.equal(url.origin, 'https://s3.geometryos.cn');
-  assert.equal(url.pathname.startsWith('/eee111111/'), false);
+  assert.equal(url.origin, 'https://cdn.example.org');
+  assert.equal(url.pathname.startsWith('/fixture-bucket/'), false);
   assert.equal(url.searchParams.get('X-Amz-Signature')?.length, 64);
-  const pathStore = new S3MediaStore({ ...s3, bucket: 'eee111111', baseUrl: 'https://edge.example.com/eee111111', accessUrl: '' });
-  assert.equal(new URL(await pathStore.presignPut(key, 128)).pathname.startsWith('/eee111111/media/'), true);
+  const pathStore = new S3MediaStore({ ...s3, bucket: 'fixture-bucket', baseUrl: 'https://edge.example.com/fixture-bucket', accessUrl: '' });
+  assert.equal(new URL(await pathStore.presignPut(key, 128)).pathname.startsWith('/fixture-bucket/media/'), true);
 });
 
 test('download signing preserves private object scope and a 60-second lifetime', async () => {

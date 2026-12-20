@@ -42,21 +42,21 @@ test('defaults to port 17880, /ws and the target origin', () => {
 });
 
 test('accepts a leading -- separator forwarded by pnpm', () => {
-  const options = parseDevFrontendArgs(['--', '--target=https://closechat.geometryos.cn']);
-  assert.equal(options.target, 'https://closechat.geometryos.cn');
-  assert.equal(options.origin, 'https://closechat.geometryos.cn');
+  const options = parseDevFrontendArgs(['--', '--target=https://chat.example.org']);
+  assert.equal(options.target, 'https://chat.example.org');
+  assert.equal(options.origin, 'https://chat.example.org');
   assert.equal(options.port, 17880);
 });
 
 test('accepts explicit port, ws path, origin and --insecure', () => {
   const options = parseDevFrontendArgs([
-    '--target', 'http://192.168.1.185:17880',
+    '--target', 'http://192.0.2.10:17880',
     '--port=17900',
     '--ws-path', '/socket',
     '--origin=https://chat.example.com',
     '--insecure',
   ]);
-  assert.equal(options.target, 'http://192.168.1.185:17880');
+  assert.equal(options.target, 'http://192.0.2.10:17880');
   assert.equal(options.origin, 'https://chat.example.com');
   assert.equal(options.port, 17900);
   assert.equal(options.wsPath, '/socket');
@@ -78,9 +78,9 @@ test('rejects missing or unsafe arguments', () => {
 });
 
 test('proxy presents the target host and origin, and strips Secure from cookies', () => {
-  const options = parseDevFrontendArgs(['--target=http://192.168.1.185:17880', '--origin=https://chat.example.com']);
+  const options = parseDevFrontendArgs(['--target=http://192.0.2.10:17880', '--origin=https://chat.example.com']);
   const configured = proxyOptions(options, true);
-  assert.equal(configured.target, 'http://192.168.1.185:17880');
+  assert.equal(configured.target, 'http://192.0.2.10:17880');
   assert.equal(configured.ws, true);
   assert.equal(configured.secure, true);
   assert.equal(proxyOptions(options, false).secure, true);
@@ -94,7 +94,7 @@ test('proxy presents the target host and origin, and strips Secure from cookies'
 
   const headers = new Map<string, string>();
   listeners.get('proxyReqWs')!({ setHeader(name: string, value: string) { headers.set(name, value); } });
-  assert.equal(headers.get('host'), '192.168.1.185:17880');
+  assert.equal(headers.get('host'), '192.0.2.10:17880');
   assert.equal(headers.get('origin'), 'https://chat.example.com');
   assert.equal(headers.get('referer'), 'https://chat.example.com/');
 
