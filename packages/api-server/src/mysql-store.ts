@@ -1003,7 +1003,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
 
   async isSessionActive(sessionId: string, accountId: string, deviceId: string): Promise<boolean> {
     const [rows] = await this.business.execute(
-      'SELECT 1 AS active FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND s.account_id = UUID_TO_BIN(?) AND s.device_id = UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND d.revoked_at IS NULL AND u.status = \'active\' AND '+currentDeviceLogin+' LIMIT 1',
+      'SELECT 1 AS active FROM chat_refresh_sessions s JOIN users u ON u.account_id = s.account_id JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id WHERE s.session_id = UUID_TO_BIN(?) AND s.account_id = UUID_TO_BIN(?) AND s.device_id = UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at > NOW(3) AND d.revoked_at IS NULL AND u.status = \'active\' AND '+currentDeviceLogin+' LIMIT 1',
       [sessionId, accountId, deviceId],
     );
     return (rows as unknown[]).length === 1;
@@ -1041,7 +1041,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           'SELECT BIN_TO_UUID(d.device_id) AS device_id FROM devices d ' +
           'WHERE d.account_id = UUID_TO_BIN(?) AND d.revoked_at IS NULL AND d.device_id <> UUID_TO_BIN(?) ' +
           'AND NOT EXISTS (SELECT 1 FROM chat_refresh_sessions s WHERE s.account_id = d.account_id AND s.device_id = d.device_id ' +
-          'AND s.revoked_at IS NULL AND s.expires_at > UTC_TIMESTAMP(3) AND ' + currentDeviceLogin + ') ' +
+          'AND s.revoked_at IS NULL AND s.expires_at > NOW(3) AND ' + currentDeviceLogin + ') ' +
           'ORDER BY d.created_at ASC, d.device_id ASC LIMIT 1 FOR UPDATE',
           [accountId, deviceId],
         );

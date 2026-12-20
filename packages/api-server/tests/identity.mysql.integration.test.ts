@@ -31,7 +31,7 @@ import { openMessage } from '@closechat/shared/crypto';
 import { decodePlaintext } from '@closechat/shared/crypto';
 import type { ImageAttachment, ImageDownloadTicket } from '@closechat/shared/protocol';
 import sharp from 'sharp';
-import {listDevices,terminateDevice,deviceBus,loginEvents} from '../src/devices.ts';
+import {listDevices,terminateDevice,deviceBus,loginEvents,loginProxies} from '../src/devices.ts';
 import { verifyChatBrowser } from './chat.browser-fixture.ts';
 import { webauthnFixture } from './webauthn-fixture.ts';
 import type { ImageUploadTicket } from '../../frontend/src/api.ts';
@@ -68,13 +68,14 @@ test('schema source is replayable and supports registration transactions', async
     [fixtureUrl(urls.keys, 'closechat_keys_test'), 'CLOSECHAT_KEY_DB'],
     [fixtureUrl(urls.audit, 'closechat_audit_test'), 'CLOSECHAT_AUDIT_DB'],
   ] as const;
-  const pools = targets.map(([url]) => createPool({
+  const fixturePool = (url: URL, connectionLimit = 8) => createPool({
     host: url.hostname, port: Number(url.port || 3306), user: decodeURIComponent(url.username),
-    password: decodeURIComponent(url.password), database: url.pathname.slice(1), connectionLimit: 8,
+    password: decodeURIComponent(url.password), database: url.pathname.slice(1), connectionLimit,
     waitForConnections: true, queueLimit: 16, multipleStatements: false, timezone: 'Z',
     // 夹具固定在回环上，MySQL 8 的 caching_sha2_password 需要取公钥才能完成无 TLS 认证。
     allowPublicKeyRetrieval: true,
-  }));
+  });
+  const pools = targets.map(([url]) => fixturePool(url));
   const redisAddress = process.env.CLOSECHAT_TEST_REDIS_URL!;
   if (!/^redis:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/15$/.test(redisAddress)) throw new Error('Redis fixture must use loopback database 15');
   const redis = createAdmissionRedis(redisAddress);
@@ -191,6 +192,58 @@ test('schema source is replayable and supports registration transactions', async
       const [reactivated] = await business.query('SELECT revoked_at FROM devices WHERE account_id = UUID_TO_BIN(?) AND device_id = UUID_TO_BIN(?)', [limitAccount, oldestDevice]) as [Array<{ revoked_at: unknown }>, unknown];
       assert.equal(reactivated[0]?.revoked_at, null);
 
+      await mediaTest.test('device epochs, default activity order and expiry agree in UTC, +08 and -05',async()=>{
+        // A dedicated single connection keeps SET SESSION out of the shared pool.
+        const db=fixturePool(targets[0][0],1);
+        try{
+          const local=new MySqlChatStore(db,pools[1]!,key,key,packageStore);
+          const events=loginEvents(db,local,async()=>{});
+          const request={socket:{remoteAddress:'127.0.0.1'},headers:{}};
+          for(const zone of ['+08:00','-05:00','+00:00']){
+            await db.query('SET SESSION time_zone = ?', [zone]);
+            const account=randomUUID(),device=randomUUID(),other=randomUUID();
+            await db.execute("INSERT INTO users (account_id,username,nickname,joined_at) VALUES (UUID_TO_BIN(?),?,'Time',NOW(3))",
+              [account,'zone-'+randomUUID().slice(0,12)]);
+            await local.ensureDevice(account,device,'web');
+            await local.ensureDevice(account,other,'web');
+            const read=()=>listDevices(db,account,async()=>'offline');
+            const now=Date.now();
+            const issued=now-90_123;
+            const older=await sessions.start(local,account,device,issued);
+            const recent=await sessions.start(local,account,other,now-10_000);
+            // Simulate the legacy wall-clock creation time alongside UTC observations.
+            await db.execute('UPDATE chat_refresh_sessions SET created_at=FROM_UNIXTIME(? / 1000) WHERE session_id=UUID_TO_BIN(?)',[issued,older.sessionId]);
+            assert.deepEqual((await read()).map(r=>[r.loginAt,r.lastSeen]),[[now-10_000,null],[issued,null]],zone);
+            assert.ok(await events.opened(older.sessionId,account,device,request));
+            let rows=await read();
+            assert.equal(rows[0]!.id,older.sessionId,'activity precedes a newer login without observations');
+            assert.ok(Math.abs(rows[0]!.lastSeen!-Date.now())<10_000,zone);
+            assert.ok(await events.opened(recent.sessionId,account,other,request));
+            await db.query('SELECT SLEEP(0.01)');
+            assert.ok(await events.touch(older.sessionId));
+            assert.ok(await sessions.refresh(local,older.sessionId,older.refreshToken));
+            rows=await read();
+            assert.equal(rows[0]!.loginAt,issued,zone);
+            assert.ok(rows[0]!.lastSeen!>rows[1]!.lastSeen!);
+            assert.ok(Math.abs(rows[0]!.lastSeen!-Date.now())<10_000,zone);
+            const replacement=await sessions.start(local,account,device);
+            assert.equal(await local.isSessionActive(older.sessionId,account,device),false);
+            assert.equal((await read()).find(r=>r.id===replacement.sessionId)?.lastSeen,null);
+            // Both sides of expiry must agree with refresh, even just off UTC midnight.
+            for(const minutes of [30,-30]){
+              const login=await sessions.start(local,account,device,Date.now()-30*86400000+minutes*60000);
+              const valid=minutes>0;
+              assert.equal(await local.isSessionActive(login.sessionId,account,device),valid,zone);
+              assert.equal((await read()).some(r=>r.id===login.sessionId),valid);
+              assert.equal(await events.opened(login.sessionId,account,device,request),valid);
+              assert.equal(await events.touch(login.sessionId),valid);
+              assert.equal(!!await sessions.refresh(local,login.sessionId,login.refreshToken),valid);
+              assert.equal(await terminateDevice(db,account,login.sessionId,recent.sessionId),valid);
+            }
+          }
+        }finally{await db.end();}
+      });
+
       await mediaTest.test('one rotation successor, scoped logout, replay and cross-process invalidation',async()=>{
         const now=Date.now();
         const one=await sessions.start(store,limitAccount,oldestDevice,now,{label:'Android|Pixel',loginIp:'::1'});
@@ -253,7 +306,7 @@ test('schema source is replayable and supports registration transactions', async
         assert.equal((await read()).length,9);
         assert.equal(await store.isSessionActive(old.id,limitAccount,ids[0]!),false);
         assert.equal(await sessions.refresh(store,old.id,old.token),null);
-        const events=loginEvents(business,store,async()=>{},new Set(['127.0.0.1']));
+        const events=loginEvents(business,store,async()=>{},loginProxies('127.0.0.1','2606:4700::/32'));
         const upgrade=(ip:string,ua:string)=>({socket:{remoteAddress:'127.0.0.1'},headers:{'x-real-ip':ip,'user-agent':ua}});
         const current=active[1]!.sessionId;
         assert.equal(await events.opened(stale[1]!.id,limitAccount,ids[1]!,upgrade('::1','Windows')),false);
@@ -270,6 +323,18 @@ test('schema source is replayable and supports registration transactions', async
         assert.ok(next.location);
         assert.ok(next.lastSeen!>=first.lastSeen);
         assert.equal(next.loginAt,first.loginAt);
+        assert.ok(await events.opened(current,limitAccount,ids[1]!,{
+          socket:{remoteAddress:'2606:4700::1'},headers:{'cf-connecting-ip':'2001:4860:4860::8888','x-real-ip':'127.0.0.1'}}));
+        assert.equal((await read()).find(r=>r.id===current)?.ip,'2001:4860:4860::8888');
+        const sharedProxy=loginEvents(business,store,async()=>{},loginProxies('','','127.0.0.1'));
+        const forwarded=(value:string)=>({socket:{remoteAddress:'::ffff:127.0.0.1'},headers:{
+          'x-forwarded-for':value,'x-real-ip':'127.0.0.1','cf-connecting-ip':'1.1.1.1'}});
+        for(const ip of ['2400:3200::1','2001:4860:4860::8888']){
+          assert.ok(await sharedProxy.opened(current,limitAccount,ids[1]!,forwarded('8.8.8.8, '+ip)));
+          assert.equal((await read()).find(r=>r.id===current)?.ip,ip);
+        }
+        await assert.rejects(sharedProxy.opened(current,limitAccount,ids[1]!,forwarded('8.8.8.8, ')),/device_address_unavailable/);
+        assert.equal((await read()).find(r=>r.id===current)?.ip,'2001:4860:4860::8888');
         const [remaining]=await business.execute('SELECT 1 FROM chat_refresh_sessions WHERE session_id=UUID_TO_BIN(?) AND revoked_at IS NULL',[stale[1]!.id]);
         assert.deepEqual(remaining,[]);
         // The eleventh binding must select the logged-out slot even if a legacy

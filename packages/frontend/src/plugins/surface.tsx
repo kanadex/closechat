@@ -30,7 +30,9 @@ import { passkeysSupported, passkeyAddress } from './passkeys.ts';
 const surfaceKey = 'closechat.plugin.surface.';
 const preferenceKey = /^[a-z][a-zA-Z0-9_-]{0,63}$/;
 const fallbackStorage = new Map<string, string>();
-const useStyles = makeStyles({ frame:{ width:'100%', display:'block', border:'none', backgroundColor:'transparent' } });
+// The settings body owns scrolling and its insets. Shrinking an iframe turns
+// the insets into permanent gutters around a second, clipped scroll viewport.
+const useStyles = makeStyles({ frame:{ width:'100%', flexShrink:0, display:'block', border:'none', backgroundColor:'transparent' } });
 
 function errorCode(error: unknown) {
   if (error instanceof ApiError && /^[a-z][a-z0-9_]{0,63}$/.test(error.code)) return error.code;
@@ -391,7 +393,7 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, mi
           }
           if (method === 'resize') {
             if (typeof args.height !== 'number' || !Number.isFinite(args.height)) throw Error('plugin_invalid');
-            setHeight(Math.max(60, Math.min(4000, Math.round(args.height))));
+            setHeight(Math.max(60, Math.min(4000, Math.ceil(args.height))));
             reply(true, true);
             return;
           }

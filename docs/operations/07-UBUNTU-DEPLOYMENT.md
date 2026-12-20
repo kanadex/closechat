@@ -160,6 +160,7 @@ server {
     proxy_set_header Host $host;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
+    proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_read_timeout 75s;
   }
@@ -167,6 +168,16 @@ server {
 ```
 
 管理端口不要出现在任何公网监听或反代配置里。
+
+### 登录设备的来源地址
+
+HTTP 登录与 WS 升级必须经过相同的取址策略。按聊天进程看到的直接连接方选择一个模式。以下三种配置是相互独立的例子，同一地址不能加入多个模式。未列出的 TCP 来源一律忽略转发头。只把受控代理列入信任范围。信任回环地址意味着同机能访问该端口的其他进程也能提交该头，多租户主机应先隔离回源网络。
+
+- **上面的 Nginx 单跳示例**。聊天进程设置 `CLOSECHAT_LOGIN_PROXY_IPS=127.0.0.1`。Nginx 覆盖 X-Real-IP。若前方还有 CDN，应先通过 [Nginx realip 模块](https://nginx.org/en/docs/http/ngx_http_realip_module.html)只信任经过验证的 CDN 上游，再将还原后的地址传给应用。
+- **SamWaf 与 Cloudflare Tunnel 分别直连同一回环端口**。确认两个入口都覆盖 X-Forwarded-For 或把连接来源追加到最右端后，聊天进程只设置 `CLOSECHAT_LOGIN_XFF_PROXIES=127.0.0.1`。如果另有代理从 IPv6 回环接入，核实后可追加 `,::1`。IPv4 映射地址自动归一。这里只信任一跳，不能用来穿透任意级联代理。不要同时将同一回环地址指定为 Cloudflare 专用来源，另一入口的请求也能携带同名头。Cloudflare 的 Pseudo IPv4 使用关闭或 Add Header，避免覆盖真实 IPv6。
+- **专用 Cloudflare 回源**。只有专用 tunnel 进程连接的回环入口才使用 `CLOSECHAT_LOGIN_CLOUDFLARE_PROXIES=127.0.0.1`。边缘直接回源时按实际网络维护 [官方地址段](https://www.cloudflare.com/ips/)，可填写逗号分隔的地址或 CIDR。回源应认证并限制访问。使用 CF-Connecting-IP，仅遇到伪 IPv4 才读取 CF-Connecting-IPv6。详见 [Cloudflare 对转发头的说明](https://developers.cloudflare.com/fundamentals/reference/http-headers/)。
+
+验证时从不同网络分别登录，确认新卡片最近 IP，再切网触发 WS 重连，检查更新后的 IP 和不变的登录时间。配置错误时，已信任代理缺失所需头或末项格式错误会拒绝该次登录或 WS 鉴权，不采用另一种头。回退时清除新增的聊天进程环境变量并重启该进程，重新使用 TCP 对端。历史地址只在后续有效连接时更新。
 
 ## 7. 生产库红线
 

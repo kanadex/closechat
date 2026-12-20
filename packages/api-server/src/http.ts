@@ -15,14 +15,14 @@ import { connect } from 'node:net';
 import type { Duplex } from 'node:stream';
 import send from 'koa-send';
 import { registerAccount } from './registration.ts';
-import type { ChatSessions } from './session.ts';
+import { refreshMaxAgeSeconds, type ChatSessions } from './session.ts';
 import type { SessionPorts } from './session.ts';
 import type { AccessClaims } from './session.ts';
 import { HandshakeFailure } from './handshake.ts';
 import type { DeviceHandshake } from './handshake.ts';
 import type { AdmissionLimiter } from './rate-limit.ts';
 import type { DevPage } from './dev-page.ts';
-import {loginAddress,deviceLabel} from './devices.ts';
+import {loginAddress,deviceLabel,type LoginProxies} from './devices.ts';
 import { log } from './log.ts';
 
 export interface ChatApiDependencies {
@@ -48,12 +48,11 @@ export interface ChatApiDependencies {
   devPage?: () => DevPage | undefined;
   /** When true the refresh cookie is marked Secure; development runs on plain loopback HTTP. */
   secureCookies?: boolean;
-  loginProxies?:ReadonlySet<string>;
+  loginProxies?:LoginProxies;
 }
 
 const refreshCookieName = 'closechat_refresh';
 const refreshCookiePath = '/api/v1/auth';
-const refreshMaxAgeSeconds = 30 * 24 * 60 * 60;
 
 /** The refresh cookie holds the session id and its single-use token; page script never sees it. */
 function refreshCookie(value: string, maxAge: number, secure: boolean): string {
@@ -307,7 +306,7 @@ async function handleLogin(ctx: Koa.Context, dependencies: ChatApiDependencies):
     ctx.body = { code: 'invalid_login_request', message: 'Sign-in request is missing fields', data: { missing }, request_id: ctx.state.requestId };
     return;
   }
-  const address=loginAddress(ctx.request.ip,ctx.get('x-real-ip'),dependencies.loginProxies);
+  const address=loginAddress(ctx.req.socket.remoteAddress??'',ctx.req.headers,dependencies.loginProxies);
   if(!address){writeError(ctx,400,'invalid_login_request','Invalid client address');return;}
   if(dependencies.loginLimit&&!(await dependencies.loginLimit(address,body.username)).allowed){
     writeError(ctx,429,'rate_limited','Try later');return;

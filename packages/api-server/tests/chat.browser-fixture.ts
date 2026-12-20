@@ -186,6 +186,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await owner.goto(base+'/settings/profile/devices');
   const cards=owner.locator('[data-device-list] article');
   await cards.getByText('当前设备').waitFor();
+  const sortTrigger=owner.getByRole('button',{name:'设备排序'});
+  assert.equal(await sortTrigger.getAttribute('data-choice-trigger'),'lastSeen');
   const previous=await cards.count();
   let deviceReads=0;
   owner.on('request',request=>{
@@ -206,9 +208,14 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const detail=await cards.first().innerText();
   assert.doesNotMatch(detail,/现在|·|●/);
   assert.equal(detail.match(/\d\d:\d\d:\d\d/g)?.length,2);
-  await owner.getByLabel('设备排序').selectOption('lastSeen');
+  assert.equal(await sortTrigger.getAttribute('data-choice-trigger'),'lastSeen','WS updates preserve the default order');
   await owner.getByRole('heading',{name:'今天',exact:true}).first().waitFor();
-  await owner.getByLabel('设备排序').selectOption('loginAt');
+  await sortTrigger.click();
+  const lastSeenOption=owner.getByRole('menuitemradio',{name:'按最后在线时间'});
+  assert.equal(await lastSeenOption.getAttribute('aria-checked'),'true');
+  await owner.getByRole('menuitemradio',{name:'按登录时间'}).click();
+  await lastSeenOption.waitFor({state:'hidden'});
+  assert.equal(await sortTrigger.getAttribute('data-choice-trigger'),'loginAt');
   assert.equal(deviceReads,0,'login and reconnect update other devices directly over WS');
   const currentTime=cards.filter({hasText:'当前设备'}).locator('dd').nth(1);
   const beforeHeartbeat=await currentTime.innerText();
@@ -237,6 +244,13 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await owner.setViewportSize({width:360,height:780});
   await owner.locator('[data-device-list]').waitFor();
   await checkCurrentTag();
+  await sortTrigger.click();
+  await lastSeenOption.waitFor();
+  const popup=await lastSeenOption.boundingBox();
+  assert.ok(popup&&popup.x>=0&&popup.x+popup.width<=360);
+  await lastSeenOption.press('Escape');
+  await lastSeenOption.waitFor({state:'hidden'});
+  assert.equal(await sortTrigger.getAttribute('data-choice-trigger'),'loginAt');
   await owner.screenshot({path:'.local/devices-mobile.png'});
   assert.equal(await owner.locator('[data-device-list]').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   await owner.setViewportSize({width:1024,height:780});

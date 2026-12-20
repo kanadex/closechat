@@ -20,6 +20,10 @@ export interface SessionPorts {
   isSessionActive(sessionId: string, accountId: string, deviceId: string): Promise<boolean>;
 }
 
+// Fixed for the lifetime of every stored chat session, including legacy rows.
+// Changing this duration requires versioning the persisted issuance time first.
+export const refreshMaxAgeSeconds = 30 * 24 * 60 * 60;
+
 const HEADER = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
 
 function sign(signingKey: Buffer, body: string): string {
@@ -80,7 +84,7 @@ export class ChatSessions {
   async start(ports: SessionPorts, accountId: string, deviceId: string, now = Date.now(), metadata?:{loginIp:string;label:string}) {
     const sessionId = randomUUID();
     const refreshToken = randomBytes(32).toString('base64url');
-    const expiresAt = now + 30 * 24 * 60 * 60 * 1000;
+    const expiresAt = now + refreshMaxAgeSeconds * 1000;
     await ports.createSession({
       sessionId, accountId, deviceId, refreshDigest: this.digestRefresh(refreshToken), expiresAt,...metadata,
     });

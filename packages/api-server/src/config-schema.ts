@@ -72,7 +72,23 @@ export const envSections: readonly EnvSection[] = [
         "value": "",
         "comments": [
           "# 可选。登录来源只信任这些直接相连的代理 IP，多个地址用逗号分隔。",
-          "# 代理必须覆盖 X-Real-IP 并阻止客户端绕过代理直连。留空只记录连接对端。"
+          "# HTTP 和 WS 都必须覆盖 X-Real-IP。仅填写与服务相连的可信代理地址。"
+        ]
+      },
+      {
+        "key": "CLOSECHAT_LOGIN_XFF_PROXIES",
+        "value": "",
+        "comments": [
+          "# 单跳反代可选。填写与服务直接相连的代理 IP，逗号分隔。仅当所有这些代理在 HTTP 和 WS 都覆盖或追加真实来源到 X-Forwarded-For 末尾时启用。",
+          "# 只取最右一项。三个登录代理配置不能重叠，留空不信任该头。"
+        ]
+      },
+      {
+        "key": "CLOSECHAT_LOGIN_CLOUDFLARE_PROXIES",
+        "value": "",
+        "comments": [
+          "# 可选。仅用于 Cloudflare 边缘或专用 cloudflared 直接连接服务。填写可信 IP 或官方 CIDR，以逗号分隔。",
+          "# 只接收该上一跳的 CF-Connecting-IP。经 Nginx 时请在 Nginx 还原地址并配置上面的普通代理，两项不可重叠。"
         ]
       },
       {

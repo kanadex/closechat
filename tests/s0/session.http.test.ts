@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { createChatApi } from '../../packages/api-server/src/http.ts';
 import { ChatSessions } from '../../packages/api-server/src/session.ts';
+import { loginProxies, type LoginProxies } from '../../packages/api-server/src/devices.ts';
 import type { AccessClaims, SessionPorts } from '../../packages/api-server/src/session.ts';
 import { EP } from '../../packages/shared/src/endpoints.ts';
 
@@ -46,15 +47,25 @@ function refreshCookieFrom(headers: Headers): string | null {
 }
 
 async function serve(t: any, options: {
+  proxies?: LoginProxies;
+  onLogin?: (ip: string) => void;
+  onLimit?: (ip: string) => void;
   ensureDevice?: (accountId: string, deviceId: string, label: string) => Promise<boolean>;
   stickers?: (ctx: any, claims: AccessClaims, path: string) => Promise<boolean>;
 } = {}) {
   const ports = sessionsPort();
+  const create = ports.createSession;
+  ports.createSession = async input => {
+    options.onLogin?.(input.loginIp!);
+    await create(input);
+  };
   const sessions = new ChatSessions(secret(), secret(), 900);
   const app = createChatApi({
     pool: null as any,
     registrationLimiter: { registration: async () => ({ allowed: true }) },
     sessions, sessionPorts: ports,
+    ...(options.proxies ? { loginProxies: options.proxies } : {}),
+    loginLimit: async ip => { options.onLimit?.(ip); return { allowed: true }; },
     verifyCredentials: async (username, password) =>
       username === 'alice-dev' && password === 'correct horse battery staple'
         ? { accountId: 'acc-a', username: 'alice-dev' } : null,
@@ -84,6 +95,25 @@ async function serve(t: any, options: {
     },
   };
 }
+
+test('proxied HTTP sign-in records and limits the same IPv6 as an upgraded connection',async t=>{
+  const limits:string[]=[],logins:string[]=[];
+  const api=await serve(t,{proxies:loginProxies('','','127.0.0.1'),
+    onLogin:ip=>logins.push(ip),onLimit:ip=>limits.push(ip)});
+  const send=(chain:string)=>fetch(api.base+EP.auth.login,{
+    method:'POST',headers:{'content-type':'application/json','x-forwarded-for':chain,
+      'x-real-ip':'127.0.0.1','cf-connecting-ip':'8.8.8.8'},
+    body:JSON.stringify({username:'alice-dev',password:'correct horse battery staple',device_id:'dev-a'}),
+  });
+  const accepted=await send('192.0.2.1, 2400:3200::1');
+  assert.equal(accepted.status,200);
+  await accepted.arrayBuffer();
+  const rejected=await send('1.1.1.1, invalid');
+  assert.equal(rejected.status,400);
+  await rejected.arrayBuffer();
+  assert.deepEqual(logins,['2400:3200::1']);
+  assert.deepEqual(limits,logins);
+});
 
 test('sign-in issues a bound access token and an HttpOnly refresh cookie', async (t) => {
   const api = await serve(t);

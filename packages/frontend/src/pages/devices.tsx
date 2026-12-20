@@ -1,11 +1,11 @@
 import { useId, useEffect, useRef, useState } from 'react';
-import { Badge, Button, Select, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { Badge, Button, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { formatDayLabel, formatRelativeTime } from '@closechat/shared/time-format';
 import { useCalendarClock } from '../calendar-clock.ts';
 import type { LoginDevice } from '@closechat/shared/protocol';
 import { loginDevices,subscribeDevices } from '../secure-projection.ts';
 import { sessionStore } from '../stores.ts';
-import { pendingAccentStyle } from '../surface-motion.tsx';
+import { ChoiceMenu, pendingAccentStyle } from '../surface-motion.tsx';
 import { ConfirmDialog, PageHeader } from '../ui.tsx';
 
 const useStyles=makeStyles({
@@ -85,7 +85,7 @@ export function LoginDevices(){
   const stamp=(value:number|null)=>value==null?'未记录':formatRelativeTime(value,{now,seconds:true}).text;
   const current=sessionStore.get().identity?.session_id;
   const [list,setList]=useState<LoginDevice[]>();
-  const [order,setOrder]=useState<'loginAt'|'lastSeen'>('loginAt');
+  const [order,setOrder]=useState<'loginAt'|'lastSeen'>('lastSeen');
   const [target,setTarget]=useState<LoginDevice>();
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState('');
@@ -116,7 +116,7 @@ export function LoginDevices(){
   const groups=new Map<string,LoginDevice[]>();
   const online=list?.filter(row=>row.online==='online').length??0;
   const unknown=list?.some(row=>row.online==='unknown');
-  for(const device of [...list??[]].sort((a,b)=>(b[order]??0)-(a[order]??0)||b.loginAt-a.loginAt)){
+  for(const device of [...list??[]].sort((a,b)=>(b[order]??-1)-(a[order]??-1)||b.loginAt-a.loginAt||b.id.localeCompare(a.id))){
     const value=device[order];
     const date=value==null?'未记录':formatDayLabel(value,{now});
     if(!groups.has(date))groups.set(date,[]);
@@ -132,9 +132,8 @@ export function LoginDevices(){
             {list&&<Text>{unknown?'在线数待确认':online+' 台在线'}</Text>}
             <Text>登录上限 10 台</Text>
           </div>
-          <Select aria-label="设备排序" value={order} onChange={(_,data)=>setOrder(data.value==='loginAt'?'loginAt':'lastSeen')}>
-            <option value="loginAt">按登录时间</option><option value="lastSeen">按最后在线时间</option>
-          </Select>
+          <ChoiceMenu<'lastSeen'|'loginAt'> label="设备排序" value={order} onChange={setOrder}
+            options={[{value:'lastSeen',label:'按最后在线时间'},{value:'loginAt',label:'按登录时间'}]}/>
         </div>
         {problem?<div role="alert">{problem} <Button onClick={()=>void update()}>重试</Button></div>:!list?<Spinner/>:null}
         {[...groups].map(([date,rows])=><section key={date}>

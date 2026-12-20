@@ -72,7 +72,11 @@ async function main(): Promise<void> {
   const mediaKey = readRequiredEnv('CLOSECHAT_MESSAGE_KEY');
   const media = new ChatImages(business, store, mediaStorage, limiter, mediaKey, downloadMode);
   const stickers = new ChatStickers(business, store, mediaStorage, limiter, mediaKey, downloadMode);
-  const trustedLoginProxies=loginProxies(process.env.CLOSECHAT_LOGIN_PROXY_IPS);
+  const trustedLoginProxies=loginProxies(
+    process.env.CLOSECHAT_LOGIN_PROXY_IPS,
+    process.env.CLOSECHAT_LOGIN_CLOUDFLARE_PROXIES,
+    process.env.CLOSECHAT_LOGIN_XFF_PROXIES,
+  );
   const gateway:ChatGateway = new ChatGateway({
     logins:loginEvents(business,store,account=>bus.notify(account),trustedLoginProxies),
     store, keys: store, presence,

@@ -282,12 +282,45 @@ test('Web login hints preserve mobile precedence and IP lookup uses both bundled
   assert.equal(deviceLabel('Mozilla/5.0 (Macintosh; Intel Mac OS X)',{touch:true}),'iOS|iPad');
   assert.equal(canonicalIp('::ffff:127.0.0.1'),'127.0.0.1');
   const peers=loginProxies('10.1.0.1,::1');
-  assert.equal(loginAddress('10.1.0.2','1.2.3.4',peers),'10.1.0.2');
-  assert.equal(loginAddress('::ffff:10.1.0.1','2400:3200::1',peers),'2400:3200::1');
-  assert.equal(loginAddress('::1','1.2.3.4, 1.2.3.5',peers),'');
+  assert.equal(loginAddress('10.1.0.2',{'x-real-ip':'1.2.3.4'},peers),'10.1.0.2');
+  assert.equal(loginAddress('::ffff:10.1.0.1',{'x-real-ip':'2400:3200::1'},peers),'2400:3200::1');
+  assert.equal(loginAddress('::1',{'x-real-ip':'1.2.3.4, 1.2.3.5'},peers),'');
   assert.throws(()=>loginProxies('127.0.0.1,0.0.0.0/0'));
   assert.equal(await locateIp('fd00::1'),'局域网');
   assert.equal(await locateIp('invalid'),null);
   assert.ok(await locateIp('8.8.8.8'));
   assert.ok(await locateIp('2400:3200::1'));
+});
+
+test('HTTP and upgraded sockets accept only the configured immediate proxy and its exact header',()=>{
+  const trust=loginProxies('127.0.0.1','::1,2606:4700::/32,173.245.48.0/20');
+  const headers={'cf-connecting-ip':'2400:3200::1','x-real-ip':'8.8.8.8','x-forwarded-for':'127.0.0.1, 1.1.1.1'};
+  assert.equal(loginAddress('2400:3200::2',headers,trust),'2400:3200::2');
+  assert.equal(loginAddress('173.245.64.1',headers,trust),'173.245.64.1');
+  assert.equal(loginAddress('::ffff:127.0.0.1',headers,trust),'8.8.8.8');
+  assert.equal(loginAddress('127.0.0.1',{'x-forwarded-for':'1.1.1.1'},trust),'');
+  for(const peer of ['::1','2606:4700:ffff::1','173.245.48.1']){
+    assert.equal(loginAddress(peer,headers,trust),'2400:3200::1');
+    assert.equal(loginAddress(peer,{'cf-connecting-ip':'240.0.0.1','cf-connecting-ipv6':'2400:3200::2'},trust),'2400:3200::2');
+    assert.equal(loginAddress(peer,{'cf-connecting-ip':'8.8.8.8','cf-connecting-ipv6':'2400:3200::2'},trust),'8.8.8.8');
+    for(const invalid of ['', '127.0.0.1','::1','240.0.0.1','1.1.1.1, 8.8.8.8','::1%eth0','0x08080808']){
+      assert.equal(loginAddress(peer,{'cf-connecting-ip':invalid},trust),'');
+    }
+  }
+  assert.throws(()=>loginProxies('::1','::1'));
+  for(const invalid of ['::/0','0.0.0.0/0','localhost','::ffff:127.0.0.1/32','1.2.3.4/33','1.2.3.4/24/x'])
+    assert.throws(()=>loginProxies('',invalid));
+});
+
+test('single-hop ingress takes only the rightmost XFF from explicitly named peers',()=>{
+  const trust=loginProxies('','','127.0.0.1,::1');
+  const headers={'x-real-ip':'8.8.8.8','cf-connecting-ip':'1.1.1.1','x-forwarded-for':'192.0.2.123, 2400:3200::1'};
+  assert.equal(loginAddress('::ffff:127.0.0.1',headers,trust),'2400:3200::1');
+  assert.equal(loginAddress('::1',{'x-forwarded-for':'8.8.8.8'},trust),'8.8.8.8');
+  assert.equal(loginAddress('2001:4860:4860::8888',headers,trust),'2001:4860:4860::8888');
+  assert.equal(loginAddress('127.0.0.1',headers,loginProxies()),'127.0.0.1');
+  for(const invalid of ['1.1.1.1,', '1.1.1.1, unknown','[::1]:443','::1%eth0',''])
+    assert.equal(loginAddress('127.0.0.1',{...headers,'x-forwarded-for':invalid},trust),'');
+  assert.throws(()=>loginProxies('127.0.0.1','','::ffff:127.0.0.1'));
+  assert.throws(()=>loginProxies('','::1','::1'));
 });

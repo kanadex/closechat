@@ -94,6 +94,28 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await click(passkeySurface,'取消');
     const motion=passkeySurface.getByRole('switch',{name:'上锁与解锁动画'});
     await motion.waitFor();
+    // Exercise the host's actual SettingsBody, not just a standalone SDK frame.
+    for(const width of [960,360]){
+      await passkeyPage.setViewportSize({width,height:360});
+      await passkeyPage.waitForFunction(selector=>{
+        const frame=document.querySelector(selector);
+        const body=frame?.closest('[data-settings-body]');
+        return body && body.scrollHeight>body.clientHeight && frame.clientHeight>=parseFloat(frame.style.height)-1;
+      },target,{timeout:5000});
+      const bounds=await passkeyPage.locator(target).evaluate(frame=>{
+        const body=frame.closest('[data-settings-body]');
+        body.scrollTop=0;
+        const start=frame.getBoundingClientRect().top;
+        body.scrollTop=body.scrollHeight;
+        const end=frame.getBoundingClientRect();
+        const gap=body.getBoundingClientRect().bottom-end.bottom;
+        body.scrollTop=0;
+        return {moved:start-end.top,gap,padding:parseFloat(getComputedStyle(body).paddingBottom)};
+      });
+      assert.ok(bounds.moved>0 && Math.abs(bounds.gap-bounds.padding)<=1,'settings body scrolls through both insets');
+      assert.ok(await passkeySurface.locator('body').evaluate(node=>node.getBoundingClientRect().height<=innerHeight+1));
+    }
+    await passkeyPage.setViewportSize({width:960,height:780});
     assert.ok(await motion.isChecked());
     await motion.press('Space');
     await passkeySurface.locator('[aria-label="上锁与解锁动画"]:not(:checked):not(:disabled)').waitFor({state:'attached'});

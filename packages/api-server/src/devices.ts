@@ -3,30 +3,99 @@ import type { IncomingMessage } from 'node:http';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { IP2Region } from 'ip2region/node';
 import ipaddr from 'ipaddr.js';
+import { isIP } from 'node:net';
+import { log } from './log.ts';
 import type { LoginDevice } from '@closechat/shared/protocol';
 import type { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
+import { refreshMaxAgeSeconds } from './session.ts';
 
 let regions:Promise<IP2Region>|undefined;
 export function canonicalIp(value:string){
   if(!value||value.length>64||!ipaddr.isValid(value))return '';
   return ipaddr.process(value).toString().split('%')[0]!;
 }
-export function loginProxies(input=''){
+// Exactly one header policy per TCP peer, independent of client-supplied Host
+// or Origin. Never let a header select which proxy is trusted.
+function singleAddress(raw:unknown){
+  if(typeof raw!=='string'||raw.length>45||raw.includes('%')||!isIP(raw.trim()))return '';
+  return canonicalIp(raw.trim());
+}
+
+function trustedPeers(input:string,key:string){
   const peers=new Set<string>();
-  if(!input.trim())return peers;
-  for(const name of input.split(',')){
-    const ip=canonicalIp(name.trim());
-    if(!ip||name.includes('%'))throw Error('CLOSECHAT_LOGIN_PROXY_IPS 需要逐项填写代理 IP');
+  for(const name of input.trim()?input.split(','):[]){
+    const ip=singleAddress(name.trim());
+    if(!ip)throw Error(key+' 需要逐项填写代理 IP');
     peers.add(ip);
   }
   return peers;
 }
-export function loginAddress(peer:string,header:string,proxies?:ReadonlySet<string>){
+
+export function loginProxies(input='',cloudflare='',forwarded=''){
+  const peers=trustedPeers(input,'CLOSECHAT_LOGIN_PROXY_IPS');
+  const lastHop=trustedPeers(forwarded,'CLOSECHAT_LOGIN_XFF_PROXIES');
+  const ranges=(cloudflare.trim()?cloudflare.split(','):[]).map(raw=>{
+    const [host,prefix,...rest]=raw.trim().split('/');
+    const ip=singleAddress(host);
+    const bits=isIP(ip)===4?32:128;
+    const length=prefix===undefined?bits:Number(prefix);
+    if(!ip||rest.length||(prefix!==undefined&&!/^[1-9][0-9]{0,2}$/.test(prefix))||
+      length>bits||length<(bits===32?8:16)||isIP(host!)!==isIP(ip))
+      throw Error('CLOSECHAT_LOGIN_CLOUDFLARE_PROXIES 需要明确的代理 IP 或受限网段');
+    const network=ipaddr.parse(ip);
+    return (peer:ReturnType<typeof ipaddr.parse>)=>peer.kind()===network.kind()&&peer.match(network,length);
+  });
+  const fromCloudflare=(source:string)=>{
+    const address=ipaddr.parse(source);
+    return ranges.some(matches=>matches(address));
+  };
+  for(const peer of [...peers,...lastHop]){
+    if(fromCloudflare(peer)||(peers.has(peer)&&lastHop.has(peer)))throw Error('登录代理不能同时信任两种来源头');
+  }
+  return {peers,lastHop,fromCloudflare};
+}
+export type LoginProxies=ReturnType<typeof loginProxies>;
+const warned=new Set<string>();
+function warnOnce(reason:string){
+  if(warned.has(reason))return;
+  warned.add(reason);
+  log('warn','登录来源头未采信',{reason});
+}
+export function loginAddress(peer:string,headers:IncomingMessage['headers'],proxies?:LoginProxies){
   const source=canonicalIp(peer);
-  if(!proxies?.has(source))return source;
-  // Exactly one header, provided by a configured direct peer. Never walk XFF.
-  return header.length<=45&&!header.includes('%')?canonicalIp(header.trim()):'';
+  if(!source)return '';
+  if(proxies?.peers.has(source)){
+    const ip=singleAddress(headers['x-real-ip']);
+    if(!ip)warnOnce('X-Real-IP 缺失或无效');
+    return ip;
+  }
+  if(proxies?.lastHop.has(source)){
+    // Only proxies that append the transport peer or overwrite the entire
+    // field qualify. Node joins duplicate XFF fields in arrival order.
+    const chain=headers['x-forwarded-for'];
+    const ip=typeof chain==='string'?singleAddress(chain.slice(chain.lastIndexOf(',')+1).trim()):'';
+    if(!ip)warnOnce('X-Forwarded-For 末跳缺失或无效');
+    return ip;
+  }
+  if(proxies?.fromCloudflare(source)){
+    let ip=singleAddress(headers['cf-connecting-ip']);
+    // In Overwrite Headers mode the IPv4 placeholder is in Class E.
+    // An arbitrary IPv6 header must not override an ordinary visitor address.
+    if(isIP(ip)===4&&Number(ip.split('.')[0])>=240){
+      const original=singleAddress(headers['cf-connecting-ipv6']);
+      ip=isIP(original)===6?original:'';
+    }
+    if(!ip||ipaddr.process(ip).range()!=='unicast'){
+      warnOnce('CF-Connecting-IP 缺失或无效');
+      return '';
+    }
+    return ip;
+  }
+  if(ipaddr.process(source).range()==='loopback'&&
+    (headers['x-real-ip']||headers['cf-connecting-ip']||headers['x-forwarded-for']))
+    warnOnce('回环代理未配置，已忽略转发头');
+  return source;
 }
 export async function locateIp(value:string):Promise<string|null>{
   const ip=canonicalIp(value);
@@ -65,12 +134,17 @@ export const currentDeviceLogin = `NOT EXISTS (
 
 export type DeviceStatus=(account:string,device:string)=>Promise<LoginDevice['online']>;
 export async function listDevices(db:Pool,account:string,status:DeviceStatus){
+  // created_at is a monotonic ordering key. Older writers used NOW, later
+  // writers UTC, and repeated logins can promote it past the real issue time.
+  // expires_at always round-trips the issuer's exact epoch via FROM_UNIXTIME
+  // and never slides on refresh. last_seen_at, in contrast, is a UTC DATETIME.
   const [rows]=await db.execute<RowDataPacket[]>(`SELECT BIN_TO_UUID(s.session_id) id,BIN_TO_UUID(d.device_id) device,d.label,
-    s.login_ip ip,UNIX_TIMESTAMP(s.created_at)*1000 loginAt,
-    UNIX_TIMESTAMP(s.last_seen_at)*1000 lastSeen
+    s.login_ip ip,UNIX_TIMESTAMP(s.expires_at)*1000 - ? AS loginAt,
+    TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', s.last_seen_at) DIV 1000 AS lastSeen
     FROM chat_refresh_sessions s JOIN devices d ON d.device_id=s.device_id AND d.account_id=s.account_id
-    WHERE s.account_id=UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(3)
-    AND d.revoked_at IS NULL AND ${currentDeviceLogin} ORDER BY s.created_at DESC,s.session_id DESC`,[account]);
+    WHERE s.account_id=UUID_TO_BIN(?) AND s.revoked_at IS NULL AND s.expires_at>NOW(3)
+    AND d.revoked_at IS NULL AND ${currentDeviceLogin} ORDER BY lastSeen DESC,loginAt DESC,s.session_id DESC`,
+    [refreshMaxAgeSeconds*1000,account]);
   return Promise.all(rows.map(async(row):Promise<LoginDevice>=>{
     const [platform,model]=String(row.label).split('|');
     return {id:row.id,platform:platform==='web'?'Web':platform||'Web',model:model||'',ip:row.ip,
@@ -89,11 +163,11 @@ export async function terminateDevice(db:Pool,account:string,target:string,calle
       if(protectedRows.length){await conn.rollback();return false;}
     }
     if(caller){
-      const [active]=await conn.execute<RowDataPacket[]>(`SELECT 1 FROM chat_refresh_sessions s JOIN devices d ON d.account_id=s.account_id AND d.device_id=s.device_id WHERE s.account_id=UUID_TO_BIN(?) AND s.session_id=UUID_TO_BIN(?) AND s.revoked_at IS NULL AND d.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(3) AND ${currentDeviceLogin} FOR UPDATE`,[account,caller]);
+      const [active]=await conn.execute<RowDataPacket[]>(`SELECT 1 FROM chat_refresh_sessions s JOIN devices d ON d.account_id=s.account_id AND d.device_id=s.device_id WHERE s.account_id=UUID_TO_BIN(?) AND s.session_id=UUID_TO_BIN(?) AND s.revoked_at IS NULL AND d.revoked_at IS NULL AND s.expires_at>NOW(3) AND ${currentDeviceLogin} FOR UPDATE`,[account,caller]);
       if(!active.length){await conn.rollback();return false;}
     }
     const [result]=await conn.execute<import('mysql2/promise').ResultSetHeader>(
-      'UPDATE chat_refresh_sessions SET revoked_at=UTC_TIMESTAMP(3) WHERE account_id=UUID_TO_BIN(?) AND session_id=UUID_TO_BIN(?) AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)',[account,target]);
+      'UPDATE chat_refresh_sessions SET revoked_at=UTC_TIMESTAMP(3) WHERE account_id=UUID_TO_BIN(?) AND session_id=UUID_TO_BIN(?) AND revoked_at IS NULL AND expires_at>NOW(3)',[account,target]);
     await conn.commit();
     return result.affectedRows===1;
   }catch(error){await conn.rollback();throw error;}
@@ -128,13 +202,12 @@ export function deviceBus(redis:Redis,prefix:string,receive?:(account:string)=>P
 
 // Persist only observations from a verified connection. No addresses from frames.
 export function loginEvents(db:Pool,store:{isSessionActive:(id:string,a:string,d:string)=>Promise<boolean>},
-  changed:(account:string)=>Promise<void>, proxies:ReadonlySet<string>=new Set()){
+  changed:(account:string)=>Promise<void>, proxies?:LoginProxies){
   return {
     valid:(id:string,a:string,d:string)=>store.isSessionActive(id,a,d),
     snapshot:(account:string,status:DeviceStatus)=>listDevices(db,account,status),
     async opened(id:string,account:string,device:string,req:{socket:Pick<IncomingMessage['socket'],'remoteAddress'>;headers:IncomingMessage['headers']}){
-      const header=req.headers['x-real-ip'];
-      const address=loginAddress(req.socket.remoteAddress??'',typeof header==='string'?header:'',proxies);
+      const address=loginAddress(req.socket.remoteAddress??'',req.headers,proxies);
       if(!address)throw Error('device_address_unavailable');
       const conn=await db.getConnection();
       try{
@@ -145,13 +218,13 @@ export function loginEvents(db:Pool,store:{isSessionActive:(id:string,a:string,d
         const [rows]=await conn.execute<RowDataPacket[]>(`SELECT d.label FROM chat_refresh_sessions s
           JOIN devices d ON d.device_id=s.device_id AND d.account_id=s.account_id
           WHERE s.session_id=UUID_TO_BIN(?) AND s.account_id=UUID_TO_BIN(?) AND s.device_id=UUID_TO_BIN(?)
-          AND d.revoked_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(3)
+          AND d.revoked_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>NOW(3)
           AND ${currentDeviceLogin} FOR UPDATE`,[id,account,device]);
         if(!rows.length){await conn.rollback();return false;}
         // Retire duplicate credentials left by pre-upgrade clients on this device only.
         await conn.execute(`UPDATE chat_refresh_sessions SET revoked_at=UTC_TIMESTAMP(3)
           WHERE account_id=UUID_TO_BIN(?) AND device_id=UUID_TO_BIN(?) AND session_id<>UUID_TO_BIN(?)
-            AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)`,[account,device,id]);
+            AND revoked_at IS NULL AND expires_at>NOW(3)`,[account,device,id]);
         const old=String(rows[0]!.label);
         const agent=req.headers['user-agent']??'';
         const label=deviceLabel(agent,{touch:old==='iOS|iPad'});
@@ -167,7 +240,7 @@ export function loginEvents(db:Pool,store:{isSessionActive:(id:string,a:string,d
     },
     async touch(id:string){
       const [result]=await db.execute<import('mysql2/promise').ResultSetHeader>(
-        'UPDATE chat_refresh_sessions SET last_seen_at=UTC_TIMESTAMP(3) WHERE session_id=UUID_TO_BIN(?) AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)',[id]);
+        'UPDATE chat_refresh_sessions SET last_seen_at=UTC_TIMESTAMP(3) WHERE session_id=UUID_TO_BIN(?) AND revoked_at IS NULL AND expires_at>NOW(3)',[id]);
       return result.affectedRows===1;
     },
     changed,
