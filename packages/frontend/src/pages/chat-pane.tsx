@@ -19,7 +19,7 @@ import { api, type Conversation } from '../api.ts';
 import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
 import { AvatarView, ConfirmDialog, PageHeader, PresenceBadge } from '../ui.tsx';
-import { navigate, tabResume, usePath } from '../router.tsx';
+import { navigate, tabResume, usePath, useRouteKey } from '../router.tsx';
 import { conversationsStore, sessionStore, useStore } from '../stores.ts';
 import { AppDialog, AppMenu } from '../surface-motion.tsx';
 import { ConversationPicker } from './conversation-list.tsx';
@@ -98,7 +98,8 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const canSend = status.state === 'ready' && status.synced && conversation.is_friend;
   const canRecall = status.state === 'ready' && status.synced;
   const canDelete = status.state === 'ready' && status.synced;
-  const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq);
+  const resumeKey = useRouteKey('history');
+  const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq, resumeKey);
   // Keep only the link in the composer. Never retain text from a temporary display.
   const target = replyLink && timeline.messages.find(row => row.seq === replyLink.reply_to_msg_id);
   const reply = useMemo(() => replyLink && replyPreview(replyLink, target), [replyLink, target]);
@@ -252,7 +253,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       title={<span className={styles.headerTitle}>
         <Button className={styles.onlyNarrow} appearance="secondary" size="small"
           style={{ color: tokens.colorNeutralForeground1, textDecoration: 'none' }}
-          onClick={() => navigate(back)}>返回</Button>
+          onClick={() => navigate(back, { intent: 'back' })}>返回</Button>
         <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + peerName + ' 的资料'}
           onClick={() => setProfileName(peerName)}>
           <AvatarView name={peerName} src={conversation.peer_avatar} size={32} />

@@ -1156,6 +1156,11 @@ test('schema source is replayable and supports registration transactions', async
             chatType:'cloud', body:'引用关系验证', replySeq:sent.stored.seq });
           const link = { reply_to_msg_id:sent.stored.seq, sender_account_id:sent.stored.sender_account_id };
           const withheld = { ...link, quote_text:'', protected_by:'closechat.veil' };
+          const guarded = (id:string) => store.protectedVisibility(id).then(snapshot =>
+            snapshot?.marks.some(([conversation,seq,owner]) => conversation === sourceConv.toLowerCase()
+              && seq === sent.stored.seq && owner === 'closechat.veil'));
+          assert.equal(await guarded(fwdA), true);
+          assert.equal(await guarded(fwdB), false);
           const readable = { ...link, quote_text:'墨与迹' };
           const searchReply = async () => (await store.search.run(fwdA, {...hits,text:'引用关系验证'})).hits[0]?.content.reply_to;
           assert.deepEqual((await store.projectedContent(quoting.stored,device)).reply_to,withheld);

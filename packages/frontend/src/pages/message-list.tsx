@@ -863,8 +863,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     return () => {
       const destination = currentPath().split('?')[0];
       if (!destination || /^\/(?:login|register)(?:\/|$)/.test(destination)) return;
-      // A child route is another reading interruption, even under /messages.
-      // The reader checks conversation identity and explicit jump targets on return.
+      // The visit key belongs to this mounted window. Only a return to this
+      // visit can consume it, even if a fresh conversation has the same URL.
       if (restoring.current) {
         tabResume.save(resumeKey, restoring.current);
         return;

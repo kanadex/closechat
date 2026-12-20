@@ -416,6 +416,21 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (rows as Record<string, any>[]).map(row => ({ message: this.mapStored(row), deletedAt: Number(row.deleted_at_ms) }));
   }
 
+  async protectedVisibility(accountId: string): Promise<import('@closechat/shared/protocol').VisibilitySnapshot | null> {
+    if (!this.plugins.ready) return { marks: [] };
+    // Bound both the index scan and the encrypted WS packet. A truncated list
+    // could falsely clear guards, so large accounts revalidate their open window.
+    const limit = 2048;
+    const [records] = await this.business.execute(
+      `SELECT BIN_TO_UUID(g.conversation_id) id, g.seq, g.plugin_id
+         FROM plugin_guards g JOIN conversation_members member
+           ON member.account_id=g.account_id AND member.conversation_id=g.conversation_id
+        WHERE g.account_id=UUID_TO_BIN(?) LIMIT ${limit + 1}`, [accountId]);
+    const rows = records as Array<{id:string; seq:number|string; plugin_id:string}>;
+    if (rows.length > limit) return null;
+    return { marks: rows.map(row => [row.id.toLowerCase(), Number(row.seq), row.plugin_id]) };
+  }
+
   async deletedVisibility(accountId: string): Promise<Array<{ conversation_id: string; seq: number; deleted_at: number }>> {
     const [rows] = await this.business.execute(
       'SELECT BIN_TO_UUID(mv.conversation_id) AS conversation_id, mv.seq, UNIX_TIMESTAMP(mv.deleted_at) * 1000 AS deleted_at FROM message_visibility mv JOIN conversation_members member ON member.conversation_id = mv.conversation_id AND member.account_id = mv.account_id WHERE mv.account_id = UUID_TO_BIN(?) AND mv.deleted_at IS NOT NULL ORDER BY mv.deleted_at DESC, mv.conversation_id DESC, mv.seq DESC',

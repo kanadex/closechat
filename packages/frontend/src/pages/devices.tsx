@@ -7,6 +7,7 @@ import { loginDevices,subscribeDevices } from '../secure-projection.ts';
 import { sessionStore } from '../stores.ts';
 import { ChoiceMenu, pendingAccentStyle } from '../surface-motion.tsx';
 import { ConfirmDialog, PageHeader } from '../ui.tsx';
+import { tabResume, useRouteKey, useRouteScroll } from '../router.tsx';
 
 const useStyles=makeStyles({
   scroll: { minHeight: 0, overflowY: 'auto', flex: '1 1 auto', scrollbarGutter: 'stable', scrollPaddingTop: '46px' },
@@ -85,7 +86,9 @@ export function LoginDevices(){
   const stamp=(value:number|null)=>value==null?'未记录':formatRelativeTime(value,{now,seconds:true}).text;
   const current=sessionStore.get().identity?.session_id;
   const [list,setList]=useState<LoginDevice[]>();
-  const [order,setOrder]=useState<'loginAt'|'lastSeen'>('lastSeen');
+  const scroll = useRouteScroll({ready: !!list});
+  const sortKey = useRouteKey('device-sort');
+  const [order,setOrder]=useState<'loginAt'|'lastSeen'>(()=>tabResume.read<'loginAt'|'lastSeen'>(sortKey) ?? 'lastSeen');
   const [target,setTarget]=useState<LoginDevice>();
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState('');
@@ -124,7 +127,7 @@ export function LoginDevices(){
   }
   return <>
     <PageHeader title="登录设备" ancestors={[{label:'设置',to:'/settings'},{label:'资料与账户',to:'/settings/profile'}]}/>
-    <div className={styles.scroll} data-device-list="">
+    <div className={styles.scroll} ref={scroll} data-device-list="">
       <div className={styles.body}>
         <div className={styles.controls}>
           <div className={styles.counts}>
@@ -132,7 +135,7 @@ export function LoginDevices(){
             {list&&<Text>{unknown?'在线数待确认':online+' 台在线'}</Text>}
             <Text>登录上限 10 台</Text>
           </div>
-          <ChoiceMenu<'lastSeen'|'loginAt'> label="设备排序" value={order} onChange={setOrder}
+          <ChoiceMenu<'lastSeen'|'loginAt'> label="设备排序" value={order} onChange={value=>{setOrder(value);tabResume.save(sortKey,value);}}
             options={[{value:'lastSeen',label:'按最后在线时间'},{value:'loginAt',label:'按登录时间'}]}/>
         </div>
         {problem?<div role="alert">{problem} <Button onClick={()=>void update()}>重试</Button></div>:!list?<Spinner/>:null}

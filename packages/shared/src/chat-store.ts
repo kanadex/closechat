@@ -210,6 +210,8 @@ export interface MessageStore {
   trash(accountId: string, limit: number, before?: TrashCursor, filter?: TrashFilter): Promise<TrashEntry[]>;
   /** Authoritative per-account deletion marks for offline sync reconciliation. */
   deletedVisibility(accountId: string): Promise<DeletedMessageMark[]>;
+  /** null means the bounded snapshot would be incomplete. Never treat it as an empty snapshot. */
+  protectedVisibility?(accountId: string): Promise<import('./protocol.ts').VisibilitySnapshot | null>;
   appendSystem(input: SystemMessageInput): Promise<StoredMessage | null>;
   history(conversationId: string, query: HistoryQuery): Promise<StoredMessage[]>;
   conversationFor(accountId: string, conversationId: string): Promise<StoredConversationState | null>;

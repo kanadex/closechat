@@ -28,6 +28,61 @@ export function currentPath(): string {
   return typeof window === 'undefined' ? '/' : window.location.pathname + window.location.search;
 }
 
+// One-shot jumps (seq, media, search) must not be repeated by a tab click.
+// A plugin page and its conversation scope, however, identify distinct views.
+export function resumePath(path: string): string {
+  const [base, search] = path.split('?');
+  if (!search || (!settingsSection(base!).startsWith('plugins/') &&
+      !/^\/(?:plugins\/[^/]+\/view\/[^/]+|messages\/[^/]+\/plugins\/[^/]+)$/.test(base!))) return base!;
+  const query = new URLSearchParams(search);
+  const keep = new URLSearchParams();
+  const page = query.get('page'), conversation = query.get('conversation');
+  if (page && /^[a-z][a-zA-Z0-9_-]{0,40}$/.test(page)) keep.set('page', page);
+  if (conversation && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(conversation)) keep.set('conversation', conversation);
+  return keep.size ? base + '?' + keep : base!;
+}
+
+export type RouteVisit = { id: number; path: string; parents: readonly number[] };
+export type NavigationIntent = 'open' | 'back' | 'tab' | 'replace';
+
+/** History owns identity. Reopening a URL is a new visit, returning to it is not. */
+export function createVisits(initial: string) {
+  let next = 1;
+  let current: RouteVisit = { id: next++, path: initial, parents: [] };
+  const visits = new Map<number, RouteVisit>([[current.id, current]]);
+  function activate(visit: RouteVisit) {
+    current = visit;
+    visits.delete(visit.id);
+    visits.set(visit.id, visit);
+    if (visits.size > 64) visits.delete(visits.keys().next().value!);
+    return visit;
+  }
+  return {
+    get: () => current,
+    reset() {
+      visits.clear();
+      activate({ ...current, parents: [] });
+    },
+    move(path: string, intent: NavigationIntent, historyId?: number) {
+      const target = resumePath(path);
+      const prior = historyId === undefined ? undefined : visits.get(historyId);
+      if (prior && resumePath(prior.path) === target) return activate({ ...prior, path });
+      if (intent === 'tab' || intent === 'back') {
+        const candidates = intent === 'tab' ? [...visits.keys()] : current.parents;
+        for (let index = candidates.length - 1; index >= 0; index--) {
+          const entry = visits.get(candidates[index]!);
+          if (entry && resumePath(entry.path) === target) return activate({ ...entry, path });
+        }
+      }
+      const parents = intent === 'open' ? [...current.parents.slice(-23), current.id]
+        : intent === 'replace' ? current.parents : [];
+      return activate({ id: next++, path, parents });
+    },
+  };
+}
+
+export const routeVisits = createVisits(currentPath());
+
 // Tab Resume keeps navigation intent and small viewport snapshots, never mounted pages.
 const snapshots = new Map<string, unknown>();
 const destinations = new Map<string, string>();
@@ -37,10 +92,16 @@ export const tabResume = {
     if (session !== owner) {
       snapshots.clear();
       destinations.clear();
+      routeVisits.reset();
       owner = session;
     }
     if (!owner) return;
-    const route = path.split('?')[0]!;
+    const route = resumePath(path);
+    const base = route.split('?')[0]!;
+    if (/^\/plugins\/[^/]+\/view\/[^/]+$/.test(base)) {
+      destinations.set(base, route);
+      return;
+    }
     const root = '/' + route.split('/')[1];
     if (['/files', '/messages', '/queue', '/friends', '/settings', '/plugins', '/logs'].includes(root)) destinations.set(root, route);
   },

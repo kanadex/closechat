@@ -406,7 +406,7 @@ export function SearchWorkspace({ route }: { route: SearchRoute }) {
     void searchCloud({ action: 'remember', conversation: id }).catch(error => toast.error('最近搜索保存失败', error));
   }
   function close() {
-    navigate(origin, { replace: true });
+    navigate(origin, { replace: true, intent: 'back' });
     requestAnimationFrame(() => {
       const box = document.querySelector('[data-search-box]');
       const trigger = Array.from(box?.querySelectorAll<HTMLElement>('input,button') ?? []).find(el => el.offsetWidth);

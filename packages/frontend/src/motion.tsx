@@ -4,6 +4,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { makeStyles, tokens } from '@fluentui/react-components';
+import { RouteScope, useRouteVisit } from './router.tsx';
 
 const fadeMs = 200;
 const hideAfterMs = 520;
@@ -66,14 +67,15 @@ export function PageTransition({ path, children, preserve = false }: { path: str
   const surface = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(path);
   const latestPath = useRef(path);
-  const displayed = useRef(children);
+  const visit = useRouteVisit();
+  const displayed = useRef({ children, visit });
   const active = useRef<Animation | null>(null);
   const leaving = shown !== path;
   const needsEnter = useRef(false);
 
   useLayoutEffect(() => {
     latestPath.current = path;
-    if (!leaving) displayed.current = children;
+    if (!leaving) displayed.current = { children, visit };
   });
 
   useLayoutEffect(() => {
@@ -106,6 +108,10 @@ export function PageTransition({ path, children, preserve = false }: { path: str
   useLayoutEffect(() => () => { active.current?.cancel(); }, []);
 
   return <div ref={surface} className={styles.surface} data-route-state={leaving ? 'leaving' : 'current'}>
-    <div key={preserve ? undefined : shown} className={styles.surface}>{leaving ? displayed.current : children}</div>
+    <div key={preserve ? undefined : shown} className={styles.surface}>
+      <RouteScope.Provider value={leaving ? displayed.current.visit : visit}>
+        {leaving ? displayed.current.children : children}
+      </RouteScope.Provider>
+    </div>
   </div>;
 }

@@ -1,6 +1,55 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pluginSettingsTarget, tabResume, profileHref, profileUsername, settingsSection } from '../../packages/frontend/src/route-path.ts';
+import { createVisits, resumePath, pluginSettingsTarget, tabResume, profileHref, profileUsername, settingsSection } from '../../packages/frontend/src/route-path.ts';
+
+test('the same URL retains a reading position only for a return or tab switch', () => {
+  const visits = createVisits('/messages');
+  const root = visits.get();
+  const chat = visits.move('/messages/one', 'open');
+  const child = visits.move('/messages/one/plugins/sample.reader', 'open');
+  visits.move('/settings', 'tab');
+  assert.equal(visits.move(child.path, 'tab').id, child.id);
+  assert.equal(visits.move(chat.path, 'back').id, chat.id);
+  assert.equal(visits.move(root.path, 'back').id, root.id);
+  const again = visits.move(chat.path, 'open');
+  assert.notEqual(again.id, chat.id);
+  assert.equal(visits.move(chat.path, 'open', chat.id).id, chat.id);
+  assert.equal(visits.move(chat.path, 'open', again.id).id, again.id);
+  visits.reset();
+  assert.notEqual(visits.move(chat.path, 'open', chat.id).id, chat.id);
+});
+
+test('breadcrumb returns follow the current branch, including a friend opening chat', () => {
+  const visits = createVisits('/settings');
+  const root = visits.get();
+  const first = visits.move('/settings/profile', 'open');
+  visits.move('/settings/profile/edit', 'open');
+  assert.equal(visits.move('/settings', 'back').id, root.id);
+  const second = visits.move('/settings/profile', 'open');
+  assert.notEqual(second.id, first.id);
+  visits.move('/settings/profile/devices', 'open');
+  assert.equal(visits.move('/settings/profile', 'back').id, second.id);
+  const friends = visits.move('/friends', 'tab');
+  visits.move('/messages/abc?from=friends', 'open');
+  assert.equal(visits.move('/friends', 'back').id, friends.id);
+});
+
+test('plugin subpages resume without carrying arbitrary queries or replaying message jumps', () => {
+  const base = '/settings/plugins/example.test/preferences';
+  const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const path = base + '?page=rules&conversation=' + id;
+  assert.equal(resumePath(path + '&other=private'), path);
+  assert.equal(resumePath('/messages/abc?seq=12&media=one'), '/messages/abc');
+  assert.equal(resumePath(base + '?page=../../other&conversation=bad'), base);
+  assert.equal(resumePath('/settings/veil?page=keys'), '/settings/veil?page=keys');
+  assert.equal(resumePath('/plugins/example.test?page=keys'), '/plugins/example.test');
+  const visits = createVisits(base);
+  const original = visits.get();
+  const scoped = visits.move(path, 'open');
+  visits.move('/messages', 'tab');
+  assert.equal(visits.move(path, 'tab').id, scoped.id);
+  assert.equal(visits.move(base, 'back').id, original.id);
+});
 
 test('sign-in resumes only a canonical unscoped plugin page', () => {
   const root = '/settings/plugins/example.tools';
@@ -17,6 +66,11 @@ test('tab resume keeps only destinations and bounded snapshots of the active ses
   tabResume.visit('a', '/messages/one?from=files&seq=42');
   tabResume.visit('a', '/files/related/picture');
   tabResume.visit('a', '/settings');
+  tabResume.visit('a', '/plugins/example.tools');
+  const standalone = '/plugins/example.tools/view/tasks';
+  tabResume.visit('a', standalone + '?page=reports');
+  assert.equal(tabResume.destination(standalone), standalone + '?page=reports');
+  assert.equal(tabResume.destination('/plugins'), '/plugins/example.tools');
   assert.equal(tabResume.destination('/messages'), '/messages/one');
   assert.equal(tabResume.destination('/files'), '/files/related/picture');
   for (let i = 0; i < 13; i++) tabResume.save(String(i), i);

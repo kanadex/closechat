@@ -151,7 +151,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
   });
 
   const go = (key: AdminTab) => {
-    navigate(tabResume.read<string>('admin:tab:'+key) ?? tabHref(base, key));
+    navigate(tabResume.read<string>('admin:tab:'+key) ?? tabHref(base, key), { intent: 'tab' });
     setDrawerOpen(false);
   };
 

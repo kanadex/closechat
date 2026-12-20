@@ -3,7 +3,7 @@
  * mobile uses the same routes, showing the settings list first and a titled subpage
  * afterwards. Profile writes, privacy changes and fingerprint resets reuse session code.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { ImageAttachment } from '@closechat/shared/protocol';
 import {
   Badge, Button, Field, Input, Spinner, Text, makeStyles, mergeClasses, tokens,
@@ -17,7 +17,7 @@ import { forgetFingerprint, rememberedFingerprint, saveProfile, signOut } from '
 import { sessionStore, useStore } from '../stores.ts';
 import { currentDeviceKey, openProfile } from '../secure-projection.ts';
 import { formatBytes, formatDateTime, formatJoined } from '../format.ts';
-import { Link, navigate, tabResume, usePath } from '../router.tsx';
+import { Link, navigate, tabResume, usePath, useRouteKey, useRouteScroll } from '../router.tsx';
 import { settingsSection, type SettingsSection } from '../route-path.ts';
 import { AvatarField, BioField, NicknameField, PrivacyFields, draftFrom, type ProfileDraft } from '../profile-fields.tsx';
 import { ChoiceMenu } from '../surface-motion.tsx';
@@ -119,8 +119,9 @@ const useStyles = makeStyles({
   input: { width: '100%', maxWidth: '420px' },
 });
 
-function PageBody({ children, bodyRef }: { children: ReactNode; bodyRef?: RefObject<HTMLDivElement> }) {
+function PageBody({ children }: { children: ReactNode }) {
   const styles = useStyles();
+  const bodyRef = useRouteScroll();
   return <div ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
 }
 
@@ -300,10 +301,10 @@ function SecurityPage({ fingerprint, onClear }: { fingerprint: string | null; on
 
 type CacheAge = 'all' | 'week' | 'month';
 type CacheView = { page: number; age: CacheAge } & ScrollSnapshot;
-const cacheRoute = '/settings/data/cache-content';
 
 function CacheContentPage() {
   const styles = useStyles();
+  const cacheRoute = useRouteKey('cache');
   const [saved] = useState(() => tabResume.read<CacheView>(cacheRoute));
   const bodyRef = useRef<HTMLDivElement>(null);
   const restorePending = useRef<CacheView | undefined>(saved);
@@ -363,7 +364,7 @@ function CacheContentPage() {
     if (!root || !state.loaded) return;
     tabResume.save(cacheRoute, { page: state.page, age: state.age,
       ...captureScroll(root, '[data-cache-entry]', 'data-cache-entry') });
-  }, []);
+  }, [cacheRoute]);
 
   return <>
     <PageHeader title="缓存内容" ancestors={[{ label: '设置', to: '/settings' }, { label: '本地缓存', to: '/settings/data' }]} />
@@ -524,6 +525,7 @@ function RootOverview() {
 }
 
 function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; onSignOut: () => void }) {
+  const nav = useRouteScroll({ shared: 'settings:navigation' });
   const styles = useStyles();
   const profile = useStore(sessionStore).profile!;
   const pluginEntries = useContribution('settings.page').filter(e=>e.bundle.client?.view);
@@ -533,7 +535,7 @@ function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; 
   const pages = useContribution('settings.page').filter(e => e.bundle.client?.page || e.bundle.client?.forms?.length);
   return <>
     <PageHeader title="设置" />
-    <div className={styles.navScroll}>
+    <div ref={nav} className={styles.navScroll} data-settings-nav="">
       <Link to="/settings/profile" className={styles.accountCard}>
         <AvatarView name={profile.nickname || profile.username} src={profile.avatar} size={52} />
         <span className={styles.accountText}>

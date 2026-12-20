@@ -208,7 +208,7 @@ export class ChatGateway {
         if (session.syncBatch?.remaining.size === 0) {
           const requestId = session.syncBatch.requestId;
           delete session.syncBatch;
-          await this.onSync(session, { type: 'sync.request', request_id: requestId, cursors: [] });
+          await this.onSync(session, { type: 'sync.request', request_id: requestId, cursors: [] }, true);
         }
         return;
       }
@@ -610,7 +610,7 @@ export class ChatGateway {
     return true;
   }
 
-  private async onSync(session: Session, frame: Extract<ClientFrame, { type: 'sync.request' }>): Promise<void> {
+  private async onSync(session: Session, frame: Extract<ClientFrame, { type: 'sync.request' }>, continuation = false): Promise<void> {
     const pageSize = Math.min(this.options.historyPageSize ?? 200, 200);
     const collected = new Map<string, StoredMessage>();
     const queued = await this.options.store.drain(session.deviceId, 0, pageSize + 1);
@@ -658,8 +658,12 @@ export class ChatGateway {
       .map(conversation => projectWire(conversation, conversation.is_friend ? statuses[conversation.peer_account_id] ?? 'unknown' : 'unknown',
         session.deviceId, this.sealBytes)));
     const deletedMessages = await this.options.store.deletedVisibility(session.accountId);
+    const snapshot = continuation ? null : await this.options.store.protectedVisibility?.(session.accountId);
+    const visibility = snapshot ? await this.sealValue(session.deviceId, snapshot) : undefined;
     this.send(session.socket, {
       type: 'sync.response', request_id: frame.request_id, messages, deleted_messages: deletedMessages,
+      ...(visibility ? { visibility } : {}),
+      ...(session.syncBatch ? { more_pending: true as const } : {}),
       conversations, friends: friendStates, requests: await Promise.all(requests.map(async request => ({
         account_id: request.account_id, username: request.username, nickname: request.nickname,
         avatar: await projectAvatar(this.sealBytes, request.avatar, session.deviceId),

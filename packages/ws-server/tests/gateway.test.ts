@@ -358,6 +358,13 @@ test('failed non-friend send emits a private system message without informing th
 test('offline acknowledgements advance batches through a later recall event', async (t) => {
   const h = await harness(2);
   t.after(() => h.close());
+  let snapshots = 0;
+  const snapshot = { marks: [['conv-1', 98, 'fixture.private']] };
+  Object.assign(h.store, { async protectedVisibility(account: string) {
+    assert.equal(account, 'acc-b');
+    snapshots++;
+    return snapshot;
+  } });
   for (let i = 1; i <= 4; i++) await h.store.append({ conversationId: 'conv-1', senderAccountId: 'acc-a',
     senderDeviceId: 'dev-a', clientMsgId: 'offline-' + i, chatType: 'cloud', body: 'text-' + i, now: NOW });
   await h.store.recall({ conversationId: 'conv-1', senderAccountId: 'acc-a', senderDeviceId: 'dev-a', seq: 1, now: NOW });
@@ -368,6 +375,12 @@ test('offline acknowledgements advance batches through a later recall event', as
   const all = [];
   for (const expected of [1, 3, 5]) {
     const page = await client.next(frame => frame.type === 'sync.response' && frame.messages[0]?.seq === expected, 'batch ' + expected);
+    assert.equal(snapshots, 1);
+    assert.equal(!!page.more_pending, expected !== 5);
+    assert.ok(!JSON.stringify(page).includes('fixture.private'));
+    if (expected === 1) {
+      assert.deepEqual(JSON.parse(h.fixtures.get('dev-b')!.open(Buffer.from(page.visibility.ciphertext,'base64')).toString()), snapshot);
+    } else assert.equal(page.visibility, undefined);
     all.push(...page.messages);
     client.send({ type: 'sync.ack', message_ids: page.messages.map((message: { server_msg_id: string }) => message.server_msg_id) });
   }

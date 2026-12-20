@@ -215,13 +215,70 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const visitor=await login(sender,390);
   await cards.nth(previous).waitFor();
   mark('broken WS, stale access rejection and silent renewal');
+  const reading = visitor.getByLabel('消息历史');
+  const liveQuote = reading.locator('[data-seq="' + reply.stored.seq + '"]');
+  await liveQuote.filter({hasText:'远端引用锚点'}).waitFor({state:'attached'});
+  const anchor = await reading.evaluate(async list => {
+    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await settle();
+    list.scrollTop = (list.scrollHeight - list.clientHeight) / 2;
+    await settle();
+    const top = list.getBoundingClientRect().top;
+    const row = Array.from(list.querySelectorAll('[data-seq]')).find(item => item.getBoundingClientRect().top >= top)!;
+    return { seq: row.getAttribute('data-seq'), y: row.getBoundingClientRect().top - top };
+  });
+  const originalRow = await reading.locator('[data-seq="' + anchor.seq + '"]').elementHandle();
+  assert.ok(originalRow);
+  let historyReads = 0;
+  visitor.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/messages')) historyReads++;
+  });
   const beforeReconnect=socketStarts.get(sender.id)!;
   assert.ok(lastTransport);
   rejectHandshake=true;
   lastTransport.destroy();
+  // Miss a guard on a target 70 pages away. No new message sequence signals this change.
+  const guard = [sender.id, conversationId, target.stored.seq, 'fixture.visibility'];
+  await pool.execute('INSERT INTO plugin_guards (account_id,conversation_id,seq,plugin_id) VALUES (UUID_TO_BIN(?),UUID_TO_BIN(?),?,?)', guard);
   await waitForNumber(async()=>socketStarts.get(sender.id)??0,n=>n>beforeReconnect,'renew after 4401');
   assert.equal(rejectHandshake,false);
   await visitor.getByRole('textbox',{name:'输入消息'}).waitFor();
+  await liveQuote.filter({hasNotText:'远端引用锚点',hasText:'第三页回复'}).waitFor({state:'attached'});
+  assert.equal(historyReads, 0, 'a missed guard must not reload the reading window');
+  await pool.execute('DELETE FROM plugin_guards WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) AND seq=? AND plugin_id=?', guard);
+  lastTransport.destroy();
+  const missed = await append('during-reconnect', '重连应补发这条消息');
+  await gateway.publishCommitted(missed.stored);
+  await liveQuote.filter({hasText:'远端引用锚点'}).waitFor({state:'attached'});
+  await reading.getByText('重连应补发这条消息', {exact:true}).waitFor({state:'attached'});
+  assert.equal(historyReads, 1, 'only the page containing the released quote is revalidated');
+  const drift = await originalRow.evaluate(async (row, y) => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (!row.isConnected) throw Error('reading window unmounted during reconnect');
+    return row.getBoundingClientRect().top - row.closest('[aria-label="消息历史"]')!.getBoundingClientRect().top - y;
+  }, anchor.y);
+  assert.ok(Math.abs(drift) <= 2, 'reconnect moved reading row by ' + drift);
+  mark('leaving the conversation and opening it again starts at the newest row');
+  const backButton = visitor.getByRole('button', { name: '返回', exact: true });
+  await backButton.click();
+  await visitor.getByRole('region', {name:'会话列表'}).getByText(receiver.name, {exact:true}).first().click();
+  await reading.getByText('重连应补发这条消息', {exact:true}).waitFor();
+  await waitForNumber(() => reading.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight),
+    remaining => Math.abs(remaining) <= 2, 'fresh chat visit must follow latest');
+  // Keep the real paired accounts, but force overflow even with a single friend.
+  await backButton.click();
+  await visitor.getByRole('link',{name:'好友',exact:true}).click();
+  await visitor.addStyleTag({content:'[data-friend]{margin-top:900px;margin-bottom:900px}'});
+  const friendList = visitor.locator('[data-friends-list]');
+  const startChat = friendList.getByRole('button',{name:'发消息',exact:true}).first();
+  await startChat.scrollIntoViewIfNeeded();
+  const friendTop = await friendList.evaluate(node => node.scrollTop);
+  assert.ok(friendTop > 0);
+  await startChat.click();
+  await backButton.click();
+  await startChat.waitFor();
+  await waitForNumber(() => friendList.evaluate(node => node.scrollTop),
+    top => Math.abs(top - friendTop) <= 2, 'friend list after returning from chat');
   await cards.first().getByText('在线',{exact:true}).waitFor();
   await cards.first().getByText('最近 IP',{exact:true}).waitFor();
   const detail=await cards.first().innerText();
@@ -262,6 +319,19 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await owner.screenshot({path:'.local/devices-desktop.png'});
   await owner.setViewportSize({width:360,height:780});
   await owner.locator('[data-device-list]').waitFor();
+  const deviceList = owner.locator('[data-device-list]');
+  await owner.setViewportSize({width:360,height:516});
+  const deviceTop = await deviceList.evaluate(node => { node.scrollTop = 170; return node.scrollTop; });
+  assert.ok(deviceTop > 0, 'device cards must overflow the mobile viewport');
+  await owner.getByRole('link',{name:'好友',exact:true}).click();
+  await owner.locator('[data-friends-list]').waitFor();
+  await owner.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'设置',exact:true}).click();
+  await cards.nth(previous).waitFor();
+  await waitForNumber(() => deviceList.evaluate(node => node.scrollTop),
+    top => Math.abs(top - deviceTop) <= 2, 'device tab restores offset after the encrypted snapshot arrives');
+  assert.equal(await sortTrigger.getAttribute('data-choice-trigger'),'loginAt');
+  await deviceList.evaluate(node => { node.scrollTop = 0; });
+  await owner.setViewportSize({width:360,height:780});
   await checkCurrentTag();
   await sortTrigger.click();
   await lastSeenOption.waitFor();
@@ -1342,10 +1412,27 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     return node.scrollTop;
   });
   assert.ok(cacheScrollTop > 0, 'cache content overflows the narrow viewport for the scroll-resume assertion');
+  const tabs = settingsPage.getByRole('navigation', { name: '主导航' });
+  await tabs.getByRole('link', { name:'好友', exact:true }).click();
+  await settingsPage.locator('[data-friends-list]').waitFor();
+  await tabs.getByRole('link', { name:'设置', exact:true }).click();
+  await settingsPage.locator('[data-cache-entry]').first().waitFor();
+  await waitForNumber(async () => settingsBody.evaluate(node => node.scrollTop), value => Math.abs(value - cacheScrollTop) <= 2, 'restore settings cache scroll on tab return');
   await settingsPage.getByRole('navigation', { name: '设置分类' }).getByRole('link', { name: '本地缓存', exact: true }).click();
   await settingsPage.getByRole('link', { name: /查看缓存内容/ }).click();
   await settingsPage.locator('[data-cache-entry]').first().waitFor();
-  await waitForNumber(async () => settingsBody.evaluate(node => node.scrollTop), value => Math.abs(value - cacheScrollTop) <= 2, 'restore settings cache scroll');
+  assert.equal(await settingsBody.evaluate(node => node.scrollTop), 0, 'fresh cache visit starts at top');
+  await settingsPage.goto(base + '/settings/profile');
+  const devicesLink = settingsPage.getByRole('link', {name:/登录设备/});
+  await devicesLink.scrollIntoViewIfNeeded();
+  const profileTop = await settingsBody.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+  assert.ok(profileTop > 0);
+  await devicesLink.evaluate(link => (link as HTMLElement).click());
+  await settingsPage.locator('[data-device-list]').waitFor();
+  await settingsPage.getByRole('navigation', { name: '页面层级' }).getByRole('link', {name:'资料与账户'}).click();
+  await devicesLink.waitFor();
+  await waitForNumber(() => settingsBody.evaluate(node => node.scrollTop),
+    value => Math.abs(value - profileTop) <= 2, 'restore parent settings body via breadcrumb');
   await settingsPage.goto(base + '/settings/about');
   const glass = settingsPage.locator('[data-logo-glass]');
   await glass.waitFor();

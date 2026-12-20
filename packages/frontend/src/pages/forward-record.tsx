@@ -11,7 +11,7 @@ import { api, describeError } from '../api.ts';
 import { sessionStore, useStore } from '../stores.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
 import { browserTimeZone, normalizeMessageEnding } from '../format.ts';
-import { navigate } from '../router.tsx';
+import { navigate, useRouteKey } from '../router.tsx';
 import { tabResume } from '../route-path.ts';
 import { ErrorState, LoadingState, PageHeader } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
@@ -51,7 +51,7 @@ export const ForwardRecordPane = memo(function ForwardRecordPane({ conversation,
   const now = useCalendarClock();
   const toast = useAppToast();
   const conversationId = conversation.conversation_id;
-  const resumeKey = `messages:forward:${accountId}:${conversationId}:${groupId}`;
+  const resumeKey = useRouteKey('forward');
   const [rows, setRows] = useState<TimelineMessage[]>([]);
   const [meta, setMeta] = useState<ForwardGroupMeta>({ title: '', avatars: {} });
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -219,7 +219,7 @@ export const ForwardRecordPane = memo(function ForwardRecordPane({ conversation,
     : '/messages/' + conversationId;
   return <>
     <PageHeader title={<span className={styles.headerTitle}>
-      <Button appearance="secondary" size="small" onClick={() => navigate(parent)}>返回</Button>
+      <Button appearance="secondary" size="small" onClick={() => navigate(parent, { intent: 'back' })}>返回</Button>
       <span className={styles.ellipsis} data-forward-title>{meta.title || '聊天记录'}</span>
     </span>} />
     <div className={styles.scroller} data-forward-route={groupId} ref={container}>

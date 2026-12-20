@@ -8,7 +8,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { randomUuid } from '../platform-crypto.ts';
 import { base64ToBytes, openMessage, type DeviceSession } from '@closechat/shared/client-crypto';
-import { maskedReply, placedImages, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame } from '@closechat/shared/protocol';
+import { maskedReply, placedImages, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame, type VisibilitySnapshot } from '@closechat/shared/protocol';
+import { openDeviceValue } from '../secure-projection.ts';
+import { mediaCache } from '../media-cache.ts';
 import { api, describeError, type HistoryMessage } from '../api.ts';
 import type { sharedChat } from '../session-channel.ts';
 import type { OutboxView } from '../outbox.ts';
@@ -41,23 +43,46 @@ export function replyPreview(link: MessageReplyHeader, target?: TimelineMessage)
 }
 
 export function maskTimeline(rows: TimelineMessage[], changed: ReadonlySet<number>, provider?: string): TimelineMessage[] {
+  return maskRows(rows, (seq, current) => changed.has(seq) ? provider ?? current ?? 'plugin' : undefined);
+}
+
+function maskRows(rows: TimelineMessage[], ownerOf: (seq: number, current?: string) => string | undefined): TimelineMessage[] {
   // A local receipt and its WS echo can report the same change. Keep the row
   // identity on repeats, and never discard the sequence used by quote jumps.
   let next: TimelineMessage[] | undefined;
   rows.forEach((row, index) => {
-    if (changed.has(row.seq)) {
+    const provider = ownerOf(row.seq, row.protected_by);
+    if (provider) {
       if (row.is_recalled || row.system || (row.protected_by && row.protected_by === provider)) return;
       const { key, seq, own, from, at, status } = row;
       next ??= rows.slice();
-      next[index] = { key, seq, own, from, at, status, protected_by: provider ?? row.protected_by ?? 'plugin', text: '' };
-    } else if (row.reply_to && changed.has(row.reply_to.reply_to_msg_id)) {
-      const owner = provider ?? row.reply_to.protected_by ?? 'plugin';
+      next[index] = { key, seq, own, from, at, status, protected_by: provider, text: '' };
+    } else if (row.reply_to) {
+      const owner = ownerOf(row.reply_to.reply_to_msg_id, row.reply_to.protected_by);
+      if (!owner) return;
       if (row.reply_to.protected_by === owner && !row.reply_to.quote_text && !row.reply_to.reply_media) return;
       next ??= rows.slice();
       next[index] = { ...row, reply_to: maskedReply(row.reply_to, owner) };
     }
   });
   return next ?? rows;
+}
+
+/** A sync can withhold a row immediately. Only history may supply released content. */
+export function windowVisibility(conversation: string, snapshot?: VisibilitySnapshot) {
+  const owners = new Map<number, string>();
+  const id = conversation.toLowerCase();
+  for (const [target, seq, provider] of snapshot?.marks ?? []) {
+    if (target.toLowerCase() !== id) continue;
+    const previous = owners.get(seq);
+    if (!previous || provider < previous) owners.set(seq, provider);
+  }
+  return {
+    owners,
+    mask: (rows: TimelineMessage[]) => maskRows(rows, seq => owners.get(seq)),
+    needsHistory: (row: TimelineMessage) => !snapshot || (!owners.has(row.seq) &&
+      (!!row.protected_by || (!!row.reply_to?.protected_by && !owners.has(row.reply_to.reply_to_msg_id)))),
+  };
 }
 
 export function resolveImagePreview(width: number, height: number): { width: number; ratio: number } {
@@ -101,8 +126,7 @@ export async function decodeHistoryMessage(keys: DeviceSession, message: History
     ...(message.anchor_seq === undefined ? {} : { anchor: message.anchor_seq }) };
 }
 
-export function useChatTimeline(conversationId: string, accountId: string, keys: DeviceSession, socket: typeof sharedChat, lastSeq: number) {
-  const resumeKey = `messages:history:${accountId}`;
+export function useChatTimeline(conversationId: string, accountId: string, keys: DeviceSession, socket: typeof sharedChat, lastSeq: number, resumeKey: string) {
   const [resume] = useState(() => {
     const anchor = tabResume.read<ReadingAnchor>(resumeKey);
     const query = new URLSearchParams(currentPath().split('?')[1]);
@@ -180,14 +204,15 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       }
       if (!window.first && contiguous.length) window.first = contiguous[0]!.seq;
     }
-    apply(contiguous);
+    // A recall may arrive beyond the loaded window yet refer to a visible row.
+    if (contiguous.length || recalled.current.size) apply(contiguous);
   }, [apply]);
 
   const removeRows = useCallback((seqs: readonly number[]) => {
     if (!seqs.length) return;
     const removed = new Set(seqs);
     live.current = new Map([...live.current].filter(([seq]) => !removed.has(seq)));
-    setRows(previous => previous.filter(row => !removed.has(row.seq)));
+    setRows(previous => previous.some(row => removed.has(row.seq)) ? previous.filter(row => !removed.has(row.seq)) : previous);
   }, []);
 
   const load = useCallback(async (direction: Direction, seq?: number) => {
@@ -271,9 +296,11 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     let disposed = false;
     let receiving = Promise.resolve();
     let epoch = 0;
+    let syncId: string | undefined;
     // Refresh visibility *inside* the reading window. A policy notification
     // isn't a jump: never replace the window, reset its cursors or change follow.
     const refresh = new Set<number>();
+    const restoring = new Set<number>();
     let updating:AbortController|undefined;
     async function refreshRows(controller:AbortController){
       const {signal}=controller;
@@ -286,10 +313,17 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           const decoded=await Promise.all(affected.map(decode));
           if(signal.aborted)return;
           refresh.delete(seq);
-          for(const row of decoded)refresh.delete(row.seq);
+          const recovered = new Set<number>();
+          for (const row of decoded) {
+            refresh.delete(row.seq);
+            if (restoring.delete(row.seq)) recovered.add(row.seq);
+          }
+          restoring.delete(seq);
           setRows(previous=>{
             const present=new Set(previous.map(row=>row.seq));
-            const changes=decoded.filter(row=>present.has(row.seq)&&!deletedSeqs.current.has(row.seq));
+            const { first, last } = bounds.current;
+            const changes=decoded.filter(row=>!deletedSeqs.current.has(row.seq) &&
+              (present.has(row.seq) || (recovered.has(row.seq) && row.seq >= first && row.seq <= last)));
             return changes.length?mergeTimeline(previous,changes,recalled.current):previous;
           });
         }catch(error){
@@ -297,6 +331,31 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           return;
         }
       }
+    }
+    function startRefresh() {
+      if (!refresh.size || (updating && !updating.signal.aborted)) return;
+      const controller = updating = new AbortController();
+      void refreshRows(controller).finally(() => {
+        if (updating === controller) updating = undefined;
+      });
+    }
+    function restore(seqs: readonly number[]) {
+      const range = bounds.current;
+      if (!range.loaded) { restartPage(); return; }
+      for (const seq of seqs) {
+        if ((range.older && seq < range.first) || (range.newer && seq > range.last)) continue;
+        if (!range.first || seq < range.first) range.first = seq;
+        if (seq > range.last) range.last = seq;
+        restoring.add(seq);
+        refresh.add(seq);
+      }
+      startRefresh();
+    }
+    function restartPage() {
+      if (!active.current || !intent.current) return;
+      active.current.abort();
+      active.current = undefined;
+      void load(intent.current.direction, intent.current.seq);
     }
     const receive = (frame: ServerFrame) => {
       if (frame.type === 'plugins.changed' && frame.conversation_id === conversationId) {
@@ -316,17 +375,10 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         }
         // A page already being decrypted could still contain a superseded
         // projection. Restart that exact request, including pagination intent.
-        if(active.current&&intent.current){
-          active.current.abort();
-          active.current=undefined;
-          void load(intent.current.direction,intent.current.seq);
-        }
+        restartPage();
         live.current.clear();
         if(frame.locked!==false)setRows(rows => maskTimeline(rows, changed, frame.plugin_id));
-        if(refresh.size){
-          updating=new AbortController();
-          void refreshRows(updating);
-        }
+        startRefresh();
         return;
       }
       if (frame.type === 'message.deleted' && frame.conversation_id === conversationId) {
@@ -336,25 +388,44 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       }
       if (frame.type === 'message.restored' && frame.conversation_id === conversationId) {
         for (const seq of frame.seqs) deletedSeqs.current.delete(seq);
-        void load('latest');
+        restore(frame.seqs);
         return;
       }
       if (frame.type === 'sync.response') {
         const previous = deletedSeqs.current;
         deletedSeqs.current = new Set((frame.deleted_messages ?? [])
           .filter(mark => mark.conversation_id === conversationId).map(mark => mark.seq));
-        removeRows([...deletedSeqs.current]);
+        removeRows([...deletedSeqs.current].filter(seq => !previous.has(seq)));
         const restored = [...previous].filter(seq => !deletedSeqs.current.has(seq));
-        if (bounds.current.loaded) {
+        // ACK continuations share a request ID. Keep the reading window, cursors
+        // and follow mode throughout the entire batch, including silent renewal.
+        const first = syncId !== frame.request_id;
+        syncId = frame.request_id;
+        if (first && bounds.current.loaded) {
           updating?.abort();
-          refresh.clear();
-          // A reconnect can miss protection changes for rows older than the sync window.
-          epoch++;
-          live.current.clear();
-          setRows([]);
-          if (bounds.current.newer) void load('around', bounds.current.first);
-          else void load('latest');
-        } else if (restored.length) void load('latest');
+          const before = epoch;
+          restartPage();
+          receiving = receiving.then(async () => {
+            if (disposed || syncId !== frame.request_id) return;
+            live.current.clear();
+            let snapshot: VisibilitySnapshot | undefined;
+            if (frame.visibility) {
+              try { snapshot = await openDeviceValue<VisibilitySnapshot>(keys.authKey, frame.visibility); }
+              catch { if (!disposed) reportProblem('消息可见性校验失败，正在重新读取记录'); }
+            }
+            if (disposed || syncId !== frame.request_id) return;
+            // Older servers, overflow or a newer live policy event require a
+            // fresh device projection, never a guessed release or a latest jump.
+            const policy = windowVisibility(conversationId, before === epoch ? snapshot : undefined);
+            if (policy.owners.size) {
+              void mediaCache.revoke(conversationId, [...policy.owners.keys()]);
+              setRows(policy.mask);
+            }
+            for (const row of currentRows.current) if (policy.needsHistory(row)) refresh.add(row.seq);
+            startRefresh();
+          });
+        }
+        if (restored.length) restore(restored);
       }
       if (frame.type === 'message.new' || frame.type === 'sync.response') {
         const incoming = (frame.type === 'message.new' ? [frame.message] : frame.messages)
@@ -383,9 +454,14 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
             } catch { if (!disposed) reportProblem('收到了一条无法解密的消息'); }
           }
           flushLive();
-      const current = bounds.current;
-          const hasGap = incoming.some(message => message.seq > current.last);
-          if (current.loaded && !current.newer && !active.current && (hasGap || (frame.type === 'sync.response' && current.last < currentLast.current))) {
+          const current = bounds.current;
+          // The head describes the whole queue. ACK the remaining batches
+          // before deciding whether HTTP needs to fill a delivery gap.
+          if (frame.type === 'sync.response' && frame.more_pending) return;
+          const head = frame.type === 'sync.response'
+            ? frame.conversations.find(item => item.conversation_id === conversationId)?.last_seq ?? currentLast.current : 0;
+          const hasGap = head > current.last || incoming.some(message => message.seq > current.last);
+          if (current.loaded && !current.newer && !active.current && hasGap) {
             current.newer = true;
             setHasNewer(true);
             if (following.current) void load('newer');
@@ -447,7 +523,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       window.clearTimeout(recallBatch.current?.queueTimer);
       window.clearTimeout(deleteAction.current?.timer);
     };
-  }, [conversationId, decode, flushLive, load, removeRows, reportProblem, socket]);
+  }, [conversationId, decode, flushLive, keys, load, removeRows, reportProblem, socket]);
 
   function scroll(element: HTMLElement, movement: number): void {
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;

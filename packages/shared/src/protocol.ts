@@ -12,6 +12,10 @@ export type LoginDevice = {
 };
 export interface DeviceCiphertext { ciphertext: string }
 
+/** Encrypted once per sync, never an authorization to reveal any message. */
+export type VisibilityMark = [conversation: string, seq: number, provider: string];
+export type VisibilitySnapshot = { marks: VisibilityMark[] };
+
 export interface MessageReplyHeader {
   reply_to_msg_id: number;
   quote_text: string;
@@ -314,6 +318,7 @@ export type ClientFrame =
 export type ServerFrame =
   | { type: 'connection.ready'; request_id: string; session_id: string; device_id: string; server_salt: string; protocol: number }
   | { type: 'sync.response'; request_id: string; messages: DeliveredMessage[]; conversations: ConversationState[]; deleted_messages?: DeletedMessageMark[];
+      visibility?: DeviceCiphertext; more_pending?: true;
       friends: FriendState[]; requests: FriendRequestState[]; presence: Record<string, Presence>; cursor: number }
   | { type: 'message.ack'; request_id: string; client_msg_id: string; server_msg_id: string; seq: number; duplicate?: boolean }
   | { type: 'message.recall.ack'; request_id: string }

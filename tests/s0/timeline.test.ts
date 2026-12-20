@@ -6,9 +6,29 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readingShift, buildDisplayRows, rowSequence, type DisplayRow } from '../../packages/frontend/src/pages/timeline-rows.ts';
 import { timelineGapMs } from '../../packages/shared/src/time-format.ts';
-import { maskTimeline, mergeTimeline, replyPreview, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
+import { maskTimeline, mergeTimeline, replyPreview, windowVisibility, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
 
 const DAY = 86_400_000;
+
+test('reconnect preserves history, masks remote targets and requests only released projections', () => {
+  const original = message(250, { text: 'hidden' });
+  const reply = message(300, { reply_to: { reply_to_msg_id: 1, sender_account_id: 'a', quote_text:'old' } });
+  const rows = [original, reply, message(301)];
+  const clear = windowVisibility('a', { marks: [] });
+  assert.equal(clear.mask(rows), rows);
+  assert.deepEqual(rows.filter(clear.needsHistory), []);
+  const policy = windowVisibility('A', {marks:[['b',301,'other'],['a',1,'third'],['a',250,'z'],['a',250,'a']]});
+  const masked = policy.mask(rows);
+  assert.equal(masked[0]?.text, '');
+  assert.equal(masked[0]?.protected_by, 'a');
+  assert.equal(masked[1]?.reply_to?.quote_text, '');
+  assert.equal(masked[1]?.reply_to?.protected_by, 'third');
+  assert.equal(masked[2], rows[2]);
+  assert.equal(policy.mask(masked), masked);
+  assert.deepEqual(masked.filter(policy.needsHistory), []);
+  assert.deepEqual(masked.filter(clear.needsHistory).map(row => row.seq), [250,300]);
+  assert.deepEqual(masked.filter(windowVisibility('a').needsHistory), masked);
+});
 
 test('protection masks distant quote previews while preserving links, row keys and the reply itself', () => {
   const link = { reply_to_msg_id: 2, sender_account_id: 'acc-b', quote_text: '' };

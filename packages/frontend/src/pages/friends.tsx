@@ -14,7 +14,7 @@ import { api, describeError, type Friend, type ProfileView } from '../api.ts';
 import { currentDeviceKey, openAvatar, openConversation, openFriend, openFriendRequest, openFriends, openRequests } from '../secure-projection.ts';
 import { useAppToast } from '../feedback.tsx';
 import { friendsStore, upsertConversation, useStore } from '../stores.ts';
-import { navigate } from '../router.tsx';
+import { navigate, useRouteScroll } from '../router.tsx';
 import { formatListTime } from '../format.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
 import {
@@ -48,6 +48,7 @@ export function FriendsPage({ add = false }: { add?: boolean }) {
   const styles = useStyles();
   const now = useCalendarClock();
   const state = useStore(friendsStore);
+  const scroll = useRouteScroll({ anchor: 'data-friend', ready: state.phase === 'ready' });
   const [addOpen, setAddOpen] = useState(add);
   useEffect(() => {
     if (add && !addOpen) navigate('/friends', { replace: true });
@@ -141,7 +142,7 @@ export function FriendsPage({ add = false }: { add?: boolean }) {
           }}>添加好友</Button>
         </>}
       />
-      <div className={styles.body}>
+      <div ref={scroll} className={styles.body} data-friends-list="">
         {state.phase === 'idle' || state.phase === 'loading' ? <LoadingState label="正在加载好友" /> : null}
         {state.phase === 'error' ? <ErrorState message={state.error || '好友列表加载失败'} onRetry={() => void load()} /> : null}
 
@@ -170,7 +171,7 @@ export function FriendsPage({ add = false }: { add?: boolean }) {
           ? <EmptyState title="暂无好友" description="使用精确用户名搜索并发送好友请求" /> : null}
 
         {state.friends.map(friend => (
-          <div key={friend.account_id} className={styles.row}>
+          <div key={friend.account_id} data-friend={friend.account_id} className={styles.row}>
             <AvatarView name={friend.nickname || friend.username} src={friend.avatar} size={40} />
             <div className={styles.rowMain}>
               <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>

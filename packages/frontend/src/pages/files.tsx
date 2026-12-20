@@ -4,7 +4,7 @@ import { Button, Field, Input, MenuItem, MenuList, MenuPopover, MenuTrigger, Pro
 import { DeleteRegular, DeleteDismissRegular, LinkRegular, MoreHorizontalRegular } from '@fluentui/react-icons';
 import type { CloudPage } from '@closechat/shared/protocol';
 import { api, ApiError, describeError } from '../api.ts';
-import { navigate, tabResume } from '../router.tsx';
+import { navigate, tabResume, useRouteKey } from '../router.tsx';
 import { AppMenu } from '../surface-motion.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { formatClock, formatDayDivider, startOfDay } from '../format.ts';
@@ -63,7 +63,7 @@ function viewport(root: HTMLDivElement, draft: Filter, filter: Filter, pages: nu
 export function FilesPage({ related }: { related?: string }) {
   const styles = useStyles();
   const toast = useAppToast();
-  const route = related ? '/files/related/' + related : '/files';
+  const route = useRouteKey('files');
   const [saved] = useState(() => tabResume.read<FileView>(route));
   const scroll = useRef<HTMLDivElement>(null);
   const restore = useRef<FileView | undefined>(saved);
@@ -84,7 +84,7 @@ export function FilesPage({ related }: { related?: string }) {
   function leaveRelated() {
     departed.current = true;
     tabResume.drop(route);
-    navigate('/files', { replace: true });
+    navigate('/files', { replace: true, intent: 'back' });
   }
 
   async function load(next: Filter, action: Action = {}, replay = 1) {
