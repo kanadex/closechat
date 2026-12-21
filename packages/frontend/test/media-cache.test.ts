@@ -14,6 +14,9 @@ class MemoryStore implements MediaCacheStore {
   async getKey(scope: string) { return this.keys.get(scope); }
   async putKey(scope: string, key: CryptoKey) { this.keys.set(scope, key); }
   async getRecord(key: string) { return this.records.get(key); }
+  async findEnvelope(scope: string, variant: MediaCacheMeta['variant'], digest: string) {
+    return [...this.records.values()].find(row=>row.scope===scope && row.variant===variant && row.digest===digest);
+  }
   async putRecord(record: MediaCacheMeta) { this.records.set(record.key, structuredClone(record)); }
   async deleteRecord(key: string) { this.records.delete(key); }
   async listRecords(scope?: string) {
@@ -56,6 +59,32 @@ test('encrypted media cache round-trips only ciphertext and restores only the se
   assert.equal(restored!.type, 'application/octet-stream');
   assert.deepEqual(new Uint8Array(await restored!.arrayBuffer()), plain);
   assert.equal((await cache.stats()).entries, 1);
+});
+
+test('a ticket for another attachment can reuse only the matching ciphertext without copying or moving its owner', async () => {
+  const store = new MemoryStore();
+  const cache = new EncryptedMediaCache(store);
+  await cache.activateScope('account:device');
+  const original = { ...input('first'), source: await cacheSource('chat', 1) };
+  const alias = { ...input('second'), source: await cacheSource('chat', 2) };
+  const bytes = envelopeBytes();
+  await cache.write(original, new Blob([bytes]));
+  assert.equal(await cache.read(alias), null);
+  assert.equal(await cache.read({ ...alias, variant:'original' }, undefined, true), null);
+  assert.equal(await cache.read({ ...alias, digest:'b'.repeat(64) }, undefined, true), null);
+  const reload = new EncryptedMediaCache(store);
+  await reload.activateScope('account:device');
+  assert.deepEqual(new Uint8Array(await (await reload.read(alias, undefined, true))!.arrayBuffer()), bytes);
+  assert.equal(store.payloads.size, 1);
+  assert.equal(store.records.size, 1);
+  await reload.revoke('chat', [2]);
+  assert.ok(await reload.read(original));
+  await reload.revoke('chat', [1]);
+  assert.equal(await reload.read(alias, undefined, true), null);
+  await reload.write(original, new Blob([bytes]));
+  new Uint8Array([...store.payloads.values()][0]!.ciphertext)[0] ^= 1;
+  assert.equal(await reload.read(alias, undefined, true), null);
+  assert.equal(store.payloads.size, 0);
 });
 
 test('digest changes and tampered ciphertext never return a stale cache entry', async () => {
@@ -136,6 +165,11 @@ test('unavailable storage fails soft and rejects unwrapped payloads', async () =
   await cache.activateScope('account:device');
   assert.equal(await cache.write(input('m'), new Blob([envelopeBytes()])), false);
   assert.equal(await cache.read(input('m')), null);
+  assert.ok(await cache.read(input('alias'), undefined, true));
+  assert.equal(await cache.read(input('alias', 'original'), undefined, true), null);
+  await cache.leaveScope();
+  await cache.activateScope('account:other-device');
+  assert.equal(await cache.read(input('alias'), undefined, true), null);
   assert.equal((await cache.stats()).available, false);
   const store = new MemoryStore();
   const good = new EncryptedMediaCache(store, mediaCacheLimits, () => 1);

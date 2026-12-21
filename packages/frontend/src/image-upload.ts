@@ -7,23 +7,110 @@ import { isGif, normalizeGif, MAX_IMAGE_UPLOAD_BYTES, type DeviceCiphertext, typ
 
 type OpenMediaResult = <T>(packet: Promise<DeviceCiphertext>) => Promise<T>;
 
+export interface EncodeRequest {
+  pixels: ArrayBuffer;
+  width: number;
+  height: number;
+  quality: number;
+}
+
 const maxPixels = 24_000_000;
 const envelopeHeader = 1 + 12 + 16;
 
-async function encode(bitmap: ImageBitmap, max: number, quality: number): Promise<{ blob: Blob; width: number; height: number }> {
+export async function decodeImage(file: Blob) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+    } catch { /* 部分浏览器只支持通过图片元素解码。 */ }
+  }
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  const close = () => { image.removeAttribute('src'); URL.revokeObjectURL(url); };
+  try {
+    image.src = url;
+    await image.decode();
+    if (!image.naturalWidth || !image.naturalHeight) throw Error('invalid_image');
+    return { source: image, width: image.naturalWidth, height: image.naturalHeight, close };
+  } catch {
+    close();
+    throw Error('invalid_image');
+  }
+}
+
+async function isWebP(blob: Blob | null) {
+  if (!blob || blob.type !== 'image/webp' || blob.size < 16) return false;
+  const header = new DataView(await blob.slice(0, 12).arrayBuffer());
+  return header.getUint32(0) === 0x52494646 && header.getUint32(8) === 0x57454250;
+}
+
+function drawingContext(width: number, height: number) {
+  if (typeof OffscreenCanvas === 'function') {
+    try {
+      const context = new OffscreenCanvas(width, height).getContext('2d');
+      if (context) return context;
+    } catch { /* 允许只有 DOM 画布支持 2D 的浏览器。 */ }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw Error('image_canvas_unavailable');
+  return context;
+}
+
+async function nativeWebP(canvas: HTMLCanvasElement | OffscreenCanvas, quality: number) {
+  try {
+    const blob = 'convertToBlob' in canvas ? await canvas.convertToBlob({ type: 'image/webp', quality })
+      : await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', quality));
+    if (await isWebP(blob)) return blob;
+  } catch { /* 导出可能拒绝、返回空值或退回 PNG。 */ }
+  return null;
+}
+
+async function encodePixels(worker: Worker, request: EncodeRequest, signal?: AbortSignal) {
+  let abort: () => void;
+  let timer: number;
+  try {
+    return await new Promise<Blob>((resolve, reject) => {
+      const fail = () => reject(Error('image_webp_unavailable'));
+      abort = () => reject(signal?.reason);
+      timer = window.setTimeout(fail, 30_000);
+      worker.onerror = worker.onmessageerror = fail;
+      worker.onmessage = ({data}: MessageEvent<Blob | null>) => data ? resolve(data) : fail();
+      signal?.addEventListener('abort', abort, {once:true});
+      worker.postMessage(request, [request.pixels]);
+    });
+  } finally {
+    window.clearTimeout(timer!);
+    signal?.removeEventListener('abort', abort!);
+    worker.onmessage = worker.onerror = worker.onmessageerror = null;
+  }
+}
+
+async function encode(bitmap: Awaited<ReturnType<typeof decodeImage>>, max: number, quality: number,
+  job: { worker?: Worker }, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
-  if (!context) throw new Error('image_canvas_unavailable');
-  context.drawImage(bitmap, 0, 0, width, height);
-  const blob = 'convertToBlob' in canvas ? await canvas.convertToBlob({ type: 'image/webp', quality })
-    : await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', quality));
-  if (!blob || blob.type !== 'image/webp') throw new Error('image_webp_unavailable');
-  return { blob, width, height };
+  const context = drawingContext(width, height);
+  let pixels: ArrayBuffer;
+  try {
+    context.drawImage(bitmap.source, 0, 0, width, height);
+    const blob = job.worker ? null : await nativeWebP(context.canvas, quality);
+    if (blob) return { blob, width, height };
+    pixels = context.getImageData(0, 0, width, height).data.buffer;
+  } finally {
+    context.canvas.width = context.canvas.height = 0;
+  }
+  signal?.throwIfAborted();
+  try {
+    job.worker ??= new Worker(new URL('./webp-worker.ts', import.meta.url), { type: 'module' });
+    const blob = await encodePixels(job.worker, { pixels, width, height, quality }, signal);
+    if (await isWebP(blob)) return { blob, width, height };
+  } catch { signal?.throwIfAborted(); }
+  throw Error('image_webp_unavailable');
 }
 
 function bytesOf(base64: string): Uint8Array {
@@ -107,21 +194,25 @@ export async function uploadImageVariants(ticket: ImageUploadTicket | StickerUpl
   combined.throwIfAborted();
 }
 
-async function prepareFile(file: Blob) {
+async function prepareFile(file: Blob, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (file.size > MAX_IMAGE_UPLOAD_BYTES) throw new Error('图片过大，请选择 10 MiB 以内的图片');
-  const gif = isGif(new Uint8Array(await file.slice(0, 6).arrayBuffer()))
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const gif = isGif(header)
     ? normalizeGif(new Uint8Array(await file.arrayBuffer())) : undefined;
   const animation = gif && gif.frames > 1 ? new Blob([gif.data], { type: 'image/gif' }) : undefined;
-  const bitmap = await createImageBitmap(animation ?? file, { imageOrientation: 'from-image' }).catch(() => null);
-  if (!bitmap || bitmap.width * bitmap.height > maxPixels) {
-    bitmap?.close();
-    throw new Error('图片无法识别或尺寸过大');
-  }
+  // 发件箱只保存文件字节。按签名恢复解码提示，不能从文件名推断类型。
+  const type = gif ? 'image/gif' : header[0] === 255 && header[1] === 216 ? 'image/jpeg'
+    : header[0] === 137 && header[1] === 80 ? 'image/png'
+    : String.fromCharCode(...header.slice(8)) === 'WEBP' ? 'image/webp' : file.type;
+  const bitmap = await decodeImage(animation ?? file.slice(0, file.size, type));
+  const job: { worker?: Worker } = {};
   try {
+    if (bitmap.width * bitmap.height > maxPixels) throw Error('invalid_image');
     const original = animation && gif ? { blob: animation, width: gif.width, height: gif.height }
-      : await encode(bitmap, 2560, 0.87);
+      : await encode(bitmap, 2560, 0.87, job, signal);
     const mime = animation ? 'image/gif' as const : 'image/webp' as const;
-    const preview = await encode(bitmap, 512, 0.76);
+    const preview = await encode(bitmap, 512, 0.76, job, signal);
     const bytes = await original.blob.arrayBuffer();
     const previewBytes = await preview.blob.arrayBuffer();
     const proofInput = new Blob(['closechat/media/proof/v1:', bytes]);
@@ -129,12 +220,33 @@ async function prepareFile(file: Blob) {
     const proof = await sha256Hex(new Uint8Array(await proofInput.arrayBuffer()));
     return { original, mime, preview, bytes, previewBytes, digest, proof };
   } finally {
+    job.worker?.terminate();
     bitmap.close();
   }
 }
 
+// A second initialization can only discover the first upload after completion. Never share the returned attachment.
+const preparing = new Map<string, Promise<void>>();
+export async function prepareInOrder<T>(identity: string, signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  const previous = preparing.get(identity);
+  const job = Promise.resolve(previous).then(() => {
+    signal?.throwIfAborted();
+    return run();
+  });
+  const done = job.then(() => {}, () => {});
+  preparing.set(identity, done);
+  try { return await job; }
+  finally { if (preparing.get(identity) === done) preparing.delete(identity); }
+}
+
 export async function prepareAndUploadImage(openMediaResult: OpenMediaResult, conversationId: string, file: Blob, signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
-  const { original, mime, bytes, previewBytes, digest, proof } = await prepareFile(file);
+  const prepared = await prepareFile(file, signal);
+  return prepareInOrder('image/' + prepared.digest, signal, () => uploadPrepared(openMediaResult, conversationId, prepared, signal, progress));
+}
+
+async function uploadPrepared(openMediaResult: OpenMediaResult, conversationId: string, prepared: Awaited<ReturnType<typeof prepareFile>>,
+  signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
+  const { original, mime, bytes, previewBytes, digest, proof } = prepared;
   for (let local = false; ; local = true) {
     signal?.throwIfAborted();
     const ticket = await openMediaResult<ImageUploadTicket | { attachment: ImageAttachment }>(api.initImage(conversationId, {
@@ -162,7 +274,7 @@ export async function prepareAndUploadImage(openMediaResult: OpenMediaResult, co
 }
 
 export async function prepareAndUploadSticker(openMediaResult: OpenMediaResult, file: Blob, signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
-  const { original, mime, bytes, previewBytes } = await prepareFile(file);
+  const { original, mime, bytes, previewBytes } = await prepareFile(file, signal);
   for (let local = false; ; local = true) {
     signal?.throwIfAborted();
     const ticket = await openMediaResult<StickerUploadTicket>(api.initSticker({

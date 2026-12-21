@@ -41,6 +41,7 @@ export interface MediaCacheStore {
   getKey(scope: string): Promise<CryptoKey | undefined>;
   putKey(scope: string, key: CryptoKey): Promise<void>;
   getRecord(key: string): Promise<MediaCacheMeta | undefined>;
+  findEnvelope(scope: string, variant: MediaVariant, digest: string): Promise<MediaCacheMeta | undefined>;
   putRecord(record: MediaCacheMeta): Promise<void>;
   deleteRecord(key: string): Promise<void>;
   listRecords(scope?: string): Promise<MediaCacheMeta[]>;
@@ -64,7 +65,7 @@ export interface MediaCacheStats {
 
 export const mediaCacheLimits: MediaCacheLimits = { maxBytes: 256 * 1024 * 1024, maxEntries: 4096 };
 const databaseName = 'closechat-media-cache';
-const databaseVersion = 2;
+const databaseVersion = 3;
 export async function cacheSource(conversation:string,seq:number) {
   const bytes=new TextEncoder().encode(conversation.toLowerCase()+':'+seq);
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -119,6 +120,7 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!database.objectStoreNames.contains('records')) {
         database.createObjectStore('records', { keyPath: 'key' }).createIndex('scope', 'scope');
       }
+      opening.transaction!.objectStore('records').createIndex('envelope', ['scope', 'variant', 'digest']);
       if (!database.objectStoreNames.contains('payloads')) database.createObjectStore('payloads');
     };
     opening.onsuccess = () => {opening.result.onversionchange=()=>opening.result.close();resolve(opening.result);};
@@ -152,6 +154,12 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
     const db = await this.database();
     const tx = db.transaction('records', 'readonly');
     return request(tx.objectStore('records').get(key)) as Promise<MediaCacheMeta | undefined>;
+  }
+
+  async findEnvelope(scope: string, variant: MediaVariant, digest: string): Promise<MediaCacheMeta | undefined> {
+    const db = await this.database();
+    const records = db.transaction('records', 'readonly').objectStore('records');
+    return request(records.index('envelope').get([scope, variant, digest]));
   }
 
   async putRecord(record: MediaCacheMeta): Promise<void> {
@@ -244,6 +252,8 @@ export class EncryptedMediaCache {
   private readonly limits: MediaCacheLimits;
   private readonly now: () => number;
   private available = true;
+  // If IndexedDB is blocked, retain a bounded set of server envelopes, never the ticket or file key.
+  private readonly volatile = new Map<string, { input: MediaCacheInput; envelope: Blob; used: number }>();
 
   constructor(store: MediaCacheStore = new IndexedDbMediaCacheStore(),
     limits: MediaCacheLimits = mediaCacheLimits, now: () => number = Date.now) {
@@ -282,6 +292,7 @@ export class EncryptedMediaCache {
   async activateScope(scope: string): Promise<void> {
     await this.serial(async () => {
       if (this.scope === scope) return;
+      this.volatile.clear();
       this.scope = scope;
       try { await this.store.deleteScopesExcept(scope); }
       catch { /* A blocked IndexedDB must not break authentication. */ }
@@ -292,6 +303,7 @@ export class EncryptedMediaCache {
     await this.serial(async () => {
       const scope = this.scope;
       this.scope = null;
+      this.volatile.clear();
       this.keyPromises.clear();
       if (!scope) return;
       try { await this.store.deleteScope(scope); }
@@ -303,6 +315,21 @@ export class EncryptedMediaCache {
     return mediaCacheStorageKey(this.scope!, input.mediaId, input.variant);
   }
 
+  private retain(input: MediaCacheInput, blob: Blob) {
+    const limit = Math.min(this.limits.maxBytes, 16 * 1024 * 1024);
+    if (blob.size > limit) return;
+    const id = input.variant + '/' + input.digest;
+    this.volatile.delete(id);
+    this.volatile.set(id, { input, envelope: blob, used: this.now() });
+    let total = 0;
+    for (const entry of this.volatile.values()) total += entry.envelope.size;
+    for (const [key, entry] of this.volatile) {
+      if (total <= limit && this.volatile.size <= Math.min(128, this.limits.maxEntries)) break;
+      total -= entry.envelope.size;
+      this.volatile.delete(key);
+    }
+  }
+
   async has(mediaId: string, variant: MediaVariant): Promise<boolean> {
     return this.serial(async () => {
       if (!this.scope || !this.available) return false;
@@ -311,26 +338,39 @@ export class EncryptedMediaCache {
     });
   }
 
-  async read(input: MediaCacheInput, signal?: AbortSignal): Promise<Blob | null> {
+  async read(input: MediaCacheInput, signal?: AbortSignal, allowEquivalent = false): Promise<Blob | null> {
     if (signal?.aborted) return null;
     return this.serial(async () => {
-      if (!this.scope || !this.available) return null;
-      const scope = this.scope;
-      const key = this.keyFor(input);
-      try {
-        const record = await this.store.getRecord(key);
-        if (!record) return null;
-        if (record.scope !== scope || record.mediaId !== input.mediaId || record.variant !== input.variant
-          || record.source !== input.source || record.digest !== input.digest) {
-          await this.removeRecord(key);
-          return null;
+      if (!this.scope || signal?.aborted) return null;
+      if (allowEquivalent) {
+        const hit = this.volatile.get(input.variant + '/' + input.digest);
+        if (hit) {
+          this.retain(hit.input, hit.envelope);
+          return hit.envelope;
         }
+      }
+      if (!this.available) return null;
+      const scope = this.scope;
+      let key = this.keyFor(input);
+      try {
+        let record = await this.store.getRecord(key);
+        if (record && (record.source !== input.source || record.digest !== input.digest ||
+            record.mediaId !== input.mediaId || record.variant !== input.variant || record.scope !== scope)) {
+          await this.removeRecord(key);
+          record = undefined;
+        }
+        // A fresh ticket can identify the same envelope under another message. Keep its original AAD and revocation owner.
+        if (!record && allowEquivalent) record = await this.store.findEnvelope(scope, input.variant, input.digest);
+        if (!record) return null;
+        if (record.scope !== scope || record.variant !== input.variant || record.digest !== input.digest ||
+            record.key !== mediaCacheStorageKey(scope, record.mediaId, input.variant)) return null;
+        key = record.key;
         const payload = await this.store.getPayload(key);
         if (!payload) { await this.removeRecord(key); return null; }
         const encryptionKey = await this.ensureKey(scope);
         if (!encryptionKey) { this.available = false; return null; }
         const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(payload.iv),
-          additionalData: mediaCacheAad(scope, input.mediaId, input.variant, input.digest) }, encryptionKey, payload.ciphertext);
+          additionalData: mediaCacheAad(scope, record.mediaId, input.variant, input.digest) }, encryptionKey, payload.ciphertext);
         if (signal?.aborted) return null;
         const bytes = new Uint8Array(plain);
         if (bytes.byteLength !== record.bytes+29 || !envelope(bytes)) { await this.removeRecord(key); return null; }
@@ -348,15 +388,18 @@ export class EncryptedMediaCache {
     });
   }
 
-  async write(input: MediaCacheInput, blob: Blob): Promise<boolean> {
+  async write(input: MediaCacheInput, blob: Blob, signal?: AbortSignal): Promise<boolean> {
     return this.serial(async () => {
-      if (!this.scope || !this.available) return false;
+      if (!this.scope || signal?.aborted) return false;
       const scope = this.scope;
       const key = this.keyFor(input);
+      let needsFallback = false;
       try {
         const plain = await blob.arrayBuffer();
         const bytes = new Uint8Array(plain);
         if (!bytes.byteLength || bytes.byteLength > this.limits.maxBytes || !envelope(bytes)) return false;
+        needsFallback = true;
+        if (!this.available) return false;
         const encryptionKey = await this.ensureKey(scope);
         if (!encryptionKey) { this.available = false; return false; }
         const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -380,10 +423,14 @@ export class EncryptedMediaCache {
           } catch { try { await this.removeRecord(key); } catch { /* Best effort cleanup. */ } return false; }
         }
         try { await this.trimScope(scope, key); } catch { /* The next write or scope cleanup retries reclamation. */ }
+        needsFallback = false;
+        this.volatile.delete(input.variant + '/' + input.digest);
         return true;
       } catch {
         this.available = false;
         return false;
+      } finally {
+        if (needsFallback && !signal?.aborted) this.retain(input, blob);
       }
     });
   }
@@ -446,6 +493,7 @@ export class EncryptedMediaCache {
       if(!this.scope)return;
       try {
         const sources=new Set(await Promise.all(seqs.map(seq=>cacheSource(conversation,seq))));
+        for (const [key, entry] of this.volatile) if (sources.has(entry.input.source)) this.volatile.delete(key);
         for(const record of await this.store.listRecords(this.scope)){
           if(sources.has(record.source))await this.removeRecord(record.key);
         }
@@ -454,6 +502,7 @@ export class EncryptedMediaCache {
   }
   async evict(mediaId:string) {
     return this.serial(async()=>{
+      for (const [key, entry] of this.volatile) if (entry.input.mediaId === mediaId) this.volatile.delete(key);
       if(!this.scope)return;
       try {
         for(const variant of ['preview','original'] as const)
@@ -464,6 +513,8 @@ export class EncryptedMediaCache {
 
   async clearAll(): Promise<void> {
     await this.serial(async () => {
+      this.volatile.clear();
+      this.keyPromises.clear();
       if (!this.scope) return;
       try { await this.store.deleteScope(this.scope); }
       catch { this.available = false; }
@@ -474,6 +525,7 @@ export class EncryptedMediaCache {
     return this.serial(async () => {
       if (!this.scope) return 0;
       const cutoff = cacheCutoff(this.now(), ageMs);
+      for (const [key, entry] of this.volatile) if (entry.used < cutoff) this.volatile.delete(key);
       try {
         const records = await this.store.listRecords(this.scope);
         let removed = 0;
@@ -487,6 +539,8 @@ export class EncryptedMediaCache {
 
   async clearScope(scope: string): Promise<void> {
     await this.serial(async () => {
+      if (this.scope === scope) this.volatile.clear();
+      this.keyPromises.delete(scope);
       try { await this.store.deleteScope(scope); } catch { this.available = false; }
     });
   }

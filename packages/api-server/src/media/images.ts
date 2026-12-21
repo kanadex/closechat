@@ -14,7 +14,7 @@ import type { DeviceKeyStore, MessageStore } from '@closechat/shared/chat-store'
 import type { AdmissionLimiter } from '../rate-limit.ts';
 import type { AccessClaims } from '../session.ts';
 import { log } from '../log.ts';
-import type { MediaStorage, UploadTarget } from './storage.ts';
+import { sameMediaVariants, type MediaStorage, type UploadTarget } from './storage.ts';
 import { checkCapacity, claimExpired, cloudFiles, compactDuplicates } from './cloud.ts';
 
 export const maxPixels = 24_000_000;
@@ -359,7 +359,7 @@ export class ChatImages {
     const source = (matches as (Location & { id: string })[])[0];
     if (!source) return null;
     const data: Descriptor = typeof source.descriptor === 'string' ? JSON.parse(source.descriptor) : source.descriptor;
-    if (!await this.storage.verifyLocation(source.backend_id, source.key_prefix, data.variants)) return null;
+    if (!data.ready || !data.key || !await this.storage.verifyForReuse(source.backend_id, source.key_prefix, data.variants)) return null;
     // Lock just the candidate, then recheck after any concurrent GC or relocation.
     const conn = await this.pool.getConnection();
     try {
@@ -370,7 +370,7 @@ export class ChatImages {
       const row = (rows as Location[])[0];
       const d: Descriptor | undefined = typeof row?.descriptor === 'string' ? JSON.parse(row.descriptor) : row?.descriptor;
       if (!row || !d?.ready || !d.key || d.digest !== digest || d.proof !== proof
-        || row.backend_id !== source.backend_id || row.key_prefix !== source.key_prefix
+        || row.backend_id !== source.backend_id || row.key_prefix !== source.key_prefix || !sameMediaVariants(d.variants, data.variants)
         || d.attachment.mime !== attachment.mime || d.attachment.bytes !== attachment.bytes || d.attachment.width !== attachment.width || d.attachment.height !== attachment.height) {
         await conn.rollback();
         return null;

@@ -171,7 +171,10 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       };
       const inline: Record<string, string> = {
         invalid_attachment: '这张图片已失效，请重新选择图片',
-  quota_exceeded: '云空间不足，请到文件中清理后重试',
+        quota_exceeded: '云空间不足，请到文件中清理后重试',
+        invalid_image: '图片无法解码或超过尺寸限制，请重新选图',
+        image_canvas_unavailable: '无法创建图片画布，请关闭其他页面后重试',
+        image_webp_unavailable: '无法编码 WebP 图片，请刷新页面后重试',
         invalid_reply: '原消息已无法引用，请取消引用后重发',
       };
       if (blocking[code]) setBlocking(blocking[code]);

@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
+import { encodePlaintext, sealMessage } from '../packages/shared/src/crypto.ts';
+import { encryptImageVariant } from '../packages/frontend/src/image-upload.ts';
 
 const page_html = `<!doctype html><meta charset="utf-8">
 <style>
@@ -577,7 +579,51 @@ check('plugin prototype filters cards and opens details and logs at narrow width
 // Exercise production components and the SDK in memory. No service, account or LAN is involved.
 const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
   colorScheme: 'dark', reducedMotion: 'no-preference' };
-let hostBundle;
+check('symbol worker fits wide emoji or keeps native keys usable without OffscreenCanvas', async page => {
+  if (!await page.evaluate(()=>typeof OffscreenCanvas === 'function')) {
+    await openHost(page,'/composer');
+    await page.getByRole('button',{name:'表情',exact:true}).tap();
+    const key = page.locator('[data-input-panel]').getByRole('button',{name:'😀',exact:true});
+    assert(await key.textContent()==='😀','native emoji missing without an atlas');
+    await key.tap();
+    assert(await page.getByRole('textbox',{name:'输入消息'}).textContent()==='😀','native key did not insert the symbol');
+    return;
+  }
+  const source = stripTypeScriptTypes(readFileSync(new URL('../packages/frontend/src/pages/symbol-worker.ts', import.meta.url), 'utf8'));
+  const results = await page.evaluate(async source => {
+    const override = `
+      const proto = Object.getPrototypeOf(new OffscreenCanvas(1,1).getContext('2d'));
+      proto.measureText = function (value) {
+        const em = parseFloat(this.font);
+        return { actualBoundingBoxLeft:0, actualBoundingBoxRight:em * (value === '😀' ? 1.25 : 2),
+          actualBoundingBoxAscent:em, actualBoundingBoxDescent:em * .2 };
+      };`;
+    const url = URL.createObjectURL(new Blob([override, source], {type:'text/javascript'}));
+    const worker = new Worker(url);
+    const results = [];
+    try {
+      for (const size of [44,72]) {
+        const sheet = await new Promise((resolve,reject) => {
+          const timer = setTimeout(()=>reject(Error('symbol worker timed out')),5000);
+          worker.onmessage = event => { clearTimeout(timer); resolve(event.data); };
+          worker.onerror = event => { clearTimeout(timer); reject(Error(event.message)); };
+          worker.postMessage({values:['😀','👩‍💻'], columns:2, size, font:'sans-serif'});
+        });
+        const bitmap = await createImageBitmap(sheet.image);
+        const ctx = new OffscreenCanvas(size * 2, size).getContext('2d');
+        ctx.drawImage(bitmap,0,0);
+        bitmap.close();
+        const ink = x => ctx.getImageData(x,0,size,size).data.some((n,i)=>i%4===3 && n>0);
+        results.push({size,offsets:sheet.offsets, first:ink(0), adjacent:ink(size)});
+      }
+    } finally { worker.terminate(); URL.revokeObjectURL(url); }
+    return results;
+  },source);
+  for (const result of results) assert(result.offsets.join() === '0' && result.first && !result.adjacent,
+    'wide emoji lost or leaked into next cell ' + JSON.stringify(result));
+}, phone);
+
+let hostBundle, encoderBundle;
 async function openHost(page, path) {
   const sdk = readFileSync(new URL('../plugins/sdk/plugin-ui.js', import.meta.url), 'utf8').replace(/<\/script/gi, '<\\/script');
   const html = '<!doctype html><html><head><script data-closechat-runtime>' + sdk + '</script></head>' +
@@ -596,10 +642,14 @@ async function openHost(page, path) {
       import { PageTransition } from './motion.tsx';
       import { SettingsPage } from './pages/settings.tsx';
       import { ChatComposer } from './pages/chat-composer.tsx';
+      import { mediaCache } from './media-cache.ts';
+      import { prepareAndUploadImage, prepareAndUploadSticker } from './image-upload.ts';
+      import { api } from './api.ts';
       import { pluginState } from './plugins/runtime.ts';
       import { sessionStore } from './stores.ts';
       import { navigate, usePath } from './router.tsx';
       window.go = navigate;
+      if (location.pathname === '/media-cache') window.fixtureMedia = { api, mediaCache, prepareAndUploadImage, prepareAndUploadSticker };
       sessionStore.set(s => ({...s,profile:{account_id:'fixture',username:'fixture',nickname:'Fixture'}}));
       const slots = ['settings.page','appearance.accent'];
       const bundle = {id:'fixture.host',name:'Fixture',version:'1.0.0',permissions:['ui.surface.v1','settings.page.v1'],
@@ -608,6 +658,7 @@ async function openHost(page, path) {
       pluginState.set(s => ({...s,pending:false,ready:true,entries:[{bundle,active:true}]}));
       function Screen() {
         const path = usePath();
+        if(path === '/media-cache') return null;
         if(path === '/composer') return <div data-chat-stage style={{position:'fixed',inset:0}}>
           <section data-chat-viewport style={{display:'flex',flexDirection:'column'}}>
             <div data-message-history style={{flex:1}}/>
@@ -624,15 +675,182 @@ async function openHost(page, path) {
   const url = 'https://fixture.test' + path;
   await page.route('**/*', route => {
     const target = route.request().url();
+    // WebKit 也会把页面自产的 blob: 交给路由。让浏览器解析，不能按外部网络请求拦截。
+    if (target.startsWith('blob:https://fixture.test/')) return route.continue();
     if (target === url) return route.fulfill({ contentType:'text/html', body:
       '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
       '<style>' + css + '</style><div id="root"></div><script type="module" src="/host.js"></script>' });
     if (target === 'https://fixture.test/host.js') return route.fulfill({ contentType:'text/javascript', body:js });
+    if (target === 'https://fixture.test/webp-worker.ts') {
+      encoderBundle ??= build({bundle:true, write:false,format:'esm',loader:{'.wasm':'dataurl'},
+        entryPoints:[fileURLToPath(new URL('../packages/frontend/src/webp-worker.ts',import.meta.url))]});
+      return encoderBundle.then(bundle => route.fulfill({contentType:'text/javascript',body:bundle.outputFiles[0].text}));
+    }
     return route.abort();
   });
   await page.goto(url, {timeout:12000});
   page.setDefaultTimeout(5000);
 }
+
+check('WebP fallback encrypts decodable variants for untyped photos and animated stickers', async page => {
+  await openHost(page, '/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  const results = await page.evaluate(async () => {
+    const { api, prepareAndUploadImage, prepareAndUploadSticker } = window.fixtureMedia;
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 320;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#4e90ee';
+    context.fillRect(0,0,640,320);
+    const photo = async type => new Blob([await (await new Promise(done => canvas.toBlob(done,type))).arrayBuffer()]);
+    const jpeg = await photo('image/jpeg'), png = await photo('image/png');
+    const frame = '2c0000000001000100000202440100';
+    const gif = new Blob([Uint8Array.from(('47494638396101000100800000000000ffffff'+frame+frame+'3b')
+      .match(/../g),hex=>parseInt(hex,16))],{type:'image/gif'});
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    const key = await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+    const results = [];
+    const init = request => {
+      const uploads = {};
+      for (const variant of ['original','preview']) uploads[variant] = {url:variant,size:request[variant].size};
+      return {uploads,key:btoa(String.fromCharCode(...raw)),key_prefix:'uploads/test',mode:'local',media_id:'photo',sticker_id:'sticker'};
+    };
+    api.initImage = (_,request)=>init(request);
+    api.initSticker = init;
+    api.completeImage = api.completeSticker = id=>({id});
+    api.putImageBytes = async (variant,blob) => {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(1,13),
+        additionalData:new Uint8Array([1,...new TextEncoder().encode('uploads/test/'+variant+'.enc')])},
+        key,new Uint8Array([...bytes.slice(29),...bytes.slice(13,29)]));
+      const header = String.fromCharCode(...new Uint8Array(plain,0,12));
+      const type = header.startsWith('GIF') ? 'gif' : header.startsWith('RIFF') && header.endsWith('WEBP') ? 'webp' : 'unknown';
+      const img = new Image();
+      img.src = URL.createObjectURL(new Blob([plain],{type:'image/'+type}));
+      try {
+        await img.decode();
+        results.push([variant,type,img.naturalWidth,img.naturalHeight].join('/'));
+      } finally { URL.revokeObjectURL(img.src); }
+    };
+    const send = file=>prepareAndUploadImage(x=>x,'chat',file,new AbortController().signal);
+    if (typeof OffscreenCanvas === 'function') {
+      OffscreenCanvas.prototype.convertToBlob = async () => { throw Error('unsupported'); };
+    }
+    const original = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function(done) { original.call(this,done,'image/png'); };
+    await send(jpeg);
+    Object.defineProperty(window,'OffscreenCanvas',{value:undefined,configurable:true});
+    Object.defineProperty(window,'createImageBitmap',{value:undefined,configurable:true});
+    await send(png);
+    HTMLCanvasElement.prototype.toBlob = done=>done(null);
+    await prepareAndUploadSticker(x=>x,gif);
+    const count = results.length;
+    Object.defineProperty(window,'Worker',{value:undefined,configurable:true});
+    const code = await send(png).then(()=>'unexpected success',error=>error.message);
+    if (code !== 'image_webp_unavailable' || count !== results.length) throw Error('unsafe export '+code);
+    return results.sort();
+  });
+  assert(results.join() === ['original/webp/640/320','preview/webp/512/256','original/webp/640/320',
+    'preview/webp/512/256','original/gif/1/1','preview/webp/1/1'].sort().join(), JSON.stringify(results));
+});
+
+check('WebP media cache upgrades version 2 without dropping the original encrypted payload', async page => {
+  await openHost(page, '/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  const result = await page.evaluate(async () => {
+    const scope = 'fixture:upgrade', variant = 'preview', digest = '1'.repeat(64);
+    const mediaId = 'old', key = [scope,mediaId,variant].join(String.fromCharCode(0));
+    const secret = await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const additionalData = new TextEncoder().encode(JSON.stringify(['closechat.media-cache.v1',scope,mediaId,variant,digest]));
+    const envelope = new Uint8Array(33).fill(1);
+    const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},secret,envelope);
+    await new Promise((resolve,reject)=>{
+      const opening = indexedDB.open('closechat-media-cache',2);
+      opening.onupgradeneeded = ()=>{
+        const db = opening.result;
+        db.createObjectStore('keys').put(secret,scope);
+        db.createObjectStore('payloads').put({iv,ciphertext},key);
+        const records = db.createObjectStore('records',{keyPath:'key'});
+        records.createIndex('scope','scope');
+        records.put({key,scope,mediaId,variant,digest,source:'prior',bytes:4,storedBytes:61,createdAt:1,lastAccessed:1});
+      };
+      opening.onsuccess = ()=>{opening.result.close();resolve();};
+      opening.onerror = ()=>reject(opening.error);
+    });
+    const {mediaCache} = window.fixtureMedia;
+    await mediaCache.activateScope(scope);
+    const hit = await mediaCache.read({mediaId:'new',source:'current',variant,digest},undefined,true);
+    return {size:hit?.size,entries:(await mediaCache.stats()).entries};
+  });
+  assert(result.size===33 && result.entries===1,'v2 envelope upgrade '+JSON.stringify(result));
+});
+
+check('repeated media IDs obtain independent tickets and share only verified ciphertext across reloads', async page => {
+  await openHost(page, '/media-cache');
+  const device = Buffer.alloc(256, 5);
+  const fileKey = Buffer.alloc(32, 6).toString('base64');
+  const objectKey = 'media/fixture/preview.enc';
+  const { envelope, sha256 } = await encryptImageVariant(fileKey, objectKey, new TextEncoder().encode('preview').buffer);
+  const bytes = Buffer.from(await envelope.arrayBuffer());
+  let tickets = 0, reads = 0;
+  await page.route('**/media/*/preview/ticket', async route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-3);
+    tickets++;
+    if (id === 'denied') return route.fulfill({ status:404, json:{code:'not_found',message:'removed'} });
+    const ticket = { media_id:id, variant:'preview', key:fileKey, object_key:objectKey, size:bytes.length, sha256,
+      direct_url:'https://fixture.test/bucket/preview', source:{conversation:'chat',seq:Number(id)} };
+    const ciphertext = sealMessage(device, encodePlaintext({ salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0 },
+      Buffer.from(JSON.stringify(ticket))), 'server-to-client').toString('base64');
+    await route.fulfill({json:{data:{ciphertext}}});
+  });
+  await page.route('**/bucket/preview', async route => {
+    reads++;
+    await new Promise(resolve=>setTimeout(resolve,80));
+    await route.fulfill({contentType:'application/octet-stream',body:bytes});
+  });
+  const setup = async () => {
+    await page.waitForFunction(()=>!!window.fixtureMedia);
+    await page.evaluate(async () => {
+      const { mediaCache, api } = window.fixtureMedia;
+      await mediaCache.activateScope('account:device');
+      const device = new Uint8Array(256).fill(5);
+      window.readImage = async (id,display,only) => {
+        const blob = await api.image(String(id),'preview',device,new AbortController().signal,undefined,display,only);
+        return blob.text();
+      };
+    });
+  };
+  await setup();
+  const burst = await page.evaluate(()=>Promise.all([1,2,3,4].map(id=>window.readImage(id))));
+  assert(burst.every(value=>value==='preview') && tickets===4 && reads===1,'cold burst '+JSON.stringify({tickets,reads}));
+  await page.reload();
+  await setup();
+  assert(await page.evaluate(()=>window.readImage(5))==='preview' && tickets===5 && reads===1,'cross-ID reload');
+  assert(await page.evaluate(()=>window.readImage('denied').catch(e=>e.status))===404 && reads===1,'denied alias');
+  assert(await page.evaluate(()=>window.readImage(6,'temporary'))==='preview' && reads===2,'temporary grant joined ordinary cache');
+  const stats = await page.evaluate(()=>window.fixtureMedia.mediaCache.stats());
+  assert(stats.entries===1,'duplicate payload or temporary write '+JSON.stringify(stats));
+  await page.evaluate(()=>window.fixtureMedia.mediaCache.revoke('chat',[1,2,3,4]));
+  assert(await page.evaluate(()=>window.readImage(7,undefined,true).catch(e=>e.message))==='media_cache_miss' && reads===2,
+    'cache-only request downloaded after revocation');
+  assert(await page.evaluate(()=>window.readImage(8))==='preview' && reads===3 && tickets===9,'revocation did not remove the envelope');
+  console.log('media aliases',JSON.stringify({tickets,reads}));
+  await page.addInitScript(()=>Object.defineProperty(window,'indexedDB',{value:undefined}));
+  await page.reload();
+  await setup();
+  await page.evaluate(async ()=>{
+    await window.readImage(9);
+    await window.readImage(10);
+  });
+  assert(reads===4 && tickets===11,'disabled IndexedDB lost same-device envelope sharing');
+  await page.evaluate(async ()=>{
+    await window.fixtureMedia.mediaCache.activateScope('other:device');
+    await window.readImage(11);
+  });
+  assert(reads===5 && tickets===12,'device scope retained another account’s envelope');
+});
 
 check('composer keeps the dock between the two endpoints throughout a delayed IME transition', async page => {
   await openHost(page, '/composer');

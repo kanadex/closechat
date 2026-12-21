@@ -54,7 +54,7 @@ test('cloud quota: legacy overage preserves reads and repeats; evict only unprot
 import { deliverOnPublicBase, LocalMediaStore, MediaStorage, S3MediaStore, type MediaStore } from '../../packages/api-server/src/media/storage.ts';
 
 import { encodePlaintext, sealMessage } from '../../packages/shared/src/crypto.ts';
-import { encryptImageVariant, uploadImageVariants } from '../../packages/frontend/src/image-upload.ts';
+import { encryptImageVariant, prepareInOrder, uploadImageVariants } from '../../packages/frontend/src/image-upload.ts';
 import { api, ApiError } from '../../packages/frontend/src/api.ts';
 import { imageSelectionError, MAX_GIF_AUTO_BYTES, normalizeGif } from '../../packages/shared/src/protocol.ts';
 import { verifyImageVariant } from '../../packages/api-server/src/media/images.ts';
@@ -265,6 +265,62 @@ function remote(id: string) {
   };
   return { store, control, objects };
 }
+
+test('identical outbox parts wait for readiness but obtain independent attachment IDs even after a failed upload', async () => {
+  const order: number[] = [];
+  const controller = new AbortController();
+  const send = (id: number, identity = 'image/hash', signal?: AbortSignal) => prepareInOrder(identity, signal, async () => {
+    order.push(id);
+    await new Promise(resolve=>setImmediate(resolve));
+    if (id===1) throw new Error('failed first');
+    order.push(-id);
+    return id;
+  });
+  const batch = [send(1), send(2), send(3, 'image/hash', controller.signal), send(4), send(5,'sticker/id')];
+  controller.abort();
+  const result = await Promise.allSettled(batch);
+  assert.deepEqual(result.map(r=>r.status==='fulfilled' ? r.value : r.reason.name), ['Error',2,'AbortError',4,5]);
+  assert.ok(order.indexOf(5)<order.indexOf(2));
+  assert.deepEqual(order.filter(id=>Math.abs(id)!==5), [1,2,-2,4,-4]);
+});
+
+test('image and sticker reuse coalesce cold checks, expire without sliding and invalidate stale bucket evidence', async t => {
+  const bucket = remote('primary');
+  const other = remote('rotated');
+  const storage = new MediaStorage(new LocalMediaStore(tmpdir()), bucket.store, [other.store]);
+  const prefix = key.slice(0, key.lastIndexOf('/'));
+  const info = { size: bytes.length, sha256: digest };
+  const pair = { original: info, preview: info };
+  let time = 0;
+  t.mock.method(performance, 'now', () => time);
+  const reuse = () => storage.verifyForReuse(bucket.store.id, prefix, pair);
+  await storage.put([{ key, bytes }, { key:previewKey, bytes }]);
+  assert.ok((await Promise.all(Array.from({ length:20 }, reuse))).every(Boolean));
+  time = 59_999;
+  for (let i=0; i<80; i++) assert.ok(await reuse());
+  assert.equal(bucket.control.reads, 2);
+  assert.equal(bucket.control.writes, 2);
+  assert.equal(await storage.verifyForReuse(other.store.id, prefix, pair), false);
+  assert.equal(other.control.reads, 1);
+  time++;
+  assert.ok(await reuse());
+  assert.equal(bucket.control.reads, 4);
+  assert.equal(await storage.verifyForReuse(bucket.store.id, prefix, { ...pair, original:{ ...info, sha256:'0'.repeat(64) } }), false);
+  assert.ok(await reuse());
+  bucket.objects.delete(key);
+  assert.equal(await storage.verifyLocation(bucket.store.id, prefix, pair), false, 'compaction must check fresh bytes');
+  assert.equal(await reuse(), false);
+  bucket.objects.set(key, bytes);
+  assert.ok(await reuse(), 'failure is not cached');
+  bucket.objects.delete(previewKey);
+  assert.equal(await storage.get(bucket.store.id, previewKey, bytes.length, digest), null);
+  assert.equal(await reuse(), false, 'observed missing object invalidates the recent pair');
+  bucket.objects.set(previewKey, bytes);
+  assert.ok(await reuse());
+  await storage.discard(bucket.store.id, [key]);
+  assert.equal(await reuse(), false, 'discard invalidates a successful check');
+  await storage.close();
+});
 
 test('only capable clients get multipart tickets and an incomplete plan aborts its sessions', async () => {
   const bucket = remote('fixture-s3').store;

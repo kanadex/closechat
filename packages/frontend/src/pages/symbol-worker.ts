@@ -20,7 +20,8 @@ function render(batch: GlyphBatch) {
   const surface = new OffscreenCanvas(extent, extent);
   const ctx = surface.getContext('2d', { alpha: true });
   if (!ctx) throw new Error('canvas_unavailable');
-  ctx.font = Math.round(size * .8) + 'px ' + font;
+  const em = Math.round(size * .8);
+  ctx.font = em + 'px ' + font;
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
   const offsets: number[] = [];
@@ -29,16 +30,18 @@ function render(batch: GlyphBatch) {
     const metrics = ctx.measureText(value);
     const width = metrics.actualBoundingBoxLeft + metrics.actualBoundingBoxRight;
     const height = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
-    // 不支持的多码位序列可能被系统拆成多个字形，不能串到相邻单元。
-    if (!(width > 0 && height > 0 && width <= size - 2 && height <= size - 2)) continue;
+    // 彩色字体的单字形可宽于字号。拆成多字形的序列仍交给原生排版。
+    if (!(width > 0 && height > 0 && Math.max(width, height) <= 1.5 * em)) continue;
+    const scale = Math.min(1, (size - 2) / Math.max(width, height));
     const left = (i % columns) * size;
     const top = Math.floor(i / columns) * size;
     ctx.save();
     ctx.beginPath();
     ctx.rect(left, top, size, size);
     ctx.clip();
-    ctx.fillText(value, left + Math.round((size - width) / 2 + metrics.actualBoundingBoxLeft),
-      top + Math.round((size - height) / 2 + metrics.actualBoundingBoxAscent));
+    ctx.translate(left + size / 2, top + size / 2);
+    ctx.scale(scale, scale);
+    ctx.fillText(value, metrics.actualBoundingBoxLeft - width / 2, metrics.actualBoundingBoxAscent - height / 2);
     ctx.restore();
     offsets.push(i);
   }

@@ -7,6 +7,7 @@ import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ImageAddRegular, SendRegular } from '@fluentui/react-icons';
 import { MAX_MESSAGE_IMAGES, imageSelectionError, isGif, normalizeGif } from '@closechat/shared/protocol';
 import { formatBytes } from '../format.ts';
+import { decodeImage } from '../image-upload.ts';
 import { useAppToast } from '../feedback.tsx';
 import { randomUuid } from '../platform-crypto.ts';
 import { sharedChat } from '../session-channel.ts';
@@ -99,7 +100,7 @@ export function DesktopDrop({ pane, conversationId, peerName, canSend, allowInse
       void (async () => {
         for (const file of files) {
           if (isGif(new Uint8Array(await file.slice(0, 6).arrayBuffer()))) normalizeGif(new Uint8Array(await file.arrayBuffer()));
-          const bitmap = await createImageBitmap(file);
+          const bitmap = await decodeImage(file);
           const pixels = bitmap.width * bitmap.height;
           bitmap.close();
           if (pixels > 24_000_000) throw Error('invalid_image');

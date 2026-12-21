@@ -7,7 +7,7 @@ import { api, ApiError, renewAccess } from './api.ts';
 import { openMediaResult } from './secure-projection.ts';
 import type { ImageAttachment } from '@closechat/shared/protocol';
 import { socketStore } from './socket.ts';
-import { prepareAndUploadImage } from './image-upload.ts';
+import { prepareAndUploadImage, prepareInOrder } from './image-upload.ts';
 import { sharedChat, subscribeOutbox } from './session-channel.ts';
 import type { OutboxView } from './outbox.ts';
 
@@ -19,7 +19,9 @@ let latest: OutboxView[] = [];
 
 function codeOf(error: unknown): string {
   const cause = error instanceof Error ? error : new Error(String(error));
-  return cause instanceof ApiError ? cause.code : 'image_upload_failed';
+  if (cause instanceof ApiError) return cause.code;
+  return ['invalid_image', 'image_canvas_unavailable', 'image_webp_unavailable'].includes(cause.message)
+    ? cause.message : 'image_upload_failed';
 }
 
 async function upload(item: OutboxView, signal: AbortSignal): Promise<void> {
@@ -29,8 +31,10 @@ async function upload(item: OutboxView, signal: AbortSignal): Promise<void> {
   for (const part of parts) {
     if (signal.aborted) return;
     try {
-      const attachment = part.sticker
-        ? await openMediaResult<ImageAttachment>(api.materializeSticker(new TextDecoder().decode(part.data), item.conversationId, signal))
+      const stickerId = part.sticker ? new TextDecoder().decode(part.data) : undefined;
+      const attachment = stickerId !== undefined
+        ? await prepareInOrder('sticker/' + stickerId, signal, () =>
+          openMediaResult<ImageAttachment>(api.materializeSticker(stickerId, item.conversationId, signal)))
         : await prepareAndUploadImage(openMediaResult, item.conversationId, new Blob([part.data]), signal,
           value => sharedChat.uploadProgress(item.id, part.index, value));
       if (signal.aborted) return;

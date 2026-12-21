@@ -16,6 +16,7 @@
     "@fluentui/react-icons": "2.0.347",
     "@fluentui/react-motion": "9.16.6",
     "@fluentui/react-positioning": "9.23.5",
+    "@jsquash/webp": "1.5.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

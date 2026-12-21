@@ -379,12 +379,14 @@ test('schema source is replayable and supports registration transactions', async
         new ChatImages(business, store, router, bucketBudget, key, mode);
       let router = new MediaStorage(localStore);
       let active = new ChatImages(business, store, router, localBudget, key);
+      let stickers: ChatStickers | undefined;
       const mediaServer = createChatApi({ pool: business, registrationLimiter: limiter,
         authenticate: async ctx => {
           const claims = sessions.verifyAccess(ctx.get('authorization').slice(7));
           return claims && await store.isSessionActive(claims.sessionId, claims.sub, claims.deviceId) ? claims : null;
         },
         media: (ctx, claims, path) => active.handle(ctx, claims, path),
+        stickers: (ctx, claims, path) => stickers?.handle(ctx, claims, path) ?? Promise.resolve(false),
       }).listen(0, '127.0.0.1');
       mediaTest.after(() => new Promise<void>(resolve => mediaServer.close(() => resolve())));
       await once(mediaServer, 'listening');
@@ -644,6 +646,55 @@ test('schema source is replayable and supports registration transactions', async
           active = previous;
         }
       });
+      const postJson = (path: string, body: unknown) => fetch('http://127.0.0.1:' + endpoint.port + path, {
+        method: 'POST', headers: { authorization: 'Bearer ' + credentials.get(owner)!.token, 'content-type': 'application/json' },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(25_000),
+      });
+      async function repeatedMedia(image: ImageAttachment, backend: LocalMediaStore | S3MediaStore,
+        storage: MediaStorage, background?: string) {
+        const previous = active;
+        await mediaTest.test('repeated image and sticker sends keep separate IDs at ' + backend.id, async repeat => {
+          const budget = fixtureLimiter();
+          active = new ChatImages(business, store, storage, budget, key);
+          stickers = new ChatStickers(business, store, storage, budget, key);
+          const collected = await postJson(EP.stickers.collect, { media_id:image.id });
+          assert.equal(collected.status, 201);
+          const sticker = await openUpload<ImageAttachment>(collected);
+          try {
+            const reads = repeat.mock.method(backend, 'get');
+            const writes = repeat.mock.method(backend, 'put');
+            const signedWrites = backend instanceof S3MediaStore ? repeat.mock.method(backend, 'presignPut') : undefined;
+            const materialize = async () => {
+              const result = await postJson(EP.stickers.materialize(sticker.id), { conversation_id:conversationId });
+              assert.equal(result.status, 201);
+              const image = await openUpload<ImageAttachment>(result);
+              assert.equal(image.presentation, 'sticker');
+              return image;
+            };
+            const images = await Promise.all([upload(background), materialize(), upload(background), materialize()]);
+            assert.equal(new Set([image.id, ...images.map(image=>image.id)]).size, 5);
+            assert.equal(reads.mock.callCount(), backend instanceof S3MediaStore ? 2 : 8);
+            assert.equal(writes.mock.callCount(), 0);
+            assert.equal(signedWrites?.mock.callCount() ?? 0, 0);
+            const ids = [image.id, ...images.map(item=>item.id)];
+            const [locations] = await business.query(`SELECT backend_id,key_prefix,COUNT(*) AS total FROM media_objects
+              WHERE media_id IN (${ids.map(()=>'UUID_TO_BIN(?)').join(',')}) GROUP BY backend_id,key_prefix`, ids);
+            const groups = locations as Array<{backend_id:string;total:number}>;
+            assert.equal(groups.length, 1);
+            assert.equal(groups[0]!.backend_id, backend.id);
+            assert.equal(Number(groups[0]!.total), ids.length);
+          } finally {
+            const removed = await fetch(mediaBase + EP.stickers.remove(sticker.id), {
+              method:'DELETE', headers:{authorization:'Bearer ' + credentials.get(owner)!.token}, signal:AbortSignal.timeout(15_000),
+            });
+            assert.equal(removed.status, 200);
+            await stickers.close();
+            stickers = undefined;
+            active = previous;
+          }
+        });
+      }
+      await repeatedMedia(localImage, localStore, router);
       const testS3 = process.env.CLOSECHAT_TEST_S3_ENDPOINT;
       if (process.env.CI) assert.equal(testS3, 'http://127.0.0.1:9000');
       if (testS3) {
@@ -664,10 +715,6 @@ test('schema source is replayable and supports registration transactions', async
         const small = await sharp(source).resize({ width: 512 }).webp().toBuffer();
         const originalSize = large.length + 29;
         assert.ok(originalSize > multipartThreshold && originalSize <= 10 * 1024 * 1024 + 29, 'fixture ciphertext length ' + originalSize);
-        const postJson = (path: string, body: unknown) => fetch('http://127.0.0.1:' + endpoint.port + path, {
-          method: 'POST', headers: { authorization: 'Bearer ' + credentials.get(owner)!.token, 'content-type': 'application/json' },
-          body: JSON.stringify(body), signal: AbortSignal.timeout(25_000),
-        });
         const init = await postJson(EP.media.uploadInit(conversationId), { width, height, multipart: true,
           variants: { original: { size: originalSize }, preview: { size: small.length + 29 } } });
         assert.equal(init.status, 201);
@@ -721,6 +768,7 @@ test('schema source is replayable and supports registration transactions', async
 
         const s3Image = await upload('#225588');
         await sendMedia(s3Image, 'primary', '');
+        await repeatedMedia(s3Image, first, firstRouter, '#225588');
         router = new MediaStorage(localStore, next, [first]);
         active = makeImages(router);
         const rotatedImage = await upload('#889933');

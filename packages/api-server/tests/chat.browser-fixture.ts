@@ -582,9 +582,13 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await desktop.getByRole('textbox', { name: '输入消息' }).waitFor();
   }
   mark('history');
-  const historyResponse = mobile.waitForResponse(response => new URL(response.url()).pathname.endsWith('/messages'));
-  await mobile.reload();
-  const initialHistory = await historyResponse;
+  const [initialHistory] = await Promise.all([
+    mobile.waitForResponse(response => new URL(response.url()).pathname.endsWith('/messages')),
+    mobile.reload(),
+  ]).catch(error => {
+    mark('history reload failed: ' + JSON.stringify({ responses, pageErrors }));
+    throw error;
+  });
   assert.equal(initialHistory.status(), 200);
   const authorization = await initialHistory.request().headerValue('authorization');
   assert.ok(authorization);
@@ -1077,7 +1081,22 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     return line && left && right ? Math.max(Math.abs(line.y - left.y), Math.abs(line.y - right.y)) : Number.NaN;
   };
   await waitForNumber(alignment, gap => gap <= 1, 'single-line composer keeps all three controls level');
-  mark('mobile upload renews after a single 401 without page reload');
+  mark('mobile WebP fallback and upload renewal after a single 401 without page reload');
+  await mobile.evaluate(() => {
+    const original = OffscreenCanvas.prototype.convertToBlob;
+    Object.defineProperty(window, '__restoreExport', { configurable: true, value: () => {
+      OffscreenCanvas.prototype.convertToBlob = original;
+      Reflect.deleteProperty(window, '__restoreExport');
+    }});
+    OffscreenCanvas.prototype.convertToBlob = function (options) {
+      return original.call(this, options?.type === 'image/webp' ? {type:'image/png'} : options);
+    };
+  });
+  let fallbackLoaded = false;
+  const trackEncoder = (response: {url(): string; ok(): boolean}) => {
+    if (/\/webp_enc-[^/]+\.wasm$/.test(response.url()) && response.ok()) fallbackLoaded = true;
+  };
+  mobile.context().on('response', trackEncoder);
   let expiredUpload=0;
   await mobile.route(url=>url.pathname===initPath,async route=>{
     expiredUpload++;
@@ -1111,6 +1130,9 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await mobileSend.click();
   const mobileMixed = desktop.locator('[data-seq]').filter({ has: desktop.getByText('移动端文字在前', { exact: true }) });
   await mobileMixed.locator('[data-media-preview]').waitFor();
+  mobile.context().off('response', trackEncoder);
+  assert.ok(fallbackLoaded, 'the distributed WebP encoder must be loadable');
+  await mobile.evaluate(() => Reflect.get(window, '__restoreExport')());
   assert.equal(expiredUpload,1);
   const imageSeq=Number(await mobileMixed.getAttribute('data-seq'));
   assert.ok(imageSeq>0);
@@ -2831,7 +2853,17 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   const cells = symbols.locator('[data-symbol-row] button');
   if (await page.evaluate(() => typeof OffscreenCanvas === 'function' && typeof Worker === 'function')) {
     const glyph = symbols.locator('[data-symbol-glyph]').first();
-    await glyph.waitFor({ state: 'attached', timeout: 12_000 });
+    try { await glyph.waitFor({ state: 'attached', timeout: 12_000 }); }
+    catch (cause) {
+      const sample = await cells.first().evaluate(el => {
+        const ctx = new OffscreenCanvas(44, 44).getContext('2d')!;
+        ctx.font = Math.round((devicePixelRatio > 1 ? 72 : 44) * .8) + 'px ' + getComputedStyle(el).fontFamily;
+        const m = ctx.measureText(el.getAttribute('aria-label')!);
+        return { font:ctx.font, width:m.actualBoundingBoxLeft + m.actualBoundingBoxRight,
+          height:m.actualBoundingBoxAscent + m.actualBoundingBoxDescent, dpr:devicePixelRatio };
+      }).catch(() => null);
+      throw new Error('No emoji atlas in visible rows, sample metrics ' + JSON.stringify(sample), { cause });
+    }
     assert.ok(await glyph.evaluate(node => getComputedStyle(node).backgroundImage.includes('blob:')),
       'only a locally prepared sheet may replace a native symbol');
   }

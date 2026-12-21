@@ -19,7 +19,7 @@ import type { AdmissionLimiter } from '../rate-limit.ts';
 import type { AccessClaims } from '../session.ts';
 import { log } from '../log.ts';
 import { checkCapacity } from './cloud.ts';
-import type { MediaStorage, UploadTarget } from './storage.ts';
+import { sameMediaVariants, type MediaStorage, type UploadTarget } from './storage.ts';
 import {
   UploadError, verifyImageVariant, openUploadVariant, fingerprint, imageId, keyFor, maxPixels, openVariant, readJson, readUpload,
   sealVariant, stagedLifetimeMs, uploadPattern, variants, type Descriptor, type Variant,
@@ -572,7 +572,7 @@ export class ChatStickers {
     const source = (matches as Array<Location & { id: string }>)[0];
     if (!source) return null;
     const data = parseDescriptor(source.descriptor);
-    if (!data.ready || !data.key || !await this.storage.verifyLocation(source.backend_id, source.key_prefix, data.variants)) return null;
+    if (!data.ready || !data.key || !await this.storage.verifyForReuse(source.backend_id, source.key_prefix, data.variants)) return null;
     const connection = await this.pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -583,7 +583,7 @@ export class ChatStickers {
       const row = (rows as Location[])[0];
       const d = row ? parseDescriptor(row.descriptor) : undefined;
       if (!row || !d?.ready || !d.key || d.digest !== digest || d.proof !== proof
-        || row.backend_id !== source.backend_id || row.key_prefix !== source.key_prefix
+        || row.backend_id !== source.backend_id || row.key_prefix !== source.key_prefix || !sameMediaVariants(d.variants, data.variants)
         || d.attachment.mime !== attachment.mime || d.attachment.bytes !== attachment.bytes || d.attachment.width !== attachment.width || d.attachment.height !== attachment.height) {
         await connection.rollback();
         return null;

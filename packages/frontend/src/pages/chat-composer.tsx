@@ -11,6 +11,7 @@ import { useAppToast } from '../feedback.tsx';
 import { normalizeMessageEnding } from '../format.ts';
 import { randomUuid } from '../platform-crypto.ts';
 import { stickerPart } from '../outbox.ts';
+import { decodeImage } from '../image-upload.ts';
 import { sharedChat } from '../session-channel.ts';
 import { AppMenu } from '../surface-motion.tsx';
 import { ReplyPreview } from '../plugins/web-slots.tsx';
@@ -367,7 +368,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
         chip.contentEditable = 'false';
       }
       // 解码在插入时进行：blob 可能先于挂载完成，只靠 load 事件会漏掉尺寸。
-      entry.dimensions = createImageBitmap(file, { imageOrientation: 'from-image' }).then(bitmap => {
+      entry.dimensions = decodeImage(file).then(bitmap => {
         if (imageFiles.current.get(id) !== entry) { bitmap.close(); return; }
         entry.width = bitmap.width;
         entry.height = bitmap.height;

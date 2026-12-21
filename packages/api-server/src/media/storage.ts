@@ -48,6 +48,18 @@ const retryAfter = 30_000;
 const failureThreshold = 3;
 const uploadTtlSeconds = 900;
 export const downloadTtlSeconds = 60;
+type VariantInfo = Record<'original' | 'preview', { size: number; sha256: string }>;
+const reuseWindowMs = 60_000;
+const maxVerifiedLocations = 2048;
+
+function locationKey(backend: string, prefix: string) {
+  return JSON.stringify([backend, prefix]);
+}
+
+export function sameMediaVariants(a: VariantInfo, b: VariantInfo) {
+  return a.original.size === b.original.size && a.original.sha256 === b.original.sha256 &&
+    a.preview.size === b.preview.size && a.preview.sha256 === b.preview.sha256;
+}
 
 function objectKey(key: string): string {
   if (!validKey.test(key)) throw new Error('invalid_media_key');
@@ -324,6 +336,7 @@ async function writeBundle(store: MediaStore, blobs: readonly MediaBlob[]): Prom
 
 export class MediaStorage {
   private readonly locations = new Map<string, MediaStore>();
+  private readonly verified = new Map<string, { variants: VariantInfo; until: number; result: Promise<boolean> }>();
   private failures = 0;
   private resumeAt = 0;
   private recovery?: Promise<void>;
@@ -353,6 +366,7 @@ export class MediaStorage {
   }
 
   async close(): Promise<void> {
+    this.verified.clear();
     clearInterval(this.probeTimer);
     await this.recovery;
   }
@@ -444,8 +458,33 @@ export class MediaStorage {
     return await this.locations.get(backendId)?.presignGet?.(key) ?? null;
   }
 
-  async verifyLocation(backendId: string, prefix: string,
-    variants: Record<'original' | 'preview', { size: number; sha256: string }>): Promise<boolean> {
+  // Only sends can reuse a recent remote check. Compaction must read the destination before retiring any copy.
+  async verifyForReuse(backendId: string, prefix: string, variants: VariantInfo): Promise<boolean> {
+    if (this.isLocal(backendId)) return this.verifyLocation(backendId, prefix, variants);
+    const key = locationKey(backendId, prefix);
+    const previous = this.verified.get(key);
+    if (previous && previous.until > performance.now() && sameMediaVariants(previous.variants, variants)) {
+      return await previous.result && this.verified.get(key) === previous;
+    }
+    this.verified.delete(key);
+    if (this.verified.size >= maxVerifiedLocations) this.verified.delete(this.verified.keys().next().value!);
+    const snapshot = { original: { ...variants.original }, preview: { ...variants.preview } };
+    const entry = { variants: snapshot, until: Infinity, result: this.checkObjects(backendId, prefix, snapshot) };
+    this.verified.set(key, entry);
+    const valid = await entry.result;
+    if (this.verified.get(key) !== entry) return false;
+    if (valid) entry.until = performance.now() + reuseWindowMs;
+    else this.verified.delete(key);
+    return valid;
+  }
+
+  async verifyLocation(backendId: string, prefix: string, variants: VariantInfo): Promise<boolean> {
+    const valid = await this.checkObjects(backendId, prefix, variants);
+    if (!valid) this.verified.delete(locationKey(backendId, prefix));
+    return valid;
+  }
+
+  private async checkObjects(backendId: string, prefix: string, variants: VariantInfo): Promise<boolean> {
     const store = this.locations.get(backendId);
     if (!store) return false;
     try {
@@ -471,6 +510,7 @@ export class MediaStorage {
         unavailable = true;
       }
     }
+    this.verified.delete(locationKey(backendId, key.slice(0, key.lastIndexOf('/'))));
     for (const store of this.locations.values()) {
       if (store === authoritative) continue;
       try {
@@ -488,6 +528,7 @@ export class MediaStorage {
   async discard(backendId: string, keys: readonly string[]): Promise<void> {
     const store = backendId === this.local.id ? this.local : backendId === this.primary?.id ? this.primary : undefined;
     if (!store) throw new Error('media_backend_is_read_only');
+    for (const key of keys) this.verified.delete(locationKey(backendId, key.slice(0, key.lastIndexOf('/'))));
     await Promise.all(keys.map(key => store.delete(key)));
   }
 }
