@@ -243,6 +243,7 @@ interface MessageRowProps {
   onCollectSticker?: (mediaId: string) => void;
   /** Read-only bubbles are shared by chat-record and message-trash previews; capabilities come from available handlers. */
   readOnly?: boolean;
+  mediaTicket?:string | undefined;
   displayName?: string;
   avatarOverride?: string | null;
   /** 来源资料主页链接；转发来源与聊天记录发送者通过它走正常资料页隐私投影。 */
@@ -478,7 +479,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
               return <Fragment key={attachment.id}>
                 {text ? <span className={styles.mediaCopy}>{copy(text, images[index - 1]?.offset ?? 0)}</span> : null}
-                <MediaAccess.Provider value={contribution.temporary?.ticket}>
+                <MediaAccess.Provider value={props.mediaTicket??contribution.temporary?.ticket}>
                 {sent && props.onOpenImage ? <ImageFrame attachment={attachment} passive={selecting} onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
                   : <ImageFrame attachment={attachment} />}
                 </MediaAccess.Provider>
@@ -527,7 +528,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
         {images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
       </MenuItem> : null)}
-      {sent && props.onCollectSticker ? images.map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
+      {sent && !message.protected_by && props.onCollectSticker ? images.map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
         icon={<StickerAddRegular />} onClick={() => props.onCollectSticker?.(attachment.id)}>
         {images.length === 1 ? '收藏为表情' : '收藏第 ' + (index + 1) + ' 张为表情'}
       </MenuItem>) : null}
@@ -546,7 +547,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   </>;
 });
 
-export function ReadOnlyMessage({ message, now, ranges, senderName, avatar = null, onOpenGroup, onCopy, onOpenImage }: {
+export function ReadOnlyMessage({ message, now, ranges, senderName, avatar = null, onOpenGroup, onCopy, onOpenImage, mediaTicket }: {
+  mediaTicket?:string | undefined;
   message: TimelineMessage; now: number; ranges?: SearchRange[]; senderName: string; avatar?: string | null;
   onOpenGroup?: (groupId: string) => void;
   onCopy?: (message: TimelineMessage) => void;
@@ -560,7 +562,7 @@ export function ReadOnlyMessage({ message, now, ranges, senderName, avatar = nul
   const profileLink = message.forward_sender_account_username
     ? profileHref(message.forward_sender_account_username) : undefined;
   // 只传当前语境真正可用的动作；菜单会按传入的能力动态裁剪，而不是另造一套简化消息行。
-  return <MessageRow message={message} now={now} {...(ranges ? { ranges } : {})} highlighted={false} accountId=""
+  return <MessageRow mediaTicket={mediaTicket} message={message} now={now} {...(ranges ? { ranges } : {})} highlighted={false} accountId=""
     selfName={resolvedName} selfAvatar={resolvedAvatar} peerName={resolvedName} peerAvatar={resolvedAvatar} readOnly
     displayName={resolvedName} avatarOverride={resolvedAvatar}
     {...(profileLink ? { profileLink } : {})}
@@ -1168,6 +1170,6 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}
     {viewer && !unavailable ? <MediaAccess.Provider value={viewerTicket}><ImageViewer key={viewer.id} id={viewer.id} open={viewer.open}
       onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)}
-      {...(props.onCollectSticker ? { onCollect: () => props.onCollectSticker!(viewer.id) } : {})} /></MediaAccess.Provider> : null}
+      {...(!viewed?.protected_by && props.onCollectSticker ? { onCollect: () => props.onCollectSticker!(viewer.id) } : {})} /></MediaAccess.Provider> : null}
   </>;
 });

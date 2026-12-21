@@ -279,7 +279,7 @@ export class PluginHost extends PluginRegistry {
         const action=(input as {action?:unknown}|null)?.action;
         const declared=item.bundle.access?.operations.find(op=>op.name===action);
         // Session cleanup belongs to the protocol, outside manifest operations.
-        operation=declared?.name??(action==='activeView'||action==='closeDisplay'||action==='closeSettings'?action:'');
+        operation=declared?.name??(action==='guardCount'||action==='guardRead'||action==='guardPage'||action==='activeView'||action==='closeDisplay'||action==='closeSettings'?action:'');
         status=declared?.kind==='status'||(action==='activeView'&&(input as {phase?:string}).phase==='pulse');
         version=item.bundle.version;
         messages=item.bundle.server?.journal?.success;

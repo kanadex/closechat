@@ -7,6 +7,7 @@
   if (window.closechat) return;
   const pending = new Map();
   const menuListeners = new Set();
+  const windowBlurListeners = new Set();
   const lockListeners = new Set();
   const contextListeners = new Set();
   const themeListeners = new Set();
@@ -33,7 +34,7 @@
   };
   const call = (method, args) => ready.then(() => new Promise((resolve, reject) => {
     const id = ++sequence;
-    const timer = method === 'pickConversation' ? undefined : setTimeout(() => fail(id, 'plugin_timeout'), (method.startsWith('passkey.')||method==='settings.unlockPasskey') ? 305000 : 30000);
+    const timer = method === 'pickConversation' || method === 'permissions.request' ? undefined : setTimeout(() => fail(id, 'plugin_timeout'), (method.startsWith('passkey.')||method==='settings.unlockPasskey') ? 305000 : 30000);
     pending.set(id, { resolve, reject, timer });
     post({ source: 'closechat.plugin', type: 'request', id, method, args });
   }));
@@ -80,6 +81,9 @@
     if (data.type === 'event' && data.event === 'menu.action') {
       for (const listener of menuListeners) listener(data.data);
     }
+    if (data.type === 'event' && data.event === 'window.blur') {
+      for (const listener of windowBlurListeners) listener();
+    }
     if (data.type === 'event' && data.event === 'locked') {
       for (const listener of lockListeners) listener();
     }
@@ -104,10 +108,17 @@
       },
     },
     settings: {
+      showCollection: scope => call('settings.showCollection',{scope:scope??'all'}),
+      collection: (scope, cursor) => call('settings.collection', {input:{scope:scope ?? 'all',cursor}}),
       unlockPasskey: () => call('settings.unlockPasskey', {}),
       unlock: secret => call('settings.unlock', { secret }),
       run: (name, input = {}) => call('settings.run', { name, input }),
       lock: () => call('settings.lock', {}),
+      onWindowBlur: listener => {
+        if (typeof listener !== 'function') throw TypeError('listener');
+        windowBlurListeners.add(listener);
+        return () => windowBlurListeners.delete(listener);
+      },
       onLock: listener => {
         if (typeof listener !== 'function') throw TypeError('listener');
         lockListeners.add(listener);
@@ -115,8 +126,13 @@
       },
     },
     back: () => call('back', {}),
+    locateMessage: (conversation,seq) => call('locateMessage', {conversation,seq}),
+    permissions: Object.freeze({
+      has: permission => call('permissions.has',{permission}),
+      request: permission => call('permissions.request',{permission,anchor:activation}),
+    }),
     pickConversation: () => call('pickConversation', {anchor:activation}),
-    openPage: (page, scope = null) => call('openPage', { page, scope }),
+    openPage: (page, scope) => call('openPage', { page, scope }),
     onContext: listener => {
       if (typeof listener !== 'function') throw TypeError('listener');
       contextListeners.add(listener);

@@ -118,12 +118,52 @@ export class ProtectionService {
       };
       requireService('account.sealed.v1');
       const [rows]=await db.execute('SELECT settings,revision FROM '+settingsTable+' WHERE plugin_account_id=UUID_TO_BIN(?) AND slot=?'
-        +(kind==='status'?'':' FOR UPDATE'),[account,'main']);
+        +(kind==='status'||kind==='guardCount'?'':' FOR UPDATE'),[account,'main']);
       const row=(rows as {settings:Buffer;revision:number}[])[0];
       const settings=row?decode(codec,account,row.settings):null;
       const revision=Number(row?.revision??0);
       const key=JSON.stringify([plugin,bundle.version,catalog,account,device,origin,login]);
+      // A discoverable credential is indexed by RP and user handle. Separate
+      // providers at the same origin must not overwrite each other's credential.
+      const handle=createHash('sha256').update(JSON.stringify([plugin,account])).digest('base64url');
       const deviceRef=createHash('sha256').update(JSON.stringify([plugin,account,device])).digest('hex');
+      const collection=kind==='guardCount'||kind==='guardRead'||kind==='guardPage';
+      if(collection||command.whole){
+        if(!login||!contract.collection||!bundle.permissions.includes('message.collection.v1'))throw Error('plugin_invalid');
+        requireService('messages.selection.v1');
+      }
+      // Read the account's guard index, never a client cache or an unrestricted
+      // history scan. Count, previews and full display share the same visibility.
+      const guarded=visible+` AND EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guardMatch} AND g.plugin_id=?)
+        AND NOT EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guardMatch} AND g.plugin_id<>?)`;
+      if(kind==='guardCount' || command.whole && kind!=='challenge'){
+        const counting=kind==='guardCount';
+        const [totals]=await db.execute((counting?'SELECT COUNT(*) total':'SELECT 1 total')+guarded+
+          ' AND m.conversation_id=UUID_TO_BIN(?)'+(counting?'':' LIMIT 1'),
+          [account,plugin,plugin,command.conversation]);
+        const total=Number((totals as {total:number}[])[0]?.total??0);
+        if(kind==='guardCount'){await db.commit();return {total};}
+        if(!total)throw Error('access_unavailable');
+      }
+      if(kind==='guardRead'){
+        const conversation=command.conversation.toLowerCase();
+        const finish=this.displays.window(actor,command.ticket,key,revision,conversation);
+        const [found]=await db.execute(`SELECT m.seq,m.body_ciphertext,m.content_format,
+          ${replyGuard('cm.account_id')} reply_guard,
+          (SELECT r.recalled_at FROM messages r WHERE r.conversation_id=m.conversation_id AND r.seq=m.reply_seq) reply_recalled
+          ${guarded} AND m.conversation_id=UUID_TO_BIN(?) AND m.seq IN (${command.seqs.map(()=>'?').join(',')})
+          ORDER BY m.seq FOR SHARE`,[account,plugin,plugin,conversation,...command.seqs]);
+        const rows=(found as (HistoryRow&{reply_guard:string|null;reply_recalled:unknown})[]).map(m=>{
+          const content=codec.content(m);
+          if(m.reply_guard&&content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
+          if(content.reply_to&&m.reply_recalled)content.reply_recalled=true;
+          return {seq:Number(m.seq),content};
+        });
+        count=rows.length;
+        await audit('success');
+        await db.commit();
+        return {display:finish(rows)};
+      }
       if(kind==='activeView'){
         if(!contract.activeView||!bundle.permissions.includes('message.active.v1'))throw Error('plugin_invalid');
         const conversation=command.conversation.toLowerCase();
@@ -179,6 +219,56 @@ export class ProtectionService {
       const proof='secret' in command && typeof command.secret==='object' ? command.secret : undefined;
       if ((opening || proof) && (!login || !row || (opening && proof))) throw Error('plugin_invalid');
       const access=proof ? this.sessions.consume(proof.ticket,key,revision) : undefined;
+      if(kind==='guardPage'){
+        if(!access)throw Error('access_denied');
+        const {cursor,scope}=command;
+        let where='';
+        const params:(string|number)[]=[account,plugin,plugin];
+        if(scope!=='all'){where+=' AND m.conversation_id=UUID_TO_BIN(?)';params.push(scope);}
+        if(cursor){
+          if(cursor.scope!==scope||cursor.revision!==revision)throw Error('plugin_stale');
+          where+=' AND (m.created_at,m.conversation_id,m.seq)<(CAST(? AS DATETIME(3)),UUID_TO_BIN(?),?)';
+          params.push(cursor.created,cursor.conversation,cursor.seq);
+        }
+        const [found]=await db.execute(`SELECT BIN_TO_UUID(m.conversation_id) conversation_id,m.seq,
+          DATE_FORMAT(m.created_at,'%Y-%m-%d %H:%i:%s.%f') created,UNIX_TIMESTAMP(m.created_at)*1000 sent_at,
+          BIN_TO_UUID(m.sender_account_id) sender,m.body_ciphertext,m.content_format,
+          ${replyGuard('cm.account_id')} reply_guard,
+          (SELECT r.recalled_at FROM messages r WHERE r.conversation_id=m.conversation_id AND r.seq=m.reply_seq) reply_recalled
+          ${guarded} ${where}
+          ORDER BY m.created_at DESC,m.conversation_id DESC,m.seq DESC LIMIT 21`,params);
+        const page=found as (HistoryRow&{sent_at:number;reply_guard:string|null;reply_recalled:unknown})[];
+        const rows=page.slice(0,20).map(m=>{
+          const content=codec.content(m);
+          if(m.reply_guard&&content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
+          if(content.reply_to&&m.reply_recalled)content.reply_recalled=true;
+          return {conversation:m.conversation_id.toLowerCase(),seq:Number(m.seq),sentAt:Number(m.sent_at),
+            sender:m.sender.toLowerCase(),content};
+        });
+        count=rows.length;
+        await audit('success');
+        await db.commit();
+        const grant=this.sessions.issue(key,revision,access);
+        if(!grant)throw Error('plugin_expired');
+        const last=page[19];
+        const more=page.length>20&&last?{cursor:{scope,revision,created:last.created,
+          conversation:last.conversation_id,seq:Number(last.seq)}}:{};
+        if(command.native&&contract.nativeCollection){
+          const live=this.sessions.lifetime(grant.ticket);
+          const items=rows.map(row=>{
+            const {ticket}=this.displays.open(actor,plugin,row.conversation,[row],catalog,live);
+            return ticket?{...row,ticket}:row;
+          });
+          return {grant,collectionView:{items,...more}};
+        }
+        const items=rows.map(m=>{
+          const body=messageFacts(m.content);
+          const kind=body.forward_group?'record' as const:body.attachment?'attachment' as const:'text' as const;
+          return {conversation:m.conversation,seq:m.seq,sentAt:m.sentAt,
+            own:m.sender===account.toLowerCase(),kind,preview:Array.from(body.text??'').slice(0,180).join('')};
+        });
+        return {grant,collection:{items,...more}};
+      }
       if(kind==='closeSettings'){
         await audit('success');
         await db.commit();
@@ -188,7 +278,7 @@ export class ProtectionService {
       const guestCommand={...command,...(access?{secret:undefined}:{}),display:undefined,begin:undefined};
       // A challenge for a message must never authorize the settings document.
       const challengeKey=JSON.stringify([key,kind==='openChallenge'||kind==='openKey'?'settings':
-        kind==='attest'||kind==='enroll'?'enrollment':'selection']);
+        kind==='attest'||kind==='enroll'?'enrollment':command.whole?['conversation',command.conversation.toLowerCase()]:'selection']);
       const issue=(registration:boolean)=>{
         const now=Date.now();
         for(const [id,c] of this.challenges)if(c.expires<=now)this.challenges.delete(id);
@@ -244,22 +334,24 @@ export class ProtectionService {
             const [users]=await db.execute('SELECT username,nickname FROM users WHERE account_id=UUID_TO_BIN(?)',[account]);
             const user=(users as {username:string;nickname:string|null}[])[0];
             if(!user)throw Error('plugin_owner');
-            return options.passkeyRegistration={challenge,rp:{id:rpId,name:'CloseChat'},user:{id:Buffer.from(account).toString('base64url'),name:user.username,displayName:user.nickname||user.username},
+            return options.passkeyRegistration={challenge,rp:{id:rpId,name:'CloseChat'},user:{id:handle,name:user.username,displayName:user.nickname||user.username},
               pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],timeout:300000,attestation:'none',
-              authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'discouraged',userVerification:'required'},excludeCredentials:ids};
+              authenticatorSelection:{residentKey:'preferred',userVerification:'required'},excludeCredentials:ids};
           }
           case 'register':{
             requireService('credentials.webauthn.v1');
             if(kind!=='attest')throw Error('access_passkey');
             const record=verifyPasskeyRegistration(command.credential as import('@closechat/shared/plugins').PasskeyRegistrationCredential,consume(true));
             verified=true;
-            return record;
+            return {...record,userHandle:handle};
           }
           case 'assert':{
             requireService('credentials.webauthn.v1');
             if(kind!=='viewKey'&&kind!=='releaseKey'&&kind!=='openKey')throw Error('access_passkey');
             const stored=(settings?.[contract.credentialsField!] as StoredPasskey[]|undefined)?.find(k=>k.id===command.credential.id);
             if(!stored)throw Error('access_passkey');
+            const returned=(command.credential as AssertionCredential).userHandle;
+            if(returned!=null&&returned!==(stored.userHandle??Buffer.from(account).toString('base64url')))throw Error('access_passkey');
             const count=verifyPasskeyAssertion(command.credential as AssertionCredential,consume(false),stored);
             verified=true;
             return count;
@@ -319,6 +411,7 @@ export class ProtectionService {
             const releasing=kind==='release'||kind==='releaseKey';
             const revealing=kind==='view'||kind==='viewKey';
             if((releasing||revealing)&&!verified)throw Error('access_denied');
+            if(command.whole)return [];
             const [result]=await db.execute(`SELECT m.seq,m.body_ciphertext,m.content_format,
               ${replyGuard('cm.account_id')} reply_guard,
               (SELECT r.recalled_at FROM messages r WHERE r.conversation_id=m.conversation_id AND r.seq=m.reply_seq) reply_recalled,
@@ -363,6 +456,7 @@ export class ProtectionService {
       };
       const parsedResult=protectionResultSchema.safeParse(await invokeProtection(bundle.server.program,
         {account,command:guestCommand,authorized:Boolean(access),deviceRef,
+          ...(contract.credentialsField&&URL.canParse(origin)?{rpId:new URL(origin).hostname}:{}),
           nonce:randomBytes(16).toString('hex')},call));
       if(!parsedResult.success)throw Error('plugin_response');
       const {passkeyRegistration,passkeyAssertion,changes:ignored,...data}=parsedResult.data;
@@ -392,7 +486,8 @@ export class ProtectionService {
           seq:Number(last.seq),revision,scope:command.scope};
         result.locked=result.changes.reduce((sum,c)=>sum+c.seqs.length,0);
       }
-      if(display && (!result.rows?.length || result.rows.some(r=>!selected.has(r.seq))))throw Error('plugin_response');
+      if(command.whole && viewing && (!used.has('selection')||result.rows?.length!==0))throw Error('plugin_response');
+      if(display && !command.whole && (!result.rows?.length || result.rows.some(r=>!selected.has(r.seq))))throw Error('plugin_response');
       if(kind!=='status')await audit('success');
       if(access && performance.now()>=access.expires)throw Error('plugin_expired');
       await db.commit();
@@ -400,7 +495,9 @@ export class ProtectionService {
       if(changes.size || (wrote && kind!=='viewKey'))this.displays.invalidate(account);
       if(display && 'conversation' in command && result.rows){
         const rows=result.rows.map(({seq})=>({seq,content:selected.get(seq)!}));
-        result.display=this.displays.open(actor,plugin,command.conversation,rows,catalog);
+        result.display=command.whole
+          ?this.displays.openWindow(actor,plugin,command.conversation.toLowerCase(),catalog,key,revision+(wrote?1:0))
+          :this.displays.open(actor,plugin,command.conversation,rows,catalog);
         delete result.rows;
       }
       if(opening || (access && kind!=='end')){

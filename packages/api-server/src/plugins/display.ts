@@ -5,6 +5,7 @@ import { placedImages, type MessageContent } from '@closechat/shared/protocol';
 interface Actor { sub:string; deviceId:string; sessionId:string }
 interface Grant extends Actor {
   live?:(()=>boolean)|undefined;
+  window?:{binding:string;revision:number;excluded:Set<number>};
   catalog:number; plugin:string; conversation:string; expires:number; media:Map<string, number>;
 }
 
@@ -30,6 +31,33 @@ export class DisplayGrants {
     return {ticket,rows,ttlMs};
   }
 
+  // One absolute deadline for the entire visit. Reading another page never
+  // renews the credential. Only media IDs from rows reselected by SQL are added.
+  openWindow(actor:Actor,plugin:string,conversation:string,catalog:number,binding:string,revision:number) {
+    const now=this.now();
+    for(const [id,g] of this.grants)if(g.live?!g.live():g.expires<=now)this.grants.delete(id);
+    if(!actor.sessionId||this.grants.size>=1024)throw Error('plugin_limit');
+    const ticket=randomBytes(32).toString('hex');
+    this.grants.set(digest(ticket),{...actor,plugin,catalog,conversation,media:new Map(),expires:now+60000,
+      window:{binding,revision,excluded:new Set()}});
+    return {ticket,ttlMs:60000,rows:[]};
+  }
+
+  window(actor:Actor,ticket:string,binding:string,revision:number,conversation:string) {
+    const id=digest(ticket),grant=this.grants.get(id);
+    if(!grant?.window || !matches(grant,actor)||grant.window.binding!==binding||
+       grant.window.revision!==revision||grant.conversation!==conversation||grant.expires<=this.now())throw Error('plugin_expired');
+    const excluded=grant.window.excluded;
+    return (input:{seq:number;content:MessageContent}[])=>{
+      const ttlMs=Math.floor(grant.expires-this.now());
+      if(ttlMs<=0||this.grants.get(id)!==grant)throw Error('plugin_expired');
+      const rows=input.filter(r=>!excluded.has(r.seq));
+      for(const row of rows)for(const {attachment} of placedImages(row.content))grant.media.set(attachment.id,row.seq);
+      if(grant.media.size>8192){this.grants.delete(id);throw Error('plugin_limit');}
+      return {ticket,ttlMs,rows};
+    };
+  }
+
   resolve(actor:Actor,ticket:string,id:string) {
     if(!/^[0-9a-f]{64}$/.test(ticket))return;
     const grant=this.grants.get(digest(ticket));
@@ -43,7 +71,10 @@ export class DisplayGrants {
     const grant=this.grants.get(key);
     if(!grant || !matches(grant,actor) || grant.plugin!==plugin)return;
     for(const [id,value] of grant.media)if(seq===undefined || value===seq)grant.media.delete(id);
-    if(!grant.media.size)this.grants.delete(key);
+    if(grant.window&&seq!==undefined){
+      grant.window.excluded.add(seq);
+      if(grant.window.excluded.size>4096)this.grants.delete(key);
+    }else if(!grant.media.size)this.grants.delete(key);
   }
 
   invalidate(account:string) {

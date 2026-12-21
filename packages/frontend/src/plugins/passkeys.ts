@@ -1,6 +1,6 @@
 /*
  * WebAuthn browser adapters for chat and administrator credentials. Only public-key credentials with user
- * verification are requested; private keys stay in the platform authenticator.
+ * verification are requested; the authenticator or passkey provider manages the private key.
  * ArrayBuffers cross the boundary as base64url so the transport stays JSON.
  */
 import type { PasskeyAssertionOptions, PasskeyAssertionCredential, PasskeyRegistrationOptions, PasskeyRegistrationCredential } from '@closechat/shared/plugins';

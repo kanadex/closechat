@@ -17,7 +17,7 @@ import { createServer } from 'node:http';
 import { mysqlPool, resolveDatabaseTargets } from '../database.ts';
 import { loadEnvironment, workspaceRoot } from '../config.ts';
 import { databaseSchema } from '../schema.ts';
-import { PluginRegistry } from '../plugins/loader.ts';
+import { PluginRegistry, catalogBus } from '../plugins/loader.ts';
 import { checkStartupSchema, planSchema, readMySqlSchema, SchemaReviewRequired } from '../schema-reconcile.ts';
 import { createAdmissionRedis, AdmissionLimiter } from '../rate-limit.ts';
 import { AdminStore } from './admin-store.ts';
@@ -53,7 +53,7 @@ async function main(): Promise<void> {
   const business = mysqlPool(targets[0]!, 8);
   const audit = mysqlPool(targets[1]!, 4);
 
-  const plugins = new PluginRegistry(business);
+  const plugins = new PluginRegistry(business,undefined,()=>catalog.notify());
   const checked: string[] = [];
   let schemaVersion = '';
   try {
@@ -101,6 +101,7 @@ async function main(): Promise<void> {
   const prefix=readRequiredEnv('CLOSECHAT_REDIS_PREFIX');
   const presence=new RedisPresence(redis,prefix);
   let events:ReturnType<typeof adminEvents>;
+  const catalog=catalogBus(redis,prefix);
   const bus=deviceBus(redis,prefix,account=>events.notify(account));
   const service = new AdminService({
     devices:{

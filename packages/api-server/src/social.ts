@@ -29,7 +29,7 @@ export interface SocialDeps {
   store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice' | 'plugins'>>;
   passkeyOrigins?:readonly string[] | undefined;
   pluginOperationLimit?: (address: string, account: string, passkey?: boolean) => Promise<boolean>;
-  pluginTraffic?: (address:string,account:string,presence:boolean)=>Promise<boolean>;
+  pluginTraffic?: (address:string,account:string,traffic:boolean|'collection')=>Promise<boolean>;
   deviceStatus?:DeviceStatus;
   deviceChange?:(account:string)=>Promise<void>;
   presenceChanged?: (account: string) => Promise<void>;
@@ -242,9 +242,10 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     }
     // Classify only after opening the authenticated envelope. Ordinary
     // commands cannot choose the heartbeat budget, even with the same name.
-    const presence=!portable && command?.action==='activeView';
+    const traffic=!portable&&['guardCount','guardPage','guardRead'].includes(command?.action)
+      ?'collection':!portable && command?.action==='activeView';
     try{
-      if(!await deps.pluginTraffic(ctx.request.ip,claims.sub,presence)){write(429,'rate_limited','Try later');return true;}
+      if(!await deps.pluginTraffic(ctx.request.ip,claims.sub,traffic)){write(429,'rate_limited','Try later');return true;}
     }catch{write(503,'plugin_admission_unavailable','Plugin admission unavailable');return true;}
     if (portable) {
       try {
@@ -264,7 +265,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
             // Only host-resolved action kinds can enter the WebAuthn budget.
             // A single platform assertion uses both a challenge and a proof.
             const passkey=['openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode);
-            if(!continuation && !['status','closeDisplay','activeView','mark'].includes(mode)){
+            if(!continuation && !['status','guardCount','guardRead','closeDisplay','activeView','mark'].includes(mode)){
               let ok;
               try { ok=await deps.pluginOperationLimit!(ctx.request.ip,claims.sub,passkey); }
               catch {throw Error('plugin_admission_unavailable');}

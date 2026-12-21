@@ -41,6 +41,7 @@ export function interact({phase,context}: InteractionEvent):InteractionReply {
 | `normal` | 仅可用的未保护消息。排除未发送、撤回和系统行 |
 | `owned`、`visible` | 仅当前保护者的行和其中已获限时展示的行。普通插件不能声明 |
 | `none` | 顶栏或多选栏使用空选择，例如打开设置 |
+| `collection:true` | 仅限 `chat.toolbar` 的 owned 查看动作，需声明 `access.collection` 和 `message.collection.v1`，不可与 recent 同用。宿主展示服务端计数，交互回调收到空选择，验证成功后宿主分批读取当前会话，不向回调交付明文 |
 | `limit`、`recent` | 最多 100 条。默认超量禁用。显式 recent 才截取最后一批，菜单显示实际条数 |
 | `client.text:true` | 另需 `message.text.v1`。仅未保护正文，按选择顺序合计最多 4096 个 UTF-16 单元 |
 | `client.blurPreference` | 保护插件指定本机布尔偏好键。启用后失焦清理并阻止本机通行密钥调用 |
@@ -48,7 +49,7 @@ export function interact({phase,context}: InteractionEvent):InteractionReply {
 `event` 含 `id`、`slot`、`phase`、`context`。上下文含会话 ID、`rows`、本插件本机偏好、通行密钥可用性与是否支持会话设置。每行只含 `seq`、`own`、`kind` 和获准的可选 `text`。类型为 text、attachment、record、protected。受保护行即使已显示也不把原类型、正文、附件地址、票据、引用或嵌套记录交给回调。保护程序另导出 `selection({id,rows})`，宿主逐一复核返回的序号和归属。
 
 - `open` 在点击时调用。若声明 `interactions.status`，打开 owned 操作前请求同包的 status 操作，结果放入 `context.status`。
-- 返回 `notice` 显示短提示。返回 `settings` 打开本插件设置，`scoped:true` 还要求会话权限和设置页。返回 `conceal` 只允许从 visible 入口撤销展示。
+- 返回 `notice` 显示短提示。返回 `settings` 打开本插件设置，`scoped:true` 还要求会话权限和设置页。可选 `page` 直达清单声明的设置子页，验证对话框的 `shortcutPage` 也按此规则检查。返回 `conceal` 只允许从 visible 入口撤销展示。
 - 普通 `dialog` 可声明一个文本字段。确认触发 `confirm` 并带 `context.value`。取消通知 `cancel`，结果直接丢弃。返回 `command` 只可调用同包已声明普通命令，成功后触发一次 `result`，结果在 `context.output`。result 和 cancel 只接受 notice，禁止递归执行命令。
 - 凭据对话框在 `dialog.operation` 指定清单操作名。normal 只可 mark，owned 只可 view 或 release。后两者必须声明 `field` 标签，宿主绘制凭据框。可选 `key` 指向 challenge 和匹配的 viewKey 或 releaseKey。确认直接交宿主执行设备封包请求，口令、断言与票据不进入 interact。服务端 protect 仍负责请求宿主核验。可用 `blur:true` 要求失焦清理。宿主最多保留展示 60 秒。
 - `errors` 把稳定错误码映射为本插件提示。插件不能传入 DOM、脚本或回调函数。常规入口输入上限 32768 字符，输出 16384 字符，包含上下文和程序返回的全部字段。
@@ -74,6 +75,7 @@ export function interact({phase,context}: InteractionEvent):InteractionReply {
 
 | kind | 允许范围 |
 | --- | --- |
+| 集合读取 | 开启 `access.collection` 需要 view 和选择服务。保留 `guardCount`、`guardRead`、`guardPage` 与 whole 字段。前两项由宿主根据交互声明调用，第三项由 [设置页桥](HOST-API.md) 代管轮换票据。原生列表另需 `access.nativeCollection` 和客户端特性 `ui.collection.v1`。普通保护回调不得伪造计数、列表、授权或展示结果 |
 | status、create | 查询公开状态、首次建档。建档要求口令，已有设置不得覆盖 |
 | open、manage、end | 设置入口最多一个。用口令开启后，设置请求可使用一次性轮换票据。end 成功不再续票 |
 | alternate | 校验已存备用凭据，使用新口令恢复 |

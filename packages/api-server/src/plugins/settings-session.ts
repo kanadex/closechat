@@ -12,6 +12,16 @@ export class SettingsSessions {
 
   constructor(clock = () => performance.now()) { this.now = clock; }
 
+  // Media requested by the native list expires when this particular grant
+  // rotates, closes or times out. Keep only the digest in the callback.
+  lifetime(ticket:string){
+    const id=digest(ticket);
+    return ()=>{
+      const entry=this.entries.get(id);
+      return !!entry&&this.now()<entry.expires;
+    };
+  }
+
   consume(ticket: string, binding: string, revision: number) {
     const id = digest(ticket);
     const entry = this.entries.get(id);

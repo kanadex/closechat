@@ -16,7 +16,7 @@ import { createStore } from '../stores.ts';
 
 export type Entry = Installation & { source: '内置'|'本机安装'|'服务器托管'; hasServer: boolean; active: boolean;
   commands: PluginCommand[]; added?:string[]; reprompt?:boolean; frames?:string[]; negotiation?:import('@closechat/shared/plugins').Negotiation; activationMs?:number; digest?:string; fault?:boolean; blocked?: string; storageReady?: boolean; missingTables?: string[] };
-type Local = { decisions?:Record<string,Decision>; installs: Registry; switches: Record<string,boolean>; cache: Catalog | null };
+type Local = { serial?:number; decisions?:Record<string,Decision>; installs: Registry; switches: Record<string,boolean>; cache: Catalog | null };
 type State = { entries: Entry[]; ready: boolean; pending: boolean; failed: boolean; revision: number; syncing: boolean; lastSync: number | null };
 export const logs = createStore<PluginLog[]>([]);
 export function record(source: string, message: string, level: PluginLog['level']='info',frames?:string[]) {
@@ -126,7 +126,84 @@ export function usePluginRuntime(pluginId: string): ClientBindings | undefined {
   catch { return undefined; }
 }
 
-function storage(key: string, value?: Local): Promise<Local> {
+
+// A prompt refers to an exact catalog entry. No authority is accepted over
+// postMessage, BroadcastChannel or WS. Only a live host dialog can resolve it.
+export type Consent = {entry:Entry;anchor?:{x:number;y:number}|null|undefined;permission?:string;
+  valid?:()=>boolean;resolve?:(result:boolean)=>void};
+export const consentStore=createStore<Consent|null>(null);
+export function pendingApproval(e:Entry){
+  return e.source!=='本机安装'&&!!e.bundle.client&&!!(e.added?.length||e.reprompt)&&
+    usable(e.negotiation)&&e.policy!=='forbidden'&&e.storageReady!==false&&(e.enabled||!!e.preinstalled&&!e.hasServer);
+}
+function preference(e:Entry,kind:string){
+  return 'closechat.plugin.'+kind+'.'+owner+'.'+e.bundle.id;
+}
+function reviewStamp(e:Entry){
+  return JSON.stringify([e.bundle.version,e.digest,distribution(e).prompt,e.added]);
+}
+const postponed=new Map<string,string>();
+function deferred(e:Entry){
+  const key=preference(e,'defer');
+  if(postponed.get(key)===reviewStamp(e))return true;
+  try{return localStorage.getItem(key)===reviewStamp(e);}catch{return false;}
+}
+export function nextReview(entries:Entry[]){
+  return entries.find(e=>{
+    if(!pendingApproval(e)||deferred(e))return false;
+    const choice=local.decisions?.[e.bundle.id]?.enabled??local.switches[e.bundle.id];
+    return e.reprompt||e.policy==='required'||(choice??distribution(e).defaultEnabled);
+  });
+}
+export function reviewEntry(entry:Entry,anchor?:Consent['anchor']){
+  if(pendingApproval(entry)&&readEntries().includes(entry)&&!consentStore.get())consentStore.set({entry,anchor});
+}
+export function finishConsent(item:Consent,answer:boolean,postpone=false){
+  if(consentStore.get()!==item)return;
+  const e=item.entry;
+  if(postpone&&!item.permission&&readEntries().includes(e)){
+    const key=preference(e,'defer');
+    postponed.set(key,reviewStamp(e));
+    try{localStorage.setItem(key,reviewStamp(e));}catch{/* Session only. */}
+    record(e.bundle.id,'已推迟本机权限审核');
+  }
+  consentStore.set(null);
+  item.resolve?.(answer);
+}
+
+// Only independently gated client operations can be withdrawn while code runs.
+// Server permissions and mandatory entry points always require package review.
+export const conversationRight='client.conversations.v1';
+const rightsVersion=createStore(0);
+function rightsChanged(){rightsVersion.set(n=>n+1);}
+export function hasRight(e:Entry,right:string){
+  if(!owner||!e.active||!readEntries().includes(e)||!e.bundle.permissions.some(p=>p===right))return false;
+  if(right!==conversationRight)return true;
+  try{return !localStorage.getItem(preference(e,'deny.'+right));}catch{return false;}
+}
+export function useConversationAccess(e:Entry){
+  useSyncExternalStore(rightsVersion.subscribe,rightsVersion.get,rightsVersion.get);
+  return hasRight(e,conversationRight)&&!!e.bundle.client?.context?.includes('conversations');
+}
+export function allowConversations(e:Entry,allow:boolean){
+  if(!owner||!readEntries().includes(e)||!e.active||!e.bundle.permissions.includes(conversationRight))throw Error('plugin_stale');
+  const key=preference(e,'deny.'+conversationRight);
+  if(allow)localStorage.removeItem(key);else localStorage.setItem(key,'1');
+  rightsChanged();
+  record(e.bundle.id,(allow?'已授权 ':'已撤回 ')+conversationRight);
+}
+export function requestRight(entry:Entry,right:string,anchor:Consent['anchor'],valid:()=>boolean){
+  if(!valid()||!entry.active||!readEntries().includes(entry)||!entry.bundle.permissions.some(p=>p===right))return Promise.resolve(false);
+  if(hasRight(entry,right))return Promise.resolve(true);
+  if(right!==conversationRight||consentStore.get()||document.hidden)return Promise.resolve(false);
+  return new Promise<boolean>(resolve=>consentStore.set({entry,permission:right,anchor,valid,resolve}));
+}
+export function cancelRight(valid:()=>boolean){
+  const item=consentStore.get();
+  if(item?.valid===valid)finishConsent(item,false);
+}
+
+function storage(key: string, value?: Local, expected=value?.serial??0): Promise<Local> {
   return new Promise((resolve,reject) => {
     const open = indexedDB.open('closechat.plugins',1);
     open.onupgradeneeded = () => open.result.createObjectStore('registry');
@@ -135,9 +212,18 @@ function storage(key: string, value?: Local): Promise<Local> {
       const db = open.result;
       const tx = db.transaction('registry',value ? 'readwrite' : 'readonly');
       const store = tx.objectStore('registry');
-      const req = value ? store.put(value,key) : store.get(key);
+      const req = store.get(key);
+      let stale=false;
+      if(value)req.onsuccess=()=>{
+        // Read/compare/write in one transaction. A stale tab cannot restore
+        // an earlier switch or accept a superseded catalog after a user edit.
+        const prior=req.result as Local|undefined;
+        stale=(prior?.serial??0)!==expected||
+          (prior?.cache?.revision??0)>(value.cache?.revision??0)&&!!value.cache?.ready;
+        if(stale)tx.abort();else store.put(value,key);
+      };
       tx.oncomplete = () => { db.close(); resolve(value ?? req.result ?? defaults); };
-      tx.onabort = () => { db.close(); reject(Error('storage')); };
+      tx.onabort = () => { db.close(); reject(Error(stale?'plugin_stale':'storage')); };
     };
   });
 }
@@ -227,6 +313,7 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
   local = defaults;
   let busy = false;
   let pendingRefresh=false;
+  let reread=false;
   record('客户端','正在装载插件');
   const start = storage(account).then(async data => {
     if (generation !== current) return;
@@ -260,6 +347,16 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
       if (current !== generation) return;
       pluginState.set(s => ({ ...s, syncing:true }));
       let catalog:Catalog,entries:Entry[];
+      const reloading=reread;
+      if(reloading){
+        const fresh=await storage(account);
+        if(current!==generation)return;
+        resolveGraph(fresh.installs.items.map(i=>parseBundle(i.bundle)));
+        if(fresh.cache)await checkIndex(fresh.cache);
+        if(current!==generation)return;
+        local=fresh;
+        reread=false;
+      }
       const before=local;
       const valid=()=>current===generation&&local===before&&!writing;
       for(let attempt=0;;attempt++){
@@ -275,7 +372,7 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
         if(!valid())return;
         const state=pluginState.get();
         if(local.cache&&catalog.revision<local.cache.revision&&catalog.ready)throw Error('plugin_stale');
-        if(!state.pending&&!state.failed&&!state.entries.some(e=>e.fault)&&local.cache&&
+        if(!reloading&&!state.pending&&!state.failed&&!state.entries.some(e=>e.fault)&&local.cache&&
           await digest(local.cache)===await digest(catalog)){
           if(valid())pluginState.set(s=>({...s,syncing:false,lastSync:Date.now()}));
           return;
@@ -285,7 +382,15 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
         try{entries=await assemble(next,catalog,legacy?.fetch??fetchCatalog,valid);}
         catch(error){if(valid()&&!attempt&&error instanceof Error&&error.message==='plugin_stale')continue;throw error;}
         if(!valid())return;
-        await storage(account,next).catch(()=>{if(valid())record('浏览器','目录仅在本页生效','warning');});
+        try{await storage(account,next);}
+        catch(error){
+          if(error instanceof Error&&error.message==='plugin_stale'){
+            reread=true;
+            if(!reloading)pendingRefresh=true;
+            throw error;
+          }
+          if(valid())record('浏览器','目录仅在本页生效','warning');
+        }
         if(!valid())return;
         local=next;
         break;
@@ -310,11 +415,27 @@ export function attachPlugins(account: string, fetchCatalog:FetchCatalog) {
     }
   }
   void refresh();
+  function permissionChanged(event:StorageEvent){
+    if(current!==generation||!event.key?.startsWith('closechat.plugin.'))return;
+    if(event.key==='closechat.plugin.serial.'+account){
+      reread=true;
+      void refresh();
+      return;
+    }
+    if(event.key.startsWith('closechat.plugin.deny.'))rightsChanged();
+    const prompt=consentStore.get();
+    if(prompt&&!prompt.permission&&deferred(prompt.entry))finishConsent(prompt,false);
+  }
+  window.addEventListener('storage',permissionChanged);
   const afterWrite=()=>{if(pendingRefresh)void refresh();};
   window.addEventListener('closechat:plugin-write',afterWrite);
   window.addEventListener('focus',refresh);
   window.addEventListener('closechat:plugins',refresh);
   return () => {
+    window.removeEventListener('storage',permissionChanged);
+    const prompt=consentStore.get();
+    if(prompt)finishConsent(prompt,false);
+    postponed.clear();
     generation++; owner='';fetchCurrent=undefined; local=defaults; toolDraft=null; logs.set([]);
     pluginState.set({ entries:[],ready:false,pending:true,failed:false,revision:0,syncing:false,lastSync:null });
     window.removeEventListener('closechat:plugin-write',afterWrite);
@@ -334,7 +455,8 @@ export async function changeLocal(change:Change,approved?:Entry){
 }
 async function saveLocal(change: Change,approved?:Entry) {
   const entry = pluginState.get().entries.find(e => e.bundle.id === change.id);
-  const next = { ...local };
+  if(approved&&(!entry||approved!==entry||!pendingApproval(entry)))throw Error('plugin_stale');
+  const next = { ...local,serial:(local.serial??0)+1 };
   if (entry && entry.source !== '本机安装') {
     if (!entry.bundle.client || change.action!=='configure'||!usable(entry.negotiation)||entry.policy==='forbidden'||
         (entry.policy==='required'&&!entry.added?.length))throw Error('plugin_disabled');
@@ -353,9 +475,16 @@ async function saveLocal(change: Change,approved?:Entry) {
   const entries=await assemble(next,offline?localOnly(local.cache):local.cache,offline?undefined:fetchCurrent,()=>generation===current);
   if (generation!==current) return;
   if (entries.some(e=>e.bundle.id===change.id && e.fault)) throw Error('plugin_execution');
-  await storage(owner,next);
+  await storage(owner,next,local.serial??0);
   if (generation !== current) return;
   local = {...next,cache:local.cache};
+  try{localStorage.setItem('closechat.plugin.serial.'+owner,String(next.serial));}catch{/* IndexedDB remains authoritative. */}
+  if(approved){
+    const key=preference(approved,'defer');
+    postponed.delete(key);
+    try{localStorage.removeItem(key);}catch{/* Session only. */}
+    record(approved.bundle.id,'本机已确认权限 '+approved.bundle.version);
+  }
   reportChanges(entries);
   pluginState.set(s => ({ ...s, entries, revision:local.installs.revision }));
   record(change.id,(change.action==='remove'?'已卸载':'已保存本机配置')+' · '+change.action+' · 修订号 '+local.installs.revision);

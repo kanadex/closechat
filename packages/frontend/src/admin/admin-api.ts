@@ -100,8 +100,8 @@ export const adminApi = {
   applyPluginSchema: (plugin_id:string,digest:string,action_token:string) =>
     post<import('@closechat/shared/plugins').PluginSchemaStatus>(ADMIN_EP.pluginSchema,{plugin_id,digest,action_token}),
   pluginLogs: () => call<{ready:boolean;events:import('@closechat/shared/plugins').PluginLog[]}>(ADMIN_EP.pluginLogs,{cache:'no-store'}),
-  changePlugin: (change: import('@closechat/shared/plugins').Change) =>
-    post<import('@closechat/shared/plugins').Registry>(ADMIN_EP.plugins,{change}),
+  changePlugin: (change: import('@closechat/shared/plugins').Change, reviewed_digest?:string) =>
+    post<import('@closechat/shared/plugins').Registry>(ADMIN_EP.plugins,{change,reviewed_digest}),
   bootstrapState: () => call<{ initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number }>(ADMIN_EP.bootstrapState),
   bootstrap: (input: { token: string; username: string; password: string; mfa_secret: string; mfa_code: string }) =>
     post<{ account_id: string; username: string; otpauth: string }>(ADMIN_EP.bootstrapRedeem, input),

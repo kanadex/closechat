@@ -86,6 +86,7 @@ export type PluginFormField = z.infer<typeof pluginFormFieldSchema>;
 export type PluginForm = z.infer<typeof pluginFormSchema>;
 export const surfaceSlots = ['appearance.accent', 'settings.page', 'primary.navigation'] as const;
 export const clientSurfaceSchema = z.object({
+  legacySettings:identifier.optional(),
   id: identifier, title: label, description: z.string().trim().min(1).max(300).optional(),
   icon: z.enum(['puzzle','palette','lock','note','shield','wrench']).optional(),
   slot: z.enum(surfaceSlots),
@@ -111,9 +112,9 @@ export type ClientSurface = z.infer<typeof clientSurfaceSchema>;
 export const policySchema = z.enum(['optional', 'recommended', 'required', 'forbidden']);
 export const dependencySchema = z.union([id, z.object({ id, version: label }).strict()]);
 export type PluginDependency = z.infer<typeof dependencySchema>;
-const operationName = z.string().regex(/^[a-z][a-zA-Z0-9_-]{0,40}$/).refine(s=>!['constructor','prototype','closeDisplay','closeSettings','activeView'].includes(s));
+const operationName = z.string().regex(/^[a-z][a-zA-Z0-9_-]{0,40}$/).refine(s=>!['constructor','prototype','closeDisplay','closeSettings','activeView','guardCount','guardRead','guardPage'].includes(s));
 export const accessSchema = z.object({
-  activeView:z.literal(true).optional(), table: identifier, passwordField: operationName, alternateField: operationName.optional(),
+  nativeCollection:z.literal(true).optional(), collection:z.literal(true).optional(), activeView:z.literal(true).optional(), table: identifier, passwordField: operationName, alternateField: operationName.optional(),
   credentialsField: operationName.optional(), alternateInput: operationName.optional(),
   operations:z.array(z.object({
     name:operationName, outputs:z.array(operationName).max(16).optional(),
@@ -122,7 +123,7 @@ export const accessSchema = z.object({
   }).strict()).min(1).max(48),
 }).strict();
 export type AccessContract = z.infer<typeof accessSchema>;
-export type AccessMode = AccessContract['operations'][number]['kind'];
+export type AccessMode = 'guardCount'|'guardRead'|'guardPage'|AccessContract['operations'][number]['kind'];
 // Only package-authored literals are eligible for automatic journal entries.
 // Operation payloads, error strings and host identifiers never become text.
 const journalText=label.regex(/^[^\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+$/);
@@ -163,7 +164,7 @@ export const manifestSchema = z.object({
   services: z.array(z.enum(['account.sealed.v1','credentials.argon2.v1','credentials.webauthn.v1',
     'messages.selection.v1','messages.history.v1','events.protection.v1'])).min(1).max(6).optional(),
   permissions: z.array(z.enum(['theme.palette.v1','theme.tokens.v1','settings.page.v1','ui.view.v1','ui.surface.v1','ui.message.badge.v1','ui.message.bubble.v1','ui.feedback.v1','ui.interaction.v1','message.text.v1',
-    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.active.v1','events.protection.v1','message.protect.v1','message.limit.v1','message.validate.v1','message.before_send.v1','message.after_send.v1','ui.shortcut.v1','ui.action.v1','ui.chat.toolbar.v1','ui.message.menu.v1','ui.selection.menu.v1','server.command.v1','storage.kv.v1','storage.objects.v1','storage.schema.v1','storage.data.v1','http.route.v1','http.public.v1','server.task.v1','network.fetch.v1','client.conversations.v1','server.rpc.v1','server.rpc.provide.v1'])).min(1).max(48),
+    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.active.v1','message.collection.v1','events.protection.v1','message.protect.v1','message.limit.v1','message.validate.v1','message.before_send.v1','message.after_send.v1','ui.shortcut.v1','ui.action.v1','ui.chat.toolbar.v1','ui.message.menu.v1','ui.selection.menu.v1','server.command.v1','storage.kv.v1','storage.objects.v1','storage.schema.v1','storage.data.v1','http.route.v1','http.public.v1','server.task.v1','network.fetch.v1','client.conversations.v1','server.rpc.v1','server.rpc.provide.v1'])).min(1).max(48),
   release:z.object({source:z.string().max(160).regex(/^https:\/\/github\.com\/[\w-]+\/[\w.-]+$/),
     key:z.string().regex(/^[a-f0-9]{64}$/),signature:z.string().regex(/^[A-Za-z0-9_-]{86}$/)}).strict().optional(),
   administration:z.object({title:label,manual:z.string().trim().min(1).max(8192)}).strict().optional(),
@@ -237,7 +238,7 @@ export type PasskeyAssertionCredential = z.infer<typeof passkeyAssertionSchema>;
 export interface PasskeyRegistrationOptions {
   challenge: string; rp: { id: string; name: string }; user: { id: string; name: string; displayName: string };
   pubKeyCredParams: { type: 'public-key'; alg: number }[]; timeout: number; attestation: 'none';
-  authenticatorSelection: { authenticatorAttachment: 'platform'; residentKey: 'discouraged'; userVerification: 'required' };
+  authenticatorSelection: { authenticatorAttachment?: 'platform'; residentKey: 'preferred'|'discouraged'; userVerification: 'required' };
   excludeCredentials: { type: 'public-key'; id: string }[];
 }
 export interface PasskeyAssertionOptions {
@@ -259,7 +260,8 @@ export function accessCommand(contract: AccessContract) {
   return z.record(z.string(),z.unknown()).transform((input,ctx)=>{
     const invalid=()=>{ctx.addIssue({code:'custom',message:'Invalid operation'});return z.NEVER;};
     const op=contract.operations.find(item=>item.name===input.action);
-    const kind:AccessMode|'closeDisplay'|'closeSettings'|'activeView'|null=op?.kind ?? (contract.activeView && input.action==='activeView'?'activeView':
+    const kind:AccessMode|'closeDisplay'|'closeSettings'|'activeView'|null=op?.kind ?? (contract.collection && (input.action==='guardCount'||input.action==='guardRead'||input.action==='guardPage')?input.action:
+      contract.activeView && input.action==='activeView'?'activeView':
       input.action==='closeDisplay'||input.action==='closeSettings'?input.action:null);
     if(!kind)return invalid();
     const extra:Record<string,z.ZodType>=Object.create(null);
@@ -271,6 +273,12 @@ export function accessCommand(contract: AccessContract) {
     }
     const shape:Record<string,z.ZodType>={...extra,action:z.string()};
     switch(kind){
+      case 'guardCount':shape.conversation=selection.conversation;break;
+      case 'guardRead':Object.assign(shape,selection,{ticket:settingsTicket.shape.ticket});break;
+      case 'guardPage':Object.assign(shape,{...(contract.nativeCollection?{native:z.literal(true).optional()}:{}),secret:settingsTicket,scope:scanCursor.shape.scope,cursor:scanCursor.optional()});break;
+      case 'challenge':
+        if(contract.collection && input.whole===true)Object.assign(shape,{whole:z.literal(true),conversation:selection.conversation});
+        break;
       case 'activeView':
         shape.conversation=selection.conversation;
         shape.phase=z.enum(['open','pulse','close']);
@@ -290,7 +298,10 @@ export function accessCommand(contract: AccessContract) {
       case 'view':case 'release':case 'viewKey':case 'releaseKey':
         Object.assign(shape,selection);
         if(kind==='viewKey'||kind==='releaseKey')shape.credential=passkeyAssertionSchema;else shape.secret=secret;
-        if(kind==='view'||kind==='viewKey')shape.display=z.literal(true).optional();
+        if(kind==='view'||kind==='viewKey'){
+          shape.display=z.literal(true).optional();
+          if(contract.collection && input.whole===true)Object.assign(shape,{display:z.literal(true),whole:z.literal(true),seqs:z.tuple([])});
+        }
     }
     const parsed=z.object(shape).strict().safeParse(input);
     if(!parsed.success)return invalid();
@@ -299,12 +310,24 @@ export function accessCommand(contract: AccessContract) {
 }
 
 export type AccessInput = Record<string,unknown> & {
-  action:string; secret?: string | {ticket:string}; display?:true; begin?:true;
+  action:string; secret?: string | {ticket:string}; display?:true; whole?:true; begin?:true; native?:true;
   conversation:string; seqs:number[]; ticket:string; seq?:number;
   scope:string; cursor?:z.infer<typeof scanCursor>;
   credential:PasskeyRegistrationCredential|PasskeyAssertionCredential;
 };
+export interface GuardPage {
+  items:{conversation:string;seq:number;sentAt:number;own:boolean;preview:string;kind:'text'|'attachment'|'record'}[];
+  cursor?:z.infer<typeof scanCursor>;
+}
+/** Host-only rendering data. Never forward content or media credentials to a surface. */
+export interface CollectionView {
+  items:{conversation:string;seq:number;sentAt:number;sender:string;content:MessageContent;ticket?:string}[];
+  cursor?:z.infer<typeof scanCursor>;
+}
 export interface AccessResult {
+  collectionView?:CollectionView;
+  total?:number;
+  collection?:GuardPage;
   [key:string]: unknown;
   display?: {ticket?:string;ttlMs:number;rows:{seq:number;content:MessageContent}[]};
   preferences?: Record<string,boolean>;
@@ -322,7 +345,7 @@ export interface AccessResult {
 export const protectionResultSchema=z.object({
   preferences:preferences.optional(),
   rows:z.array(z.object({seq:z.number().int().positive().safe(),text:z.string()}).strict()).max(100).optional(),
-  activeView:z.never().optional(),grant:z.never().optional(),display:z.never().optional(),marked:z.never().optional(),cursor:z.never().optional(),
+  collectionView:z.never().optional(),total:z.never().optional(),collection:z.never().optional(),activeView:z.never().optional(),grant:z.never().optional(),display:z.never().optional(),marked:z.never().optional(),cursor:z.never().optional(),
   passkeyRegistration:z.unknown().optional(),passkeyAssertion:z.unknown().optional(),changes:z.unknown().optional(),
 }).passthrough();
 
@@ -369,7 +392,7 @@ const interactionItem=z.object({
   id:operationName, label:caption, icon:glyph,
   slot:z.enum(['chat.toolbar','selection.toolbar','message.context','message.bubble']),
   target:z.enum(['normal','owned','visible','none']), limit:z.number().int().min(1).max(100).optional(),
-  recent:z.literal(true).optional(),
+  recent:z.literal(true).optional(), collection:z.literal(true).optional(),
 }).strict();
 export const interactionSchema=z.object({
   idle:glyph,active:glyph.optional(),status:operationName.optional(),
@@ -381,11 +404,11 @@ export type Interactions=z.infer<typeof interactionSchema>;
 export type InteractionItem=z.infer<typeof interactionItem>;
 export const interactionReply=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('notice'),text:z.string().trim().min(1).max(300)}).strict(),
-  z.object({kind:z.literal('settings'),scoped:z.boolean()}).strict(),
+  z.object({kind:z.literal('settings'),scoped:z.boolean(),page:operationName.optional()}).strict(),
   z.object({kind:z.literal('conceal')}).strict(),
   z.object({kind:z.literal('command'),name:commandName,input:z.unknown().optional()}).strict(),
   z.object({kind:z.literal('dialog'),title:label,hint:z.string().min(1).max(300),confirm:caption,
-    blur:z.boolean().optional(),field:caption.optional(),operation:operationName.optional(),success:label.optional(),shortcut:caption.optional(),
+    blur:z.boolean().optional(),field:caption.optional(),operation:operationName.optional(),success:label.optional(),shortcut:caption.optional(),shortcutPage:operationName.optional(),
     key:z.object({start:operationName,finish:operationName,label:caption}).strict().optional(),
   }).strict(),
 ]);

@@ -330,7 +330,7 @@ function validateFor(input:unknown,shipped:boolean,profile:HostProfile):Bundle {
     const contract = b.access;
     if (!server.program || !contract || !b.services || new Set(b.services).size !== b.services.length) throw Error('plugin_invalid');
     const names = new Set(server.commands?.map(item=>item.name));
-    const reserved = new Set(['secret','action','begin','ticket','display','credential','verified','authorized','conversation','seqs','seq','cursor','scope']);
+    const reserved = new Set(['secret','action','begin','ticket','display','credential','verified','authorized','conversation','seqs','seq','whole','cursor','scope']);
     const keys = [contract.passwordField,contract.alternateField,contract.credentialsField].filter(Boolean);
     const starts=contract.operations.filter(op=>op.kind==='openChallenge');
     const finishes=contract.operations.filter(op=>op.kind==='openKey');
@@ -350,6 +350,11 @@ function validateFor(input:unknown,shipped:boolean,profile:HostProfile):Bundle {
         && !(contract.credentialsField && b.services.includes('credentials.webauthn.v1'))) throw Error('plugin_invalid');
       if (!['status','openChallenge','openKey','challenge','attest','viewKey','releaseKey','mark'].includes(op.kind)
         && !b.services.includes('credentials.argon2.v1')) throw Error('plugin_invalid');
+    }
+    if(contract.nativeCollection&&(!contract.collection||!b.client?.context?.includes('conversations')))throw Error('plugin_invalid');
+    if(contract.collection){
+      if(!b.services.includes('messages.selection.v1')||!contract.operations.some(op=>op.kind==='view'))throw Error('plugin_invalid');
+      expected.add('message.collection.v1');
     }
     if(contract.activeView)expected.add('message.active.v1');
     const settings = b.storage?.tables?.find(table => table.name === contract.table);

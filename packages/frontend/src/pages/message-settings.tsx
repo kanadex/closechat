@@ -2,7 +2,7 @@
  * Settings“消息”页与消息回收站。回收站沿用聊天只读气泡、设备封包与现有文件页的筛选、
  * 日期时间轴模式，不另造消息预览组件或用说明卡片替代设置列表项。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Field, Input, Spinner, Switch, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { DeleteRegular } from '@fluentui/react-icons';
 import { api, describeError } from '../api.ts';
@@ -16,6 +16,7 @@ import { navigate } from '../router.tsx';
 import { EmptyState, ErrorState, LoadingState, PageHeader, SettingRow, SettingsBody, SettingsGroup } from '../ui.tsx';
 import { useCalendarClock } from '../calendar-clock.ts';
 import { ReadOnlyMessage } from './message-list.tsx';
+import { ImageViewer, MediaAccess } from './chat-images.tsx';
 import { formatClock, formatDayDivider, startOfDay } from '../format.ts';
 import type { TimelineMessage } from './chat-timeline.ts';
 
@@ -157,12 +158,47 @@ export function MessageSettingsPage() {
   </>;
 }
 
+/** Both the recycle bin and authorized collections render the original read-only
+ * timeline row. Sender details and media access stay in the authenticated host. */
+export function ArchiveDay({day,now,children,trash}:{day:number;now:number;children:ReactNode;trash?:boolean}){
+  const styles=useStyles();
+  return <section className={styles.trashGroup} data-trash-day={trash?day:undefined} data-archive-day={day}>
+    <h3 className={styles.day}>{formatDayDivider(day,now)}</h3>{children}
+  </section>;
+}
+
+export function ArchiveMessage({conversation,seq,sender,at,content,now,ticket,trash,children}:{
+  conversation:string;seq:number;sender:string;at:number;now:number;content:TrashMessage['content'];
+  ticket?:string|undefined;trash?:boolean;children:ReactNode;
+}){
+  const styles=useStyles();
+  const session=useStore(sessionStore);
+  const peer=useStore(conversationsStore).conversations.find(c=>c.conversation_id===conversation);
+  const own=sender===session.identity?.account_id;
+  const senderName=own?(session.profile?.nickname||session.profile?.username||'我'):(peer?.peer_nickname||peer?.peer_username||'对方');
+  const avatar=own?session.profile?.avatar??null:peer?.peer_avatar??null;
+  const [viewer,setViewer]=useState<{id:string;open:boolean}>();
+  const key=conversation+':'+seq;
+  const row:TimelineMessage={...content,key:(trash?'trash:':'collection:')+key,seq,own,from:sender,at,status:'sent'};
+  return <article className={styles.trashRow} data-trash-item={trash?key:undefined} data-archive-message={key}>
+    <div className={styles.trashBubble}>
+      <Text size={100} className={styles.conversationLabel}>会话　{peer?.peer_nickname||peer?.peer_username||'历史会话'}</Text>
+      <ReadOnlyMessage message={row} now={now} senderName={senderName} avatar={avatar} mediaTicket={ticket}
+        {...(ticket ? {onOpenImage:(id:string)=>setViewer({id,open:true})} : {})}/>
+      {ticket && viewer && <MediaAccess.Provider value={ticket}>
+        <ImageViewer key={viewer.id} id={viewer.id} open={viewer.open}
+          onClose={()=>setViewer({...viewer,open:false})} onExited={()=>setViewer(undefined)}/>
+      </MediaAccess.Provider>}
+    </div>
+    <div className={styles.trashAction}>{children}</div>
+  </article>;
+}
+
 export function MessageTrashPage() {
   const styles = useStyles();
   const toast = useAppToast();
   const now = useCalendarClock();
   const session = useStore(sessionStore);
-  const accountId = session.identity?.account_id ?? '';
   const deviceKey = session.device?.authKey;
   const conversations = useStore(conversationsStore).conversations;
   const [draft, setDraft] = useState<TrashDraft>(emptyFilter);
@@ -249,8 +285,6 @@ export function MessageTrashPage() {
     if (group) group.push(item);
     else days.set(day, [item]);
   }
-  const names = new Map(conversations.map(conversation => [conversation.conversation_id,
-    conversation.peer_nickname || conversation.peer_username]));
 
   return <>
     <PageHeader title="消息回收站" ancestors={[{ label: '设置', to: '/settings' }, { label: '消息', to: '/settings/messages' }]}
@@ -275,31 +309,17 @@ export function MessageTrashPage() {
       {phase === 'error' ? <ErrorState message={problem || '消息回收站加载失败'} onRetry={() => setReloadTick(value => value + 1)} /> : null}
       {phase === 'ready' && items.length === 0
         ? <EmptyState title="没有匹配的消息" description={filter.conversationId || filter.start || filter.end ? '调整筛选条件后重试' : '已删除的消息会出现在这里，并在恢复后回到原来的聊天'} /> : null}
-      {phase === 'ready' ? Array.from(days, ([day, dayItems]) => <section key={day} className={styles.trashGroup} data-trash-day={day}>
-        <h3 className={styles.day}>{formatDayDivider(day, now)}</h3>
+      {phase === 'ready' ? Array.from(days, ([day, dayItems]) => <ArchiveDay key={day} day={day} now={now} trash>
         {dayItems.map(item => {
           const key = item.conversationId + ':' + item.seq;
-          const peer = conversations.find(conversation => conversation.conversation_id === item.conversationId);
-          const own = item.sender === accountId;
-          const senderName = own ? (session.profile?.nickname || session.profile?.username || '我')
-            : (peer?.peer_nickname || peer?.peer_username || '对方');
-          const avatar = own ? session.profile?.avatar ?? null : peer?.peer_avatar ?? null;
-          const row: TimelineMessage = {
-            ...item.content, key: 'trash:' + key, seq: item.seq, own, from: item.sender, at: item.at, status: 'sent',
-          };
-          return <article key={key} className={styles.trashRow} data-trash-item={key}>
-            <div className={styles.trashBubble}>
-              <Text size={100} className={styles.conversationLabel}>{'会话 · ' + (names.get(item.conversationId) ?? '历史会话')}</Text>
-              <ReadOnlyMessage message={row} now={now} senderName={senderName} avatar={avatar} />
-            </div>
-            <div className={styles.trashAction}>
+          return <ArchiveMessage key={key} conversation={item.conversationId} seq={item.seq} sender={item.sender}
+            at={item.at} now={now} content={item.content} trash>
               <Text size={100} className={styles.muted}>删除于 {formatClock(item.deletedAt)}</Text>
               <Button appearance="secondary" disabled={restoring === key} icon={restoring === key ? <Spinner size="tiny" /> : null}
                 aria-label={'恢复消息 ' + item.seq} onClick={() => restore(item)}>恢复</Button>
-            </div>
-          </article>;
+          </ArchiveMessage>;
         })}
-      </section>) : null}
+      </ArchiveDay>) : null}
       {phase === 'ready' && nextBefore ? <div className={styles.actions}>
         <Button appearance="secondary" disabled={loadingMore} icon={loadingMore ? <Spinner size="tiny" /> : null}
           onClick={() => void loadMore()}>加载更多</Button>

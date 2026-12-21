@@ -33,6 +33,7 @@ export async function verifySurfaces({ chromium, bundle, suite, seal, themes, ch
             assert.ok(Object.hasOwn(bundle.client.journal?.events??{},args.event),'undeclared client log');
             return true;
           }
+          if(method==='permissions.request'||method==='permissions.has')return bundle.permissions.includes(args.permission);
           if(method==='theme.get')return init.theme;
           if(method==='pickConversation')return init.context.conversations[0]?.id??null;
           if(method==='settings.unlock'||method==='settings.unlockPasskey'){
@@ -40,6 +41,21 @@ export async function verifySurfaces({ chromium, bundle, suite, seal, themes, ch
             const op=bundle.access?.operations.find(item=>item.kind===kind);
             assert.ok(op,'missing settings operation');
             return suite.command(op.name,{});
+          }
+          if(method==='settings.showCollection'){
+            assert.ok(bundle.access?.nativeCollection&&bundle.permissions.includes('message.collection.v1'));
+            assert.ok(args.scope==='all'||init.context.conversations.some(c=>c.id===args.scope));
+            return true;
+          }
+          if(method==='settings.collection'){
+            assert.ok(bundle.access?.collection&&bundle.permissions.includes('message.collection.v1'));
+            assert.ok(args.input.scope==='all'||init.context.conversations.some(c=>c.id===args.input.scope));
+            return suite.collection(args.input);
+          }
+          if(method==='locateMessage'){
+            assert.ok(init.context.conversations.some(c=>c.id===args.conversation));
+            assert.ok(Number.isSafeInteger(args.seq)&&args.seq>0);
+            return true;
           }
           if(method==='settings.run')return suite.command(args.name,args.input);
           if(method==='command')return suite.command(args.name,args.input);
@@ -52,6 +68,11 @@ export async function verifySurfaces({ chromium, bundle, suite, seal, themes, ch
           iframe.setAttribute('sandbox','allow-scripts');
           iframe.style.cssText='visibility:hidden;width:100%;height:720px;border:0;display:block';
           const send=payload=>iframe.contentWindow.postMessage({source:'closechat.host',...payload},'*');
+          const conversations=init.context.conversations;
+          window.revokeConversations=()=>{
+            Object.assign(init.context,{conversationAccess:false,conversations:[]});
+            send({type:'event',event:'context',data:init.context});
+          };
           window.addEventListener('message',async event=>{
             const message=event.data;
             if(event.source!==iframe.contentWindow||message?.source!=='closechat.plugin')return;
@@ -66,6 +87,10 @@ export async function verifySurfaces({ chromium, bundle, suite, seal, themes, ch
             const {method,id,args}=message;
             const value=await window.answer({method,args});
             send({type:'response',id,ok:true,value});
+            if(method==='permissions.request'&&value&&args.permission==='client.conversations.v1'){
+              Object.assign(init.context,{conversationAccess:true,conversations});
+              send({type:'event',event:'context',data:init.context});
+            }
             if(method==='openPage'){
               history.push({...init.context});
               Object.assign(init.context,args);
@@ -89,7 +114,8 @@ export async function verifySurfaces({ chromium, bundle, suite, seal, themes, ch
               source:'closechat.host',type:'event',event:'menu.action',data:id,
             },'*'),id);
           };
-          await suite.surface({frame:page.frameLocator('iframe'),events,width,id:surface.id,menuAction});
+          const revokeConversations=()=>page.evaluate(()=>window.revokeConversations());
+          await suite.surface({revokeConversations,frame:page.frameLocator('iframe'),events,width,id:surface.id,menuAction});
           assert.ok(!hasError,'script error');
           console.log('[surface]',bundle.id,surface.id,width,mode);
         } catch(error) {

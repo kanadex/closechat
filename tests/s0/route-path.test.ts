@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createVisits, resumePath, pluginSettingsTarget, tabResume, profileHref, profileUsername, settingsSection } from '../../packages/frontend/src/route-path.ts';
+import { createVisits, resumePath, pluginSettingsTarget, tabResume, profileHref, profileUsername, settingsDocument, settingsSection } from '../../packages/frontend/src/route-path.ts';
 
 test('the same URL retains a reading position only for a return or tab switch', () => {
   const visits = createVisits('/messages');
@@ -38,10 +38,18 @@ test('plugin subpages resume without carrying arbitrary queries or replaying mes
   const base = '/settings/plugins/example.test/preferences';
   const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const path = base + '?page=rules&conversation=' + id;
+  const global='/messages/'+id+'/plugins/example.test?page=rules&global=1';
+  assert.equal(resumePath(global+'&ticket=secret'),global);
+  assert.equal(resumePath(base+'?global=1'),base);
   assert.equal(resumePath(path + '&other=private'), path);
   assert.equal(resumePath('/messages/abc?seq=12&media=one'), '/messages/abc');
   assert.equal(resumePath(base + '?page=../../other&conversation=bad'), base);
-  assert.equal(resumePath('/settings/veil?page=keys'), '/settings/veil?page=keys');
+  const item={preinstalled:true,bundle:{id:'example.test',client:{surfaces:[{slot:'settings.page',id:'preferences',legacySettings:'old'}]}}};
+  const canonical='plugins/example.test/preferences';
+  for(const p of ['/settings/old','/settings/plugins/example.test',base+'?page=keys'])assert.equal(settingsDocument(p,[item]),canonical);
+  assert.equal(settingsDocument('/settings/old',[{...item,preinstalled:false}]),'root');
+  assert.equal(settingsDocument('/settings/old',[item,item]),'root');
+  assert.equal(settingsDocument('/settings/privacy',[item]),'privacy');
   assert.equal(resumePath('/plugins/example.test?page=keys'), '/plugins/example.test');
   const visits = createVisits(base);
   const original = visits.get();

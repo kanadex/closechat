@@ -20,12 +20,13 @@ export interface ClientManifest {
 export type SurfaceSlot = 'appearance.accent'|'settings.page'|'primary.navigation';
 /** The build inlines entry into html; the package always carries both fields. */
 export interface ClientSurface {
+  legacySettings?:string;
   id:string; title:string; description?:string | undefined; icon?:'puzzle'|'palette'|'lock'|'note'|'shield'|'wrench' | undefined;
   pages?:{id:string;title:string;parent?:string}[]; slot:SurfaceSlot; entry:string; html?:string | undefined;
 }
 export interface SurfaceThemeOption { id:string; label:string; color:string }
 export interface SurfaceTheme { mode:'light'|'dark'; preference:'light'|'dark'|'system'; accent:string; options:SurfaceThemeOption[]; tokens:Record<string,string|number> }
-export interface SurfaceContext { page:string|null; scope:string|null; conversations:{id:string;label:string;peerId:string}[]; local:Record<string,boolean>; passkeysSupported:boolean; passkeyAddress?:{issue:'loopback';localOrigin:string}|{issue:'ip'|'insecure'}|null }
+export interface SurfaceContext { conversationAccess?:boolean; page:string|null; scope:string|null; conversations:{id:string;label:string;peerId:string}[]; local:Record<string,boolean>; passkeysSupported:boolean; passkeyAddress?:{issue:'loopback';localOrigin:string}|{issue:'ip'|'insecure'}|null }
 export interface SurfaceInit { plugin:{id:string;name:string;version:string}; surface:{id:string;title:string}; theme:SurfaceTheme; context:SurfaceContext }
 export interface SurfaceHostApi {
   /** Resolves after the host has delivered the initial context. */
@@ -38,13 +39,18 @@ export interface SurfaceHostApi {
     onAction(listener:(id:string)=>void):()=>boolean;
   };
   settings:{
+    showCollection(scope?:string|null):Promise<boolean>;
+    collection(scope?:string|null,cursor?:unknown):Promise<{items:{conversation:string;seq:number;sentAt:number;day:string;clock:string;own:boolean;preview:string;kind:'text'|'attachment'|'record'}[];cursor?:unknown}>;
     unlock<T=unknown>(secret:string):Promise<T>;
     unlockPasskey<T=unknown>():Promise<T>;
     run<T=unknown>(name:string,input?:object):Promise<T>;
     lock():Promise<boolean>;
+    onWindowBlur(listener:()=>void):()=>boolean;
     onLock(listener:()=>void):()=>boolean;
   };
   back():Promise<boolean>;
+  locateMessage(conversation:string,seq:number):Promise<boolean>;
+  readonly permissions:{has(permission:string):Promise<boolean>; request(permission:string):Promise<boolean>};
   pickConversation():Promise<string|null>;
   openPage(page:string|null, scope?:string|null):Promise<boolean>;
   onContext(listener:(context:SurfaceContext)=>void):()=>boolean;
@@ -165,7 +171,7 @@ export interface PasskeyAssertionCredential { id:string; authenticatorData:strin
 export interface PasskeyRegistrationOptions {
   challenge:string; rp:{id:string;name:string}; user:{id:string;name:string;displayName:string};
   pubKeyCredParams:{type:'public-key';alg:number}[]; timeout:number; attestation:'none';
-  authenticatorSelection:{authenticatorAttachment:'platform';residentKey:'discouraged';userVerification:'required'};
+  authenticatorSelection:{authenticatorAttachment?:'platform';residentKey:'preferred'|'discouraged';userVerification:'required'};
   excludeCredentials:{type:'public-key';id:string}[];
 }
 export interface PasskeyAssertionOptions { challenge:string; rpId:string; timeout:number; userVerification:'required'; allowCredentials:{type:'public-key';id:string}[] }
@@ -174,14 +180,14 @@ export type StoredMessage<T extends MessageContent> = {conversation_id:string;se
 /** Called at page entry. false denies, zero allows while present, otherwise 30..3600 seconds of inactivity. */
 export type ActiveView<T>=(input:{settings:T;conversation:string;deviceRef:string})=>false|number;
 export interface AccessContract {
-  activeView?:true;
+  nativeCollection?:true;collection?:true;activeView?:true;
   table:string;passwordField:string;alternateField?:string;credentialsField?:string;alternateInput?:string;
   operations:{name:string;kind:'status'|'create'|'open'|'manage'|'end'|'alternate'|'enroll'|'attest'|'openChallenge'|'openKey'|'challenge'|'scan'|'mark'|'view'|'viewKey'|'release'|'releaseKey';
     fields?:Record<string,'string'|'boolean'|'integer'|'password'|'json'|'optional-json'>;outputs?:string[]}[];
 }
 export interface InteractionItem {
   id:string;label:string;icon:Glyph;slot:'chat.toolbar'|'selection.toolbar'|'message.context'|'message.bubble';
-  target:'normal'|'owned'|'visible'|'none';limit?:number;recent?:true;
+  target:'normal'|'owned'|'visible'|'none';limit?:number;recent?:true;collection?:true;
 }
 export interface Interactions {
   idle:Glyph;active?:Glyph;status?:string;lifetimeMs?:number;items:InteractionItem[];errors?:Record<string,string>;
@@ -192,10 +198,10 @@ export interface InteractionEvent<S=unknown> {
     status?:S;local:Record<string,boolean>;scopedSettings:boolean;value?:string;output?:unknown;passkeysSupported:boolean};
 }
 export type InteractionReply =
-  | {kind:'notice';text:string} | {kind:'settings';scoped:boolean} | {kind:'conceal'}
+  | {kind:'notice';text:string} | {kind:'settings';scoped:boolean;page?:string} | {kind:'conceal'}
   | {kind:'command';name:string;input?:unknown}
   | {kind:'dialog';title:string;hint:string;confirm:string;blur?:boolean;field?:string;operation?:string;success?:string;
-      shortcut?:string;key?:{start:string;finish:string;label:string}};
+      shortcut?:string;shortcutPage?:string;key?:{start:string;finish:string;label:string}};
 
 // Page programs describe controls, never markup or callbacks. Host owns rendering and input state.
 export type ViewTone = 'default'|'muted'|'warning'|'danger';

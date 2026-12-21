@@ -34,7 +34,8 @@ export async function catalog({desktop, mark, bundle, bundleToPackage}) {
     name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(external)),
   });
   await desktop.getByText('本地偏好',{exact:true}).waitFor();
-  await desktop.getByRole('button',{name:'批准并安装，暂不启用'}).click();
+  await desktop.getByRole('button',{name:'审核安装'}).click();
+  await desktop.getByRole('dialog').getByRole('button',{name:'确认安装'}).click();
   const installed=desktop.locator('[data-plugin="fixture.palette"]');
   await installed.getByRole('switch').press('Space');
   await installed.locator('input:checked').waitFor({state:'attached'});

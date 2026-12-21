@@ -161,6 +161,21 @@ export async function materialize(account:string,index:Catalog,decisions:Record<
       }
     }
     if(fetchCatalog&&current()){
+      // A policy-only review pauses execution. Keep the exact cached resource
+      // behind the gate, after active packages have taken their budget. Never
+      // download, activate or retain an expanded grant in this pass.
+      for(const item of index.items){
+        const decision=wants(item);
+        if(!decision.reprompt||!decision.available||decision.added.length||!item.asset||keep.has(item.asset))continue;
+        const cached=await read(store,item.asset);
+        if(!cached||!current())continue;
+        try{
+          await verifyResource(item,cached,webProfile);
+          const bytes=new Blob([JSON.stringify(cached)]).size;
+          if(bytes<=budget){budget-=bytes;keep.add(item.asset);}
+        }catch{/* Invalid resources are pruned. */}
+      }
+      if(!current())throw Error('plugin_stale');
       await prune(store,keep);
       // Remove only the previous profile of this same user after migration.
       const previous={...webProfile,features:webProfile.features.filter(f=>f!=='diagnostics.ts.v1')};

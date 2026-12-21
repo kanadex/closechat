@@ -6,10 +6,13 @@
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontalRegular } from '@fluentui/react-icons';
-import { AppMenu, frameAnchor, type Anchor } from '../surface-motion.tsx';
+import { triggerCenter, AppMenu, frameAnchor, type Anchor } from '../surface-motion.tsx';
 import { Button, MenuTrigger, MenuList, MenuItem, MenuPopover, Text, makeStyles } from '@fluentui/react-components';
 import {PluginFault,sourceFrames} from '../../../plugin-loader/diagnostics.ts';
-import type { ClientSurface } from '@closechat/shared/plugins';
+import { ArchiveDay, ArchiveMessage } from '../pages/message-settings.tsx';
+import { useCalendarClock } from '../calendar-clock.ts';
+import { startOfDay } from '../format.ts';
+import type { ClientSurface, CollectionView } from '@closechat/shared/plugins';
 import { sealSurfaceDocument, surfaceLocations } from '../../../plugin-loader/ui-surface.ts';
 import { PageHeader, PageSpinner, SettingsBody } from '../ui.tsx';
 import { PageTransition } from '../motion.tsx';
@@ -19,12 +22,12 @@ import { useAppToast } from '../feedback.tsx';
 import { useThemeMode } from '../theme.tsx';
 import { themeFor } from '../theme-ramp.ts';
 import { invokeClientHostCall, PluginSettingsPage } from '../plugin-web.tsx';
-import { trace, recordEvent, recordSuccess, pluginState, type Entry } from './runtime.ts';
+import { pendingApproval, reviewEntry, requestRight, cancelRight, useConversationAccess, hasRight, conversationRight, trace, recordEvent, recordSuccess, pluginState, type Entry } from './runtime.ts';
 import { sessionStore, conversationsStore, useStore } from '../stores.ts';
 import { usePluginLocal, readPluginLocal, setPluginLocal } from './preferences.ts';
 import { settingsAccess } from './settings-access.ts';
 import { ApiError } from '../api.ts';
-import { pluginSettingsTarget, settingsSection } from '../route-path.ts';
+import { pluginSettingsTarget, settingsDocument } from '../route-path.ts';
 import { passkeysSupported, passkeyAddress } from './passkeys.ts';
 
 
@@ -107,11 +110,80 @@ function savePreference(key: string, value: unknown): boolean {
   return true;
 }
 
+type CollectionRequest={
+  path:string; scope:string;
+  read:(cursor:CollectionView['cursor'])=>Promise<CollectionView>;
+};
+
+// The isolated document can choose the filter, never the message data, the
+// sender identity, the media ticket or a destination outside the current page.
+function NativeCollection({request}:{request:CollectionRequest}){
+  const now=useCalendarClock();
+  const conversations=useStore(conversationsStore).conversations;
+  const [history,setHistory]=useState<CollectionView['cursor'][]>([undefined]);
+  const [page,setPage]=useState<CollectionView>();
+  const [error,setError]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    setError(false);
+    setPage(undefined);
+    queueMicrotask(()=>{
+      if(live)void request.read(history.at(-1)).then(next=>{if(live)setPage(next);},()=>{if(live)setError(true);});
+    });
+    return ()=>{live=false;};
+  },[request,history]);
+  if(error)return <Button onClick={()=>setHistory([...history])}>重新加载</Button>;
+  if(!page)return <PageSpinner/>;
+  const days=new Map<number,CollectionView['items']>();
+  for(const item of page.items){
+    const day=startOfDay(item.sentAt);
+    const items=days.get(day)??[];
+    items.push(item);
+    days.set(day,items);
+  }
+  const jump=(row:CollectionView['items'][number])=>{
+    if(currentPath()===request.path&&conversations.some(c=>c.conversation_id===row.conversation))
+      navigate('/messages/'+row.conversation+'?from=plugin&seq='+row.seq);
+  };
+  return <div data-plugin-collection="">
+    {!page.items.length&&<Text>暂无消息</Text>}
+    {Array.from(days,([day,items])=><ArchiveDay key={day} day={day} now={now}>
+      {items.map(row=><ArchiveMessage key={row.conversation+':'+row.seq} conversation={row.conversation} seq={row.seq}
+        sender={row.sender} at={row.sentAt} now={now} content={row.content} ticket={row.ticket}>
+        <Button disabled={!conversations.some(c=>c.conversation_id===row.conversation)} onClick={()=>jump(row)}>定位</Button>
+      </ArchiveMessage>)}
+    </ArchiveDay>)}
+    {(history.length>1||page.cursor)&&<div style={{display:'flex',gap:8,justifyContent:'flex-end',marginBlock:12}}>
+      <Button disabled={history.length===1} onClick={()=>setHistory(history.slice(0,-1))}>上一页</Button>
+      <Button disabled={!page.cursor} onClick={()=>setHistory([...history,page.cursor])}>下一页</Button>
+    </div>}
+  </div>;
+}
+
 type HeaderAction = { id:string; label:string; disabled:boolean; select:()=>void };
 type FrameProps = { setMenu?:(items: HeaderAction[])=>void; onLayout?:(ready:boolean)=>void;
   entry: Entry; surface: ClientSurface; minHeight?: number; route?: string; conversation?: string | undefined };
 
-export function PluginSurface({ entry, surface, route, conversation, setMenu, onLayout, minHeight = 120 }: FrameProps) {
+function leavesDocument(route:string|undefined, live:string) {
+  if (!route || route.split('?')[0] === live.split('?')[0]) return false;
+  const entries = pluginState.get().entries;
+  const from = settingsDocument(route, entries);
+  return !from.startsWith('plugins/') || from !== settingsDocument(live, entries);
+}
+
+export function PluginSurface(props: FrameProps) {
+  const live = useLivePath();
+  const leaving = leavesDocument(props.route, live);
+  // Back during a fade can reuse the outgoing React tree. A retired sandbox
+  // must never become interactive again, even for one frame.
+  const [visit, setVisit] = useState({ leaving, key: 0 });
+  if (visit.leaving !== leaving) {
+    setVisit({ leaving, key: leaving ? visit.key : visit.key + 1 });
+  }
+  return <SurfaceDocument key={visit.key} {...props} leaving={leaving} />;
+}
+
+function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayout, minHeight = 120, leaving }: FrameProps & { leaving:boolean }) {
   const classes = useStyles();
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(minHeight);
@@ -136,11 +208,18 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
   const { mode, accent, accentOptions, isDark, setAccent } = useThemeMode();
   const pluginId = entry.bundle.id;
   const path = route ?? '';
-  const liveRoute = useLivePath();
+  const [collection,setCollection]=useState<CollectionRequest>();
+  useLayoutEffect(()=>{setCollection(undefined);},[path]);
+  const retired = useRef(false);
+  const [erased, erase] = useState(false);
   const revoke = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
-    if (route && liveRoute.split('?')[0] !== route.split('?')[0]) revoke.current?.();
-  }, [liveRoute, route]);
+    if (!leaving) return;
+    // PageTransition owns the inert outgoing DOM. Close the bridge and the
+    // grant now, without replacing the painted page with a password form.
+    retired.current = true;
+    revoke.current?.();
+  }, [leaving]);
   const [picker, setPicker] = useState<{anchor:Anchor|null}>();
   const complete = useRef<((value: string | null) => void) | null>(null);
   const finishPicker = (value: string | null) => {
@@ -154,11 +233,14 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
   const page = surface.pages?.find(item => item.id === query.get('page'))?.id ?? null;
   const conversations = useStore(conversationsStore).conversations;
   const local = usePluginLocal(pluginId);
-  const canConversations = Boolean(entry.bundle.permissions.includes('client.conversations.v1') && entry.bundle.client?.context?.includes('conversations'));
-  const requestedScope = conversation ?? query.get('conversation');
+  const canConversations = useConversationAccess(entry);
+  useLayoutEffect(()=>{
+    if(!canConversations&&complete.current)finishPicker(null);
+  },[canConversations]);
+  const requestedScope = query.get('conversation') ?? (conversation && query.get('global')==='1' ? null : conversation);
   const scope = canConversations && requestedScope && /^[a-f0-9-]{36}$/i.test(requestedScope) ? requestedScope : null;
   const context = useMemo(() => ({
-    page, scope,
+    page, scope, conversationAccess:canConversations,
     conversations: canConversations ? conversations.map(conversation => ({
       id: conversation.conversation_id,
       label: conversation.peer_nickname || conversation.peer_username || '会话',
@@ -205,7 +287,7 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
   }, [pluginId, surface.id, document]);
 
   useEffect(() => {
-    if (!ready.current || !frame.current?.contentWindow) return;
+    if (retired.current || !ready.current || !frame.current?.contentWindow) return;
     const encoded = JSON.stringify(theme);
     if (encoded === lastTheme.current) return;
     lastTheme.current = encoded;
@@ -213,7 +295,7 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
   }, [theme]);
 
   useEffect(() => {
-    if (!ready.current) return;
+    if (retired.current || !ready.current) return;
     frame.current?.contentWindow?.postMessage({ source: 'closechat.host', type: 'event', event: 'context', data: context }, '*');
   }, [context]);
 
@@ -222,13 +304,21 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
     if (!document) return;
     const owner=latest.current.entry.bundle;
     let alive=true;
+    const validRequest=()=>alive&&!retired.current&&ready.current&&!window.document.hidden&&
+      latest.current.path===currentPath()&&latest.current.surface.slot==='settings.page';
     const send = (message: unknown) => {
-      if(!alive)return false;
+      if(!alive||retired.current)return false;
       const target = frame.current?.contentWindow;
       if (target) target.postMessage(message, '*');
       return Boolean(target);
     };
     const access = settingsAccess(pluginId, entry.bundle.access, () => {
+      if (!alive) return;
+      if (retired.current) {
+        trace(owner,'设置授权已清除 · 页面退场',mounting.current);
+        return;
+      }
+      setCollection(undefined);
       trace(owner,'设置授权已清除 · 页面存续',mounting.current);
       send({source:'closechat.host',type:'event',event:'locked'});
     }, () => {
@@ -237,14 +327,31 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
         !readPluginLocal(pluginId)[state.entry.bundle.client?.blurPreference??''] &&
         state.path===currentPath() && !window.document.hidden;
     });
-    revoke.current = access.lock;
-    const hide = () => { if (window.document.hidden) access.lock(); };
+    revoke.current = () => {
+      cancelRight(validRequest);
+      access.lock();
+    };
+    const clear = () => {
+      if (retired.current) erase(true);
+      cancelRight(validRequest);
+      access.lock();
+    };
+    const hide = () => { if (window.document.hidden) clear(); };
     window.document.addEventListener('visibilitychange', hide);
-    window.addEventListener('pagehide', access.lock);
+    window.addEventListener('pagehide', clear);
+    // Focus can move between the sandbox, breadcrumbs and native controls within one window.
+    const windowBlur = () => {
+      if (window.document.hasFocus()) return;
+      if (retired.current) { erase(true); return; }
+      const preference = owner.client?.blurPreference;
+      if (preference && readPluginLocal(pluginId)[preference]) access.lock();
+      send({source:'closechat.host',type:'event',event:'window.blur'});
+    };
+    window.addEventListener('blur', windowBlur);
     let firstPaint=0, faults=0;
     const onMessage = (event: MessageEvent) => {
       const target = frame.current?.contentWindow;
-      if (!target || event.source !== target) return;
+      if (retired.current || !target || event.source !== target) return;
       const message = event.data as { source?: unknown; type?: unknown; id?: unknown; method?: unknown; args?: unknown } | null;
       if (!message || message.source !== 'closechat.plugin') return;
       if(message.type==='fault'&&alive&&document&&surface.html&&faults<12&&typeof message.args==='string'&&message.args.length<=2048){
@@ -279,7 +386,7 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
       const started=performance.now();
       const reply = (ok:boolean,value:unknown,error?:string)=>{
         if(!alive)return;
-        const visible=['settings.unlock','settings.unlockPasskey','settings.run','settings.lock','command','passkey.openLocal',
+        const visible=['settings.collection','locateMessage','settings.unlock','settings.unlockPasskey','settings.run','settings.lock','command','passkey.openLocal',
           'passkey.create','passkey.get','local.set','storage.set','theme.setAccent','pickConversation','openPage','back','navigate','copy'];
         if(visible.includes(method)||!ok){
           const name=method==='settings.run'?owner.access?.operations.find(op=>op.name===args.name)?.name:
@@ -295,12 +402,40 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
       void (async () => {
         try {
           const current = latest.current;
+          if(method==='permissions.has'||method==='permissions.request'||method==='pickConversation'){
+            const right=method==='pickConversation'?conversationRight:args.permission;
+            if(!ready.current||typeof right!=='string'||right.length>80)throw Error('plugin_invalid');
+            let granted=hasRight(current.entry,right);
+            if(!granted&&method!=='permissions.has'&&validRequest()&&window.navigator.userActivation?.isActive&&
+              window.document.activeElement===frame.current&&!complete.current){
+              granted=await requestRight(current.entry,right,frameAnchor(frame.current,args.anchor),validRequest);
+              if(!validRequest()||!hasRight(current.entry,right))granted=false;
+            }
+            if(method!=='pickConversation'){reply(true,granted);return;}
+            if(!granted){reply(true,null);return;}
+          }
           if(method==='log'){
             if(Object.keys(args).length!==1||!ready.current)throw Error('plugin_invalid');
             recordEvent(current.entry.bundle,args.event);
             reply(true,true);return;
           }
-          if (method === 'settings.unlock' || method === 'settings.unlockPasskey' || method === 'settings.run' || method === 'settings.lock') {
+          if(method==='settings.showCollection'){
+            const scope=args.scope;
+            if(!validRequest()||!access.authorized()||!current.entry.bundle.access?.nativeCollection||
+              !current.entry.bundle.permissions.includes('message.collection.v1')||
+              !current.canConversations||!hasRight(current.entry,conversationRight)||typeof scope!=='string'||
+              (scope!=='all'&&!current.context.conversations.some(c=>c.id===scope)))throw Error('plugin_invalid');
+            const valid=()=>validRequest()&&latest.current.path===current.path&&hasRight(current.entry,conversationRight);
+            setCollection({scope,path:current.path,read:cursor=>access.page(scope,cursor,valid)});
+            reply(true,true);
+            return;
+          }
+          if (method === 'settings.collection') {
+            const input=args.input as {scope?:unknown}|undefined;
+            if(!current.canConversations||!hasRight(current.entry,conversationRight)||!current.entry.bundle.permissions.includes('message.collection.v1')||
+              !input||(input.scope!=='all'&&!current.context.conversations.some(item=>item.id===input.scope)))throw Error('plugin_invalid');
+          }
+          if (method === 'settings.collection' || method === 'settings.unlock' || method === 'settings.unlockPasskey' || method === 'settings.run' || method === 'settings.lock') {
             if (!current.entry.bundle.permissions.includes('message.protect.v1') || current.surface.slot !== 'settings.page'
               || (method !== 'settings.lock' && current.path !== currentPath())) throw Error('plugin_invalid');
             const result=await access.request(method,args);
@@ -324,14 +459,16 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
             const address = current.context.passkeyAddress;
             const root = '/settings/plugins/' + current.entry.bundle.id;
             const path = currentPath();
-            const route = '/settings/' + settingsSection(path);
+            const route = current.conversation ? root : '/settings/' + settingsDocument(path,pluginState.get().entries);
             const query = current.context.page ? '?page=' + current.context.page : '';
             const destination = pluginSettingsTarget(route + query);
+            const sourceQuery=current.conversation&&!current.context.scope
+              ? query+(query?'&':'?')+'global=1' : query;
             if (!current.entry.bundle.permissions.includes('auth.passkey.v1') || current.surface.slot !== 'settings.page'
-              || current.path !== path || current.conversation || current.context.scope || current.context.local[current.entry.bundle.client?.blurPreference ?? '']
+              || current.path !== path || (!current.conversation && current.context.scope) || current.context.local[current.entry.bundle.client?.blurPreference ?? '']
               || address?.issue !== 'loopback' || !window.navigator.userActivation?.isActive || window.document.hidden
               || Object.keys(args).length || (route !== root && route !== root + '/' + current.surface.id)
-              || window.location.search !== query || !destination)
+              || window.location.search !== sourceQuery || !destination)
               throw Error('plugin_invalid');
             // Rebuild from trusted host data. No caller URL, account identifiers or session handoff.
             const link = window.document.createElement('a');
@@ -380,13 +517,21 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
             reply(true, true);
             return;
           }
+          if (method === 'locateMessage') {
+            if (!current.canConversations || !hasRight(current.entry,conversationRight) || !ready.current || current.path!==currentPath() || window.document.hidden ||
+              !current.context.conversations.some(item=>item.id===args.conversation) ||
+              typeof args.seq!=='number'||!Number.isSafeInteger(args.seq)||args.seq<1)throw Error('plugin_invalid');
+            reply(true,true);
+            navigate('/messages/'+args.conversation+'?from=plugin&seq='+args.seq);
+            return;
+          }
           if (method === 'pickConversation') {
-            if (!current.canConversations || complete.current || !ready.current) throw Error('plugin_invalid');
+            if (!hasRight(current.entry,conversationRight) || complete.current || !ready.current||current.path!==currentPath()) throw Error('plugin_invalid');
             const selected = await new Promise<string | null>(resolve => {
               complete.current = resolve;
               setPicker({anchor:frameAnchor(frame.current,args.anchor)});
             });
-            reply(true, latest.current.context.conversations.some(item => item.id === selected) ? selected : null);
+            reply(true, hasRight(current.entry,conversationRight)&&latest.current.context.conversations.some(item => item.id === selected) ? selected : null);
             return;
           }
           if (method === 'back') {
@@ -394,14 +539,16 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
             const root = window.location.pathname;
             const from = window.history.state?.returnTo;
             reply(true, true);
-            if (typeof from === 'string' && from.split('?')[0] === root) window.history.back();
+            if (typeof from === 'string' && (from.split('?')[0] === root ||
+              current.conversation && from.split('?')[0]==='/messages/'+current.conversation)) window.history.back();
             else if (window.history.state?.internal && !current.context.page && (!current.context.scope || current.conversation))
               window.history.back();
             else if(current.context.page){
               const parent=current.surface.pages?.find(p=>p.id===current.context.page)?.parent;
               const query=new URLSearchParams();
               if(parent)query.set('page',parent);
-              if(!current.conversation&&current.context.scope)query.set('conversation',current.context.scope);
+              if(current.context.scope&&current.conversation!==current.context.scope)query.set('conversation',current.context.scope);
+              if(current.conversation&&!current.context.scope)query.set('global','1');
               navigate(root+(query.size?'?'+query:''),{replace:true,intent:'back'});
             }
             else if (current.conversation) navigate('/messages/' + current.conversation, { replace: true, intent:'back' });
@@ -416,9 +563,8 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
             if (typeof args.page === 'string') query.set('page', args.page);
             if (args.scope != null) {
               if (typeof args.scope !== 'string' || !current.context.conversations.some(item => item.id === args.scope)) throw Error('plugin_invalid');
-              if (current.conversation && args.scope !== current.conversation) throw Error('plugin_invalid');
-              if (!current.conversation) query.set('conversation', args.scope);
-            }
+              if (current.conversation !== args.scope) query.set('conversation', args.scope);
+            } else if(current.conversation && current.canConversations && args.scope===null)query.set('global','1');
             reply(true, true);
             const to = window.location.pathname + (query.size ? '?' + query : '');
             if (to !== current.path) navigate(to, { returnTo: current.path });
@@ -470,17 +616,20 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
     window.addEventListener('message', onMessage);
     return () => {
       alive=false;
+      cancelRight(validRequest);
       if(ready.current||shown.current)trace(owner,'界面 '+surface.id+' · 已关闭',mounting.current);
       cancelAnimationFrame(firstPaint);
       window.removeEventListener('message', onMessage);
       window.document.removeEventListener('visibilitychange', hide);
-      window.removeEventListener('pagehide', access.lock);
+      window.removeEventListener('pagehide', clear);
+      window.removeEventListener('blur', windowBlur);
       setMenu?.([]);
       revoke.current = null;
       access.lock();
     };
   }, [document, pluginId, surface.id, setMenu, onLayout, entry.bundle.access]);
 
+  if (erased) return null;
   if (!document) return <Text role="alert">此插件的界面无法加载。</Text>;
   // The compositor also limits painting to the root raster extent. Extending
   // only the frame leaves its far edge clickable but invisible in device mode.
@@ -499,6 +648,8 @@ export function PluginSurface({ entry, surface, route, conversation, setMenu, on
     data-plugin-surface={entry.bundle.id + ':' + surface.id} data-themed={painted===document}
     style={{width:scale * 100 + '%', height:Math.ceil(height * scale), colorScheme:isDark?'dark':'light',visibility:painted===document?'visible':'hidden' }} />
     </div>
+    {collection&&collection.path===path&&canConversations&&
+      <NativeCollection key={JSON.stringify([path,collection.scope])} request={collection}/>}
     {picker && <ConversationPickerDialog anchor={picker.anchor} conversations={conversations} accountId={sessionStore.get().identity?.account_id ?? ''}
       onResult={finishPicker} />}</>;
 }
@@ -507,6 +658,7 @@ function SurfacePage({ entry, surface, settings, conversation }: {
   entry: Entry; surface: ClientSurface; settings: boolean; conversation?: string | undefined;
 }) {
   const path = usePath();
+  const canRead=useConversationAccess(entry);
   const [menu, setMenu] = useState<HeaderAction[]>([]);
   const [scrollReady, setScrollReady] = useState(false);
   const actions = menu.length ? <AppMenu>
@@ -521,20 +673,28 @@ function SurfacePage({ entry, surface, settings, conversation }: {
   const page = surface.pages?.find(item => item.id === new URLSearchParams(search).get('page'));
   const ancestors = conversation ? [{ label: '返回会话', to: '/messages/' + conversation }] : settings ? [{ label: '设置', to: '/settings' }] : [];
   const scope = new URLSearchParams(search).get('conversation');
-  const scoped = !conversation && scope && /^[a-f0-9-]{36}$/i.test(scope);
-  if (page || scoped) ancestors.push({ label: surface.title, to: root! });
+  const global = conversation && new URLSearchParams(search).get('global')==='1' && !scope;
+  const scoped = scope && /^[a-f0-9-]{36}$/i.test(scope);
+  if (page || scoped || global) ancestors.push({ label: surface.title, to: root! });
+  if (page && global) ancestors.push({label:'全局设置',to:root+'?global=1'});
   if (page && scoped) ancestors.push({ label: '指定会话', to: root + '?conversation=' + scope });
+  if(settings&&(scoped||conversation&&!global)&&entry.bundle.permissions.includes(conversationRight)&&!canRead){
+    return <><PageHeader title={surface.title} ancestors={ancestors}/><SettingsBody>
+      <Button appearance="primary" onClick={event=>void requestRight(entry,conversationRight,
+        triggerCenter(event.currentTarget),()=>currentPath()===path)}>允许访问会话列表</Button>
+    </SettingsBody></>;
+  }
   const parents=[];
   let parent=page?.parent;
   while(parent&&parents.length<16){
     const node=surface.pages?.find(p=>p.id===parent);
     if(!node)break;
-    parents.unshift({label:node.title,to:root+'?page='+node.id+(scoped?'&conversation='+scope:'')});
+    parents.unshift({label:node.title,to:root+'?page='+node.id+(scoped?'&conversation='+scope:global?'&global=1':'')});
     parent=node.parent;
   }
   ancestors.push(...parents);
   return <PageTransition path={search ?? ''} preserve>
-    <PageHeader title={page?.title ?? (scoped ? '指定会话' : surface.title)} ancestors={ancestors} actions={actions} />
+    <PageHeader title={page?.title ?? (scoped ? '指定会话' : global ? '全局设置' : surface.title)} ancestors={ancestors} actions={actions} />
     <SettingsBody scrollReady={scrollReady}>
       <PluginSurface key={entry.bundle.id + ':' + surface.id} entry={entry} surface={surface} route={path} setMenu={setMenu} onLayout={setScrollReady} conversation={conversation} minHeight={settings ? 160 : 320} />
     </SettingsBody>
@@ -555,7 +715,8 @@ export function PluginSettingsEntry({ section, conversation }: { section: string
     if (known.active && known.storageReady !== false) return <SurfacePage entry={known} surface={surface} settings conversation={conversation} />;
     return <>
       <PageHeader title={surface.title} ancestors={ancestors} />
-      <SettingsBody loading={state.pending}>{state.failed ? '无法同步插件目录，请检查连接后刷新。'
+      <SettingsBody loading={state.pending}>{pendingApproval(known)?
+        <Button appearance="primary" onClick={event=>reviewEntry(known,triggerCenter(event.currentTarget))}>查看权限</Button>:state.failed ? '无法同步插件目录，请检查连接后刷新。'
         : !state.ready ? '服务器的插件存储尚未就绪，请联系管理员完成基础表升级。'
           : known.storageReady === false ? '数据表尚未同步，插件已停止加载。'
             : known.fault ? '插件入口装载失败，已暂停此版本。'

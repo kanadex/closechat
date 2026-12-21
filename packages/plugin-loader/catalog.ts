@@ -8,10 +8,10 @@ import type { Bundle, Catalog, Installation, Negotiation, PluginProfile, PublicP
 export const webProfile:PluginProfile={
   platform:'web',loader:hostVersion,protocol:1,
   slots:['settings.page','primary.navigation','appearance.accent','chat.toolbar','selection.toolbar','message.context','message.bubble','message.badge'],
-  features:['diagnostics.ts.v1','quickjs.v1','theme.tokens.v1','pages.tree.v1','ui.view.v1','ui.surface.v1','ui.feedback.v1','ui.interaction.v1','ui.action.v1',
-    'ui.shortcut.v1','client.conversations.v1','message.text.v1','message.active.v1','server.command.v1','access.v1','motion.v1']
+  features:['ui.collection.v1','diagnostics.ts.v1','quickjs.v1','theme.tokens.v1','pages.tree.v1','ui.view.v1','ui.surface.v1','ui.feedback.v1','ui.interaction.v1','ui.action.v1',
+    'ui.shortcut.v1','client.conversations.v1','message.text.v1','message.active.v1','message.collection.v1','server.command.v1','access.v1','motion.v1']
 };
-const legacy:PluginProfile={...webProfile,loader:'1.0.0',features:webProfile.features.filter(f=>!['message.active.v1','theme.tokens.v1','pages.tree.v1'].includes(f))};
+const legacy:PluginProfile={...webProfile,loader:'1.0.0',features:webProfile.features.filter(f=>!['message.active.v1','message.collection.v1','theme.tokens.v1','pages.tree.v1'].includes(f))};
 
 export function distribution(item:Pick<Installation,'policy'|'distribution'>) {
   return item.distribution??{automatic:item.policy!=='optional',defaultEnabled:item.policy==='recommended'||item.policy==='required',prompt:0};
@@ -35,7 +35,7 @@ export function negotiate(bundle:Bundle,p:PluginProfile):Negotiation{
     client.program&&'quickjs.v1',client.view&&'ui.view.v1',client.surfaces?.length&&'ui.surface.v1',
     client.interactions&&'ui.interaction.v1',client.feedback&&'ui.feedback.v1',client.motion&&'motion.v1',
     client.actions?.length&&'ui.action.v1',client.context?.length&&'client.conversations.v1',
-    client.text&&'message.text.v1',bundle.access&&'access.v1',bundle.access?.activeView&&'message.active.v1',
+    client.text&&'message.text.v1',bundle.access&&'access.v1',bundle.access?.activeView&&'message.active.v1',bundle.access?.collection&&'message.collection.v1',bundle.access?.nativeCollection&&'ui.collection.v1',
     bundle.permissions.includes('ui.shortcut.v1')&&'ui.shortcut.v1',
     bundle.permissions.includes('server.command.v1')&&'server.command.v1',
   ];
@@ -90,7 +90,7 @@ function fitsLegacy({bundle:b,distribution}:PublicPlugin){
     !c?.interactions&&!c?.blurPreference&&!c?.feedback&&!c?.motion&&!c?.text&&
     !c?.surfaces?.some(s=>s.pages)&&!c?.slots.includes('message.bubble')&&
     b.permissions.length<=32&&!b.permissions.some(p=>['theme.tokens.v1','ui.message.bubble.v1',
-      'ui.feedback.v1','ui.interaction.v1','message.text.v1','message.active.v1','storage.objects.v1'].includes(p));
+      'ui.feedback.v1','ui.interaction.v1','message.text.v1','message.active.v1','message.collection.v1','storage.objects.v1'].includes(p));
 }
 
 export async function publishCatalog(source:Catalog,profile?:PluginProfile):Promise<Catalog>{

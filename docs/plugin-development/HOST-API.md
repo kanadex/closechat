@@ -99,12 +99,16 @@ window.closechat.resize(Math.ceil(document.body.getBoundingClientRect().height))
 | `theme.get()` | 无 | 当前 `{ mode, preference, accent, options, tokens }`；`options` 只含标签、颜色与插件前缀标识 |
 | `theme.setAccent(id)` | `<插件标识>/<色板键>` | 需要 `theme.palette.v1`，只接受本插件色板，写回本机主题偏好 |
 | `theme.onChange(listener)` | 回调 | 浅深主题或强调色变化时推送，返回取消监听函数 |
-| `openPage(page,scope)` / `back()` | 清单声明的子页或 null，可选会话 ID | 请求进入子页或返回，保留原设置或会话上下文 |
+| `openPage(page,scope)` / `back()` | 清单声明的子页或 null，可选会话 ID | 请求进入子页或返回。聊天内省略范围保留起始会话，显式 null 切到同一设置文档的全局范围，指定 ID 必须来自宿主上下文 |
 | `onContext(listener)` | 回调 | 路由、会话列表或本机偏好变化时收到新上下文，返回解除订阅函数 |
 | `menu.set(items)` / `menu.onAction(listener)` | 最多 8 个动作及选择回调 | 设置或主导航页面的右上角菜单，回传选中的动作 ID。空数组撤下按钮 |
+| `locateMessage(conversation, seq)` | 当前会话目录的 ID 和正安全整数 | 需要 `client.conversations.v1` 和会话上下文。交给聊天时间线定位，不向调用方返回正文 |
+| `settings.onWindowBlur(listener)` | 无参数通知，返回取消监听函数 | 顶层浏览器窗口失焦。面包屑、会话选择器和 iframe 之间移动焦点仍在窗口内。授权失效仍以 `settings.onLock` 为准 |
+| `settings.showCollection(scope)` | 会话 ID 或 null，默认全部 | 在集合读取条件上声明 `access.nativeCollection: true`，客户端需支持 `ui.collection.v1`。宿主负责读取、日期分组、只读气泡、翻页和定位，返回受理结果。插件不能指定消息内容、媒体票据或原生渲染参数 |
+| `settings.collection(scope, cursor)` | 会话 ID 或 null、上一页返回的不透明游标 | 需要 `access.collection`、`message.collection.v1` 和已验证的设置页。返回最多 20 个预览及可选 cursor。预览含会话、序号、收发方向、类型、文字、sentAt 和宿主格式化的 day、clock，切换筛选时丢弃旧游标 |
 | `pickConversation()` | 无 | 需要会话权限及上下文声明。使用宿主搜索和单选列表，取消返回 null |
 | `settings.unlock(secret)` / `settings.unlockPasskey()` / `settings.run(name,input)` | 口令、系统验证或设置命令 | 只允许保护提供者的设置界面。宿主保管单次票据，命令结果不含票据。授权范围见[设置会话](../../plugins/builtin/veil/docs/interface/01-SETTINGS-AND-SHARED-COMPUTER.md) |
-| `settings.lock()` / `settings.onLock(listener)` | 无或回调 | 丢弃授权并通知插件清空敏感界面。超时、离开页面及隐藏时自动失效 |
+| `settings.lock()` / `settings.onLock(listener)` | 无或回调 | 仍在当前页时通知插件清空敏感界面。超时、隐藏和离开页面均会丢弃授权。[文档退场](../plugin-loader/UI-SURFACES.md#设置文档退场)时桥接立即关闭，不保证收到最后一次通知 |
 | `navigate(to)` | 站内路径 | 只接受以单个 `/` 开头的非认证路径，拒绝协议相对路径与控制字符 |
 | `toast(tone, message)` | `success`、`info`、`warning`、`error` 与消息 | 走统一右上角通知，消息最长 300 字符 |
 | `resize(height, options?)` | 内容高度，单位为 CSS 像素 | 宿主取整并限制在 60 到 4000，拒绝非有限数值。临时屏幕可传 `{ transient: true }` 暂停路由滚动恢复 |
@@ -319,6 +323,10 @@ export const activeView: ActiveView<{ allowed: string[] }> =
 这个同步入口只在前台进入会话且有已配置账号时运行，使用与 inspect 同级的隔离和输入预算。参数还包含 conversation。返回 false 表示不授权，0 表示持续在场，30 至 3600 的整数表示最长闲置秒数。页面的键盘、指针、滚轮和触摸输入可以续闲置时间，服务端独立限制每次连接续期不超过 30 秒。客户端活动是登录设备报告的事实，无法证明真人在看。高敏感场景应维持立即遮蔽。
 
 宿主协议见[在场授权](../plugin-loader/PROTOCOL.md#在场授权)。自定义审批仍须组合已批准的验证原语，不能通过扩充 JSON 字段自授新的凭据种类。
+
+## 界面权限
+
+隔离设置页通过 [permissions.has 与 permissions.request](../plugin-loader/UI-SURFACES.md#运行期间请求权限) 查询和申请已声明的能力。优先直接调用宿主会话选择器。只有自定义流程需要提前判断时才单独询问。客户端代码无法替尚未审核的新版本申请运行权限，服务端任务也无法向任意在线用户弹出授权窗口。
 
 ## 发现服务与任务撤销
 

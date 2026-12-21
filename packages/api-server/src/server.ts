@@ -19,6 +19,7 @@ import { deviceBus, loginEvents,loginProxies } from './devices.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { AdmissionLimiter, createAdmissionRedis } from './rate-limit.ts';
 import { createChatIngress } from './http.ts';
+import { catalogBus } from './plugins/loader.ts';
 import { handlePluginRoute } from './plugins/http.ts';
 import { startPluginScheduler } from './plugins/scheduler.ts';
 import { ChatSessions } from './session.ts';
@@ -91,6 +92,7 @@ async function main(): Promise<void> {
     },
   });
   const sealBytes = (deviceId: string, plaintext: Uint8Array) => store.sealForDevice(deviceId, Buffer.from(plaintext));
+  const catalog=catalogBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const bus=deviceBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),account=>gateway.refreshDevices(account));
   const deviceChange=async(account:string)=>{await gateway.refreshDevices(account);await bus.notify(account);};
   store.onReplay=deviceChange;
@@ -164,6 +166,7 @@ async function main(): Promise<void> {
       const listener = ingress.listening ? new Promise<void>(resolve => ingress.close(() => resolve())) : Promise.resolve();
       clearInterval(changes);
       pluginScheduler?.stop();
+      catalog.close();
       bus.close();
       redis.disconnect();
       await devPage.current?.close().catch(() => undefined);
@@ -236,14 +239,18 @@ async function main(): Promise<void> {
       let revision = await store.plugins.reportServerEntries();
       let trust=store.plugins.store.trustRevision();
       let running = false, failed = false;
-      changes = setInterval(async () => {
-        if (running || stopping) return;
+      let again=false,invalidated=false;
+      const reconcile = async () => {
+        if(stopping)return;
+        if(running){again=true;return;}
         running = true;
+        const force=invalidated;
+        invalidated=false;
         try {
           const [rows] = await store.plugins.db.query('SELECT revision FROM plugin_registry WHERE slot=1');
           const next = Number((rows as {revision:number}[])[0]?.revision ?? 0);
           const changed=store.plugins.store.trustRevision();
-          if (next !== revision||changed!==trust) {
+          if (force||next !== revision||changed!==trust) {
             revision = await store.plugins.reportServerEntries();
             trust=changed;
             gateway.notifyCatalogChange();
@@ -252,11 +259,18 @@ async function main(): Promise<void> {
           if(failed)await store.plugins.note('host','插件目录读取恢复');
           failed=false;
         } catch {
+          invalidated ||= force;
           if(!failed)await store.plugins.note('host','插件目录刷新失败，等待重试','error');
           failed=true;
         }
-        finally { running = false; }
-      },5000);
+        finally {
+          running=false;
+          if(again){again=false;queueMicrotask(()=>void reconcile());}
+        }
+      };
+      if(redis.status==='ready')await catalog.start(()=>{invalidated=true;void reconcile();}).catch(()=>log('warn','插件目录订阅暂不可用'));
+      // Reconcile CLI edits, local trust files and missed invalidations after an outage.
+      changes = setInterval(reconcile,5000);
       changes.unref();
       pluginScheduler = startPluginScheduler(store.plugins);
       pluginScheduler.start();

@@ -1,5 +1,5 @@
 /*
- * Platform-authenticator verification shared by separate relying contexts.
+ * WebAuthn verification shared by separate relying contexts.
  * Only ES256 and RS256 are accepted. Attestation is not used as an identity
  * signal; registration checks the RP ID hash, user-presence and user-verification
  * flags, then stores the public key. Challenges stay in the requesting process and are
@@ -8,7 +8,7 @@
 import { isIP } from 'node:net';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as verifySignature, type JsonWebKey } from 'node:crypto';
 
-export interface StoredPasskey { rpId?:string; id: string; publicKey: string; signCount: number; createdAt: number }
+export interface StoredPasskey { rpId?:string; userHandle?:string; id: string; publicKey: string; signCount: number; createdAt: number }
 export interface WebAuthnExpectation { challenge: string; origin: string; rpId: string }
 export interface RegistrationCredential { id: string; clientDataJSON: string; attestationObject: string }
 export interface AssertionCredential { id: string; authenticatorData: string; clientDataJSON: string; signature: string; userHandle?: string | null | undefined }

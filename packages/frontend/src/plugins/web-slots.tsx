@@ -28,7 +28,7 @@ const useStyles = makeStyles({
 });
 type Dialog=Extract<InteractionReply,{kind:'dialog'}>;
 type Pending={item:InteractionItem;rows:TimelineMessage[];opened:number;dialog:Dialog};
-type Scope={entry:Entry;ui:Interactions;run:(item:InteractionItem,rows:TimelineMessage[],target:HTMLElement)=>void;
+type Scope={conversation:string;whole:boolean;entry:Entry;ui:Interactions;run:(item:InteractionItem,rows:TimelineMessage[],target:HTMLElement)=>void;
   visible:Map<number,Temporary>};
 type Temporary={content:MessageContent;ticket:string|undefined};
 const MenuMessages=createContext<TimelineMessage[]>([]);
@@ -55,7 +55,7 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
     return receipt;
   }
   const local=usePluginLocal(pluginId);
-  const [blur,setBlur]=useState(false);
+  const [displayBlur,setDisplayBlur]=useState(false);
   const restricted=!!local[bundle.client?.blurPreference??''];
   const [pending,request]=useState<Pending>();
   const [secret,setSecret]=useState('');
@@ -74,17 +74,58 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
   const visit=useActiveView(pluginId,conversation,active,latest);
   const visible=useMemo(()=>active&&visit.rows.size?new Map([...visit.rows,...manual]):manual,[active,visit.rows,manual]);
   const grant=useRef<string>();
+  const [windowTicket,setWindowTicket]=useState<string>();
+  const excluded=useRef(new Set<number>());
   const deadline=useRef<number>();
   function revoke(ticket?:string,seq?:number) {
     if(ticket)void send({action:'closeDisplay',ticket,...(seq===undefined?{}:{seq})}).catch(()=>{ /* Server TTL is absolute. */ });
   }
-  function close() {
-    revoke(grant.current); grant.current=undefined; deadline.current=undefined;
-    epoch.current++; submit(false);show(current=>current.size?new Map():current); request(undefined); setSecret(''); setBusy(false); setBlur(false);
+  function dismiss() {
+    epoch.current++; submit(false); request(undefined); setSecret(''); setBusy(false);
   }
+  function clearDisplay(){
+    revoke(grant.current); grant.current=undefined; deadline.current=undefined;
+    setWindowTicket(undefined);excluded.current.clear();setDisplayBlur(false);
+    show(current=>current.size?new Map():current);
+  }
+  function close() {clearDisplay();dismiss();}
+  // Follow timeline membership, never its rendering frequency. Discard rows evicted
+  // from the timeline. The same absolute lease covers every subsequent history page.
+  const windowIds=windowTicket?messages.filter(row=>row.status==='sent'&&!row.system&&!row.is_recalled&&row.protected_by===pluginId)
+    .map(row=>row.seq).join(','):'';
+  useEffect(()=>{
+    if(!windowTicket)return;
+    let live=true;
+    const ids=new Set(windowIds?windowIds.split(',').map(Number):[]);
+    const missing=[...ids].filter(id=>!manual.has(id)&&!excluded.current.has(id));
+    show(previous=>new Map([...previous].filter(([id])=>ids.has(id))));
+    const valid=()=>live&&grant.current===windowTicket&&!document.hidden&&performance.now()<(deadline.current??0);
+    const started=performance.now();
+    void (async()=>{
+      for(let offset=0;offset<missing.length&&valid();offset+=64){
+        const seqs=missing.slice(offset,offset+64);
+        const {display}=await send({action:'guardRead',conversation,ticket:windowTicket,seqs});
+        if(!valid())return;
+        if(!display||display.ticket!==windowTicket)throw Error('plugin_response');
+        show(previous=>{
+          if(grant.current!==windowTicket)return previous;
+          const next=new Map(previous);
+          for(const row of display.rows)if(seqs.includes(row.seq)&&!excluded.current.has(row.seq))
+            next.set(row.seq,{content:row.content,ticket:windowTicket});
+          return next;
+        });
+      }
+    })().catch(error=>{
+      if(!valid())return;
+      clearDisplay();trace(bundle,'读取消息失败',started,'warning',error);
+      toast.notify('error',name,'临时查看已结束，请重新验证');
+    });
+    return ()=>{live=false;};
+  },[windowTicket,windowIds]);
   function conceal(seq?:number) {
     if(visit.rows.size)visit.conceal(seq);
-    if(seq!==undefined && visible.size>1){
+    if(seq!==undefined && (windowTicket||visible.size>1)){
+      if(windowTicket)excluded.current.add(seq);
       revoke(grant.current,seq);
       show(rows=>{const next=new Map(rows); next.delete(seq); return next;});
     }
@@ -105,15 +146,15 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
   },[bundle,effects,upcoming,visible,motion,submitting]);
   useExpiry(()=>{
     if(busy && pending && ['mark','release'].includes(mode(pending.dialog.operation)!) && !document.hidden){
-      revoke(grant.current);grant.current=undefined;show(current=>current.size?new Map():current);return;
+      clearDisplay();return;
     }
     // Late catalog invalidations may arrive after a successful commit. They
     // clear temporary content, but must not dismiss an outstanding receipt.
-    if(!pending&&!busy&&!manual.size)return;
+    if(!pending&&!busy&&!manual.size&&!windowTicket)return;
     animate(undefined);
     if(manual.size)feedback('cleared');
     close();
-  },manual.size>0 || Boolean(pending) || busy,ui.lifetimeMs??60_000,restricted||blur,manual.size?deadline.current:undefined);
+  },!!windowTicket || manual.size>0 || Boolean(pending) || busy,ui.lifetimeMs??60_000,restricted||displayBlur||!!pending?.dialog.blur,windowTicket||manual.size?deadline.current:undefined);
   useLayoutEffect(()=>{
     close();animate(undefined);
     return ()=>{epoch.current++;revoke(grant.current);grant.current=undefined;};
@@ -125,7 +166,7 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
     if(typeof label==='string')toast.notify('error',name,label);
     else toast.notify('error',name,passkeyFailure(error));
   }
-  const settings=(scoped:boolean)=>navigate((scoped?'/messages/'+conversation:'/settings')+'/plugins/'+pluginId);
+  const settings=(scoped:boolean,page?:string)=>navigate((scoped?'/messages/'+conversation:'/settings')+'/plugins/'+pluginId+(page?'?page='+encodeURIComponent(page):''),{returnTo:path});
   const current=(ticket:number)=>epoch.current===ticket&&!document.hidden;
   async function run(item:InteractionItem,rows:TimelineMessage[],phase:'open'|'confirm'|'cancel'='open'){
     if(submitting)return;
@@ -155,9 +196,9 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
       switch(reply.kind){
         case 'dialog':
           motionEnabled.current=!!effects&&status?.preferences?.[effects.preference]!==false;
-          setBlur(Boolean(reply.blur));request({item,rows,opened:performance.now(),dialog:reply});break;
+          request({item,rows,opened:performance.now(),dialog:reply});break;
         case 'notice':toast.success(name,reply.text);break;
-        case 'settings':settings(reply.scoped);break;
+        case 'settings':settings(reply.scoped,reply.page);break;
         case 'conceal':conceal(item.slot==='message.bubble'?rows[0]?.seq:undefined);break;
       }
     }catch(error){if(current(ticket)&&phase!=='cancel')report(error,item,started);}
@@ -168,7 +209,7 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
       trace(bundle,'交互 '+pending.item.id+' · 已取消，弹窗停留',pending.opened);
       void run(pending.item,pending.rows,'cancel');
     }
-    close();
+    dismiss();
   }
   async function confirm(withKey=false){
     if(!pending||busy)return;
@@ -184,7 +225,7 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
       let action=dialog.operation;
       if(withKey){
         if(restricted||!dialog.key)throw Error('plugin_invalid');
-        const start=await send({action:dialog.key.start});
+        const start=await send({action:dialog.key.start,...(item.collection?{conversation,whole:true}:{})});
         if(!current(ticket))return;
         if(!start.passkeyAssertion)throw Error('plugin_response');
         proof={credential:await getPasskeyAssertion(start.passkeyAssertion)};
@@ -198,7 +239,8 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
       const parallel=!!(event&&effect&&'clip' in effect&&motionEnabled.current&&
         (effect.acknowledge||!matchMedia('(prefers-reduced-motion: reduce)').matches));
       if(parallel){submit(true);feedback(event!,true);}
-      const result=await send({action,conversation,seqs,...proof,...(kind==='view'?{display:true}:{})});
+      const sent=performance.now();
+      const result=await send({action,conversation,seqs,...proof,...(item.collection?{whole:true}:{}),...(kind==='view'?{display:true}:{})});
       if(!current(ticket))return revoke(result.display?.ticket);
       if(kind==='view'&&!result.display)throw Error('plugin_response');
       close();
@@ -208,8 +250,10 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
       if(parallel)animate(scene=>motionEnabled.current&&scene?{...scene,waiting:false}:undefined);
       if(result.display){
         const {rows,ticket,ttlMs}=result.display;
-        deadline.current=performance.now()+Math.min(ttlMs,ui.lifetimeMs??60_000);
-        grant.current=ticket;setBlur(Boolean(dialog.blur));
+        deadline.current=sent+Math.min(ttlMs,ui.lifetimeMs??60_000);
+        if(performance.now()>=deadline.current){revoke(ticket);animate(undefined);return;}
+        if(item.collection)setWindowTicket(ticket);
+        grant.current=ticket;setDisplayBlur(Boolean(dialog.blur));
         show(new Map(rows.map(r=>[r.seq,{content:r.content,ticket}])));
         if(!parallel)feedback('displayed');
       }else{
@@ -227,10 +271,10 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
   const callback=useRef(run);
   useLayoutEffect(()=>{callback.current=run;});
   useLayoutEffect(()=>{
-    const scope:Scope={entry,ui,visible,run:(item,rows,target)=>{origin.current=triggerCenter(target);void callback.current(item,rows);}};
+    const scope:Scope={conversation,whole:!!windowTicket,entry,ui,visible,run:(item,rows,target)=>{origin.current=triggerCenter(target);void callback.current(item,rows);}};
     publish(current=>[...current,scope]);
     return ()=>publish(current=>current.filter(item=>item!==scope));
-  },[entry,ui,visible,publish]);
+  },[entry,ui,visible,publish,conversation,windowTicket]);
   // Only the shell survives dismissal. Never defer clearing input, credentials or rows.
   const leaving=useRef<Dialog>();
   useLayoutEffect(()=>{if(pending&&!submitting)leaving.current=pending.dialog;},[pending,submitting]);
@@ -248,7 +292,7 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
             <Input value={secret} maxLength={512} onChange={(_,d)=>setSecret(d.value)}/>}</Field>}
           {dialog?.key && !restricted && passkeysSupported() && <div><Button icon={<FingerprintRegular/>} disabled={busy}
             onClick={()=>void confirm(true)}>{dialog.key.label}</Button></div>}
-          {dialog?.shortcut && <div><Button icon={<SettingsRegular/>} onClick={()=>settings(true)}>{dialog.shortcut}</Button></div>}
+          {dialog?.shortcut && <div><Button icon={<SettingsRegular/>} onClick={()=>settings(true,dialog.shortcutPage)}>{dialog.shortcut}</Button></div>}
         </div></DialogContent>
         <DialogActions><Button onClick={cancel}>取消</Button>
           <Button appearance="primary" disabled={disabled} onClick={()=>void confirm()}>{dialog?.confirm??'确认'}</Button>
@@ -313,26 +357,49 @@ function Actions({ctx,selection}:{ctx:Scope;selection?:TimelineMessage[]|undefin
   const messages=useContext(MenuMessages);
   const rows=selection??messages;
   const [expanded,expand]=useState(false);
-  const facts=useMemo(()=>!expanded?[]:rows.filter(m=>m.status==='sent'&&!m.system&&!m.is_recalled)
-    .map(m=>({seq:m.seq,...(m.protected_by?{protected_by:m.protected_by}:{})})),[expanded,rows]);
+  const items=ctx.ui.items.filter(i=>i.slot===(selection?'selection.toolbar':'chat.toolbar'));
+  const needsSelection=items.some(i=>!i.collection&&(i.target==='owned'||i.target==='normal'));
+  const facts=useMemo(()=>!expanded||!needsSelection?[]:rows.filter(m=>m.status==='sent'&&!m.system&&!m.is_recalled)
+    .map(m=>({seq:m.seq,...(m.protected_by?{protected_by:m.protected_by}:{})})),[expanded,rows,needsSelection]);
   const [result,setResult]=useState<{facts:typeof facts;locked:number[];other:number[]}>();
   const [failed,setFailed]=useState(false);
+  const [count,setCount]=useState<{conversation:string;total?:number}>();
+  // Counts are a menu-open snapshot. Timeline appends and reflows must not
+  // issue new database counts or send the full timeline into the sandbox.
+  const collection=!selection&&ctx.ui.items.some(item=>item.collection);
   useEffect(()=>{
-    if(!expanded)return;
+    setCount(undefined);
+    if(!collection||!expanded)return;
+    let live=true;
+    const started=performance.now();
+    void protectMessages(bundle.id,{action:'guardCount',conversation:ctx.conversation}).then(({total})=>{
+      if(live&&total!==undefined)setCount({conversation:ctx.conversation,total});
+    }).catch(error=>{
+      if(live){setCount({conversation:ctx.conversation});trace(bundle,'读取消息数量失败',started,'warning',error);}
+    });
+    return ()=>{live=false;};
+  },[collection,bundle,expanded,ctx.conversation]);
+  useEffect(()=>{
+    if(!expanded||!needsSelection)return;
     let live=true;
     const started=performance.now();
     void (bundle.access?selectProtectedRows(bundle,facts):Promise.resolve({locked:[],other:facts.filter(f=>!f.protected_by).map(f=>f.seq)})).then(value=>{if(live){setResult({facts,...value});setFailed(false);}})
       .catch(error=>{if(live){setFailed(true);trace(bundle,'选择消息失败',started,'error',error);}});
     return ()=>{live=false;};
-  },[bundle,facts,expanded]);
+  },[bundle,facts,expanded,needsSelection]);
   const {locked,other}=result?.facts===facts?result:{locked:[],other:[]};
-
-  const items=ctx.ui.items.filter(i=>i.slot===(selection?'selection.toolbar':'chat.toolbar'));
   if(!items.length)return null;
   return <AppMenu onOpenChange={(_,data)=>{expand(data.open);if(data.open)setFailed(false);}}>
     <MenuTrigger disableButtonEnhancement><Button appearance="subtle" aria-label={bundle.name} title={bundle.name}
-      icon={<Glyph name={ctx.visible.size?ctx.ui.active??ctx.ui.idle:ctx.ui.idle}/>}/></MenuTrigger>
+      icon={<Glyph name={ctx.whole||ctx.visible.size?ctx.ui.active??ctx.ui.idle:ctx.ui.idle}/>}/></MenuTrigger>
     <MenuPopover><MenuList>{failed?<MenuItem disabled>插件选择失败</MenuItem>:items.map(item=>{
+      if(item.collection){
+        const total=count?.conversation===ctx.conversation?count.total:undefined;
+        return <MenuItem key={item.id} disabled={total===0} icon={<Glyph name={item.icon}/>}
+          onClick={event=>ctx.run(item,[],event.currentTarget)}>{item.label}({total===undefined?(count?.conversation===ctx.conversation?'读取失败':'…'):total+' 条'})</MenuItem>;
+      }
+      if(ctx.whole&&!selection&&item.target==='visible')return <MenuItem key={item.id} icon={<Glyph name={item.icon}/>}
+        onClick={event=>ctx.run(item,[],event.currentTarget)}>{item.label}</MenuItem>;
       const limit=item.limit??100;
       const ids=new Set(item.target==='owned'?locked:item.target==='normal'?other:item.target==='visible'?ctx.visible.keys():[]);
       const eligible=rows.filter(row=>ids.has(row.seq));

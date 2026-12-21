@@ -339,13 +339,14 @@ export class AdminService {
       const change = parsed.data;
       metadata.plugin=change.id;
       metadata.operation=change.action;
-      await registry.change(change, actor.account_id, this.audit,requestId);
+      await registry.change(change, actor.account_id, this.audit,requestId,{digest:body.reviewed_digest});
     } catch (error) {
       await this.record({ requestId,actorId: actor.account_id, action: 'plugin.change', targetType: 'plugin', targetId: null,
         outcome: error instanceof AdminError ? 'denied' : 'failure', metadata });
       if (error instanceof AdminError) throw error;
       if (error instanceof Error && error.message.startsWith('plugin_')) {
         const reasons:Record<string,string>={
+          plugin_review:'请重新核对目标版本的插件权限',
           plugin_untrusted:'签名未通过，请核对发布来源、公钥与撤销列表',
           plugin_capacity:'已达到服务端插件启用上限',
           plugin_schema_review:'存储结构不兼容，请核对版本差异和迁移计划',
@@ -410,6 +411,7 @@ export class AdminService {
       if(result.blockers.length)throw new AdminError('plugin_schema_blocked',409,'存在需要人工处理的差异');
       await this.record({actorId:actor.account_id,action:'plugin.schema',targetType:'plugin',targetId:null,outcome:'success',
         metadata:{...metadata,applied:result.applied}});
+      registry.notifyChange();
       await registry.note(bundle.id,'数据结构已同步，应用 '+result.applied+' 条结构变更');
       return {...status,actions:[],applied:result.applied};
     }catch(error){

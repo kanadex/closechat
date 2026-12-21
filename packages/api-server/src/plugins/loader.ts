@@ -12,6 +12,27 @@ import { PluginPackageStore, loadDistribution, loadInstalled, packageDigest } fr
 import { publishCatalog } from '../../../plugin-loader/catalog.ts';
 import type { PluginProfile, PluginResource } from '@closechat/shared/plugins';
 import { pluginStorageStatus } from './storage-status.ts';
+import type { Redis } from 'ioredis';
+
+// Cross-process invalidation only. A publisher cannot grant permissions or supply a catalog.
+export function catalogBus(redis:Redis,prefix:string) {
+  const channel=prefix+'plugins.changed';
+  let subscriber:Redis|undefined;
+  return {
+    async notify(){
+      if(redis.status!=='ready')throw Error('plugin_notify_unavailable');
+      await redis.publish(channel,'invalidate');
+    },
+    async start(refresh:()=>void){
+      const client=subscriber=redis.duplicate({lazyConnect:true,autoResubscribe:false});
+      client.on('error',()=>{/* A reconnect always reconciles with SQL. */});
+      client.on('message',(name,value)=>{if(name===channel&&value==='invalidate')refresh();});
+      client.on('ready',()=>{void client.subscribe(channel).then(refresh).catch(()=>client.disconnect(true));});
+      await client.connect();
+    },
+    close(){subscriber?.disconnect();}
+  };
+}
 
 const pending = new WeakSet<Pool>();
 
@@ -67,7 +88,8 @@ export class PluginRegistry {
   protected readonly shipped = loadDistribution();
   ready = true;
 
-  constructor(db: Pool, store = new PluginPackageStore()) { this.db = db; this.logs = new PluginLogStore(db); this.store = store; }
+  private readonly committed:(()=>Promise<void>)|undefined;
+  constructor(db: Pool, store = new PluginPackageStore(), committed?:()=>Promise<void>) { this.committed=committed;this.db = db; this.logs = new PluginLogStore(db); this.store = store; }
 
   /** Writes a fixed, secret-free lifecycle line to the terminal and the shared plugin log. */
   async note(source: string, message: string, level: PluginLog['level'] = 'info', executor: Pool | PoolConnection = this.db): Promise<void> {
@@ -145,7 +167,11 @@ export class PluginRegistry {
     return source.items.find(i=>i.bundle.id===resource.id)!.bundle;
   }
 
-  async change(change: Change, actor: string, audit: AuditStorePort, requestId:string=randomUUID()) {
+  notifyChange(){
+    void this.committed?.().catch(()=>this.note('host','插件目录通知失败，等待修订号核对','warning'));
+  }
+
+  async change(change: Change, actor: string, audit: AuditStorePort, requestId:string=randomUUID(),review?:{digest:unknown}) {
     if (!this.ready) throw Error('plugin_pending');
     const db = await this.db.getConnection();
     let locked=false;
@@ -162,6 +188,10 @@ export class PluginRegistry {
       const next = applyChange(current, change, this.shipped);
       const candidate=next.items.find(i=>i.bundle.id===change.id);
       const old=current.items.find(i=>i.bundle.id===change.id);
+      // The management HTTP boundary always passes a review envelope. Check
+      // its target under the registry lock, including rollback and re-enable.
+      const reviewing=candidate&&(change.action!=='configure'||(!old?.enabled&&candidate.enabled));
+      if(review&&reviewing&&candidate&&review.digest!==packageDigest(candidate.bundle))throw Error('plugin_review');
       if(candidate&&!candidate.preinstalled){
         if(old?.bundle.release&&!candidate.bundle.release)throw Error('plugin_untrusted');
         this.store.verifyRelease(candidate.bundle);
@@ -189,9 +219,13 @@ export class PluginRegistry {
           before_sha256:old?packageDigest(old.bundle):'',
           after_sha256:candidate?packageDigest(candidate.bundle):'',
           signer:candidate?.bundle.release?.key??'',
+          review:review&&reviewing?'confirmed':'',
+          added:candidate?.bundle.permissions.filter(k=>!old?.bundle.permissions.includes(k)).join(',')??'',
           prompt:String(candidate?.distribution?.prompt??0),
         } }, db);
       await db.commit();
+      // Never turn a committed change into a failed write if the notification bus is offline.
+      this.notifyChange();
       const verb = { install: '安装', configure: '配置', remove: '移除', rollback: '回滚' }[change.action];
       await this.note(change.id, '插件目录已' + verb + '，修订号 ' + next.revision+suffix(),'info',db);
       if (!this.shipped.some(b=>b.id===change.id)) {

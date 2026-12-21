@@ -287,6 +287,7 @@ export async function activateClient(bundle: Bundle):Promise<ClientBindings> {
       const key=item.slot+':'+item.id;
       if(!client.slots.includes(item.slot) || ids.has(key)
         || (!bundle.access && (item.target==='visible'||item.target==='owned'))
+        || (item.collection && (!bundle.access?.collection || item.slot!=='chat.toolbar' || item.target!=='owned' || item.recent))
         || (item.target==='none' && ['message.bubble','message.context'].includes(item.slot)))throw Error('plugin_response');
       ids.add(key);
     }
@@ -507,11 +508,13 @@ export async function interact(bundle:Bundle,item:InteractionItem,phase:'open'|'
   const mode=(name:string)=>bundle.access?.operations.find(op=>op.name===name)?.kind;
   if((phase==='result'||phase==='cancel') && reply.kind!=='notice')throw Error('plugin_response');
   if(reply.kind==='conceal' && item.target!=='visible')throw Error('plugin_response');
+  const page=reply.kind==='settings'?reply.page:reply.kind==='dialog'?reply.shortcutPage:undefined;
+  if(page&&!client.surfaces?.some(s=>s.slot==='settings.page'&&s.pages?.some(p=>p.id===page)))throw Error('plugin_response');
   if(reply.kind==='settings' && (!client.slots.includes('settings.page') || (reply.scoped&&!client.context?.includes('conversations'))))
     throw Error('plugin_response');
   if(reply.kind==='dialog'){
     const kind=reply.operation?mode(reply.operation):undefined;
-    if((reply.shortcut && (!client.slots.includes('settings.page')||!client.context?.includes('conversations')))
+    if((item.collection && kind!=='view') || (reply.shortcut && (!client.slots.includes('settings.page')||!client.context?.includes('conversations')))
       || (reply.operation && !(item.target==='normal' ? kind==='mark' : item.target==='owned' && (kind==='view'||kind==='release')))
       || (reply.operation && Boolean(reply.field)!==(kind!=='mark'))
       || (reply.key && (mode(reply.key.start)!=='challenge' || !(kind==='view'||kind==='release') ||

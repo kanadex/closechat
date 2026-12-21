@@ -19,7 +19,7 @@ import { MessagesPage } from './pages/messages.tsx';
 import { FriendsPage } from './pages/friends.tsx';
 import { invalidateImageReads } from './pages/chat-images.tsx';
 import { attachPlugins } from './plugins/runtime.ts';
-import { PluginCenter, LogPanel } from './plugins/center.tsx';
+import { PluginConsent, PluginCenter, LogPanel } from './plugins/center.tsx';
 import { PluginPrimaryPage, PluginSettingsEntry } from './plugins/surface.tsx';
 import { SettingsPage } from './pages/settings.tsx';
 import { QueuePage } from './pages/queue.tsx';
@@ -169,6 +169,7 @@ export function App() {
         >
           <PageTransition path={chatPlugin || pluginPage ? path.split('?')[0]! : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
         </AppShell>
+        <PluginConsent/>
         <ConfirmDialog
           open={signOutOpen}
           options={{ title: '退出登录', message: '退出后需要重新登录才能收发消息。', confirmLabel: '退出', busy: signOutBusy }}

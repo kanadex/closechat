@@ -227,7 +227,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     const query = new URLSearchParams(path.split('?')[1]);
     const seq = Number(query.get('seq')), media = query.get('media');
     if (!Number.isSafeInteger(seq) || seq < 1) return;
-    if (query.get('from') === 'search') {
+    if (query.get('from') === 'search' || query.get('from') === 'plugin') {
       lastJump.current = path;
       listRef.current?.jumpTo(seq);
       return;

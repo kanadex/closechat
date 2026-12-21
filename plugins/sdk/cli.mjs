@@ -116,6 +116,7 @@ async function compileSurface(project,surface,nodePaths){
   const built={id:surface.id,title:surface.title,slot:surface.slot,entry:surface.entry,html};
   if(surface.description) built.description=surface.description;
   if(surface.icon) built.icon=surface.icon;
+  if(surface.legacySettings) built.legacySettings=surface.legacySettings;
   if(surface.pages){
     if(surface.slot==='appearance.accent'||!Array.isArray(surface.pages)||!surface.pages.length||surface.pages.length>16
       ||surface.pages.some(page=>!page||!(/^[a-z][a-z0-9_]{0,32}$/).test(page.id)||typeof page.title!=='string'||!page.title.trim())

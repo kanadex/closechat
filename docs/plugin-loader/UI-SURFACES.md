@@ -43,6 +43,7 @@ plugin/
 | `description` | 可选说明，最长 300 字符 |
 | `icon` | 可选图标语义，取 `puzzle`、`palette`、`lock`、`note`、`shield`、`wrench` |
 | `slot` | `settings.page`、`primary.navigation` 或 `appearance.accent` |
+| `legacySettings` | 预装设置页可声明旧短地址的单个标识。宿主内置设置路由优先，多个提供者同时声明时不解析。短地址、默认设置地址和同一界面的完整地址共用文档，切换子页不销毁 iframe |
 | `entry` | 工程内 `ui/...html` 路径，编译前必需 |
 | `html` | 构建产物，最长 1048576 字符，运行时必需 |
 
@@ -95,6 +96,14 @@ plugin/
 
 服务端管理面板不执行客户端界面；它只显示插件清单、权限、界面位置和声明表。插件停用、策略禁止、数据表未同步或依赖不满足时，导航项与设置页同时消失，宿主仍保留本地偏好。
 
+### 运行期间请求权限
+
+`host.permissions.has(name)` 查询当前插件的声明及本机许可。返回 true 也不能替代服务端鉴权、会话归属、浏览器授权或用户验证。未声明、已停用或已失效的请求返回 false。不能借此修改清单、分发策略或其他插件的决定。
+
+目前允许单独撤回和再次申请的是 `client.conversations.v1`。在插件详情关闭后，设置上下文停止提供会话列表。以会话为范围打开设置时需先确认，避免缺少范围时误改全局选项。撤回无法收回先前已交给插件的数据。其他权限仍按整包审核。
+
+在设置页用户点击时直接调用 `await host.permissions.request('client.conversations.v1')`。若已同意直接返回 true，否则由宿主检查当前文档、前台路由和浏览器用户激活并显示统一确认框。暂缓、离开或已有其他申请时返回 false。不要在启动时循环申请。授权后的列表经 onContext 更新。context.conversationAccess 为 false 表示不可用，true 且 conversations 为空才表示尚无会话。旧宿主可能没有该字段。直接调用 pickConversation 也会按需申请，取消则得到 null。
+
 ### 子页与会话选择
 
 在设置界面或主导航界面声明 `"pages": [{"id":"edit","title":"编辑规则"}]`。页面作者可以选择完整的 HTML 和 CSS，也可以打包 React 和 SDK Fluent 组件。顶栏、面包屑、全局进度条与切页动画由宿主绘制。宿主用 `?page=edit` 和可选的 `conversation` 标识子页，保持同一 iframe，按系统的减少动态效果偏好跳过动画。页面内直接修改 React 状态不会触发宿主路由。
@@ -115,6 +124,12 @@ const cancel = () => host.back();
 选择器需要同时声明 `client.conversations.v1` 和 `client.context: ["conversations"]`。宿主提供搜索、头像、昵称、摘要、未读数、已选反馈和键盘操作。对话框关闭动画结束后只回传一个仍可见的会话 ID，取消返回 `null`。每个界面同一时间只允许一次选择。头像、摘要和留言不随选择结果传给插件。转发额外限定好友并提供预览和留言。留言在转发成功后单独入队，两者没有原子性。
 
 `openPage` 的 Promise 确认宿主已接受请求，实际页面由 `onContext` 通知，浏览器前进后退同样生效。取消优先返回同一路径中宿主记录的上一页。直接访问时按本范围首页、原会话或设置主页回退。路由不得携带口令、密钥、恢复码、规则草稿或授权票据。停用、刷新和离开页面会销毁界面。插件需独立处理请求失败和迟到的回调。
+
+### 设置文档退场
+
+同一设置文档内的子页切换沿用授权。离开文档时，宿主按实时路由丢弃本机票据，立即尝试撤销服务端授权，取消待处理的权限申请，停止该文档的桥接调用和响应。已交给服务端的操作仍可能完成。断网时服务端的到期限制继续生效。
+
+路由组件使旧页面不可交互，保留原有 iframe 和只读列表到淡出结束，再随页面卸载。退场中途返回将创建新文档，不能复用退场前的授权。减少动效时直接切换，不增加等待时间。页面隐藏或切走窗口时立即清除正在退场的内容。仍在当前页时，主动上锁和授权过期照常立即通知插件。插件不应在 iframe 失焦时自行提前切换页面，也不能依赖最后一次回调才能撤销授权。
 
 设置列表使用 SDK 的 Group、Row、ActionRow 和 Choice。分隔线按 16 像素内缩，容器宽度不超过 400 像素时按 12 像素内缩。禁用主按钮保留弱化的品牌背景和既有圆角。避免整行主按钮、居中裸按钮、间隔号拼标题和多层说明卡片。停用贡献不占原入口。
 
@@ -147,6 +162,10 @@ stop();
 | `command` | `{ name, input }` | 只调用公开目录列出的命令；输入序列化不超过 8192 字符；同包普通命令与保护操作分派到各自的设备封包入口 |
 | `openPage`、`back` | 子页 ID 和可选范围，或无参数 | 校验清单、会话可见性与来源。`onContext` 订阅上下文 |
 | `menu.set` | 最多 8 项 `{id,label,disabled?}` | 顶栏右上角使用宿主菜单，点击通过 `menu.onAction` 回传 ID。空数组移除入口 |
+| `locateMessage` | conversation、seq | 核验会话上下文和序号后由宿主定位，不接收任意 URL |
+| `settings.showCollection` | scope 为会话 ID 或 all | 需 `access.nativeCollection` 和集合读取条件。宿主在隔离界面下方显示标准只读消息、分页和定位。仅返回是否受理 |
+| `settings.collection` | input.scope 和可选 input.cursor | 仅当前已授权设置文档。需声明集合能力、会话上下文和对应权限，返回分页预览，票据由宿主轮换 |
+| `permissions.has`、`permissions.request` | permission，申请时 SDK 可附带按钮位置 | 返回布尔值，宿主决定是否可询问 |
 | `pickConversation` | 无 | 单选，返回 ID 或 null |
 | `settings.unlock/run/lock` | 口令、动作与参数、无参数 | 限保护提供者的设置界面。订阅 `settings.onLock` 清除内存。见[授权生命周期](../../plugins/builtin/veil/docs/interface/01-SETTINGS-AND-SHARED-COMPUTER.md) |
 | `navigate` | `{ to }` | 只接受站内绝对路径，拒绝协议相对路径、空白控制字符与登录注册入口 |

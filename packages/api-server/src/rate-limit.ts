@@ -39,9 +39,10 @@ const budgets = {
   registration: { global: 120, source: 12, pair: 5 },
   plugin: { global: 120, source: 24, pair: 8 },
   pluginPasskey: { global: 120, source: 24, pair: 8 },
-  // Pre-decryption admission bounds the sum of the two independent classes.
+  // Pre-decryption admission remains the common ceiling for all traffic classes.
   pluginEnvelope: { global: 1200, source: 240, pair: 80 },
   pluginPresence: { global: 600, source: 120, pair: 40 },
+  pluginCollection: { global: 600, source: 120, pair: 40 },
   pluginPacket: { global: 600, source: 120, pair: 40 },
   pluginRoute: { global: 2400, source: 360, pair: 180 },
   search: { global: 2400, source: 360, pair: 180 },
@@ -122,9 +123,9 @@ export class AdmissionLimiter implements AdmissionBudget {
     return (await this.consume(passkey?'pluginPasskey':'plugin',address,account)).allowed;
   }
 
-  async pluginTraffic(address:string,account:string,presence:boolean){
+  async pluginTraffic(address:string,account:string,traffic:boolean|'collection'){
     if(!this.redis||this.mode!=='redis')throw Error('admission_unavailable');
-    return (await this.consume(presence?'pluginPresence':'pluginPacket',address,account)).allowed;
+    return (await this.consume(traffic==='collection'?'pluginCollection':traffic?'pluginPresence':'pluginPacket',address,account)).allowed;
   }
 
   async pluginCommand(address: string, account: string, packet: string) {

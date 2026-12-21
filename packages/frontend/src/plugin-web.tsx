@@ -13,7 +13,7 @@ import { useAppToast } from './feedback.tsx';
 import { conversationsStore, useStore } from './stores.ts';
 import { protectMessages, runPluginCommand } from './secure-projection.ts';
 import { describeError } from './api.ts';
-import { trace,recordSuccess, pluginState, type Entry } from './plugins/runtime.ts';
+import { useConversationAccess, trace,recordSuccess, pluginState, type Entry } from './plugins/runtime.ts';
 import { createPasskey, getPasskeyAssertion, passkeysSupported } from './plugins/passkeys.ts';
 import { usePluginLocal, readPluginLocal, setPluginLocal } from './plugins/preferences.ts';
 import type { PluginView, PluginViewControl, PluginViewLeaf } from '@closechat/shared/plugins';
@@ -168,10 +168,9 @@ function PluginPage({ entry }: { entry: Entry }) {
   const conversations = useStore(conversationsStore).conversations;
   const local = usePluginLocal(pluginId);
   const scope = new URLSearchParams(usePath().split('?')[1] ?? '').get('conversation');
-  const canConversations = Boolean(entry.bundle.permissions.includes('client.conversations.v1')
-    && entry.bundle.client?.context?.includes('conversations'));
+  const canConversations = useConversationAccess(entry);
   const context = useMemo<PageContext>(() => ({
-    scope,
+    scope:canConversations?scope:null,
     conversations: canConversations ? conversations.map(conversation => ({
       id: conversation.conversation_id,
       label: conversation.peer_nickname || conversation.peer_username || '会话',

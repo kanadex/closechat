@@ -2,8 +2,8 @@
  * The two applications share the view and scroll protocol. Only the admin entry
  * injects the management API and action-ticket dialog. Manuals render as React text.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Button, Field, Input, Textarea, Switch, Text, Spinner, Badge, makeStyles, tokens } from '@fluentui/react-components';
+import { useMemo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { DialogSurface,DialogBody,DialogTitle,DialogContent,DialogActions,Button, Field, Input, Textarea, Switch, Text, Spinner, Badge, makeStyles, tokens } from '@fluentui/react-components';
 import { AddRegular, ArrowClockwiseRegular, BookOpenRegular, DatabaseRegular, LockClosedRegular, PaintBrushRegular,
   PuzzlePieceRegular, SearchRegular, SettingsRegular, ShieldCheckmarkRegular } from '@fluentui/react-icons';
 import { can, type AdminActor } from '@closechat/shared/admin';
@@ -18,7 +18,8 @@ import { activateClient, runTool } from '../../../plugin-loader/isolate.ts';
 import { clientFrames,clientBindings, changeLocal, clearToolDraft, githubBundle, logs, peekToolDraft, pluginState, record, type Entry } from './runtime.ts';
 import { useStore } from '../stores.ts';
 import { CredentialInput, PageHeader, PageSpinner, ConfirmDialog } from '../ui.tsx';
-import { ChoiceMenu } from '../surface-motion.tsx';
+import { type Consent, consentStore, nextReview, pendingApproval, finishConsent, reviewEntry, allowConversations, requestRight, conversationRight, useConversationAccess } from './runtime.ts';
+import { ChoiceMenu, AppDialog, useDialogContent, dialogAnchor, pendingAccentStyle, triggerCenter } from '../surface-motion.tsx';
 import { PageTransition } from '../motion.tsx';
 import { navigate, tabResume, useRouteScroll } from '../router.tsx';
 import { useAppToast } from '../feedback.tsx';
@@ -33,7 +34,7 @@ const permissions = {
   'ui.view.v1':'生成交互式设置页','ui.message.badge.v1':'显示消息保护状态',
   'storage.sealed.v1':'读写本插件的账号加密设置','auth.password.v1':'生成和校验独立口令及恢复码',
   'auth.passkey.v1':'请求系统登记和验证通行密钥','message.selection.v1':'读取本人选中的消息',
-  'message.scan.v1':'按请求扫描本人可见的历史文字','message.active.v1':'仅为已打开的会话临时显示新命中的消息',
+  'message.scan.v1':'按请求扫描本人可见的历史文字','message.collection.v1':'统计本人受保护的消息，经验证后分页查看与定位','message.active.v1':'仅为已打开的会话临时显示新命中的消息',
   'message.observe.v1':'在入库时检查新消息文字',
   'events.protection.v1':'将保护变更通知本账号的其他设备',
   'theme.tokens.v1':'为隔离页面定义主题令牌别名','theme.palette.v1':'提供强调色', 'settings.page.v1':'添加设置页面', 'ui.surface.v1':'在隔离框架中提供自定义界面',
@@ -150,6 +151,112 @@ function PluginIcon({id,icon}:{id:string;icon?:Bundle['icon']}) {
   return <span className={s.icon} aria-hidden="true">{kind==='palette'?<PaintBrushRegular/>:kind==='lock'?<LockClosedRegular/>:kind==='shield'?<ShieldCheckmarkRegular/>:<PuzzlePieceRegular/>}</span>;
 }
 
+type Review = {bundle:Bundle;rights:readonly string[];title:string;detail:string;approve:string;anchor?:Consent['anchor']};
+function PermissionDialog({item,busy,cancel,approve}:{item:Review|null;busy:boolean;cancel:()=>void;approve:()=>void}){
+  const s=useStyles();
+  const {content,onExited}=useDialogContent(item);
+  if(!content)return null;
+  const b=content.bundle;
+  return <AppDialog open={!!item} onExited={onExited} onOpenChange={(_,d)=>{if(item&&!d.open&&!busy)cancel();}}>
+    <DialogSurface ref={(node:HTMLDivElement|null)=>{if(node){node.inert=!item;dialogAnchor(node,content.anchor);}}}>
+      <DialogBody>
+        <DialogTitle>{content.title}</DialogTitle>
+        <DialogContent>
+          <div className={s.row} style={{marginBlock:'8px 16px'}}>
+            <PluginIcon id={b.id} icon={b.icon}/>
+            <div className={s.fill}><strong className={s.title}>{b.name}</strong>　v{b.version}
+              <div className={s.muted}>{b.author}　{b.id}</div></div>
+          </div>
+          <Text>{content.detail}</Text>
+          <ul style={{listStyle:'none',padding:0,margin:'12px 0 0'}}>
+            {content.rights.map(k=><li key={k} style={{borderTop:'1px solid '+tokens.colorNeutralStroke2,paddingBlock:10,overflowWrap:'anywhere'}}>
+              {permissions[k as keyof typeof permissions]??k}
+            </li>)}
+          </ul>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={busy} onClick={cancel}>稍后再说</Button>
+          <Button appearance="primary" disabled={busy} style={busy?pendingAccentStyle:undefined}
+            icon={busy?<Spinner size="tiny"/>:null} onClick={approve}>{content.approve}</Button>
+        </DialogActions>
+      </DialogBody>
+    </DialogSurface>
+  </AppDialog>;
+}
+
+// Render once above the route tree. Hidden tabs and existing modal operations
+// yield priority. No focus polling or component-owned catalog requests.
+export function PluginConsent(){
+  const state=useStore(pluginState),current=useStore(consentStore);
+  const [busy,setBusy]=useState(false);
+  const toast=useAppToast();
+  useEffect(()=>{
+    if(busy)return;
+    if(current){
+      if(!state.entries.includes(current.entry)||current.valid?.()===false)finishConsent(current,false);
+      return;
+    }
+    if(state.failed||state.syncing||state.pending)return;
+    const show=()=>{
+      if(document.hidden||!document.hasFocus()||document.querySelector('[role="dialog"],[role="alertdialog"]'))return;
+      const entry=nextReview(state.entries);
+      if(entry)reviewEntry(entry);
+    };
+    if(!nextReview(state.entries))return;
+    const observer=new MutationObserver(show);
+    const watch=()=>{
+      observer.disconnect();
+      if(!document.hidden&&document.hasFocus()){
+        show();
+        if(!consentStore.get())observer.observe(document.body,{childList:true,subtree:true});
+      }
+    };
+    window.addEventListener('focus',watch);
+    window.addEventListener('blur',watch);
+    document.addEventListener('visibilitychange',watch);
+    watch();
+    return ()=>{
+      observer.disconnect();
+      window.removeEventListener('focus',watch);
+      window.removeEventListener('blur',watch);
+      document.removeEventListener('visibilitychange',watch);
+    };
+  },[state,current,busy]);
+  const item=useMemo(()=>{
+    if(!current)return null;
+    const {entry:e,permission,anchor}=current;
+    return {bundle:e.bundle,anchor,rights:permission?[permission]:e.added?.length?e.added:e.bundle.permissions,
+      title:permission?'允许插件访问？':e.added?.length?'确认新增权限':'重新确认插件权限',
+      detail:permission?'仅对当前账号在此浏览器生效，可在插件详情中撤回。':
+        (e.added?.length?'此版本需要以下新增权限。':'管理员已更新分发策略，请重新确认以下权限。')+
+        (e.hasServer?'你的选择仅影响本机客户端，服务端由管理员管理。':'确认后才会在本机启用。'),
+      approve:permission?'允许':'允许并启用'};
+  },[current]);
+  async function approve(){
+    if(!current||busy||consentStore.get()!==current)return;
+    const e=current.entry;
+    setBusy(true);
+    try{
+      if(current.valid?.()===false)throw Error('plugin_stale');
+      if(current.permission)allowConversations(e,true);
+      else await changeLocal({action:'configure',id:e.bundle.id,revision:state.revision,enabled:true,policy:e.policy,reason:e.reason},e);
+      finishConsent(current,true);
+    }catch(error){
+      toast.error('未能授权',error);
+      if(!pluginState.get().entries.includes(e))finishConsent(current,false);
+    }finally{setBusy(false);}
+  }
+  return <PermissionDialog item={item} busy={busy} cancel={()=>{if(current&&!busy)finishConsent(current,false,true);}} approve={()=>void approve()}/>;
+}
+
+function ConversationAccess({entry}:{entry:Entry}){
+  const granted=useConversationAccess(entry),toast=useAppToast();
+  return <Switch checked={granted} aria-label="允许读取会话列表" onChange={(event,d)=>{
+    if(d.checked)void requestRight(entry,conversationRight,triggerCenter(event.target),()=>true);
+    else try{allowConversations(entry,false);}catch(error){toast.error('未能撤回权限',error);}
+  }}/>;
+}
+
 function Readiness({entry,admin,ready}:{entry:Entry;admin:boolean;ready:boolean|undefined}) {
   const s=useStyles();
   if (ready!==false) return null;
@@ -166,7 +273,7 @@ function StorageNotice({tables,detail}:{tables:readonly string[];detail:string})
   </div>;
 }
 
-function Manifest({bundle:b,server}:{bundle:Bundle;server:boolean}) {
+function Manifest({bundle:b,server,entry}:{bundle:Bundle;server:boolean;entry?:Entry}) {
   const s=useStyles();
   const range=(server && b.server)||!b.client ? b.engines.server : b.engines.client;
   const fields = [
@@ -188,7 +295,8 @@ function Manifest({bundle:b,server}:{bundle:Bundle;server:boolean}) {
     <section><h2 className={s.sticky}>插件行为</h2><div className={s.card}>
       {b.storage?.buckets?.map(bucket=><div key={bucket.name} className={s.pair}><strong>对象桶 {bucket.name}</strong>
         <span>每账号 {bucket.quotaBytes.toLocaleString()} 字节</span></div>)}
-      {b.permissions.map(k=><div key={k} className={s.pair}><strong>{permissions[k]}</strong><code>{k}</code></div>)}
+      {b.permissions.map(k=><div key={k} className={s.pair}><strong>{permissions[k]}</strong><code>{k}</code>
+        {entry?.active&&!server&&k===conversationRight?<ConversationAccess entry={entry}/>:null}</div>)}
       {b.client?.slots.map(k=><div key={k} className={s.pair}><span>{slots[k]}</span><code>{k}</code></div>)}
     </div></section>
     <section><h2 className={s.sticky}>信息与依赖</h2><div className={s.card}>
@@ -464,6 +572,8 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
   const [refresh,setRefresh]=useState(0);
   const [busy,setBusy]=useState(false);
   const [review,setReview]=useState<{bundle:Bundle;hash:string}|null>(null);
+  const [approval,setApproval]=useState<(Review&{change:Change})|null>(null);
+  useEffect(()=>setApproval(null),[path,review]);
   const [source,setSource]=useState('');
   const [remove,setRemove]=useState<Entry|null>(null);
   const [query,setQuery]=useState(()=>tabResume.read<string>(base+':query')??'');
@@ -493,21 +603,30 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
   const title=databasePage?'数据库':id==='client-install'&&admin?'客户端自动安装':id==='install'?'安装与更新':id==='policy'?'客户端策略':selected?.bundle.name??'插件管理';
   const actions=(entry:Entry,action:Change['action']='configure'):Change=>({ action,id:entry.bundle.id,revision,
     enabled:entry.active,policy:entry.policy,reason:entry.reason });
-  const save=async (change:Change,approved?:Entry)=>{
+  const save=async (change:Change,reviewed?:Bundle)=>{
     if(!allowed||busy)return;
     setBusy(true);
     try{
       if(admin){
-        const result=await admin.api.changePlugin(change);
+        const result=await admin.api.changePlugin(change,reviewed?await digest(reviewed):undefined);
         setRegistry({...result,ready:true});
         record(change.id,'管理配置已更新');
-      } else await changeLocal(change,approved);
+      } else await changeLocal(change);
       toast.success('插件配置已保存');
       if(change.action==='install'&&admin&&change.bundle&&pluginStorageTables(change.bundle).length)navigate(base+'/'+change.id+'/database');
       else if(change.action==='install'||change.action==='remove')navigate(base);
     }catch(err){toast.error('插件操作失败',err);record(change.id,'操作未完成','error');}
     finally{setBusy(false);}
   };
+  function reviewChange(change:Change,target:HTMLElement){
+    const old=entries.find(i=>i.bundle.id===change.id);
+    const bundle=change.bundle??(change.action==='rollback'?old?.previous:old?.bundle);
+    if(!bundle)return;
+    const extra=bundle.permissions.filter(k=>!old?.bundle.permissions.includes(k));
+    setApproval({change,bundle,anchor:triggerCenter(target),title:old&&extra.length?'确认新增权限':'确认插件权限',
+      detail:(admin?'此操作将更改服务器插件目录。':'此操作仅影响当前浏览器。')+(old&&extra.length?'此版本新增以下权限。':'请核对以下权限。'),
+      rights:extra.length?extra:bundle.permissions,approve:change.action==='rollback'?'确认恢复':change.action==='configure'?'确认启用':old?'确认更新':'确认安装'});
+  }
   async function inspect(file?:File){
     setBusy(true);setReview(null);
     try{
@@ -534,19 +653,14 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
     return <article className={s.card} key={b.id} data-plugin={b.id}>
       <div className={s.row}><PluginIcon id={b.id} icon={b.icon}/>
         <div className={s.fill}><div className={s.row}><strong className={s.title}>{b.name}</strong><Badge appearance="outline" aria-label={"插件版本 "+b.version}>v{b.version}</Badge></div><span className={s.muted}>作者 {b.author}</span></div>
-        {admin||b.client?<Switch aria-label={'启用'+b.name} checked={e.active} disabled={!canSwitch || (storageBlocked && !e.active)}
-          onChange={(_,v)=>void save({...actions(e),enabled:v.checked})}/>:<Badge appearance="outline">只读</Badge>}</div>
+        {!admin&&pendingApproval(e)?<Button appearance="primary" onClick={event=>reviewEntry(e,triggerCenter(event.currentTarget))}>查看权限</Button>:admin||b.client?<Switch aria-label={'启用'+b.name} checked={e.active} disabled={!canSwitch || (storageBlocked && !e.active)}
+          onChange={(event,v)=>admin&&v.checked?reviewChange({...actions(e),enabled:true},event.target):void save({...actions(e),enabled:v.checked})}/>:<Badge appearance="outline">只读</Badge>}</div>
       <div className={s.row}><Badge appearance="tint">{kind}</Badge>
         <span>{n?({full:'完整可用',partial:'部分可用',unavailable:'不可用',unknown:'协议未知'})[n.state]:compatNames[compatibility((admin&&b.server)||!b.client?b.engines.server:b.engines.client)]}</span>
         {e.source==='服务器托管'&&b.client?<span>{policyNames[e.policy]}</span>:null}</div>
       <div>{b.description}</div>
       {n?.omitted.length?<Text>当前客户端不提供 {n.omitted.map(k=>slots[k as keyof typeof slots]??'扩展入口').join('、')}</Text>:null}
       {n?.missing.length?<Text role="status">{({upgrade:'请升级客户端',dependency:'请检查依赖',storage:'请同步存储结构',platform:'请切换平台',policy:'管理员已停用',none:''})[n.recovery]}{n.recovery==='dependency'?' · '+n.missing.join('、'):''}</Text>:null}
-      {(e.added?.length||e.reprompt)&&usable(n)?<div className={s.warn}><Text>{e.added?.length?
-          '新增权限需要确认　'+e.added.map(k=>permissions[k as keyof typeof permissions]??'新增能力').join('、'):
-          '管理员已更新分发策略，请重新选择是否启用。'}</Text>
-        <div className={s.row}><Button appearance="primary" disabled={busy||client.syncing} onClick={()=>void save({...actions(e),enabled:true},e)}>允许并启用</Button>
-          <Button disabled={busy||client.syncing} onClick={()=>void save({...actions(e),enabled:false})}>保持停用</Button></div></div>:null}
       <Readiness entry={e} admin={!!admin} ready={readyForEntry}/>
       {storageBlocked?<StorageNotice tables={e.missingTables??[]} detail={admin?'请在插件详情中同步数据库结构。':''} />:null}
       {e.fault?<Text role="alert">入口装载失败，已暂停此版本。请更新或恢复上一版本。</Text>:null}
@@ -596,8 +710,8 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
           <div className={s.warn}>{review.bundle.release?'待服务端核验签名 · '+review.bundle.release.source:'未签名'}　规范化清单 SHA-256 {review.hash}</div>
           {old?<Text>从 {old.bundle.version} 更新至 {review.bundle.version}。新增权限为 {review.bundle.permissions.filter(p=>!old.bundle.permissions.includes(p)).join('、')||'无'}</Text>:null}
           {blockers.length?<Text role="alert">存储结构不兼容，请审阅迁移方案并备份数据。涉及 {blockers.length} 处变化。</Text>:null}
-          <Button appearance="primary" disabled={busy||!!blockers.length} onClick={()=>void save({action:'install',bundle:review.bundle,id:review.bundle.id,revision,
-            enabled:old?.active??false,policy:old?.policy??'optional',reason:old?.reason??''})}>{old?'批准更新':'批准并安装，暂不启用'}</Button>
+          <Button appearance="primary" disabled={busy||!!blockers.length} onClick={event=>reviewChange({action:'install',bundle:review.bundle,id:review.bundle.id,revision,
+            enabled:old?.active??false,policy:old?.policy??'optional',reason:old?.reason??''},event.currentTarget)}>{old?'审核更新':'审核安装'}</Button>
         </section></>:null}</>;
     }
     if(id==='policy'&&admin)return entries.filter(i=>i.bundle.client&&(!sub||sub===i.bundle.id)).map(e=>
@@ -608,7 +722,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
       if(sub==='database'&&admin)return admin.storage(Boolean(ready),selected.bundle);
       return <>{allowed&&(admin?selected.source!=='内置':selected.source==='本机安装')?<div className={s.row}>
         <Button onClick={()=>navigate(base+'/install')}>从新版本更新</Button>
-        {selected.previous?<Button disabled={busy} onClick={()=>void save(actions(selected,'rollback'))}>恢复 v{selected.previous.version}</Button>:null}
+        {selected.previous?<Button disabled={busy} onClick={event=>reviewChange(actions(selected,'rollback'),event.currentTarget)}>恢复 v{selected.previous.version}</Button>:null}
         <Button disabled={busy} onClick={()=>setRemove(selected)}>卸载</Button></div>:null}
         <Readiness entry={selected} admin={!!admin} ready={readyForEntry}/>
         {selected.storageReady===false?<StorageNotice tables={selected.missingTables??[]} detail="同步数据库结构后刷新插件列表。" />:null}
@@ -621,7 +735,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
         </div>:null}
         {admin&&selected.bundle.administration?<section><h2 className={s.sticky}>{selected.bundle.administration.title}</h2>
           <div className={s.card}><Manual text={selected.bundle.administration.manual}/></div></section>:null}
-        <Manifest bundle={selected.bundle} server={!!admin}/></>;
+        <Manifest entry={selected} bundle={selected.bundle} server={!!admin}/></>;
     }
     const visible=entries.filter(e=>[e.bundle.name,e.bundle.id,e.bundle.description,e.bundle.author].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
     return <><div className={s.row}><Input className={s.fill} aria-label="搜索插件" placeholder="搜索插件或作者" contentBefore={<SearchRegular/>}
@@ -644,6 +758,10 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
   const ancestors=id&&!intro?[{label:'插件管理',to:base},...(selected&&(sub==='database'||sub==='page')?[{label:selected.bundle.name,to:base+'/'+id}]:[])]:[];
   return <PageTransition path={path}><PageHeader title={intro?'插件':title} ancestors={ancestors}/>
     <ScrollBody key={path} ready={!intro&&!pending}>{content()}</ScrollBody>
+    <PermissionDialog item={approval} busy={busy} cancel={()=>setApproval(null)} approve={()=>{
+      if(!approval||busy)return;
+      void save(approval.change,approval.bundle).finally(()=>setApproval(null));
+    }}/>
     <ConfirmDialog open={!!remove} options={{title:'卸载插件',message:'将移除插件及保留的上一版本。依赖它的插件须先卸载。',danger:true}}
       onCancel={()=>setRemove(null)} onConfirm={()=>{if(remove)void save(actions(remove,'remove'));setRemove(null);}}/>
   </PageTransition>;

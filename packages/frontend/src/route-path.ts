@@ -39,6 +39,7 @@ export function resumePath(path: string): string {
   const page = query.get('page'), conversation = query.get('conversation');
   if (page && /^[a-z][a-zA-Z0-9_-]{0,40}$/.test(page)) keep.set('page', page);
   if (conversation && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(conversation)) keep.set('conversation', conversation);
+  if (query.get('global')==='1' && base!.startsWith('/messages/') && !keep.has('conversation')) keep.set('global','1');
   return keep.size ? base + '?' + keep : base!;
 }
 
@@ -138,6 +139,27 @@ export function pluginSettingsTarget(path: string): string | null {
   return path.startsWith(root) && /^\?page=[a-z][a-zA-Z0-9_-]{0,40}$/.test(suffix) ? path : null;
 }
 
+// Default surface, explicit surface and an unambiguous shipped alias describe
+// the same document. Core settings names always win. A chat route stays local
+// to its own conversation, even when the same surface is mounted elsewhere.
+type SettingsProvider={preinstalled?:boolean|undefined;bundle:{id:string;client?:{surfaces?:readonly {
+  slot:string;id:string;legacySettings?:string|undefined}[]|undefined}|undefined}};
+export function settingsDocument(path:string,entries:readonly SettingsProvider[]):SettingsSection {
+  const section=settingsSection(path);
+  const base=path.split('?')[0]!;
+  if(section==='root'&&/^\/settings\/[a-z][a-z0-9_]*$/.test(base)){
+    const providers=entries.flatMap(e=>e.preinstalled?(e.bundle.client?.surfaces??[])
+      .filter(s=>s.slot==='settings.page'&&base==='/settings/'+s.legacySettings&&!!s.legacySettings)
+      .map(s=>'plugins/'+e.bundle.id+'/'+s.id as SettingsSection):[]);
+    return providers.length===1?providers[0]!:section;
+  }
+  if(!section.startsWith('plugins/'))return section;
+  const [,id,explicit]=section.split('/');
+  if(explicit)return section;
+  const first=entries.find(e=>e.bundle.id===id)?.bundle.client?.surfaces?.find(s=>s.slot==='settings.page');
+  return first?`plugins/${id}/${first.id}`:section;
+}
+
 export function settingsSection(path: string): SettingsSection {
   const raw = path.split('?')[0]!.replace(/\/+$/, '');
   const suffix = raw.startsWith('/settings') ? raw.slice('/settings'.length).replace(/^\/+/, '') : '';
@@ -149,7 +171,6 @@ export function settingsSection(path: string): SettingsSection {
     case 'privacy': return 'privacy';
     case 'security': return 'security';
     case 'security/fingerprint': return 'security/fingerprint';
-    case 'veil': return 'plugins/closechat.veil';
     case 'data': return 'data';
     case 'data/cache-content': return 'data/cache-content';
     case 'messages': return 'messages';

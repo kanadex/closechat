@@ -91,9 +91,9 @@ export function surfaceLocations(raw:string,html:string){
 }
 
 /** Host-to-frame messages carry one request id; malformed methods never reach handlers. */
-export type SurfaceRequestMethod = 'ready' | 'log' | 'command' | 'theme.get' | 'theme.setAccent' | 'navigate' | 'openPage' | 'back' | 'pickConversation' | 'menu.set' | 'settings.unlock' | 'settings.unlockPasskey' | 'settings.run' | 'settings.lock' | 'toast' | 'resize' | 'storage.get' | 'storage.set' | 'passkey.create' | 'passkey.get' | 'passkey.openLocal' | 'local.get' | 'local.set' | 'copy';
+export type SurfaceRequestMethod = 'ready' | 'log' | 'command' | 'theme.get' | 'theme.setAccent' | 'navigate' | 'openPage' | 'back' | 'permissions.has' | 'permissions.request' | 'pickConversation' | 'locateMessage' | 'settings.showCollection' | 'settings.collection' | 'menu.set' | 'settings.unlock' | 'settings.unlockPasskey' | 'settings.run' | 'settings.lock' | 'toast' | 'resize' | 'storage.get' | 'storage.set' | 'passkey.create' | 'passkey.get' | 'passkey.openLocal' | 'local.get' | 'local.set' | 'copy';
 export type SurfaceHostMessage =
   | { source: 'closechat.host'; type: 'response'; id: number; ok: true; value: unknown }
   | { source: 'closechat.host'; type: 'response'; id: number; ok: false; error: string }
   | { source: 'closechat.host'; type: 'event'; event: 'init' | 'theme' | 'context' | 'menu.action' | 'locked'; data: unknown };
-export const surfaceMethods: readonly SurfaceRequestMethod[] = ['ready','log','command','theme.get','theme.setAccent','navigate','openPage','back','pickConversation','menu.set','settings.unlock','settings.unlockPasskey','settings.run','settings.lock','toast','resize','storage.get','storage.set','passkey.create','passkey.get','passkey.openLocal','local.get','local.set','copy'];
+export const surfaceMethods: readonly SurfaceRequestMethod[] = ['ready','log','command','theme.get','theme.setAccent','navigate','openPage','back','permissions.has','permissions.request','pickConversation','locateMessage','settings.showCollection','settings.collection','menu.set','settings.unlock','settings.unlockPasskey','settings.run','settings.lock','toast','resize','storage.get','storage.set','passkey.create','passkey.get','passkey.openLocal','local.get','local.set','copy'];

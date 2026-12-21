@@ -7,7 +7,7 @@ type Row={seq:number;own:boolean;text:string;protected_by?:string|undefined;atta
 /** Project only at user invocation. No reply, attachment handle or temporary content crosses the bridge. */
 export function projectSelection(bundle:Bundle,item:InteractionItem,rows:Row[]) {
   if(!bundle.client?.interactions || !bundle.permissions.includes('ui.interaction.v1') ||
-    rows.length>(item.limit??100) || (item.target==='none')!==(!rows.length)
+    rows.length>(item.limit??100) || (item.target==='none'||item.collection ? rows.length!==0 : !rows.length&&!(bundle.access?.collection&&item.slot==='chat.toolbar'&&item.target==='visible'))
     || new Set(rows.map(r=>r.seq)).size!==rows.length)throw Error('plugin_input');
   let remaining=bundle.client.text && bundle.permissions.includes('message.text.v1')?4096:0;
   return rows.map(row=>{

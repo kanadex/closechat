@@ -52,6 +52,7 @@ ID 最长 64 字符，至少两段，每段用小写字母开头，可继续使�
 | `ui.interaction.v1` | `client.interactions` 和聊天槽位 | [结构化操作和回调](CHAT-INTERACTIONS.md) |
 | `message.text.v1` | `client.text` 和交互权限 | 点击时读取有限的未保护正文 |
 | `message.protect.v1` | `server.guard` 和 `access` | 使用受控的消息保护命令族 |
+| `message.collection.v1` | `access.collection: true` | 提供会话计数、按页读取和设置内分页。原生列表另声明 `access.nativeCollection: true` 和会话上下文，需客户端特性 `ui.collection.v1`，见[界面接口](HOST-API.md) |
 | `message.active.v1` | `access.activeView: true` 和同名服务端入口 | 仅对已在场的页面提供命中后临时展示，见[调用约束](HOST-API.md#当前会话临时投影) |
 | `message.observe.v1` | `inspect` | 按已配置账号检查新消息 |
 | `ui.view.v1` | `client.view` | 插件页面程序，需同时声明 `settings.page.v1` 与 `settings.page` 槽位，客户端程序导出 `render` 与 `event` |

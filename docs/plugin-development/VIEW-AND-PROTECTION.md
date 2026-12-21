@@ -76,7 +76,7 @@ export const command: HandleCommand = (name, input) => {
 ## 练习二，把保护提供者作为外部包加载
 
 1. 在主仓库执行 `pnpm run plugin:export veil my-guard`。用编辑器打开导出的目录，核对 `src/client.ts`、`src/client/selection.ts`、`src/server.ts`、`src/server/state.ts`、`src/server/rules.ts`、`src/server/adapter.ts`、`ui/settings/`、测试、README、SDK 和工作流。改为自己的 ID，例如 `community.locker`，同步更新包名、作者与说明。原 ID 对应的数据不会自动继承。
-2. 在导出目录执行 `pnpm install --ignore-scripts`、`pnpm run check`。在隔离实例由管理员核对 20 项权限、6 项宿主服务、客户端和服务端接口范围与数据库结构，然后启用。不要给运行中的用户实例安装未审阅的保护程序。
+2. 在导出目录执行 `pnpm install --ignore-scripts`、`pnpm run check`。在隔离实例由管理员核对 21 项权限、6 项宿主服务、客户端和服务端接口范围与数据库结构，然后启用。不要给运行中的用户实例安装未审阅的保护程序。
 3. 访问 `/settings/plugins/community.locker`。首次设置独立口令，保存一次性恢复码。选取测试会话，增加一条仅匹配对方的模糊规则，在有效设置授权内保存。发送能命中和不能命中的消息，检查双方视图、引用、搜索以及设备间同步。
 4. 先用错误口令查看，再用正确口令。错误不得返回正文，正确结果只留在本页。公用电脑模式下切换窗口应清空。移除保护后重新同步。卸载前先处理仍需读取的标记。删除程序不会自动解除保护。
 
@@ -108,7 +108,7 @@ export const command: HandleCommand = (name, input) => {
 
 ### 失败测试与限制
 
-保护插件的程序只决定可以查看的选中行。收到聊天界面的限时展示请求时，宿主交给服务端程序的选中行不含正文或媒体信息。程序返回已经核准的序号后，宿主使用事务中读取的标准内容构建设备投影。请勿根据文字是否为空过滤图片消息。提供者可以声明气泡上的 `reveal` 和 `conceal` 动作，不能自行取得媒体授权或从沙箱读取用户的临时内容。见[限时展示协议](../plugin-loader/PROTOCOL.md#限时展示)。
+对于单条或多选，保护插件的程序决定可以查看的选中行。收到聊天界面的限时展示请求时，宿主交给服务端程序的选中行不含正文或媒体信息。程序返回已经核准的序号后，宿主使用事务中读取的标准内容构建设备投影。请勿根据文字是否为空过滤图片消息。提供者可以声明气泡上的 `reveal` 和 `conceal` 动作，不能自行取得媒体授权或从沙箱读取用户的临时内容。整会话查看另需 `message.collection.v1`。只有已授权的设置文档通过 `settings.collection` 获取分页预览，不能读取展示票据。需要原生气泡时声明 `access.nativeCollection` 并用 `settings.showCollection(scope)` 指定范围。宿主负责读取和显示，隔离页只收到受理结果。见[限时展示协议](../plugin-loader/PROTOCOL.md#限时展示)。
 
 使用系统验证进入设置时，实现[专用挑战对](CHAT-INTERACTIONS.md#设置验证与挑战)。作者负责登记情况、设备限制和凭据计数的持久化。界面调用 settings.unlockPasskey，不接收原始断言和票据。拒绝设置专用挑战后，不得自动换用聊天挑战。
 
