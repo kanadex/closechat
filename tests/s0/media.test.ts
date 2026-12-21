@@ -56,6 +56,7 @@ import { deliverOnPublicBase, LocalMediaStore, MediaStorage, S3MediaStore, type 
 import { encodePlaintext, sealMessage } from '../../packages/shared/src/crypto.ts';
 import { encryptImageVariant, uploadImageVariants } from '../../packages/frontend/src/image-upload.ts';
 import { api, ApiError } from '../../packages/frontend/src/api.ts';
+import { EP } from '../../packages/shared/src/endpoints.ts';
 
 const key = 'media/2026-12/42/019adbbe-5100-7000-8000-000000000042/original.enc';
 const previewKey = key.replace('original', 'preview');
@@ -372,6 +373,75 @@ test('sticker assets use the independent stickers/ storage prefix', async () => 
     await store.delete(key);
     assert.equal(await store.get(key, bytes.length), null);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('sticker API requests use the sticker endpoints and payloads', async t => {
+  const seen: Array<{ url: string; method: string; body?: string }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    seen.push({ url, method: init?.method ?? 'GET', ...(typeof init?.body === 'string' ? { body: init.body } : {}) });
+    if (url === EP.stickers.list) return Response.json({ data: { packet: 'fixture' } });
+    if (url === EP.stickers.collect) return Response.json({ data: { id: 'sticker-1' } });
+    if (url === EP.stickers.uploadInit) {
+      return Response.json({ data: { sticker_id: 'sticker-1', key: 'key', key_prefix: 'prefix', mode: 's3',
+        uploads: { original: { size: 100, url: 'https://upload.invalid/original' }, preview: { size: 50, url: 'https://upload.invalid/preview' } } } });
+    }
+    if (url === EP.stickers.uploadComplete('sticker-1')) return Response.json({ data: { id: 'sticker-1' } });
+    if (url === EP.stickers.materialize('sticker-1')) return Response.json({ data: { id: 'media-1' } });
+    return Response.json({ data: null });
+  });
+  await api.stickerList();
+  await api.collectSticker('source-media');
+  await api.initSticker({ width: 120, height: 90, original: { size: 100 }, preview: { size: 50 }, local: false });
+  await api.completeSticker('sticker-1', { original: 'a'.repeat(64), preview: 'b'.repeat(64) });
+  await api.materializeSticker('sticker-1', 'conversation-1');
+  await api.removeSticker('sticker-1');
+  assert.deepEqual(seen.map(entry => [entry.url, entry.method]), [
+    [EP.stickers.list, 'GET'],
+    [EP.stickers.collect, 'POST'],
+    [EP.stickers.uploadInit, 'POST'],
+    [EP.stickers.uploadComplete('sticker-1'), 'POST'],
+    [EP.stickers.materialize('sticker-1'), 'POST'],
+    [EP.stickers.remove('sticker-1'), 'DELETE'],
+  ]);
+  assert.deepEqual(JSON.parse(seen[1]!.body!), { media_id: 'source-media' });
+  assert.deepEqual(JSON.parse(seen[2]!.body!), { width: 120, height: 90,
+    variants: { original: { size: 100 }, preview: { size: 50 } }, multipart: true, local: false });
+  assert.deepEqual(JSON.parse(seen[3]!.body!), { sha256: { original: 'a'.repeat(64), preview: 'b'.repeat(64) } });
+  assert.deepEqual(JSON.parse(seen[4]!.body!), { conversation_id: 'conversation-1' });
+});
+
+test('sticker ticket decrypts direct and relay ciphertext like chat images', async t => {
+  const device = Buffer.alloc(256, 9);
+  const fileKey = Buffer.alloc(32, 10).toString('base64');
+  const objectKey = 'stickers/2026-12/42/019adbbe-5100-7000-8000-000000000099/preview.enc';
+  const plain = new TextEncoder().encode('fixture sticker');
+  const { envelope, sha256 } = await encryptImageVariant(fileKey, objectKey, plain.buffer);
+  const direct = 'https://s3.invalid/sticker-preview';
+  const id = '019adbbe-5100-7000-8000-000000000099';
+  const ticket = { sticker_id: id, variant: 'preview', key: fileKey, object_key: objectKey,
+    size: envelope.size, sha256, direct_url: direct };
+  const ciphertext = sealMessage(device, encodePlaintext({ salt: 0n, sessionId: 0n, msgId: 0n, seqNo: 0, timestamp: 0 },
+    Buffer.from(JSON.stringify(ticket))), 'server-to-client').toString('base64');
+  let relay = 0;
+  let blocked = false;
+  const response = (body: Blob) => new Response(body, { headers: { 'content-type': 'application/octet-stream' } });
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const url = String(input);
+    if (url.endsWith('/ticket')) return Response.json({ data: { ciphertext } });
+    if (url === direct) {
+      if (blocked) throw new TypeError('fixture CORS failure');
+      return response(envelope);
+    }
+    relay++;
+    return response(envelope);
+  });
+  const load = () => api.sticker(id, 'preview', device, new AbortController().signal);
+  assert.equal(await (await load()).text(), 'fixture sticker');
+  assert.equal(relay, 0);
+  blocked = true;
+  assert.equal(await (await load()).text(), 'fixture sticker');
+  assert.equal(relay, 1);
 });
 
 test('temporary media shares the scheduler but never reads or populates its ordinary plaintext cache',async()=>{

@@ -1,7 +1,7 @@
 /* Chat image frames reserve space before loading. The full-screen viewer fetches and scales the uncropped image. */
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Button, DialogSurface, Spinner, makeStyles, tokens } from '@fluentui/react-components';
-import { AddRegular, DismissRegular, SubtractRegular } from '@fluentui/react-icons';
+import { AddRegular, DismissRegular, StickerAddRegular, SubtractRegular } from '@fluentui/react-icons';
 import type { ImageAttachment } from '@closechat/shared/protocol';
 import { api, mediaReadDelay } from '../api.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
@@ -154,7 +154,9 @@ function PreviewImage({ id, onOpen, thumbnail, onSize, visible }: { id: string; 
 const minZoom = 0.25;
 const maxZoom = 10;
 
-export function ImageViewer({ id, open, onClose, onExited }: { id: string; open: boolean; onClose: () => void; onExited: () => void }) {
+export function ImageViewer({ id, open, onClose, onExited, onCollect }: {
+  id: string; open: boolean; onClose: () => void; onExited: () => void; onCollect?: () => void;
+}) {
   const styles = useStyles();
   const image = useImageUrl(id, 'original');
   const stage = useRef<HTMLDivElement>(null);
@@ -224,6 +226,8 @@ export function ImageViewer({ id, open, onClose, onExited }: { id: string; open:
     <DialogSurface className={styles.surface} aria-label="聊天图片">
       <div className={styles.viewer}>
         <div className={styles.toolbar} role="group" aria-label="图片查看工具">
+          {onCollect ? <Button appearance="subtle" icon={<StickerAddRegular />} aria-label="收藏为表情" title="收藏为表情"
+            onClick={onCollect} /> : null}
           <Button appearance="subtle" icon={<SubtractRegular />} aria-label="缩小" disabled={!width || zoom <= minZoom} onClick={() => changeZoom(zoom / 1.25)} />
           <Button appearance="subtle" aria-label="恢复适屏" disabled={!width} onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</Button>
           <Button appearance="subtle" icon={<AddRegular />} aria-label="放大" disabled={!width || zoom >= maxZoom} onClick={() => changeZoom(zoom * 1.25)} />
