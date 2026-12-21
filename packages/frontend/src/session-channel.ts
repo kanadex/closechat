@@ -126,6 +126,9 @@ export const sharedChat = {
   enqueue(conversationId: string, clientMsgId: string, draft: DraftToSend): Promise<void> {
     return requestOwner({ type: 'enqueue', conversationId, clientMsgId, draft });
   },
+  enqueueMedia(conversationId: string, clientMsgId: string, attachment: ImageAttachment): Promise<void> {
+    return requestOwner({ type: 'enqueue-media', conversationId, clientMsgId, attachment });
+  },
   retryOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-retry', clientMsgId }); },
   async entryBytes(clientMsgId: string): Promise<PendingUpload[]> {
     let deliver: (uploads: PendingUpload[]) => void = () => undefined;

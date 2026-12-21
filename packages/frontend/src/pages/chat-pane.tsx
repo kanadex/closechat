@@ -207,6 +207,14 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const quoteJump = useCallback((sourceSeq: number) => setReturnTo(sourceSeq), []);
   const deleteMessage = useCallback((seq: number) => { timelineRef.current.requestDelete(seq); }, []);
   const forwardMessage = useCallback((seq: number) => { setForwardRequest({ mode: 'single', seqs: [seq] }); }, []);
+  const collectSticker = useCallback(async (mediaId: string) => {
+    try {
+      await api.collectSticker(mediaId);
+      toast.success('已收藏为表情');
+    } catch (error) {
+      toast.error('收藏表情失败', error);
+    }
+  }, [toast]);
   const openGroup = useCallback((groupId: string) => {
     navigate('/messages/' + conversationId + '/forward/' + encodeURIComponent(groupId));
   }, [conversationId]);
@@ -278,6 +286,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         canRecall={canRecall} canDelete={canDelete}
         onDelete={deleteMessage}
         onForward={forwardMessage}
+        onCollectSticker={collectSticker}
         selecting={selecting} selectedSeqs={selectedSeqs}
         onStartSelect={startSelection} onToggleSelect={toggleSelection}
         onOpenGroup={openGroup}

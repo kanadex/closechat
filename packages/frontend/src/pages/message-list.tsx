@@ -14,7 +14,7 @@ import {
 } from '@fluentui/react-components';
 import {
   ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatRegular, CheckmarkRegular, CopyRegular, DeleteRegular,
-  ChevronUpRegular, ImageRegular, MoreHorizontalRegular,
+  ChevronUpRegular, ImageRegular, MoreHorizontalRegular, StickerAddRegular,
 } from '@fluentui/react-icons';
 import { placedImages, type SearchRange, type ImageAttachment } from '@closechat/shared/protocol';
 import { api, type Conversation } from '../api.ts';
@@ -240,6 +240,7 @@ interface MessageRowProps {
   onCopy?: (message: TimelineMessage) => void;
   onQuoteJump?: (sourceSeq: number, targetSeq: number) => void;
   onOpenImage?: (id: string, seq: number) => void;
+  onCollectSticker?: (mediaId: string) => void;
   /** Read-only bubbles are shared by chat-record and message-trash previews; capabilities come from available handlers. */
   readOnly?: boolean;
   displayName?: string;
@@ -343,7 +344,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     ? <Highlight text={text} ranges={props.ranges} offset={offset} /> : text;
   const hasMenuActions = Boolean(sent && !selecting && (
     props.onReply || (props.onCopy && message.text) || props.onForward
-    || (images.length > 0 && props.onOpenImage) || (own && props.onRecall)
+    || (images.length > 0 && (props.onOpenImage || props.onCollectSticker)) || (own && props.onRecall)
     || props.onStartSelect || props.onDelete || hasPluginMessageMenu || (message.forward_group?.group_id && props.onOpenGroup)
   ));
   function openFromBubble(bubble: HTMLElement, point?: { x: number; y: number }) {
@@ -526,6 +527,10 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
         {images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
       </MenuItem> : null)}
+      {sent && props.onCollectSticker ? images.map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
+        icon={<StickerAddRegular />} onClick={() => props.onCollectSticker?.(attachment.id)}>
+        {images.length === 1 ? '收藏为表情' : '收藏第 ' + (index + 1) + ' 张为表情'}
+      </MenuItem>) : null}
       {own && props.onRecall ? <MenuItem icon={<ArrowUndoRegular />} disabled={Boolean(!props.canRecall || recallPending)} onClick={() => props.onRecall?.(message.seq)}>撤回</MenuItem> : null}
       {!message.protected_by && message.forward_group?.group_id && props.onOpenGroup ? <MenuItem icon={<ChatRegular />} onClick={() => props.onOpenGroup?.(message.forward_group!.group_id)}>打开聊天记录</MenuItem> : null}
       {props.onStartSelect ? <MenuItem icon={<CheckmarkRegular />} onClick={() => { setMenuOpen(false); props.onStartSelect?.(message.seq); }}>选择消息</MenuItem> : null}
@@ -675,6 +680,7 @@ export interface MessageListViewProps {
   canDelete: boolean;
   onDelete: (seq: number) => void;
   onForward: (seq: number) => void;
+  onCollectSticker?: (mediaId: string) => void;
   selecting: boolean;
   selectedSeqs: ReadonlySet<number>;
   onStartSelect: (seq: number) => void;
@@ -1126,7 +1132,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       accountId={accountId} selfName={selfName} selfAvatar={selfAvatar} peerName={peerName} peerAvatar={peerAvatar}
       onProfile={props.onProfile} onReply={props.onReply} onRecall={callbacks.recall} onRetry={callbacks.retry}
       {...(props.onDiscardSend ? { onDiscard: callbacks.discard } : {})}
-      onCopy={callbacks.copy} onQuoteJump={callbacks.quote} onOpenImage={callbacks.openImage} />;
+      onCopy={callbacks.copy} onQuoteJump={callbacks.quote} onOpenImage={callbacks.openImage}
+      {...(props.onCollectSticker ? { onCollectSticker: props.onCollectSticker } : {})} />;
   }
 
   const viewed=viewer && timeline.messages.find(message=>message.seq===viewer.seq);
@@ -1160,6 +1167,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     {timeline.pageError ? <ErrorState message={timeline.pageError.message}
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}
     {viewer && !unavailable ? <MediaAccess.Provider value={viewerTicket}><ImageViewer key={viewer.id} id={viewer.id} open={viewer.open}
-      onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)} /></MediaAccess.Provider> : null}
+      onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)}
+      {...(props.onCollectSticker ? { onCollect: () => props.onCollectSticker!(viewer.id) } : {})} /></MediaAccess.Provider> : null}
   </>;
 });

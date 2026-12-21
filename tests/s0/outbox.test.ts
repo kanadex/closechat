@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createOutbox, nextSendable, type QueueCandidate } from '../../packages/frontend/src/outbox.ts';
+import { createOutbox, nextSendable, type OutboxView, type QueueCandidate } from '../../packages/frontend/src/outbox.ts';
+import type { ChatSocket } from '../../packages/frontend/src/socket.ts';
 
 const entry = (id: string, conversationId: string, at: number, extra: Partial<QueueCandidate> = {}): QueueCandidate =>
   ({ id, conversationId, at, ready: true, due: 0, ...extra });
@@ -60,4 +61,24 @@ test('a suspended upload owner loses its lease after takeover and the draft surv
   assert.equal(queue.snapshot()[0]?.status, 'uploading');
   queue.releaseClaim('message');
   assert.equal(queue.claim('message', 'tab-c'), true);
+});
+
+test('a materialized sticker enters the outbox ready to send without local bytes', async t => {
+  const sent: Array<{ conversationId: string; body: unknown; clientMsgId: string }> = [];
+  let published: OutboxView[] = [];
+  const socket = { hasSynced: true, sendMessage(conversationId: string, body: unknown, clientMsgId: string) {
+    sent.push({ conversationId, body, clientMsgId });
+    return clientMsgId;
+  } } as unknown as ChatSocket;
+  const queue = createOutbox('sticker-account', items => { published = items; }, () => socket);
+  t.after(() => queue.close());
+  await queue.enqueueMedia('sticker-entry', 'chat', {
+    id: 'media-1', kind: 'image', width: 120, height: 90, bytes: 50, mime: 'image/webp',
+  });
+  assert.equal(published[0]?.status, 'sending');
+  assert.deepEqual(published[0]?.files, [{ name: '表情', size: 50, progress: 1, uploaded: true }]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.conversationId, 'chat');
+  assert.deepEqual(sent[0]?.body, { text: '', media_id: 'media-1' });
 });

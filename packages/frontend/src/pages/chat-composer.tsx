@@ -15,6 +15,7 @@ import { AppMenu } from '../surface-motion.tsx';
 import { ReplyPreview } from '../plugins/web-slots.tsx';
 
 import { croppedPreviewImage, previewSize } from './chat-images.tsx';
+import { StickerPicker } from './sticker-panel.tsx';
 
 import { usePaneResize } from '../ui.tsx';
 import { composerHeightBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
@@ -44,7 +45,9 @@ const useStyles = makeStyles({
   editing: { display: 'grid', flex: '1 1 auto', minHeight: 0, minWidth: 0, gap: '4px 8px', padding: '2px 12px 8px',
     gridTemplateAreas: '"tools tools" "editor send"', gridTemplateColumns: 'minmax(0, 1fr) auto', gridTemplateRows: 'auto minmax(0, 1fr)',
     [narrow]: { paddingTop: '8px', gridTemplateAreas: '"tools editor send"', gridTemplateColumns: 'auto minmax(0, 1fr) auto', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'end' } },
-  tools: { gridArea: 'tools', justifySelf: 'start', [narrow]: { width: '36px', minWidth: '36px', height: '36px', padding: 0 } },
+  tools: { gridArea: 'tools', justifySelf: 'start', display: 'flex', alignItems: 'center', gap: '2px',
+    [narrow]: { width: '72px', minWidth: '72px', height: '36px', padding: 0 } },
+  toolButton: { [narrow]: { width: '36px', minWidth: '36px', height: '36px', padding: 0 } },
   sendArea: { gridArea: 'send', alignSelf: 'end', display: 'inline-flex', justifyContent: 'stretch', position: 'relative', verticalAlign: 'middle' },
   send: { whiteSpace: 'nowrap', borderTopRightRadius: 0, borderBottomRightRadius: 0,
     borderRightColor: tokens.colorNeutralStrokeOnBrand, ':hover': { borderRightColor: tokens.colorNeutralStrokeOnBrand },
@@ -392,8 +395,11 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     <div className={styles.editing}>
       <input hidden type="file" multiple accept="image/jpeg,image/png,image/webp" ref={fileInput}
         onChange={event => { insertImages(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />
-      <Button className={styles.tools} appearance="subtle" icon={<ImageRegular />} aria-label="选择图片" title="选择图片"
-        disabled={!isFriend} onPointerDown={event => event.preventDefault()} onClick={() => fileInput.current?.click()} />
+      <div className={styles.tools}>
+        <Button className={styles.toolButton} appearance="subtle" icon={<ImageRegular />} aria-label="选择图片" title="选择图片"
+          disabled={!isFriend} onPointerDown={event => event.preventDefault()} onClick={() => fileInput.current?.click()} />
+        <StickerPicker className={styles.toolButton} conversationId={conversationId} canSend={canSend} disabled={!isFriend} />
+      </div>
       <div ref={editor} className={styles.editor} contentEditable={isFriend} role="textbox"
         aria-multiline="true" aria-label="输入消息" aria-disabled={!isFriend}
         onInput={() => updateDraft()} onPaste={paste} onDrop={event => event.preventDefault()} onKeyDown={event => {

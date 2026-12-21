@@ -266,8 +266,31 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     return task;
   }
 
+  /** Queue an already-materialized media attachment (a sticker) without a local upload step. */
+  function enqueueMedia(id: string, conversationId: string, attachment: ImageAttachment) {
+    const task = intake.then(async () => {
+      await initial;
+      abort.signal.throwIfAborted();
+      if (entries.has(id)) return;
+      if (entries.size >= 100) throw new Error('待发送队列已满');
+      const draft = await seal(id, 'draft', new TextEncoder().encode(JSON.stringify({ text: '' })).buffer);
+      const data = await seal(id, '0', new ArrayBuffer(0));
+      const entry: Entry = { id, scope, conversationId, at: Date.now(), draft, images: [{
+        name: '表情', offset: 0, width: attachment.width, height: attachment.height,
+        size: attachment.bytes, data, uploaded: attachment,
+      }] };
+      await save(entry);
+      await project(entry);
+      entries.set(id, entry);
+      emit();
+      kick();
+    });
+    intake = task.catch(() => undefined);
+    return task;
+  }
+
   return {
-    enqueue, kick,
+    enqueue, enqueueMedia, kick,
     snapshot: () => [...views.values()],
     /** Decrypted bytes for one entry, so a tab can run the upload pool. */
     async bytes(id: string) {

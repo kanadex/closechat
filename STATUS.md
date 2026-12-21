@@ -2,6 +2,18 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-21 表情前端：面板、收藏、相册添加与物化发送
+
+**现象。** 服务端表情库已经可用，但浏览器没有入口：输入区不能发送表情，消息图片不能收藏，也没有添加/删除表情的界面。
+
+**实现。** 输入区图片按钮旁新增表情按钮与锚定面板（[sticker-panel.tsx](packages/frontend/src/pages/sticker-panel.tsx)）：打开时读取一次设备封包的账号表情库，预览经新增 `api.sticker` 下载并在本机解密，沿用 `MediaScheduler`；面板支持“添加表情”（[image-upload.ts](packages/frontend/src/image-upload.ts) 复用 WebP 编码与信封加密，新增 `prepareAndUploadSticker`）、上传进度、100 张计数、管理确认删除与加载失败重试。点击表情先调用 `POST /stickers/:id/materialize` 取回新媒体 ID，再通过新增的 `enqueue-media` 会话请求交给现有 outbox 发送（[outbox.ts](packages/frontend/src/outbox.ts)、[session-owner.ts](packages/frontend/src/session-owner.ts)、[session-channel.ts](packages/frontend/src/session-channel.ts)），不写输入草稿、不带文字或引用。消息“更多操作”与图片查看器工具栏新增“收藏为表情”（[message-list.tsx](packages/frontend/src/pages/message-list.tsx)、[chat-images.tsx](packages/frontend/src/pages/chat-images.tsx)、[chat-pane.tsx](packages/frontend/src/pages/chat-pane.tsx)）；[api.ts](packages/frontend/src/api.ts) 增加表情列表、收藏、上传、物化、删除、下载解密与错误码文案，429 冷却覆盖 `/stickers`。文档更新 [STICKERS.md](docs/media/STICKERS.md) 与[输入区文档](docs/ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md)。
+
+**验证。** `pnpm run check` 通过：环境契约、工作区检查、三包类型检查、353 项离线测试与 19 项 Chromium 浏览器契约通过（WebKit 未安装而跳过）；新增离线测试覆盖表情 API 路径与载荷、表情票据直连/中转解密、`enqueueMedia` 直接进入发送队列。用 `dev:frontend` 代理连接 `https://closechat.geometryos.cn` 后在 Chromium 浏览器 MCP 中实测：一张测试 WebP 图片作为相册测试图上传成功（1/100，预览加载为 512px）；在输入框保留“草稿保留测试”时点击表情发送，草稿仍在，服务端确认 12:41 的 seq 1079 消息只有一张图片、无气泡（透明背景 0 内边距、无文字）；在两张图片的消息菜单点“收藏第 2 张为表情”后表情库变为 2（重复收藏不增加）；管理→确认删除后回到 1；390×780 触摸视口下面板宽 360、完整位于视口内，触发按钮 36×36。测试后已关闭代理与临时静态服务并清空测试草稿；账号保留 1 张测试表情，聊天中保留 12:41 的测试表情消息。
+
+**未验证。** 图片查看器工具栏的“收藏为表情”按钮未单独点击（菜单入口已测）；跨设备实时刷新未做（打开面板才重新读取快照）；未跑远端 CI、WebKit/Safari 或真机触摸；未验证 S3 与本地两种存储后端下的表情上传，也未在无表情表结构同步的旧服务上验证失败提示。
+
+**下一步（单一动作，人工闸门）。** 在真机或移动浏览器触摸环境中复测表情面板的打开、收藏与发送。
+
 ## 2026-12-20 路由返回、登录设备与插件移动视口
 
 - **现象**　设置、好友、登录设备及插件切换后回到顶部，聊天主动重开却续读历史。Edge 设备模拟中口令框和操作区被截断。
