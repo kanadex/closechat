@@ -250,6 +250,17 @@ async function request(path: string, init: RequestInit): Promise<Response> {
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await request(path, init);
+  // 登录由会话持有者分步完成。代理也可能返回非 JSON 拒绝页，不将其内容转给标签页。
+  if (response.status === 403) {
+    const stage = path === EP.auth.login ? 'login_blocked'
+      : path === EP.auth.handshake ? 'fingerprint_read_blocked'
+      : path.startsWith(EP.auth.handshake + '/') ? 'handshake_blocked'
+      : path === EP.profile.self && (init.method ?? 'GET') === 'GET' ? 'profile_read_blocked' : undefined;
+    if (stage) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new ApiError(stage, 403, '请求被拒绝');
+    }
+  }
   const payload = await response.json().catch(() => null) as
     { code?: unknown; message?: unknown; data?: unknown } | null;
   if (!response.ok) {
@@ -598,6 +609,10 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       network: '网络不可用，请检查连接后重试',
       auth_required: '登录状态已失效，请重新登录',
       auth_failed: '登录状态已失效，请重新登录',
+      login_blocked: '登录请求被拒绝，请核对访问地址或联系站点管理员',
+      fingerprint_read_blocked: '读取服务器公钥的请求被拒绝，请联系站点管理员',
+      handshake_blocked: '设备密钥协商请求被拒绝，请联系站点管理员',
+      profile_read_blocked: '读取个人资料的请求被拒绝，请联系站点管理员',
       invalid_credentials: '用户名或密码不正确',
       invalid_login_request: '请填写用户名、密码并重新登录',
       rate_limited: '操作太频繁，请稍后再试',
@@ -641,7 +656,7 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       body_too_large: '提交的内容过大',
       unsupported_media_type: '提交的格式不受支持',
     };
-    const mapped = copy[error.code];
+    const mapped = Object.hasOwn(copy, error.code) ? copy[error.code] : undefined;
     if (mapped) return mapped;
     if (error.status === 401) return '登录状态已失效，请重新登录';
     if (error.status === 403) return '你没有执行此操作的权限';

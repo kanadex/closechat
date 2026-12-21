@@ -116,7 +116,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     projectAvatar: (avatar,device)=>projectAvatar(sealBytes,avatar,device),
     history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
   };
-  const server = createServer(createChatApi({ pool, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
+  const chatHttp = createChatApi({ pool, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
     ensureDevice: (id, deviceId, label) => store.ensureDevice(id, deviceId, label),
     verifyCredentials: async (name, value) => {
       const user = value === password ? users.find(entry => entry.name === name) : undefined;
@@ -128,7 +128,18 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     media: (ctx, claims, path) => media.handle(ctx, claims, path),
     webRoot: fileURLToPath(new URL('../../frontend/dist', import.meta.url)),
     devPage: () => undefined,
-  }).callback());
+  }).callback();
+  let rejectLoginOnce = false;
+  const server = createServer((req, res) => {
+    if (rejectLoginOnce && req.method === 'POST' && req.url === EP.auth.login) {
+      rejectLoginOnce = false;
+      req.resume();
+      res.writeHead(403, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+      res.end('<html>fixture access rejection</html>');
+      return;
+    }
+    void chatHttp(req, res);
+  });
   server.on('upgrade',(_request,transport)=>{lastTransport=transport;});
   // SharedWorker traffic is not reliably observable from a Page. Keep only
   // fixed endpoint names and status codes, never bodies, cookies or query strings.
@@ -197,6 +208,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const bad = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });
   await submitLogin(bad, sender.name, 'wrong password');
   await bad.getByText('登录失败', { exact: true }).waitFor();
+  await bad.getByText('用户名或密码不正确', { exact: true }).waitFor();
+  rejectLoginOnce = true;
+  await submitLogin(bad, sender.name, 'fixture rejected at entry');
+  await bad.getByText('登录请求被拒绝，请核对访问地址或联系站点管理员', { exact: true }).waitFor();
+  assert.ok(responses.includes(EP.auth.login + ' 403'));
+  assert.equal(await bad.getByText(/fixture access rejection|你没有执行此操作的权限/).count(), 0);
   await bad.close();
 
   mark('login');
