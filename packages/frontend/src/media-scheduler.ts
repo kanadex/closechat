@@ -2,8 +2,8 @@
  * are separate: the authenticated ticket is the first trustworthy size estimate. */
 type Variant = 'preview' | 'original';
 type Consumer = (blob: Blob | null) => void;
-type Download = (id: string, variant: Variant, signal: AbortSignal, reserve: (bytes: number) => Promise<void>, display?:string) => Promise<Blob>;
-type Task = { name:string; display:string|undefined; id: string; variant: Variant; controller: AbortController; listeners: Map<Consumer, () => boolean>;
+type Download = (id: string, variant: Variant, signal: AbortSignal, reserve: (bytes: number) => Promise<void>, display?:string, cacheOnly?:boolean) => Promise<Blob>;
+type Task = { cacheOnly:boolean; name:string; display:string|undefined; id: string; variant: Variant; controller: AbortController; listeners: Map<Consumer, () => boolean>;
   running: boolean; retries: number; bytes: number; grant?: () => void; reject?: () => void };
 const MiB = 1024 ** 2;
 const PREVIEW_CACHE_ENTRIES = 512;
@@ -38,8 +38,10 @@ export class MediaScheduler {
     this.cooldown = cooldown;
   }
 
-  subscribe(id: string, variant: Variant, listener: Consumer, visible: () => boolean, display?:string) {
-    const name = variant + id + (display ?? '');
+  has(id: string, variant: Variant) { return this.caches[variant].entries.has(id); }
+
+  subscribe(id: string, variant: Variant, listener: Consumer, visible: () => boolean, display?:string, cacheOnly = false) {
+    const name = JSON.stringify([variant, id, display, cacheOnly]);
     const bucket = this.caches[variant];
     const cached = !display && bucket.entries.get(id);
     if (cached) {
@@ -50,7 +52,7 @@ export class MediaScheduler {
     }
     let task = this.tasks.get(name);
     if (!task) {
-      task = { name, display, id, variant, controller: new AbortController(), listeners: new Map(), running: false, retries: 0, bytes: 0 };
+      task = { cacheOnly, name, display, id, variant, controller: new AbortController(), listeners: new Map(), running: false, retries: 0, bytes: 0 };
       this.tasks.set(name, task);
     }
     const current = task;
@@ -157,7 +159,7 @@ export class MediaScheduler {
     let blob: Blob | null = null;
     let retry = false;
     try {
-      blob = await this.download(id, variant, controller.signal, bytes => this.reserve(task, bytes),task.display);
+      blob = await this.download(id, variant, controller.signal, bytes => this.reserve(task, bytes),task.display,task.cacheOnly);
       if (blob && !task.display && !controller.signal.aborted) this.remember(variant, id, blob);
       if (!controller.signal.aborted && ++lane.successes >= lane.limit) {
         lane.limit = Math.min(lane.limit + 1, lane.max);

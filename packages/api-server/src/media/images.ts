@@ -2,13 +2,14 @@
  * Accepts bounded raster images, strips source metadata and stores authenticated variants.
  * Uploads are scoped to a conversation and become readable only after a message claims them.
  */
+import { sealValue } from '@closechat/shared/projection';
 import { readableBy } from '../plugins/loader.ts';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Context } from 'koa';
 import type { Pool, ResultSetHeader } from 'mysql2/promise';
 import sharp from 'sharp';
 import { EP } from '@closechat/shared/endpoints';
-import { MAX_IMAGE_UPLOAD_BYTES, type ImageAttachment, type ImageDownloadTicket } from '@closechat/shared/protocol';
+import { MAX_IMAGE_UPLOAD_BYTES, MAX_GIF_PIXELS, normalizeGif, type ImageAttachment, type ImageDownloadTicket } from '@closechat/shared/protocol';
 import type { DeviceKeyStore, MessageStore } from '@closechat/shared/chat-store';
 import type { AdmissionLimiter } from '../rate-limit.ts';
 import type { AccessClaims } from '../session.ts';
@@ -29,6 +30,7 @@ export interface Descriptor {
   ready?: boolean;
   digest?: string;
   proof?: string;
+  sealedOutline?: string;
 }
 
 export function fingerprint(bytes: Buffer) {
@@ -79,20 +81,43 @@ export function openVariant(key: Buffer, objectKey: string, body: Buffer): Buffe
   return Buffer.concat([cipher.update(body.subarray(29)), cipher.final()]);
 }
 
-export async function normalizeImage(bytes: Buffer) {
-  const source = sharp(bytes, { failOn: 'warning', limitInputPixels: maxPixels });
-  const metadata = await source.metadata();
-  if (!metadata.format || !['jpeg', 'png', 'webp'].includes(metadata.format) || (metadata.pages ?? 1) !== 1) {
-    throw new Error('invalid_image');
-  }
-  const oriented = source.rotate();
-  const original = await oriented.clone().resize({
-    width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true,
-  }).webp({ quality: 87 }).toBuffer({ resolveWithObject: true });
-  const preview = await oriented.resize({
-    width: 512, height: 512, fit: 'inside', withoutEnlargement: true,
-  }).webp({ quality: 76 }).toBuffer();
-  return { original, preview };
+export function openUploadVariant(key: Buffer, object: string, bytes: Buffer) {
+  try { return openVariant(key, object, bytes); }
+  catch { throw new UploadError(422, 'invalid_image'); }
+}
+
+let activeDecodes = 0;
+
+export async function verifyImageVariant(decoded: Buffer, attachment: ImageAttachment, variant: Variant,
+  outline = false): Promise<Buffer | undefined> {
+  if (activeDecodes >= 3) throw new UploadError(503, 'media_upload_busy');
+  activeDecodes++;
+  try {
+    const original = variant === 'original';
+    const animated = original && attachment.mime === 'image/gif';
+    const gif = animated ? normalizeGif(decoded) : null;
+    if (gif && (gif.frames < 2 || gif.data.byteLength !== decoded.length)) throw Error('invalid_image');
+    const image = sharp(decoded, { animated, failOn: 'warning', limitInputPixels: animated ? MAX_GIF_PIXELS : maxPixels });
+    const meta = await image.metadata();
+    const height = meta.pageHeight ?? meta.height;
+    if (meta.format !== (animated ? 'gif' : 'webp') || !meta.width || !height
+      || (meta.pages ?? 1) !== (gif?.frames ?? 1)
+      || (original && (meta.width !== attachment.width || height !== attachment.height || decoded.length !== attachment.bytes))
+      || (!original && Math.max(meta.width, height) > 512)) throw Error('invalid_image');
+    // metadata 仅读头。完整走过每帧的解码器，缩小输出以限制常驻内存
+    if (outline && !original && meta.hasAlpha) {
+      const alpha = await image.resize(24, 24, { fit: 'fill' }).extractChannel('alpha').raw().toBuffer();
+      const bits = Buffer.alloc(72);
+      for (let i = 0; i < alpha.length; i++) {
+        if (alpha[i]! >= 64) bits[i >> 3] = bits[i >> 3]! | (128 >> (i & 7));
+      }
+      if (bits.some(value => value > 0) && bits.some(value => value < 255)) return bits;
+      return;
+    }
+    await image.resize({ width: 16, withoutEnlargement: true }).raw().toBuffer();
+  } catch {
+    throw new UploadError(422, 'invalid_image');
+  } finally { activeDecodes--; }
 }
 
 export class UploadError extends Error {
@@ -152,7 +177,6 @@ export class ChatImages {
   private readonly admission: Pick<AdmissionLimiter, 'mediaUpload' | 'mediaDownload'>;
   private readonly key: Buffer;
   private readonly downloadMode: 'direct' | 'relay';
-  private activeUploads = 0;
   private activeReads = 0;
   private cleanupTimer?: NodeJS.Timeout;
   private cleanupTask?: Promise<void>;
@@ -239,6 +263,8 @@ export class ChatImages {
   async handle(ctx: Context, claims: AccessClaims, path: string): Promise<boolean> {
     const parts = path.slice(EP.media.root.length + 1).split('/');
     const [first, second, third, fourth] = parts;
+    ctx.set('Cache-Control', 'no-store');
+    const project = (value: unknown) => sealValue((id, data) => this.chat.sealForDevice(id, Buffer.from(data)), claims.deviceId, value);
     try {
       if (path === EP.cloudFiles && ctx.method === 'POST') {
         ctx.set('Cache-Control', 'no-store');
@@ -251,12 +277,12 @@ export class ChatImages {
       if (ctx.method === 'POST' && first === 'uploads' && third === 'init' && parts.length === 3) {
         if (!uploadPattern.test(second)) return false;
         ctx.status = 201;
-        ctx.body = { code: 0, message: 'ok', data: await this.init(ctx, claims, second) };
+        ctx.body = { code: 0, message: 'ok', data: await project(await this.init(ctx, claims, second)) };
         return true;
       }
       if (ctx.method === 'POST' && first === 'uploads' && third === 'complete' && parts.length === 3) {
         if (!uploadPattern.test(second)) return false;
-        ctx.body = { code: 0, message: 'ok', data: await this.complete(ctx, claims, second) };
+        ctx.body = { code: 0, message: 'ok', data: await project(await this.complete(ctx, claims, second)) };
         return true;
       }
       if (ctx.method === 'PUT' && first === 'uploads' && parts.length === 3
@@ -266,10 +292,8 @@ export class ChatImages {
         return true;
       }
       if (ctx.method === 'POST' && first === 'uploads' && parts.length === 2 && uploadPattern.test(second)) {
-        const attachment = await this.upload(ctx, claims, second);
-        ctx.status = 201;
-        ctx.body = { code: 0, message: 'ok', data: attachment };
-        return true;
+        await this.ensureCanUpload(ctx, claims, second);
+        throw new UploadError(415, 'unsupported_image_upload');
       }
       if (ctx.method === 'GET' && uploadPattern.test(first) && (second === 'preview' || second === 'original')
           && (parts.length === 2 || (parts.length === 3 && third === 'ticket'))) {
@@ -324,7 +348,6 @@ export class ChatImages {
       ctx.set('retry-after', String(limit.retryAfterSeconds));
       throw new UploadError(429, 'rate_limited');
     }
-    if (this.activeUploads >= 4) throw new UploadError(503, 'media_upload_busy');
   }
 
   private async reuse(owner: string, conversation: string, attachment: ImageAttachment, digest: string, proof: string, localOnly = false) {
@@ -348,7 +371,7 @@ export class ChatImages {
       const d: Descriptor | undefined = typeof row?.descriptor === 'string' ? JSON.parse(row.descriptor) : row?.descriptor;
       if (!row || !d?.ready || !d.key || d.digest !== digest || d.proof !== proof
         || row.backend_id !== source.backend_id || row.key_prefix !== source.key_prefix
-        || d.attachment.bytes !== attachment.bytes || d.attachment.width !== attachment.width || d.attachment.height !== attachment.height) {
+        || d.attachment.mime !== attachment.mime || d.attachment.bytes !== attachment.bytes || d.attachment.width !== attachment.width || d.attachment.height !== attachment.height) {
         await conn.rollback();
         return null;
       }
@@ -383,8 +406,9 @@ export class ChatImages {
     const keyPrefix = ['media', new Date(now).toISOString().slice(0, 7), id.slice(-2), id].join('/');
     const fileKey = randomBytes(32);
     const sealedKey = sealVariant(this.key, 'media-key/' + id, fileKey).toString('base64');
+    if (body.mime !== undefined && body.mime !== 'image/gif' && body.mime !== 'image/webp') throw new UploadError(422, 'invalid_image');
     const attachment: ImageAttachment = {
-      id, kind: 'image', width, height, bytes: originalSize - 29, mime: 'image/webp',
+      id, kind: 'image', width, height, bytes: originalSize - 29, mime: body.mime ?? 'image/webp',
     };
     const { digest, proof } = body;
     const valid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -452,12 +476,8 @@ export class ChatImages {
       if (info.uploadId) await this.storage.completeMultipart(row.backend_id, key, info.size, info.uploadId);
       const bytes = await this.storage.get(row.backend_id, key, info.size, hashesFor[variant]);
       if (!bytes) throw new UploadError(404, 'not_found');
-      const decoded = openVariant(fileKey, key, bytes);
-      const plain = await sharp(decoded, { failOn: 'warning', limitInputPixels: maxPixels }).metadata();
-      if (plain.format !== 'webp' || !plain.width || !plain.height
-        || (variant === 'original' && (plain.width !== descriptor.attachment.width || plain.height !== descriptor.attachment.height))) {
-        throw new UploadError(422, 'invalid_image');
-      }
+      const decoded = openUploadVariant(fileKey, key, bytes);
+      await verifyImageVariant(decoded, descriptor.attachment, variant);
       if (variant === 'original') Object.assign(descriptor, fingerprint(decoded));
       info.sha256 = hashesFor[variant];
       delete info.uploadId;
@@ -485,54 +505,8 @@ export class ChatImages {
     if (descriptor.ready) throw new UploadError(409, 'invalid_request');
     const info = descriptor.variants[variant];
     const bytes = await readUpload(ctx);
-    if (bytes.length !== info.size) throw new UploadError(400, 'invalid_request');
+    if (bytes[0] !== 1 || bytes.length !== info.size) throw new UploadError(400, 'invalid_request');
     await this.storage.writeLocal(keyFor(row.key_prefix, variant), bytes);
-  }
-
-  private async upload(ctx: Context, claims: AccessClaims, conversationId: string): Promise<ImageAttachment> {
-    await this.ensureCanUpload(ctx, claims, conversationId);
-    this.activeUploads++;
-    try {
-      const bytes = await readUpload(ctx);
-      const normalized = await normalizeImage(bytes).catch(() => null);
-      if (!normalized || normalized.original.data.length > MAX_IMAGE_UPLOAD_BYTES) throw new UploadError(422, 'invalid_image');
-      const now = Date.now();
-      const id = imageId(now);
-      const keyPrefix = ['media', new Date(now).toISOString().slice(0, 7), id.slice(-2), id].join('/');
-      const attachment: ImageAttachment = {
-        id, kind: 'image', width: normalized.original.info.width, height: normalized.original.info.height,
-        bytes: normalized.original.data.length, mime: 'image/webp',
-      };
-      const identity = fingerprint(normalized.original.data);
-      await checkCapacity(this.pool, claims.sub, attachment.bytes, identity.digest);
-      const reused = await this.reuse(claims.sub, conversationId, attachment, identity.digest, identity.proof);
-      if (reused) return reused;
-      const fileKey = randomBytes(32);
-      const sealedKey = sealVariant(this.key, 'media-key/' + id, fileKey).toString('base64');
-      const blobs = variants.map(variant => {
-        const key = keyFor(keyPrefix, variant);
-        const source = variant === 'original' ? normalized.original.data : normalized.preview;
-        return { key, bytes: sealVariant(fileKey, key, source) };
-      });
-      const info = ({ bytes }: typeof blobs[number]) => ({ size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
-      fileKey.fill(0);
-      const descriptor: Descriptor = { attachment, ...identity, key: sealedKey, ready: true, variants: { original: info(blobs[0]!), preview: info(blobs[1]!) } };
-      const backendId = await this.storage.put(blobs);
-      try {
-        await this.pool.execute<ResultSetHeader>(
-          'INSERT INTO media_objects (media_id, conversation_id, owner_id, backend_id, key_prefix, descriptor, expires_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, UTC_TIMESTAMP(3) + INTERVAL ? MICROSECOND)',
-          [id, conversationId, claims.sub, backendId, keyPrefix, JSON.stringify(descriptor), stagedLifetimeMs * 1000],
-        );
-      } catch (error) {
-        await this.storage.discard(backendId, blobs.map(blob => blob.key)).catch(() => log('media', '未登记对象清理失败'));
-        throw error;
-      }
-      log('media', '图片经服务端上传', { request: String(ctx.state.requestId), media: id,
-        backend: this.storage.isLocal(backendId) ? 'local' : 's3' });
-      return attachment;
-    } finally {
-      this.activeUploads--;
-    }
   }
 
   private async admitDownload(ctx: Context, accountId: string, relay: boolean): Promise<void> {
@@ -578,6 +552,7 @@ export class ChatImages {
     try {
       const ticket: ImageDownloadTicket = { media_id: mediaId, variant,
         ...(row.conversation && row.seq ? {source:{conversation:row.conversation,seq:Number(row.seq)}} : {}), key: key.toString('base64'),
+        mime: variant === 'original' ? row.descriptor.attachment.mime : 'image/webp',
         object_key: objectKey, size: info.size, sha256: info.sha256, direct_url: directUrl };
       const sealed = await this.chat.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(ticket)));
       await this.authorizeDownload(claims, mediaId, display);

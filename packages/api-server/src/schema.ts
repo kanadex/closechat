@@ -37,6 +37,7 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       joined_at_visibility: "ENUM('public', 'friends', 'self') NOT NULL DEFAULT 'self'",
       searchable: "BOOLEAN NOT NULL DEFAULT TRUE",
       shares_presence: "BOOLEAN NOT NULL DEFAULT FALSE",
+      desktop_sticker_direct: "BOOLEAN NOT NULL DEFAULT FALSE",
       forward_privacy: "BOOLEAN NOT NULL DEFAULT FALSE",
       created_at: "DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)",
       updated_at: "DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)",

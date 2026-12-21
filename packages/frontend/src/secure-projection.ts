@@ -16,6 +16,15 @@ export async function openDeviceValue<T>(authKey: Uint8Array, sealed: DeviceCiph
   return JSON.parse(new TextDecoder().decode(plaintext)) as T;
 }
 
+export async function openMediaResult<T>(result: Promise<DeviceCiphertext>): Promise<T> {
+  const key = currentDeviceKey();
+  const packet = await result;
+  if (!key || key !== currentDeviceKey() || !packet?.ciphertext) throw new Error('device_unknown');
+  const value = await openDeviceValue<T>(key, packet);
+  if (key !== currentDeviceKey()) throw new Error('device_unknown');
+  return value;
+}
+
 export async function protectMessages(pluginId:string,command: {action:string;[key:string]:unknown}) {
   const key = currentDeviceKey();
   if (!key) throw Error('device_unknown');

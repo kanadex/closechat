@@ -2,14 +2,39 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   FORWARD_CARD_LINES, FORWARD_CARD_LINE_TEXT, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_MESSAGES,
-  PROTOCOL_VERSION, forwardCardPreview, messageSummary, parseClientFrame, truncateForwardLine,
+  PROTOCOL_VERSION, forwardCardPreview, messageSummary, maskedReply, parseSendMessageBody, replyMedia, parseClientFrame, truncateForwardLine,
 } from '../../packages/shared/src/protocol.ts';
-import { buildForwardContent, buildForwardGroup, forwardItemText, isForwardable } from '../../packages/shared/src/forward.ts';
+import { buildForwardContent, buildForwardGroup, forwardItemBody, forwardItemText, isForwardable } from '../../packages/shared/src/forward.ts';
 import { MemoryStore } from '../../packages/ws-server/src/memory-store.ts';
 import { handleSocial, type SocialDeps } from '../../packages/api-server/src/social.ts';
 import { EP } from '../../packages/shared/src/endpoints.ts';
 
 const image = { id: '11111111-1111-7111-8111-111111111111', kind: 'image' as const, width: 4, height: 4, bytes: 64, mime: 'image/webp' as const };
+
+test('presentation follows sticker materialization independently of MIME, deduplication and forwarding', () => {
+  const sticker = { ...image, presentation: 'sticker' as const };
+  const gif = { ...image, mime: 'image/gif' as const };
+  for (const attachment of [image, gif]) {
+    assert.equal(messageSummary({ text: '', attachment }), '[图片]');
+    const content = { text: '收到', attachment: { ...attachment, presentation: 'sticker' as const } };
+    assert.equal(messageSummary(content), '[动画表情] 收到');
+    assert.deepEqual(replyMedia(content), { reply_media: 'sticker' });
+    const source = { content, seq: 2, senderName: 'A', senderAccountId: 'acc-a', at: 42, conversationId: 'c' };
+    assert.equal(messageSummary(buildForwardContent(source, false)), '[动画表情] 收到');
+    const record = buildForwardGroup({ title: '聊天', depth: 1, sources: [source] }).body.items[0]!;
+    assert.equal(record.images[0]?.presentation, 'sticker');
+    assert.equal(record.text, '[动画表情] 收到');
+    assert.equal(forwardItemBody(record), '收到');
+  }
+  const both = { text: '', inline_media: [{ offset: 0, attachment: gif }, { offset: 0, attachment: sticker }] };
+  assert.equal(messageSummary(both), '[图片][动画表情]');
+  assert.equal(forwardItemBody({ text: forwardItemText(both), images: [gif, sticker] }), '');
+  assert.equal(forwardItemBody({ text: '[图片]', images: [gif] }), '');
+  assert.equal(forwardItemBody({ text: '[动画表情] 本文', images: [] }), '[动画表情] 本文');
+  assert.equal(maskedReply({ reply_to_msg_id: 2, quote_text: '', sender_account_id: 'acc-a', ...replyMedia(both) }, 'plugin').reply_media, undefined);
+  assert.deepEqual(parseSendMessageBody({ text: '', media_id: image.id, presentation: 'sticker' }),
+    { text: '', media_id: image.id });
+});
 
 test('a card line keeps one line of text and never splits a surrogate pair', () => {
   const long = '字'.repeat(FORWARD_CARD_LINE_TEXT + 20);
@@ -196,26 +221,46 @@ test('the message trash route seals bodies and pages with a stable cursor', asyn
 });
 
 test('message settings store and validate the forward source privacy flag', async () => {
-  let stored = 0;
+  let stored = 0, direct = 0;
+  const events: unknown[] = [];
   const pool = {
     execute: async (sql: string, params: unknown[]) => {
-      if (sql.startsWith('SELECT forward_privacy')) return [[{ forward_privacy: stored }], []];
+      if (sql.startsWith('SELECT forward_privacy')) {
+        assert.equal(params[0], 'alice');
+        return [[{ forward_privacy: stored, desktop_sticker_direct: direct }], []];
+      }
+      if (sql.startsWith('UPDATE users SET desktop_sticker_direct')) {
+        assert.equal(params[1], 'alice');
+        direct = Number(params[0]);
+        return [{ affectedRows: 1 }, []];
+      }
       if (sql.startsWith('UPDATE users SET forward_privacy')) { stored = Number(params[0]); return [{ affectedRows: 1 }, []]; }
       throw new Error('unexpected SQL');
     },
   };
-  const deps = { pool } as unknown as SocialDeps;
+  const deps = { pool, events: { toAccount(id: string, frame: unknown) { events.push([id, frame]); } } } as unknown as SocialDeps;
   const call = async (method: 'GET' | 'PUT', body: Record<string, unknown> = {}) => {
     const ctx: any = { path: EP.messageSettings, method, query: {}, request: { body }, state: { requestId: 'settings' } };
     await handleSocial(ctx, deps, { sub: 'alice', deviceId: 'dev-a' });
     return ctx;
   };
   assert.equal((await call('GET')).body.data.forward_privacy, false);
+  assert.equal((await call('GET')).body.data.desktop_sticker_direct, false);
   const updated = await call('PUT', { forward_privacy: true });
   assert.equal(updated.body.code, 0);
   assert.equal(updated.body.data.forward_privacy, true);
   assert.equal(stored, 1);
   assert.equal((await call('GET')).body.data.forward_privacy, true);
+  const saved = await call('PUT', { desktop_sticker_direct: true });
+  assert.deepEqual(saved.body.data, { forward_privacy: true, desktop_sticker_direct: true, sticker_setting_available: true });
+  assert.deepEqual((await call('GET')).body.data, saved.body.data);
+  for (const patch of [{ desktop_sticker_direct: 'true' }, { desktop_sticker_direct: false, forward_privacy: false }, { admin: true }, {}])
+    assert.equal((await call('PUT', patch)).status, 400);
+  deps.stickerSettingAvailable = false;
+  assert.deepEqual((await call('GET')).body.data, { forward_privacy: true, desktop_sticker_direct: false, sticker_setting_available: false });
+  assert.equal((await call('PUT', { desktop_sticker_direct: false })).status, 409);
+  assert.equal(direct, 1);
+  assert.deepEqual(events, Array(2).fill(['alice', { type: 'message-settings.changed' }]));
   const invalid = await call('PUT', { forward_privacy: 'yes' });
   assert.equal(invalid.status, 400);
   assert.equal(invalid.body.code, 'invalid_request');

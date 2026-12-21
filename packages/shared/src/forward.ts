@@ -5,7 +5,7 @@
  * reused verbatim, so forwarding never copies bytes.
  */
 import {
-  MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_DEPTH, forwardCardPreview, placedImages,
+  MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_DEPTH, forwardCardPreview, mediaSummaryLabel, mediaSummaryType, placedImages,
   type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ForwardSource, type ImageAttachment, type MessageContent,
 } from './protocol.ts';
 
@@ -38,10 +38,16 @@ function imageList(content: MessageContent): ImageAttachment[] {
 
 /** 卡片与回收站都用这一份文本：图片只留类型，正文折叠空白。 */
 export function forwardItemText(content: MessageContent): string {
-  const images = placedImages(content).length;
   if (content.forward_group) return '聊天记录';
-  const prefix = images ? '[图片] ' : '';
-  return (prefix + content.text).replace(/\s+/g, ' ').trim();
+  const label = mediaSummaryLabel(mediaSummaryType(imageList(content)));
+  return ((label ? label + ' ' : '') + content.text).replace(/\s+/g, ' ').trim();
+}
+
+export function forwardItemBody(item: Pick<ForwardGroupItem, 'text' | 'images'>): string {
+  const label = mediaSummaryLabel(mediaSummaryType(item.images));
+  if (!label) return item.text;
+  if (item.text === label) return '';
+  return item.text.startsWith(label + ' ') ? item.text.slice(label.length + 1) : item.text;
 }
 
 /**

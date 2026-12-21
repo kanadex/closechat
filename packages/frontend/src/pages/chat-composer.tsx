@@ -3,10 +3,10 @@
  * The editable DOM belongs to the browser so React updates never interrupt IME or move the caret.
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
-import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ChevronDownRegular, DismissRegular, ImageRegular } from '@fluentui/react-icons';
-import { MAX_IMAGE_UPLOAD_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { ChevronDownRegular, ChevronUpRegular, DismissRegular, Image28Regular, ImageRegular, SoundWaveCircleRegular } from '@fluentui/react-icons';
+import { imageSelectionError, imageTypes, type ImageAttachment, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
 import { normalizeMessageEnding } from '../format.ts';
 import { randomUuid } from '../platform-crypto.ts';
@@ -15,7 +15,9 @@ import { AppMenu } from '../surface-motion.tsx';
 import { ReplyPreview } from '../plugins/web-slots.tsx';
 
 import { croppedPreviewImage, previewSize } from './chat-images.tsx';
-import { StickerPicker } from './sticker-panel.tsx';
+import { DesktopDrop } from './composer-interactions.tsx';
+import { composerReleased, discardSendOrigin, measureSend } from './send-motion.ts';
+import { InputPanel, useInputPanel } from './mobile-input.tsx';
 
 import { usePaneResize } from '../ui.tsx';
 import { composerHeightBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
@@ -34,7 +36,7 @@ const minimumHistory = 130;
 const useStyles = makeStyles({
   pane: { position: 'relative', flexShrink: 0, display: 'flex', flexDirection: 'column',
     height: 'var(--chat-composer-height)', minHeight: minimumHeight + 'px', maxHeight: '65dvh', borderTop: '1px solid ' + tokens.colorNeutralStroke2,
-    [narrow]: { height: 'auto', minHeight: 0, maxHeight: '42dvh' } },
+    [narrow]: { height: 'auto', minHeight: 0, maxHeight: '88dvh', borderTop: 0, paddingBottom: 'env(safe-area-inset-bottom)' } },
   selecting: {
     '& > :not([data-selection-bar])': { visibility: 'hidden', pointerEvents: 'none' },
     [narrow]: { minHeight: 'calc(56px + env(safe-area-inset-bottom))' },
@@ -44,10 +46,45 @@ const useStyles = makeStyles({
     [narrow]: { display: 'none' } },
   editing: { display: 'grid', flex: '1 1 auto', minHeight: 0, minWidth: 0, gap: '4px 8px', padding: '2px 12px 8px',
     gridTemplateAreas: '"tools tools" "editor send"', gridTemplateColumns: 'minmax(0, 1fr) auto', gridTemplateRows: 'auto minmax(0, 1fr)',
-    [narrow]: { paddingTop: '8px', gridTemplateAreas: '"tools editor send"', gridTemplateColumns: 'auto minmax(0, 1fr) auto', gridTemplateRows: 'minmax(0, 1fr)', alignItems: 'end' } },
+    [narrow]: { margin: '6px 7px 8px', padding: '3px', borderRadius: '24px', gap: '2px',
+      backgroundColor: tokens.colorNeutralBackground3, border: '1px solid ' + tokens.colorNeutralStroke2,
+      gridTemplateAreas: '"tools editor image send"', gridTemplateColumns: '40px minmax(0, 1fr) auto 40px',
+      gridTemplateRows: 'minmax(40px, 1fr)', alignItems: 'end', flexShrink: 0 } },
   tools: { gridArea: 'tools', justifySelf: 'start', display: 'flex', alignItems: 'center', gap: '2px',
-    [narrow]: { width: '72px', minWidth: '72px', height: '36px', padding: 0 } },
-  toolButton: { [narrow]: { width: '36px', minWidth: '36px', height: '36px', padding: 0 } },
+    [narrow]: { width: '40px', minWidth: '40px', height: '40px', padding: 0 } },
+  toolButton: { position: 'relative', [narrow]: { width: '40px', minWidth: '40px', height: '40px', padding: 0, borderRadius: '50%' } },
+  mobileImageIcon: { width: '28px', height: '28px', fontSize: '28px', flexShrink: 0,
+    '& svg': { width: '28px', height: '28px', flexShrink: 0 } },
+  mobileImage: { gridArea: 'image', overflow: 'hidden', transitionProperty: 'width, opacity, transform, min-width', transitionDuration: '170ms' },
+  collapsed: { [narrow]: { width: 0, minWidth: 0, opacity: 0, transform: 'scale(.5) rotate(15deg)', pointerEvents: 'none' } },
+  round: { position: 'relative', overflow: 'hidden', width: '40px', minWidth: '40px', height: '40px', padding: 0,
+    '&:disabled': { color: tokens.colorNeutralForegroundOnBrand, backgroundColor: tokens.colorBrandBackground, border: 0 } },
+  face: { position: 'relative', display: 'block', boxSizing: 'border-box', width: '21px', height: '21px',
+    borderRadius: '50%', border: '1.65px solid currentColor', color: tokens.colorNeutralForeground2, pointerEvents: 'none',
+    transitionProperty: 'width, height, border-radius', transitionDuration: '165ms', transitionTimingFunction: 'cubic-bezier(.3,0,.2,1)',
+    '& svg': { position: 'absolute', top: '50%', left: '50%', width: '12px', height: '6px', transformOrigin: '50% 25%',
+      transform: 'translate(-50%, 0)', transitionProperty: 'transform', transitionDuration: '155ms' },
+    '& i': { position: 'absolute', width: '2px', height: '2px', backgroundColor: 'currentColor', borderRadius: '50%',
+      left: 'calc(50% - 1px)', top: 'calc(50% - 1px)', transform: 'translate(-3px, -3px)', transitionDuration: '155ms',
+      transitionProperty: 'transform, box-shadow', boxShadow: '6px 0 currentColor' } },
+  keyboard: { width: '23px', height: '17px', borderRadius: '4px',
+    '& svg': { transform: 'translate(-50%, 3px) scaleY(.22)' },
+    '& i': { transform: 'translate(-6px,-3px)', boxShadow: '12px 0 currentColor, 3px 0 currentColor, 6px 0 currentColor, 9px 0 currentColor, 0 3px currentColor, 3px 3px currentColor, 6px 3px currentColor, 9px 3px currentColor, 12px 3px currentColor' } },
+  gifFace: { width: '23px', height: '19px', borderRadius: '6px',
+    '& i': { transform: 'scale(0)' }, '& svg': { transform: 'translate(-50%, 0) scale(0)' } },
+  gifLabel: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '9px',
+    lineHeight: '12px', fontWeight: tokens.fontWeightSemibold, opacity: 0, transform: 'scale(.6)',
+    transitionProperty: 'opacity, transform', transitionDuration: '145ms' },
+  gifVisible: { opacity: 1, transform: 'scale(1)' },
+  symbol: { display: 'grid', position: 'absolute', inset: 0, placeItems: 'center', transitionDuration: '150ms', pointerEvents: 'none',
+    transitionProperty: 'opacity, transform', transitionTimingFunction: 'cubic-bezier(.2,.8,.2,1)', '& svg': { fontSize: '24px' } },
+  hidden: { transform: 'translateY(10px) scale(.5) rotate(-18deg)', opacity: 0 },
+  hiddenWave: { transform: 'translateY(-10px) scale(.5)', opacity: 0 },
+  expandSymbol: { transitionProperty: 'transform, opacity', transitionDuration: '170ms' },
+  expanded: { transform: 'rotate(180deg)' },
+  panel: { overflow: 'hidden', flexShrink: 0, transitionProperty: 'height', transitionDuration: '260ms',
+    transitionTimingFunction: 'cubic-bezier(.18,.8,.23,1)' },
+  followKeyboard: { transitionDuration: '0ms' },
   sendArea: { gridArea: 'send', alignSelf: 'end', display: 'inline-flex', justifyContent: 'stretch', position: 'relative', verticalAlign: 'middle' },
   send: { whiteSpace: 'nowrap', borderTopRightRadius: 0, borderBottomRightRadius: 0,
     borderRightColor: tokens.colorNeutralStrokeOnBrand, ':hover': { borderRightColor: tokens.colorNeutralStrokeOnBrand },
@@ -60,8 +97,11 @@ const useStyles = makeStyles({
     '& [data-draft-image]': { ...draftPreviewFrame, display: 'inline-block', verticalAlign: 'baseline',
       maxWidth: '100%', marginInlineEnd: '5px' },
     '& [data-draft-image] img': { ...draftPreviewImage, pointerEvents: 'none' },
-    [narrow]: { boxSizing: 'border-box', minHeight: '36px', maxHeight: '24dvh', lineHeight: '20px', padding: '7px 8px',
-      border: '1px solid ' + tokens.colorNeutralStroke1, borderRadius: tokens.borderRadiusMedium,
+    [narrow]: { boxSizing: 'border-box', minHeight: '40px', maxHeight: 'min(19dvh, 144px)', fontSize: '16px', lineHeight: '22px', padding: '9px 2px',
+      '&:empty::before': { content: '"输入消息"', pointerEvents: 'none', color: tokens.colorNeutralForeground4 },
+      '&[data-send-origin]:empty::before': { animationName: {
+        '0%': { opacity: 0 }, '25%': { opacity: .08 }, '100%': { opacity: 1 },
+      }, animationDuration: '165ms', animationTimingFunction: 'ease-out' },
       '& [data-draft-image]': { display: 'none' } } },
   attachmentStrip: { display: 'flex', alignItems: 'flex-start', flexShrink: 0, gap: '6px', overflowX: 'auto', padding: '4px 12px',
     '&:not(:has([data-shelf-image]))': { display: 'none', [narrow]: { display: 'flex' } },
@@ -74,7 +114,7 @@ const useStyles = makeStyles({
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
 });
 
-type DraftImage = { file: File; url: string; onShelf?: boolean; width?: number; height?: number };
+type DraftImage = { file: File; sticker?: ImageAttachment; url: string; onShelf?: boolean; width?: number; height?: number; dimensions?: Promise<void> };
 
 function sizeDraftPreview(frame: HTMLElement | null, scale: number, width = 0, height = 0) {
   if (!frame) return;
@@ -138,6 +178,13 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   const [sendMode, setSendMode] = useSendMode();
   const pane = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
+  const panel = useInputPanel(editor, !!selection || !isFriend);
+  const [releasedId, setReleasedId] = useState<string>();
+  useLayoutEffect(() => {
+    if (releasedId && pane.current) composerReleased(pane.current, releasedId);
+  }, [releasedId]);
+  const sending = useRef(false);
+  const revision = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const imageFiles = useRef(new Map<string, DraftImage>());
   const nextImage = useRef(0);
@@ -239,6 +286,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   }, []);
 
   function updateDraft(updateImages = false) {
+    revision.current++;
     const element = editor.current;
     if (!element) return;
     for (const [id, image] of imageFiles.current) {
@@ -252,13 +300,11 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     if (updateImages) setDraftImages(Array.from(imageFiles.current, ([id, image]) => ({ id, image })));
   }
 
-  function insertImages(files: readonly File[]) {
+  function insertImages(files: readonly File[], sticker?: ImageAttachment) {
     const element = editor.current;
     if (!element || !isFriend || !files.length) return;
-    if (files.some(file => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > MAX_IMAGE_UPLOAD_BYTES)) {
-      toast.notify('error', '无法选择图片', '请选择 10 MiB 以内的 JPEG、PNG 或 WebP 图片');
-      return;
-    }
+    const problem = imageSelectionError(files, MAX_MESSAGE_IMAGES);
+    if (problem) { toast.notify('error', '无法选择图片', problem); return; }
     const selection = window.getSelection();
     const liveRange = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
     let range = liveRange && element.contains(liveRange.commonAncestorContainer) ? liveRange.cloneRange() : savedRange.current;
@@ -278,16 +324,16 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     for (const file of files) {
       const id = String(++nextImage.current);
       const url = URL.createObjectURL(file);
-      imageFiles.current.set(id, { file, url, onShelf: mobile });
+      const entry: DraftImage = { file, url, onShelf: mobile, ...(sticker ? { sticker } : {}) };
+      imageFiles.current.set(id, entry);
       const chip = mobile ? undefined : document.createElement('span');
       if (chip) {
         chip.dataset.draftImage = id;
         chip.contentEditable = 'false';
       }
       // 解码在插入时进行：blob 可能先于挂载完成，只靠 load 事件会漏掉尺寸。
-      void createImageBitmap(file).then(bitmap => {
-        const entry = imageFiles.current.get(id);
-        if (!entry) { bitmap.close(); return; }
+      entry.dimensions = createImageBitmap(file, { imageOrientation: 'from-image' }).then(bitmap => {
+        if (imageFiles.current.get(id) !== entry) { bitmap.close(); return; }
         entry.width = bitmap.width;
         entry.height = bitmap.height;
         if (chip) sizeDraftPreview(chip, desktopPreviewScale, bitmap.width, bitmap.height);
@@ -340,9 +386,47 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     return true;
   }
 
+  function enterEmoji(value: string) {
+    const root = editor.current;
+    if (!root || !isFriend) return;
+    const range = savedRange.current?.cloneRange() ?? document.createRange();
+    if (!root.contains(range.commonAncestorContainer)) { range.selectNodeContents(root); range.collapse(false); }
+    if (!value && range.collapsed) {
+      if (!panel.mobile) {
+        focusEditorAtSavedRange();
+        if (removePreviousImage()) return;
+      }
+      const before = range.cloneRange();
+      before.setStart(root, 0);
+      const prefix = before.toString();
+      if (!prefix) { if (reply) onClearReply(); return; }
+      const start = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(prefix).containing(prefix.length - 1);
+      if (!start) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let offset = start.index;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const size = node.textContent?.length ?? 0;
+        if (offset < size) { range.setStart(node, offset); break; }
+        offset -= size;
+      }
+    }
+    range.deleteContents();
+    if (value) {
+      const node = document.createTextNode(value);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+    }
+    savedRange.current = range.cloneRange();
+    root.normalize();
+    if (!panel.mobile) focusEditorAtSavedRange();
+    updateDraft(true);
+    root.scrollTop = root.scrollHeight;
+  }
+
   async function submit() {
     const element = editor.current;
-    if (!element || !canSend) return;
+    if (!element || !canSend || sending.current) return;
     const { text: rawText, placements: inline } = readDraft(element, imageFiles.current);
     const placements = [...inline, ...Array.from(imageFiles.current.values()).filter(image => image.onShelf)
       .map(image => ({ image, offset: rawText.length }))];
@@ -352,23 +436,56 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     if (!text.trim() && !placements.length) return;
     if (text.length > MAX_MESSAGE_TEXT) { toast.notify('error', '消息过长', '请缩短文字后再发送'); return; }
     const clientMsgId = randomUuid();
-    const images = await Promise.all(placements.map(async ({ image, offset }) => ({
-      // Safari 无法在 MessagePort 上克隆 File，端口只送字节。
-      data: await image.file.arrayBuffer(),
-        name: image.file.name || '图片',
-      offset: mobile ? text.length : Math.min(offset, text.length),
-      width: image.width ?? 0,
-      height: image.height ?? 0,
-    })));
-    const draft = { text, ...(reply ? { reply } : {}), images };
+    sending.current = true;
+    const version = revision.current;
     try {
-      await sharedChat.enqueue(conversationId, clientMsgId, draft);
-      clearDraft(element);
+      const images = await Promise.all(placements.map(async ({ image, offset }) => {
+        // 复用选图时的尺寸探测，避免立即发送时先生成正方形占位。
+        const [data] = await Promise.all([
+          image.sticker ? new TextEncoder().encode(image.sticker.id).buffer : image.file.arrayBuffer(),
+          mobile && !image.sticker ? image.dimensions : undefined,
+        ]);
+        return {
+          data, ...(image.sticker ? { sticker: true } : {}),
+          name: image.file.name || '图片',
+          offset: mobile ? text.length : Math.min(offset, text.length),
+          width: image.sticker?.width ?? image.width ?? 0,
+          height: image.sticker?.height ?? image.height ?? 0,
+        };
+      }));
+      if (!element.isConnected || editor.current !== element || version !== revision.current) return;
+      // 发件箱快照与入队应答走不同的消息，先到的一方接管当前草稿。
+      let accepted = false;
+      const accept = () => {
+        if (accepted) return;
+        accepted = true;
+        if (version !== revision.current || editor.current !== element) {
+          if (mobile && pane.current) discardSendOrigin(pane.current, clientMsgId);
+          return;
+        }
+        clearDraft(element);
+        if (mobile) setReleasedId(clientMsgId);
+      };
+      if (mobile && pane.current) measureSend(pane.current, element, clientMsgId, accept);
+      await sharedChat.enqueue(conversationId, clientMsgId, { text, ...(reply ? { reply } : {}), images });
+      accept();
     } catch (error) {
+      if (mobile && pane.current) discardSendOrigin(pane.current, clientMsgId);
       toast.error('消息发送失败', error);
-    }
+    } finally { sending.current = false; }
   }
 
+  const pickImage = <Button className={mergeClasses(styles.toolButton, panel.mobile && styles.mobileImage,
+    panel.mobile && hasDraft && styles.collapsed)} appearance="subtle"
+    icon={panel.mobile ? { className: styles.mobileImageIcon, children: <Image28Regular /> } : <ImageRegular />}
+    aria-label="选择图片" title="选择图片" disabled={!isFriend || (panel.mobile && hasDraft)}
+    onPointerDown={event => event.preventDefault()} onClick={() => fileInput.current?.click()} />;
+  const picker = <InputPanel editor={editor} gif={panel.gif} switchTab={panel.setGif} switching={panel.switching}
+    conversationId={conversationId} canSend={canSend} close={panel.close} expand={panel.expand} input={enterEmoji}
+    {...(!panel.mobile && { desktop: { className: styles.toolButton, disabled: !isFriend, onOpen: panel.refresh,
+      onInsert: (sticker: ImageAttachment, preview: File) => insertImages([preview], sticker) } })} />;
+  const showGif = panel.gif && !hasDraft && (!panel.open || panel.switching);
+  const expandButton = panel.open && !hasDraft && !panel.switching && (panel.gif || panel.expanded);
   return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer
     onClick={selection ? undefined : focusEditorFromBlank}>
     <div className={styles.split} role="separator" aria-label="调整发送区域高度" aria-orientation="horizontal" tabIndex={0}
@@ -393,14 +510,28 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
       </div>)}
     </div> : null}
     <div className={styles.editing}>
-      <input hidden type="file" multiple accept="image/jpeg,image/png,image/webp" ref={fileInput}
+      <input hidden type="file" multiple accept={imageTypes.join(',')} ref={fileInput}
         onChange={event => { insertImages(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />
       <div className={styles.tools}>
-        <Button className={styles.toolButton} appearance="subtle" icon={<ImageRegular />} aria-label="选择图片" title="选择图片"
-          disabled={!isFriend} onPointerDown={event => event.preventDefault()} onClick={() => fileInput.current?.click()} />
-        <StickerPicker className={styles.toolButton} conversationId={conversationId} canSend={canSend} disabled={!isFriend} />
+        {panel.mobile ? <Button appearance="subtle" className={styles.toolButton} disabled={!isFriend}
+          aria-label={panel.open ? '切换到键盘' : '表情'} aria-expanded={panel.open}
+          onPointerDown={event => event.preventDefault()} onClick={() => {
+            if (panel.open) { panel.keyboard(); focusEditorAtSavedRange(); }
+            else panel.show();
+          }}>
+          <span aria-hidden data-input-symbol className={mergeClasses(styles.face, showGif && styles.gifFace, panel.open && !panel.switching && styles.keyboard)}>
+            <span className={mergeClasses(styles.gifLabel, showGif && styles.gifVisible)}>GIF</span>
+            <i /><svg viewBox="0 0 12 6" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6">
+              <path d="M2 1.5 Q6 6.4 10 1.5" />
+            </svg>
+          </span>
+        </Button> : <>{pickImage}
+          {picker}
+        </>}
       </div>
+      {panel.mobile && pickImage}
       <div ref={editor} className={styles.editor} contentEditable={isFriend} role="textbox"
+        onFocus={() => { if (panel.open) panel.keyboard(); }}
         aria-multiline="true" aria-label="输入消息" aria-disabled={!isFriend}
         onInput={() => updateDraft()} onPaste={paste} onDrop={event => event.preventDefault()} onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -419,8 +550,23 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
         }} />
       {/* 发送按钮不能抢走编辑区焦点：iOS 会因此收起键盘，桌面端也会丢失光标。 */}
       <div className={styles.sendArea}>
-        <Button className={styles.send} appearance="primary" disabled={!canSend || !hasDraft}
-          onPointerDown={event => event.preventDefault()} onClick={() => void submit()}>发送</Button>
+        {panel.mobile ? <Button className={styles.round} shape="circular" appearance={expandButton ? 'subtle' : 'primary'}
+          aria-label={expandButton ? panel.expanded ? '收起面板' : '展开面板' : '发送'}
+          disabled={!expandButton && (!canSend || !hasDraft)} onPointerDown={event => event.preventDefault()}
+          onClick={() => expandButton ? panel.expand(!panel.expanded) : void submit()}>
+          <span aria-hidden className={mergeClasses(styles.symbol, (hasDraft || expandButton) && styles.hiddenWave)}>
+            <SoundWaveCircleRegular />
+          </span>
+          <span aria-hidden className={mergeClasses(styles.symbol, styles.expandSymbol, !expandButton && styles.hiddenWave, expandButton && panel.expanded && styles.expanded)}>
+            <ChevronUpRegular />
+          </span>
+          <span aria-hidden className={mergeClasses(styles.symbol, !hasDraft && styles.hidden)} data-send-symbol>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M3.1 3.7a1 1 0 0 1 1.38-1.18l16.64 8.52a1.08 1.08 0 0 1 0 1.92L4.48 21.48a1 1 0 0 1-1.38-1.18L5.28 13l9.32-1-9.32-1z" />
+            </svg>
+          </span>
+        </Button> : <Button className={styles.send} appearance="primary" disabled={!canSend || !hasDraft}
+          onPointerDown={event => event.preventDefault()} onClick={() => void submit()}>发送</Button>}
         <AppMenu positioning={{ position: 'above', align: 'end' }}
           checkedValues={{ sendMode: [sendMode] }} onCheckedValueChange={(_, data) => {
             const next = data.checkedItems[0];
@@ -439,6 +585,13 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
         </AppMenu>
       </div>
     </div>
+    {panel.mobile ? <div className={mergeClasses(styles.panel, !!panel.covered && styles.followKeyboard)}
+      style={{ height: panel.total }} data-keyboard-space>
+      {panel.open && <div style={{ height: panel.panelSize, backgroundColor: tokens.colorNeutralBackground2 }} {...(panel.switching ? { inert: '' } : {})}>
+        {picker}
+      </div>}
+    </div> : <DesktopDrop pane={pane} conversationId={conversationId} peerName={peerName} canSend={canSend}
+      allowInsert={isFriend && !selection} insert={insertImages} />}
     {selection}
   </div>;
 }

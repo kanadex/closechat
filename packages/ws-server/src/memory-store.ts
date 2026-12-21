@@ -4,7 +4,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
-import { messageSummary, placedImages, type ForwardGroupBody, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { messageSummary, replyMedia, type ForwardGroupBody, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import { buildForwardContent, buildForwardGroup, isForwardable } from '@closechat/shared/forward';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 
@@ -101,7 +101,7 @@ export class MemoryStore implements MessageStore {
     const content: MessageContent = { text: input.body };
     if (target) content.reply_to = {
       reply_to_msg_id: target.seq, quote_text: target.body.slice(0, 240), sender_account_id: target.sender_account_id,
-      ...(placedImages(messageContent(target)).length ? { reply_media: 'image' } : {}),
+      ...replyMedia(messageContent(target)),
     };
     if (input.inlineMedia) content.inline_media = images;
     else if (images[0]) content.attachment = images[0].attachment;

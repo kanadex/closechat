@@ -20,7 +20,7 @@ export interface MessageReplyHeader {
   reply_to_msg_id: number;
   quote_text: string;
   sender_account_id: string;
-  reply_media?: 'image';
+  reply_media?: 'image' | 'sticker' | 'mixed';
   /** The target is still addressable. Only its snapshot is withheld for this viewer. */
   protected_by?: string;
 }
@@ -233,19 +233,45 @@ function validSelection(seqs: unknown): seqs is number[] {
   return true;
 }
 
+export function mediaSummaryType(images: readonly ImageAttachment[]): MessageReplyHeader['reply_media'] {
+  if (!images.length) return undefined;
+  const stickers = images.filter(image => image.presentation === 'sticker').length;
+  return stickers === 0 ? 'image' : stickers === images.length ? 'sticker' : 'mixed';
+}
+
+export function mediaSummaryLabel(type: MessageReplyHeader['reply_media']): string {
+  if (type === 'sticker') return '[动画表情]';
+  if (type === 'mixed') return '[图片][动画表情]';
+  return type === 'image' ? '[图片]' : '';
+}
+
+export function replyMedia(content: MessageContent): Pick<MessageReplyHeader, 'reply_media'> {
+  const type = mediaSummaryType(placedImages(content).map(entry => entry.attachment));
+  return type ? { reply_media: type } : {};
+}
+
 export function messageSummary(content: MessageContent): string {
   if (content.system?.kind === 'recall' || content.is_recalled) return '撤回了一条消息';
   if (content.system?.kind === 'friend_added') return '你们已成为好友';
   if (content.system?.kind === 'not_friends') return '请先添加对方为好友';
   if (content.forward_group) return '聊天记录';
-  const text = (placedImages(content).length ? '[图片] ' : '') + content.text;
+  const prefix = mediaSummaryLabel(replyMedia(content).reply_media);
+  const text = (prefix ? prefix + ' ' : '') + content.text;
   return text.trimEnd();
 }
 
 export const PROTOCOL_VERSION = 1;
-export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
+export { MAX_IMAGE_UPLOAD_BYTES, MAX_GIF_AUTO_BYTES, MAX_GIF_FRAMES, MAX_GIF_PIXELS,
+  imageTypes, imageSelectionError, isGif, normalizeGif } from './image-media.ts';
+
+export interface MessageSettings {
+  forward_privacy: boolean;
+  desktop_sticker_direct: boolean;
+  sticker_setting_available: boolean;
+}
 
 export interface ImageDownloadTicket {
+  mime?: ImageAttachment['mime'];
   source?: {conversation:string;seq:number};
   media_id: string;
   variant: 'preview' | 'original';
@@ -259,10 +285,12 @@ export interface ImageDownloadTicket {
 export const MAX_STICKERS_PER_ACCOUNT = 100;
 
 export interface StickerList {
-  stickers: ImageAttachment[];
+  /** 24×24 的单色透明度掩码，按行高位在前，仅随账号的设备封包返回。 */
+  stickers: Array<ImageAttachment & { outline?: string }>;
 }
 
 export interface StickerDownloadTicket {
+  mime?: ImageAttachment['mime'];
   sticker_id: string;
   variant: 'preview' | 'original';
   key: string;
@@ -293,10 +321,12 @@ export interface CloudPage {
 export interface ImageAttachment {
   id: string;
   kind: 'image';
+  // 仅由表情物化赋值。图片编码和对象摘要都不能决定展示用途。
+  presentation?: 'sticker';
   width: number;
   height: number;
   bytes: number;
-  mime: 'image/webp';
+  mime: 'image/webp' | 'image/gif';
 }
 
 /** Canonical avatar wire form shared by profiles, friend lists and conversation peers. */
@@ -326,6 +356,7 @@ export type ServerFrame =
   | { type: 'message.delete.ack'; request_id: string; conversation_id: string; seqs: number[] }
   | { type: 'message.restore.ack'; request_id: string; conversation_id: string; seqs: number[] }
   /** 删除/恢复只属于执行账号自己的可见性变化，仅同步给同账号其他设备，绝不通知会话另一方。 */
+  | { type: 'message-settings.changed' }
   | { type:'devices.changed'; packet:DeviceCiphertext }
   | { type: 'plugins.changed'; conversation_id?: string; seqs?: number[]; plugin_id?: string; locked?: boolean }
   | { type: 'message.deleted'; conversation_id: string; seqs: number[] }

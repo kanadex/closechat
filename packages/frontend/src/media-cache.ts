@@ -303,6 +303,14 @@ export class EncryptedMediaCache {
     return mediaCacheStorageKey(this.scope!, input.mediaId, input.variant);
   }
 
+  async has(mediaId: string, variant: MediaVariant): Promise<boolean> {
+    return this.serial(async () => {
+      if (!this.scope || !this.available) return false;
+      const key = mediaCacheStorageKey(this.scope, mediaId, variant);
+      return !!await this.store.getRecord(key).catch(() => undefined);
+    });
+  }
+
   async read(input: MediaCacheInput, signal?: AbortSignal): Promise<Blob | null> {
     if (signal?.aborted) return null;
     return this.serial(async () => {

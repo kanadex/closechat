@@ -47,6 +47,9 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (frame.type === 'error') record('连接','请求未完成，错误码 '+frame.code,'warning');
+      if (frame.type === 'message-settings.changed' || frame.type === 'sync.response') {
+        window.dispatchEvent(new Event('closechat:message-settings'));
+      }
       if (frame.type === 'sync.response') {
         await deliverDevices();
         record('连接','会话同步成功');

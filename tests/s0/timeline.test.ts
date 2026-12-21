@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readingShift, buildDisplayRows, rowSequence, type DisplayRow } from '../../packages/frontend/src/pages/timeline-rows.ts';
 import { timelineGapMs } from '../../packages/shared/src/time-format.ts';
-import { maskTimeline, mergeTimeline, replyPreview, windowVisibility, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
+import { acknowledgePending, maskTimeline, mergeTimeline, projectLocalReplies, replyPreview, windowVisibility, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
 
 const DAY = 86_400_000;
 
@@ -50,6 +50,48 @@ test('protection masks distant quote previews while preserving links, row keys a
 function message(seq: number, overrides: Partial<TimelineMessage> = {}): TimelineMessage {
   return { key: 'message:' + seq, seq, own: false, from: 'acc-b', at: seq * 1000, status: 'sent', text: 'm' + seq, ...overrides };
 }
+
+test('a pending quote and its ACK show the same preview until the server supplies its own projection', () => {
+  const peer = message(8, { text: '对方的消息' });
+  const link = { reply_to_msg_id: 8, sender_account_id: peer.from, quote_text: '' };
+  const pending = message(Number.MAX_SAFE_INTEGER, { own: true, status: 'sending', key: 'local:test', reply_to: link });
+  const ack = acknowledgePending(pending, 9);
+  const window = [peer, ack];
+  const before = projectLocalReplies([peer], [pending])[1]!;
+  const after = projectLocalReplies(window, [])[1]!;
+  assert.equal(before.reply_to?.quote_text, peer.text);
+  assert.deepEqual(before.reply_to, after.reply_to);
+  assert.equal(after.key, before.key);
+  assert.equal(after.status, 'sent');
+  assert.equal(link.quote_text, '');
+  assert.equal(ack.reply_to, link);
+  const echo = message(9, { reply_to: { ...link, quote_text: '服务端投影' } });
+  const merged = mergeTimeline(window, [echo], new Set());
+  assert.equal(projectLocalReplies(merged, []), merged);
+  assert.equal(merged[1]?.key, pending.key);
+  assert.equal(merged[1]?.awaitingReplyProjection, undefined);
+  assert.equal(merged[1]?.reply_to?.quote_text, '服务端投影');
+  assert.deepEqual(mergeTimeline(merged, [ack], new Set()), merged);
+  assert.deepEqual(mergeTimeline([peer, echo], [ack], new Set()), [peer, echo]);
+});
+
+test('local ACK previews respect visibility changes, recalls and unloaded targets without retaining copies', () => {
+  const peer = message(1, { text: '只允许从当前窗口读取' });
+  const pending = message(Number.MAX_SAFE_INTEGER, { reply_to: { reply_to_msg_id: 1, sender_account_id: peer.from, quote_text: '' } });
+  const ack = acknowledgePending(pending, 2);
+  const concealed = maskTimeline([peer, ack], new Set([1]), 'test.provider');
+  const hidden = { ...ack.reply_to, protected_by: 'test.provider' };
+  assert.deepEqual(projectLocalReplies(concealed, [pending]).slice(1).map(item => item.reply_to), [hidden, hidden]);
+  assert.deepEqual(projectLocalReplies([peer, concealed[1]!], [])[1]?.reply_to, hidden);
+  const recall = mergeTimeline([peer, ack], [], new Set([1]));
+  for (const row of projectLocalReplies(recall, [pending]).slice(1)) {
+    assert.equal(row.reply_recalled, true);
+    assert.equal(row.reply_to?.quote_text, '');
+  }
+  assert.equal(projectLocalReplies([ack], [pending]).some(row => row.reply_to?.quote_text), false);
+  assert.equal(projectLocalReplies([peer, maskTimeline([ack], new Set([2]))[0]!], [])[1]?.reply_to, undefined);
+  assert.equal(acknowledgePending(message(2), 3).awaitingReplyProjection, undefined);
+});
 
 const carrier = (seq: number, target: number, overrides: Partial<TimelineMessage> = {}): TimelineMessage => ({
   key: 'message:' + seq, seq, own: true, from: 'acc-a', at: seq * 1000, status: 'sent', text: '',

@@ -12,7 +12,8 @@ import {
   ArrowDownRegular, ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatMultipleRegular, ChevronDownRegular, CopyRegular,
   DeleteRegular, DismissRegular,
 } from '@fluentui/react-icons';
-import { MAX_FORWARD_MESSAGES, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { openMediaResult } from '../secure-projection.ts';
+import { MAX_FORWARD_MESSAGES, messageSummary, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { ChatScopeSlot, ChatToolbarSlot, SelectionToolbarSlot } from '../plugins/web-slots.tsx';
 import { ShortcutToolbar, ShortcutSelectionActions } from '../plugins/shortcuts.tsx';
 import { api, type Conversation } from '../api.ts';
@@ -209,10 +210,10 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const forwardMessage = useCallback((seq: number) => { setForwardRequest({ mode: 'single', seqs: [seq] }); }, []);
   const collectSticker = useCallback(async (mediaId: string) => {
     try {
-      await api.collectSticker(mediaId);
-      toast.success('已收藏为表情');
+      await openMediaResult(api.collectSticker(mediaId));
+      toast.success('已添加到表情');
     } catch (error) {
-      toast.error('收藏表情失败', error);
+      toast.error('添加表情失败', error);
     }
   }, [toast]);
   const openGroup = useCallback((groupId: string) => {
@@ -280,7 +281,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         }}>重新添加</Button>
       </div>
     )}
-    <div className={styles.listArea}>
+    <div className={styles.listArea} data-chat-history-area>
       <MessageListView ref={listRef} timeline={timeline} conversation={conversation} accountId={accountId}
         selfName={selfName} selfAvatar={self?.avatar ?? null} peerName={peerName} peerAvatar={conversation.peer_avatar}
         canRecall={canRecall} canDelete={canDelete}
@@ -368,7 +369,7 @@ function ForwardTargetDialog({ mode, sourceConversationId, seqs, messages, onClo
   const recipient = conversations.find(item => item.conversation_id === target);
   const selected = messages.filter(item => seqs.includes(item.seq));
   const available = selected.length === seqs.length && selected.every(item => !item.protected_by && !item.is_recalled);
-  const preview = available ? selected.map(item => item.text || (item.forward_group ? '聊天记录' : '图片')).join('、').slice(0, 180) : '所选消息已不可转发';
+  const preview = available ? selected.map(messageSummary).join('、').slice(0, 180) : '所选消息已不可转发';
   const accountId = sessionStore.get().identity?.account_id ?? '';
   const [busy, setBusy] = useState(false);
   const [includeSource, setIncludeSource] = useState(true);

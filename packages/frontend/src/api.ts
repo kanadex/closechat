@@ -4,8 +4,8 @@
  * exposing long-lived credentials to page script.
  */
 import { EP } from '@closechat/shared/endpoints';
-import { MAX_IMAGE_UPLOAD_BYTES, type ConversationState, type DeviceCiphertext, type FriendRequestState, type FriendState,
-  type ImageAttachment, type ImageDownloadTicket, type StickerDownloadTicket, type StickerUploadTicket } from '@closechat/shared/protocol';
+import { MAX_IMAGE_UPLOAD_BYTES, type MessageSettings, type ConversationState, type DeviceCiphertext, type FriendRequestState, type FriendState,
+  type ImageAttachment, type ImageDownloadTicket, type StickerDownloadTicket } from '@closechat/shared/protocol';
 import { base64ToBytes, openMessage, type HandshakeTransport } from '@closechat/shared/client-crypto';
 import { cacheSource, mediaCache } from './media-cache.ts';
 
@@ -293,22 +293,22 @@ export const api = {
     cursor?: string; remove?: string; revision?: string; related?: string; auto?: boolean }, signal?: AbortSignal) =>
     call<{ packet: string }>(EP.cloudFiles, { method: 'POST', body: JSON.stringify(body), signal: signal ?? null, cache: 'no-store' }),
   stickerList: () => call<{ packet: string }>(EP.stickers.list, { cache: 'no-store' }),
-  collectSticker: (mediaId: string, signal?: AbortSignal) => call<ImageAttachment>(EP.stickers.collect, {
+  collectSticker: (mediaId: string, signal?: AbortSignal) => call<DeviceCiphertext>(EP.stickers.collect, {
     method: 'POST', body: JSON.stringify({ media_id: mediaId }), signal: signal ?? null,
   }),
   removeSticker: (stickerId: string) => call<null>(EP.stickers.remove(stickerId), { method: 'DELETE' }),
   materializeSticker: (stickerId: string, conversationId: string, signal?: AbortSignal) =>
-    call<ImageAttachment>(EP.stickers.materialize(stickerId), {
+    call<DeviceCiphertext>(EP.stickers.materialize(stickerId), {
       method: 'POST', body: JSON.stringify({ conversation_id: conversationId }), signal: signal ?? null,
     }),
-  initSticker: (input: { width: number; height: number; original: { size: number }; preview: { size: number }; local?: boolean }, signal?: AbortSignal) =>
-    call<StickerUploadTicket>(EP.stickers.uploadInit, {
-      method: 'POST', body: JSON.stringify({ width: input.width, height: input.height,
+  initSticker: (input: { mime?: ImageAttachment['mime']; width: number; height: number; original: { size: number }; preview: { size: number }; local?: boolean }, signal?: AbortSignal) =>
+    call<DeviceCiphertext>(EP.stickers.uploadInit, {
+      method: 'POST', body: JSON.stringify({ width: input.width, height: input.height, mime: input.mime,
         variants: { original: input.original, preview: input.preview }, multipart: true, local: input.local }),
       signal: signal ?? null,
     }),
   completeSticker: (stickerId: string, sha256: { original: string; preview: string }, signal?: AbortSignal) =>
-    call<ImageAttachment>(EP.stickers.uploadComplete(stickerId), {
+    call<DeviceCiphertext>(EP.stickers.uploadComplete(stickerId), {
       method: 'POST', body: JSON.stringify({ sha256 }), signal: signal ?? null,
     }),
   register: (input: { username: string; password: string; confirmation: string; invitationCode: string }) =>
@@ -339,8 +339,9 @@ export const api = {
     complete: (serverNonce: string, encryptedGB: string) => send<{ authKeyId: string }>(EP.auth.handshake + '/complete', { server_nonce: serverNonce, encrypted_g_b: encryptedGB }),
   } as HandshakeTransport,
   profile: () => call<WireProfile>(EP.profile.self),
-  messageSettings: () => call<{ forward_privacy: boolean }>(EP.messageSettings),
-  updateMessageSettings: (forward_privacy: boolean) => send<{ forward_privacy: boolean }>(EP.messageSettings, { forward_privacy }, 'PUT'),
+  messageSettings: (signal?: AbortSignal) => call<MessageSettings>(EP.messageSettings, { cache: 'no-store', signal: signal ?? null }),
+  updateMessageSettings: (patch: { forward_privacy: boolean } | { desktop_sticker_direct: boolean }) =>
+    send<MessageSettings>(EP.messageSettings, patch, 'PUT'),
   updateProfile: (patch: { username?: string; nickname?: string; bio?: string; avatar?: string | null; privacy?: Partial<PrivacySettings> }) =>
     call<WireProfile>(EP.profile.self, { method: 'PATCH', body: JSON.stringify(patch) }),
   lookup: (username: string) => call<{ result: (WireProfileView & { relationship: 'available' | 'friend' | 'pending' | 'self' }) | null }>(EP.profile.lookup + '?username=' + encodeURIComponent(username)),
@@ -350,10 +351,10 @@ export const api = {
   friendAction: (action: 'request' | 'accept' | 'reject' | 'remove', username: string) => send<{ status: string }>(EP.friends[action], { username }),
   conversations: () => call<{ conversations: WireConversation[] }>(EP.conversations.list),
   openConversation: (username: string) => send<{ conversation_id: string; conversation: WireConversation | null }>(EP.conversations.open, { username }),
-  initImage: (conversationId: string, input: { width: number; height: number; original: { size: number }; preview: { size: number };
+  initImage: (conversationId: string, input: { mime?: ImageAttachment['mime']; width: number; height: number; original: { size: number }; preview: { size: number };
     digest?: string; proof?: string; local?: boolean }, signal?: AbortSignal) =>
-    call<ImageUploadTicket | { attachment: ImageAttachment }>(EP.media.uploadInit(conversationId), { method: 'POST', body: JSON.stringify({
-      width: input.width, height: input.height, variants: { original: input.original, preview: input.preview }, multipart: true,
+    call<DeviceCiphertext>(EP.media.uploadInit(conversationId), { method: 'POST', body: JSON.stringify({
+      width: input.width, height: input.height, mime: input.mime, variants: { original: input.original, preview: input.preview }, multipart: true,
       digest: input.digest, proof: input.proof, local: input.local,
     }), signal: signal ?? null }),
   putImageBytes(url: string, bytes: Blob, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void): Promise<void> {
@@ -392,61 +393,25 @@ export const api = {
     });
   },
   completeImage: (mediaId: string, sha256: { original: string; preview: string }, signal?: AbortSignal) =>
-    call<ImageAttachment>(EP.media.uploadComplete(mediaId), { method: 'POST', body: JSON.stringify({ sha256 }), signal: signal ?? null }),
-  uploadImage(conversationId: string, file: Blob, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<ImageAttachment> {
-    const path = EP.media.upload(conversationId);
-    if (typeof XMLHttpRequest === 'undefined') return call<ImageAttachment>(path, {
-      method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream' },
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
-    });
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      let settled = false;
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener('abort', abort);
-        if (error) reject(error);
-        else {
-          try {
-            const payload = JSON.parse(xhr.responseText) as { code?: unknown; message?: unknown; data?: ImageAttachment };
-            if (xhr.status >= 200 && xhr.status < 300 && payload?.data) resolve(payload.data);
-            else reject(new ApiError(typeof payload?.code === 'string' ? payload.code : 'request_failed', xhr.status,
-              typeof payload?.message === 'string' ? payload.message : '图片上传失败'));
-          } catch { reject(new ApiError('request_failed', xhr.status, '图片上传失败')); }
-        }
-      };
-      const abort = () => { xhr.abort(); finish(new DOMException('Upload aborted', 'AbortError')); };
-      xhr.open('POST', path);
-      xhr.timeout = 60_000;
-      xhr.ontimeout = () => finish(new ApiError('network', 408, '图片上传超时'));
-      xhr.setRequestHeader('content-type', 'application/octet-stream');
-      xhr.setRequestHeader('x-closechat-request', '1');
-      if (accessToken) xhr.setRequestHeader('authorization', 'Bearer ' + accessToken);
-      xhr.withCredentials = true;
-      xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(event.loaded / event.total); };
-      xhr.onerror = () => finish(new ApiError('network', 0, '图片上传失败'));
-      xhr.onabort = () => finish(new DOMException('Upload aborted', 'AbortError'));
-      xhr.onload = () => finish();
-      if (signal?.aborted) { abort(); return; }
-      signal?.addEventListener('abort', abort, { once: true });
-      xhr.send(file);
-    });
-  },
-  async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>, display?:string): Promise<Blob> {
-    const { ciphertext } = await imageTicket(authKey,EP.media.download(mediaId, variant),signal,display)
+    call<DeviceCiphertext>(EP.media.uploadComplete(mediaId), { method: 'POST', body: JSON.stringify({ sha256 }), signal: signal ?? null }),
+  async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>, display?:string,
+    cacheOnly = false, sticker = false): Promise<Blob> {
+    const endpoint = sticker ? EP.stickers : EP.media;
+    const { ciphertext } = await imageTicket(authKey,endpoint.download(mediaId, variant),signal,display)
       .catch(error=>{
-        if(error instanceof ApiError && error.status===404)void mediaCache.evict(mediaId);
+        if(!sticker && error instanceof ApiError && error.status===404)void mediaCache.evict(mediaId);
         throw error;
       });
     const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
-    const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket;
-    if (ticket.media_id !== mediaId || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
+    const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket | StickerDownloadTicket;
+    const mime = ticket.mime ?? 'image/webp';
+    if ((sticker ? ('sticker_id' in ticket && ticket.sticker_id) : ('media_id' in ticket && ticket.media_id)) !== mediaId
+        || (mime !== 'image/webp' && (mime !== 'image/gif' || variant !== 'original')) || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
         || ticket.size <= 29 || ticket.size > MAX_IMAGE_UPLOAD_BYTES + 29 || !/^[a-f0-9]{64}$/.test(ticket.sha256)) {
       throw new Error('invalid_image_ticket');
     }
     signal.throwIfAborted();
-    const input=ticket.source ? {mediaId,variant,digest:ticket.sha256,
+    const input=!sticker && 'source' in ticket && ticket.source ? {mediaId,variant,digest:ticket.sha256,
       source:await cacheSource(ticket.source.conversation,ticket.source.seq)} : undefined;
     const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
     async function decode(response: Response): Promise<Blob> {
@@ -482,13 +447,14 @@ export const api = {
       const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(1, 13),
         additionalData: new Uint8Array([1, ...new TextEncoder().encode(ticket.object_key)]) }, key, sealed);
       signal.throwIfAborted();
-      return new Blob([plain], { type: 'image/webp' });
+      return new Blob([plain], { type: mime });
     }
     const cached=input && await mediaCache.read(input,signal);
     if(cached) {
       try{return await openEnvelope(new Uint8Array(await cached.arrayBuffer()));}
       catch{signal.throwIfAborted();await mediaCache.evict(mediaId);}
     }
+    if (cacheOnly) throw new Error('media_cache_miss');
     await reserve?.(ticket.size);
     signal.throwIfAborted();
     if (ticket.direct_url) {
@@ -497,56 +463,11 @@ export const api = {
           cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }));
       } catch { signal.throwIfAborted(); }
     }
-    return decode(await request(EP.media.object(mediaId, variant), mediaRequest(signal,display)));
+    return decode(await request(endpoint.object(mediaId, variant), mediaRequest(signal,display)));
   },
-  async sticker(stickerId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal,
-    reserve?: (bytes: number) => Promise<void>, display?: string): Promise<Blob> {
-    const { ciphertext } = await imageTicket(authKey, EP.stickers.download(stickerId, variant), signal, display);
-    const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
-    const ticket = JSON.parse(new TextDecoder().decode(payload)) as StickerDownloadTicket;
-    if (ticket.sticker_id !== stickerId || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
-      || ticket.size <= 29 || ticket.size > MAX_IMAGE_UPLOAD_BYTES + 29 || !/^[a-f0-9]{64}$/.test(ticket.sha256)) {
-      throw new Error('invalid_image_ticket');
-    }
-    signal.throwIfAborted();
-    const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
-    async function decode(response: Response): Promise<Blob> {
-      if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream' || !response.body) {
-        throw new ApiError('media_unavailable', response.status, '图片暂时无法加载', {}, response.headers.get('retry-after'));
-      }
-      const reader = response.body.getReader();
-      const bytes = new Uint8Array(ticket.size);
-      let offset = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (offset + value.length > bytes.length) throw new Error('invalid_image_size');
-          bytes.set(value, offset);
-          offset += value.length;
-        }
-      } finally { await reader.cancel().catch(() => undefined); }
-      if (offset !== bytes.length || bytes[0] !== 1) throw new Error('invalid_image_envelope');
-      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
-        byte => byte.toString(16).padStart(2, '0')).join('');
-      if (hash !== ticket.sha256) throw new Error('invalid_image_digest');
-      const sealed = new Uint8Array(bytes.length - 13);
-      sealed.set(bytes.subarray(29));
-      sealed.set(bytes.subarray(13, 29), bytes.length - 29);
-      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(1, 13),
-        additionalData: new Uint8Array([1, ...new TextEncoder().encode(ticket.object_key)]) }, key, sealed);
-      signal.throwIfAborted();
-      return new Blob([plain], { type: 'image/webp' });
-    }
-    await reserve?.(ticket.size);
-    signal.throwIfAborted();
-    if (ticket.direct_url) {
-      try {
-        return await decode(await fetch(ticket.direct_url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-          cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }));
-      } catch { signal.throwIfAborted(); }
-    }
-    return decode(await request(EP.stickers.object(stickerId, variant), mediaRequest(signal, display)));
+  sticker(stickerId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal,
+    reserve?: (bytes: number) => Promise<void>, display?: string) {
+    return api.image(stickerId, variant, authKey, signal, reserve, display, false, true);
   },
   history: (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string } = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
@@ -624,7 +545,7 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       not_friends: '请先添加对方为好友',
       not_a_member: '这个会话已不可用',
       message_upgrade_pending: '图片与引用功能尚未启用，请联系部署者完成升级',
-      invalid_image: '图片无法识别，请换一张 JPEG、PNG 或 WebP 图片',
+      invalid_image: '图片无法识别，请检查图片格式、尺寸或动图帧数',
       unsupported_image_upload: '图片格式不受支持',
       image_too_large: '图片过大，请选择 10 MiB 以内的图片',
       image_length_required: '图片上传不完整，请重新选择',

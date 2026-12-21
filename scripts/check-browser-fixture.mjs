@@ -2,11 +2,12 @@
 /*
  * Contract check for the browser fixture without MySQL, Redis or MinIO.
  * It mirrors the DOM shapes and the assertions the fixture relies on, so selector and
- * evaluation mistakes fail here instead of in CI. Run: node _bin/check-browser-fixture.mjs
+ * evaluation mistakes fail here instead of in CI. Run: node scripts/check-browser-fixture.mjs
  */
 import { chromium, webkit } from '../packages/api-server/node_modules/playwright/index.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from '../plugins/sdk/cli.mjs';
@@ -158,6 +159,12 @@ check('cloud files prototype fits phone and desktop widths', async page => {
       for (const fraction of [1.5, .75, .5, .25, 0, .5, 1.5]) {
         scroll.scrollTop = boundary - fraction * h;
         const a = header.getBoundingClientRect(), b = second.firstElementChild.getBoundingClientRect();
+        if (fraction === 1.5 && innerWidth <= 600) {
+          const left = scroll.getBoundingClientRect().left + scroll.clientLeft;
+          if (a.left > left + 1 || a.right < left + scroll.clientWidth - 1
+            || ![2, scroll.clientWidth / 2, scroll.clientWidth - 2].every(x =>
+              header.contains(document.elementFromPoint(left + x, top + 1)))) throw new Error('uncovered day header edge');
+        }
         if (Math.abs(a.top - top - Math.min(0, (fraction - 1) * h)) > 1 || Math.abs(b.top - top - fraction * h) > 1)
           throw new Error('incorrect push-off at ' + fraction + ': ' + a.top + '/' + b.top);
       }
@@ -297,6 +304,130 @@ check('search prototype opens recent peers and changes panes without overflow', 
   }
 });
 
+check('composer switches from a seven-column Unicode grid to the account GIF library', async page => {
+  await page.goto(new URL('../dev/ui/chat/index.html', import.meta.url).href);
+  for (const width of [320, 600]) {
+    await page.locator('[data-width="' + width + '"]').click();
+    const aligned = await page.locator('.mobile-add-btn[aria-label="选择图片"]').evaluate(button => {
+      const target = button.getBoundingClientRect();
+      const frame = button.querySelector('rect');
+      const box = frame.getBoundingClientRect();
+      const stroke = parseFloat(getComputedStyle(frame).strokeWidth);
+      return target.width === 40 && target.height === 40 && Math.abs(box.width + stroke - 22) < 1
+        && Math.abs(box.left + box.right - target.left - target.right) < 2
+        && Math.abs(box.top + box.bottom - target.top - target.bottom) < 2;
+    });
+    assert(aligned, 'mobile image outline size and centering at ' + width);
+    await page.locator('#btn-add').click();
+    const keys = page.locator('.picker.open .keys');
+    if (width === 600) {
+      assert(await keys.locator('img').count() > 0, 'narrow picker lost the selected GIF tab');
+      await page.locator('.picker footer').getByText('表情符号', { exact: true }).click();
+    }
+    assert(await keys.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length === 7), 'symbol grid columns');
+    await keys.locator('button').first().click();
+    assert((await page.locator('#msg-input').textContent()).includes('😘'), 'symbol did not enter the editor');
+    await page.locator('.picker footer').getByText('GIF', { exact: true }).click();
+    assert(await keys.locator('img').count() > 0, 'account library is empty');
+    await keys.locator('button').first().click();
+    assert((await page.locator('#msg-input').textContent()).includes('😘'), 'library send changed the draft');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const motion = await page.evaluate(() => {
+      document.querySelector('#btn-send').click();
+      const bubble = document.querySelector('.bubble.own[data-sending-motion]');
+      const keys = bubble?.getAnimations()[0]?.effect.getKeyframes();
+      return keys?.map(key => [parseFloat(key.left), parseFloat(key.width)]);
+    });
+    assert(motion?.length >= 7 && motion[0][1] > motion.at(-1)[1], 'missing in-composer bubble contraction');
+    assert(Math.abs(motion[0][0] + motion[0][1] - motion[1][0] - motion[1][1]) < 1, 'right edge moved too early');
+    await page.locator('[data-sending-motion]').waitFor({ state: 'detached' });
+  }
+  await page.locator('[data-width="960"]').click();
+  await page.locator('.composer-toolbar [title="表情"]').click();
+  const picker = page.locator('.picker.open');
+  await picker.getByRole('button', { name: 'GIF', pressed: true }).waitFor();
+  await picker.getByRole('button', { name: '表情符号' }).click();
+  assert(await picker.evaluate(el => {
+    const panel = el.getBoundingClientRect();
+    const bar = el.querySelector('footer').getBoundingClientRect();
+    return Math.abs(panel.left + panel.right - bar.left - bar.right) < 2 && panel.bottom - bar.bottom >= 7;
+  }), 'desktop picker footer is not centered');
+  await picker.locator('.keys button').first().click();
+  assert((await page.locator('#msg-input').textContent()).includes('😘'), 'desktop symbol lost');
+});
+
+// 运行正式动画模块，固定合成内容的尺寸，独立调换入队应答和本地行的到达顺序。
+const sendMotion = stripTypeScriptTypes(readFileSync(
+  new URL('../packages/frontend/src/pages/send-motion.ts', import.meta.url), 'utf8'));
+check('mobile replies and images land at the released composer boundary in either delivery order', async page => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.setContent(`<style>
+    body { margin:0; font:16px/22px sans-serif; display:flex; flex-direction:column; height:100vh }
+    main { flex:1; display:flex; flex-direction:column; justify-content:flex-end; overflow:hidden }
+    footer { padding:6px; }
+    section { height:42px; padding:0 42px; display:flex; align-items:center }
+    [data-row-key] { display:flex; flex-direction:row-reverse; gap:10px; padding:0 16px 8px }
+    [data-message-bubble] { width:204px; background:#dfd; border-radius:8px; overflow:hidden }
+    [data-reply-to] { height:30px } [data-media-preview] { height:140px }
+  </style><main data-message-history></main>
+  <footer><aside></aside><section><div contenteditable>发送</div></section></footer>`);
+  const results = await page.evaluate(async code => {
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const motion = await import(url).finally(() => URL.revokeObjectURL(url));
+    const list = document.querySelector('main');
+    const pane = document.querySelector('footer');
+    const editor = pane.querySelector('[contenteditable]');
+    const shelf = pane.querySelector('aside');
+    const samples = [];
+    for (const early of [false, true]) for (const height of [36, 91, 127]) {
+      const id = String(samples.length);
+      list.replaceChildren();
+      shelf.style.height = height + 'px';
+      let accepted = false;
+      const accept = () => { accepted = true; };
+      const release = () => {
+        shelf.style.height = '0px';
+        motion.composerReleased(pane, id);
+      };
+      motion.measureSend(pane, editor, id, accept);
+      if (early) { accept(); release(); }
+      list.innerHTML = '<div data-row-key="local:' + id + '" data-send-state="sending">' +
+        '<span style="width:36px"></span><div><div><div data-message-bubble>' +
+        (height === 91 ? '' : '<div data-reply-to>对方</div><span data-send-text>发送</span>') +
+        (height === 36 ? '' : '<div data-media-preview></div>') +
+        '</div></div><div style="height:26px"></div></div></div>';
+      const bubble = list.querySelector('[data-message-bubble]');
+      const rect = () => {
+        const r = bubble.getBoundingClientRect();
+        return [r.left, r.top, r.right, r.bottom];
+      };
+      motion.playSendMotion(list);
+      if (!early) {
+        if (!accepted || bubble.hasAttribute('data-sending-motion')) throw Error('motion started before composer commit');
+        motion.composerReleased(pane, 'different');
+        if (bubble.hasAttribute('data-sending-motion')) throw Error('unrelated commit triggered animation');
+        release();
+      }
+      const flight = bubble.getAnimations()[0];
+      if (!flight) throw Error('missing motion after composer commit');
+      flight.pause();
+      flight.currentTime = 239;
+      const end = rect();
+      flight.finish();
+      await flight.finished;
+      const final = rect();
+      motion.playSendMotion(list);
+      samples.push({ height, early, end, final, clean: !bubble.style.position &&
+        !bubble.hasAttribute('data-sending-motion') && !editor.hasAttribute('data-send-origin') });
+    }
+    return samples;
+  }, sendMotion);
+  for (const sample of results) {
+    assert(sample.clean && sample.end.every((v, i) => Math.abs(v - sample.final[i]) < 1), JSON.stringify(sample));
+  }
+});
+
 check('mobile image taps open the viewer and a held image offers the selection menu', async page => {
   await page.goto(new URL('../dev/ui/chat/index.html', import.meta.url).href);
   await page.locator('[data-width="320"]').click();
@@ -343,8 +474,12 @@ check('settings prototype message page opens the trash and restores synthetic me
   await page.getByRole('button', { name: '消息', exact: true }).click();
   const messages = page.locator('section[data-view="messages"]');
   await messages.waitFor({ state: 'visible' });
-  assert((await messages.locator('h3').allTextContents()).join('/') === '聊天记录/转发/搜索', 'settings categories must match the message subpage');
+  assert((await messages.locator('h3').allTextContents()).join('/') === '聊天记录/发送/转发/搜索', 'settings categories must match the message subpage');
   await page.setViewportSize({ width: 320, height: 700 });
+  const direct = messages.getByRole('switch', { name: /桌面端点击表情直接发送/ });
+  assert(!await direct.isChecked(), 'default sticker action inserts');
+  await direct.press('Space');
+  assert(await direct.isChecked(), 'keyboard switch failed');
   const gap = messages.getByRole('button', { name: '模糊搜索' });
   await gap.click();
   await page.getByRole('menuitemradio', { name: '最多间隔 2 字', checked: true }).waitFor();

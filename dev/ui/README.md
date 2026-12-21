@@ -19,6 +19,12 @@ Start-Process ./dev/ui/settings/index.html
 
 [多选规范](../../docs/ui/MESSAGE-SELECTION.md)要求双方的对勾同列，同行留白可切换选择，操作层沿用原输入区。正式夹具另外核对键盘、长按和草稿恢复。
 
+用 `Start-Process ./dev/ui/chat/index.html` 打开聊天页。桌面在历史区与编辑区之间拖动图片，对照高亮、收件人确认、取消和草稿保留。桌面打开浮层，窄屏打开底栏面板。在两个宽度分别切换表情符号和 GIF 后刷新，核对还原上次页签。原型只写入 `closechat.prototype.input-tab.v1`。用原型的 320 和 600 像素按钮检查左侧图形跟随按钮、右侧图片轮廓在 40 像素点击区内居中，检查输入后的图标变化。正式页面另测 548 像素宽度。另用 `Start-Process ./dev/ui/settings/index.html` 核对设置开关。
+
+在[文件页原型](files/index.html)连续滚过两个日期分组。日期条贴着工具栏下沿，卡片左右两侧不会从条内露出。核对下一组日期推走前一组，向上滚动能恢复原位置。
+
+正式版在 [ChatComposer](../../packages/frontend/src/pages/chat-composer.tsx) 保存选区和草稿，[移动输入面板](../../packages/frontend/src/pages/mobile-input.tsx) 跟随真实键盘遮挡，[拖入与发送过渡](../../packages/frontend/src/pages/composer-interactions.tsx) 对齐发件箱和消息列表。原型和正式页面在窄屏均使用真实气泡节点，先将左缘和正文向右收拢，再向上离开输入栏。原型采用合成消息与简化的离散坐标，正式页面测量正文首行、工具区和最终气泡，并在回执到达后保留同一节点。原型没有真实设备会话、IME 或发件箱。账号同步、密文读写、缓存命中与发送坐标由[服务集成夹具](../../packages/api-server/tests/chat.browser-fixture.ts)核对，系统输入法交接需要实体设备。
+
 ## 消息页全局搜索
 
 打开[搜索原型](search/index.html)，先聚焦空输入框查看最近会话，再输入关键词核对分组与更多入口。切换 320、600、960 px，检查列表与记录预览的切换、会话选择和点击定位。原型演示合成结果，不测后台算法。账号记录、设备投影、旧消息索引和高亮由[正式实现](../../packages/frontend/src/search/search.tsx)与[服务端契约](../../docs/chat/GLOBAL-SEARCH.md)共同定义。
@@ -64,7 +70,7 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 
 ## 设置、个性化与关于原型
 
-在[设置原型](settings/index.html)打开「消息」，核对聊天记录、转发、搜索三组。点击模糊搜索，方向键移动、回车选择，重新打开后按 Escape 返回触发器。隐私与缓存共用同一合成单选交互。正式子页使用 ChoiceMenu 和 AppMenu，入口、保存语义和窄屏规则见[设置规范](../../docs/settings/SETTINGS-AND-PERSONALIZATION.md)。首页维持原有布局。
+在[设置原型](settings/index.html)打开「消息」，核对聊天记录、发送、转发、搜索四组。切换“桌面端点击表情直接发送”，检查开关与说明在窄屏的对齐。点击模糊搜索，方向键移动、回车选择，重新打开后按 Escape 返回触发器。隐私与缓存共用同一合成单选交互。正式子页使用 ChoiceMenu 和 AppMenu，入口、保存语义和窄屏规则见[设置规范](../../docs/settings/SETTINGS-AND-PERSONALIZATION.md)。首页维持原有布局。
 
 [设置原型](settings/index.html) 是离线静态页，覆盖桌面左栏与移动列表两种布局、资料概要、隐私、安全、本地缓存、缓存内容、个性化与关于。点击设置导航或卡片切换页面；窄屏进入子页后左栏隐藏，标题栏出现返回设置的入口。缓存页可以模拟清理本地缓存，个性化页可切换主题卡片和强调色，关于页的标志可拖动或用方向键旋转。正式设置缓存页还会用 `tabResume` 保存页号和滚动锚点，原型只演示视觉。
 
@@ -77,7 +83,7 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 | 隐私可见范围 | `/settings/privacy` 调用 `api.updateProfile({ privacy })`，字段来自服务端真实隐私契约 |
 | 安全与服务器指纹 | `/settings/security` 与 `/settings/security/fingerprint`，读取 `rememberedFingerprint()` |
 | 本地缓存占用与清理 | `/settings/data` 与 `/settings/data/cache-content`，数据来自 `mediaCache.stats()` 与 `mediaCache.list()`；缩略图复用共享 `ImageFrame`/内存 Blob 缓存并分页 |
-| 消息设置与回收站 | 目标为 `/settings/messages` 与 `/settings/messages/trash`；当前尚无正式设置路由、消息删除 API 或消息回收站 |
+| 消息设置与回收站 | `/settings/messages` 与 `/settings/messages/trash` 分别由 [消息设置及回收站](../../packages/frontend/src/pages/message-settings.tsx) 提供，原型只演示本页状态 |
 | 外观模式与强调色 | [theme.tsx](../../packages/frontend/src/theme.tsx)，写入 `closechat.theme` 与 `closechat.accent` |
 | 关于页仓库入口、版本、技术栈、开发者 | [about.tsx](../../packages/frontend/src/pages/about.tsx)，版本号下方、技术栈上方展示带 GitHub 图标的仓库地址 https://github.com/kanadex/closechat 和复制地址按钮；版本由构建注入，开发者顺序为 xfy2412、ddddqe2、kanadex；前两位链接 GitHub 并使用简洁 Octocat 矢量标记，kanadex 链接个人主页并使用音乐音符标记 |
 | 立体标志 | 关于页 `Logo3D`，原型同步 24 层贴合原标志轮廓的玻璃厚度切片、表面高光与整块舞台拖动；不加外层外壳、边框和焦点外框；重置视角按钮默认占位隐藏，拖动时隐藏、惯性停止后淡入，再次拖动重新隐藏并在停止后出现，点击复位并淡出 |

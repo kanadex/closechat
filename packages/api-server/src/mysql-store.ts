@@ -11,7 +11,7 @@ import { PluginHost } from './plugins/host.ts';
 import { readableBy } from './plugins/loader.ts';
 import { CloudSearch } from './search/cloud-search.ts';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
-import { forwardCardPreview, messageSummary, placedImages, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { forwardCardPreview, messageSummary, placedImages, replyMedia, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
 import { buildForwardContent, buildForwardSource, forwardItemText, isForwardable } from '@closechat/shared/forward';
@@ -197,7 +197,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         const original = this.readContent(target);
         content.reply_to = {
           reply_to_msg_id: input.replySeq, quote_text: original.text.slice(0, 240), sender_account_id: target.sender_account_id,
-          ...(placedImages(original).length ? { reply_media: 'image' } : {}),
+          ...replyMedia(original),
         };
       }
       const placed: NonNullable<MessageContent['inline_media']> = [];
@@ -490,7 +490,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     if (!row) throw new Error('invalid_attachment');
     const descriptor = typeof row.descriptor === 'string' ? JSON.parse(row.descriptor) as Descriptor : row.descriptor;
     if (!descriptor.key) throw new Error('invalid_attachment');
-    const digestKey = descriptor.digest ?? '';
+    // 物理密文可共享，转发别名还携带本次附件的展示用途。
+    const digestKey = descriptor.digest ? descriptor.digest + ':' + (descriptor.attachment.presentation ?? 'image') : '';
     if (digestKey && cache.byDigest.has(digestKey)) {
       const reused = cache.byDigest.get(digestKey)!;
       cache.bySource.set(sourceMediaId, reused);

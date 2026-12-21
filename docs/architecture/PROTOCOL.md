@@ -66,6 +66,8 @@
 | GET | `/conversations` | 会话列表，摘要与头像按设备封包 |
 | POST | `/conversations` | 按用户名打开或创建会话 |
 | GET | `/conversations/:id/messages` | 历史分页：`before_seq`、`after_seq`、`around_seq`、`limit`；`forward_group=<groupId>` 读取当前账号可见的一层聊天记录快照，嵌套 `groupId` 为 `root:index...`，最多三层可打开 |
+| GET | `/settings/messages` | 当前账号的 `forward_privacy`、`desktop_sticker_direct` 和只读的 `sticker_setting_available` |
+| PUT | `/settings/messages` | 仅接受一个可写布尔字段，回读最新设置并通知同账号设备。缺少桌面偏好列时写该项返回 409 |
 | GET | `/message-trash?before=&limit=` | 当前账号消息回收站；条目正文设备封包，`before` 为 `deleted_at:conversation_id:seq` 稳定游标，`limit` 1-100，默认 50 |
 | POST | `/conversations/:id/read` | 上报已读位，服务端用 `LEAST(seq, conversations.seq)` 夹住 |
 
@@ -75,11 +77,11 @@
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| POST | `/media/uploads/:conversationId` | 同源整包上传（回退路径） |
-| POST | `/media/uploads/:conversationId/init` | 申请预签直传票据与单图密钥 |
+| POST | `/media/uploads/:conversationId` | 旧入口。鉴权与会话检查后返回 415，改用下方初始化和密文 PUT |
+| POST | `/media/uploads/:conversationId/init` | 设备封包返回上传票据与单图密钥，或已复用的附件 |
 | PUT | `/media/uploads/:mediaId/original` | 本地模式写入密文大图 |
 | PUT | `/media/uploads/:mediaId/preview` | 本地模式写入密文预览 |
-| POST | `/media/uploads/:mediaId/complete` | 校验大小与 SHA-256，回读确认是 WebP |
+| POST | `/media/uploads/:mediaId/complete` | 校验大小与 SHA-256，回读确认原图格式、帧预算及 WebP 预览 |
 | GET | `/media/:mediaId/:variant/ticket` | 取设备封包票据（含单图密钥、对象键、长度、摘要） |
 | GET | `/media/:mediaId/:variant` | 同源密文中转 |
 
@@ -90,16 +92,18 @@
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
 | GET | `/stickers` | 列出当前账号已完成的表情，设备封包 |
-| POST | `/stickers/collect` | 从可见消息图片收藏为表情（`{ media_id }`） |
+| POST | `/stickers/collect` | 从可见消息图片添加到表情（`{ media_id }`） |
 | POST | `/stickers/uploads/init` | 相册添加表情的上传初始化 |
 | PUT | `/stickers/uploads/:stickerId/:variant` | 本地模式写入密文变体 |
-| POST | `/stickers/uploads/:stickerId/complete` | 校验摘要、WebP 与尺寸并完成上传 |
+| POST | `/stickers/uploads/:stickerId/complete` | 校验摘要、格式、单帧预览与原图尺寸并完成上传 |
 | GET | `/stickers/:stickerId/:variant/ticket` | 取设备封包的下载票据 |
 | GET | `/stickers/:stickerId/:variant` | 同源密文中转 |
 | POST | `/stickers/:stickerId/materialize` | 物化为暂存聊天媒体（`{ conversation_id }`） |
 | DELETE | `/stickers/:stickerId` | 从当前账号删除表情 |
 
-表情库按账号隔离，每账号最多 100 张，不占聊天 5 GiB 配额；物化返回普通 `ImageAttachment`，消息只保存物化后的媒体 ID。设计与鉴权细节见[表情库](../media/STICKERS.md)。
+表情库按账号隔离，每账号最多 100 张，不占聊天 5 GiB 配额；物化结果解包后为带有 `presentation: "sticker"` 的 `ImageAttachment`，消息引用物化后的媒体 ID。普通图片不带此标记，不能按 MIME 推断来源。库内条目可带 24 × 24 位的 `outline`，不进入消息。引用头内可选的 `reply_media` 取 `image`、`sticker` 或 `mixed`，与引用正文一同受到投影限制。设计与鉴权细节见[表情库](../media/STICKERS.md)。
+
+上传初始化请求可声明 `mime`，原图只允许 `image/webp` 或 `image/gif`，省略时按 WebP 校验。下载票据按变体给出 MIME，预览固定为 WebP。图片和表情的初始化、完成、从消息添加与物化成功时，`data` 只含 `ciphertext`。服务端使用当前设备封包，浏览器必须先解包再读取结果。细节见[动态图片](../media/ANIMATED-IMAGES.md)。
 
 ## 3 WebSocket
 
@@ -142,6 +146,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | `message.restore.ack` | `request_id`、`conversation_id`、`seqs[]` | 恢复事务提交后确认 |
 | `message.deleted` | `conversation_id`、`seqs[]` | 仅推给执行删除的本人账号设备，不向会话另一方广播 |
 | `message.restored` | `conversation_id`、`seqs[]` | 仅推给执行恢复的本人设备 |
+| `message-settings.changed` | 无 | 本账号的消息设置有变化，正在使用该快照的界面重新读取 |
 | `conversation.update` | `conversation` | 摘要、未读、关系变化 |
 | `presence.update` | `account_id`、`status`、`devices` | 仅好友且对方开启共享 |
 | `friend.request` / `friend.accepted` / `friend.rejected` / `friend.removed` | 关系对象或账号 | 关系变化 |

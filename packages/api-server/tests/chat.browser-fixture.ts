@@ -2,7 +2,8 @@
 
 /* Runs the built chat page against the isolated MySQL, Redis and media fixture. */
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import sharp from 'sharp';
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
@@ -29,6 +30,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   upgradeHosted:(reprompt?:boolean)=>Promise<void>;
   pool: Pool; store: MySqlChatStore; sessions: ChatSessions; limiter: AdmissionLimiter; media: ChatImages;
   conversationId: string; users: [{ name: string; id: string; deviceId: string }, { name: string; id: string; deviceId: string }];
+  stickers: import('../src/media/stickers.ts').ChatStickers;
   image: Buffer;
 }): Promise<void> {
   const { pool, store, sessions, limiter, media, conversationId, users } = fixture;
@@ -116,6 +118,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     projectAvatar: (avatar,device)=>projectAvatar(sealBytes,avatar,device),
     history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
   };
+  const stickerGate: { preview?: Promise<void>; synthetic?: Promise<void> } = {};
   const chatHttp = createChatApi({ pool, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
     ensureDevice: (id, deviceId, label) => store.ensureDevice(id, deviceId, label),
     verifyCredentials: async (name, value) => {
@@ -126,6 +129,15 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     social: (ctx, claims) => handleSocial(ctx, social, claims),
     profileRead: (ctx, viewer, name) => handleProfileRead(ctx, social, viewer, name),
     media: (ctx, claims, path) => media.handle(ctx, claims, path),
+    stickers: async (ctx, claims, path) => {
+      if (path.endsWith('/preview/ticket')) await stickerGate.preview;
+      if (path.endsWith('/ticket') && stickerGate.synthetic) {
+        await stickerGate.synthetic;
+        ctx.status = 404;
+        return true;
+      }
+      return fixture.stickers.handle(ctx, claims, path);
+    },
     webRoot: fileURLToPath(new URL('../../frontend/dist', import.meta.url)),
     devPage: () => undefined,
   }).callback();
@@ -810,7 +822,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
       async () => Number(await desktop.evaluate(() => (window as unknown as { __toastTitle?: string }).__toastTitle === '图片发送失败')),
       value => value === 1, 'failure toast reports 图片发送失败');
     await retryFailed.waitFor();
-    assert.deepEqual([...injected], ['init', 'relay'], 'initialization and relay must both fail');
+    assert.deepEqual([...injected], ['init'], 'failed initialization must never relay plaintext');
     mark('image failure: toast title and retry visible');
   } finally {
     await desktop.context().unroute(abortUpload);
@@ -1249,7 +1261,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await waitForNumber(async () => Number((await totalBadge.getAttribute('data-unread-total')) ?? 0), value => value === 3,
     'messages tab reports the total unread count (server ' + JSON.stringify(await serverRow()) + ')');
   assert.ok((await totalBadge.boundingBox())!.width > 8, 'messages tab badge is visible');
-  if (process.env.CLOSECHAT_TEST_SCREENSHOTS) {
+  if (process.env.CLOSECHAT_TEST_SCREENSHOTS && process.env.CLOSECHAT_TEST_SCREENSHOTS !== 'motion') {
     for (const width of [960, 390]) {
       await mobile.setViewportSize({ width, height: 780 });
       await mobile.screenshot({ path: '.local/unread-' + width + '.png' });
@@ -1302,6 +1314,32 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     assert.equal(await received.getByRole('button', { name: '文件操作' }).count(), 0);
     assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
   }
+  for (const width of [320, 567]) {
+    await mobile.setViewportSize({ width, height: 540 });
+    const coverage = await filePanel(mobile).evaluate(async panel => {
+      const scroll = panel.querySelector<HTMLElement>('[data-files-scroll]')!;
+      const day = scroll.querySelector<HTMLElement>('[data-file-day] > h3')!;
+      const header = panel.querySelector('header')!;
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await frame();
+      const offset = day.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+      const samples = [];
+      for (const extra of [17.5, 64, 112.25]) {
+        scroll.scrollTop = offset + extra;
+        await frame();
+        const bounds = day.getBoundingClientRect();
+        const top = header.getBoundingClientRect().bottom;
+        samples.push({ gap: bounds.top - top, pinned: scroll.scrollTop > offset,
+          covered: [2, 24, Math.floor(scroll.clientWidth / 2), scroll.clientWidth - 3]
+            .every(x => day.contains(document.elementFromPoint(scroll.getBoundingClientRect().left + x, top + 1))) });
+      }
+      scroll.scrollTop = 0;
+      return samples;
+    });
+    assert.ok(coverage.every(item => item.pinned && Math.abs(item.gap) < 1 && item.covered),
+      'file day seam at ' + width + ' ' + JSON.stringify(coverage));
+  }
+  await mobile.setViewportSize({ width: 320, height: 780 });
   const filesDesktop = filePanel(fileTab);
   const cleanup = filesDesktop.getByRole('switch', { name: '空间不足时自动清理' });
   if (await cleanup.isChecked()) await filesDesktop.getByText('空间不足时自动清理', { exact: true }).click();
@@ -1581,7 +1619,9 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await waitForNumber(async () => await forwardComposer.evaluate(node => node.textContent?.trim().length ?? 0),
       length => length === 0, 'composer clears the sent draft before the next message is typed');
   }
-  const forwardRow = desktop.locator('[data-seq]').filter({ hasText: '多选转发测试二' }).last();
+  const forwardRow = desktop.locator('[data-send-state="sent"][data-seq]').filter({ hasText: '多选转发测试二' }).last();
+  const sourceSeq = await forwardRow.getAttribute('data-seq');
+  assert.ok(sourceSeq && Number.isSafeInteger(Number(sourceSeq)));
   await forwardComposer.fill('保留多选前的草稿');
   const composerBefore = await desktop.locator('[data-chat-composer]').boundingBox();
   await forwardRow.getByRole('button', { name: '更多消息操作' }).click();
@@ -1678,14 +1718,23 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await fixture.pool.execute('UPDATE users SET avatar_base64 = ? WHERE account_id = UUID_TO_BIN(?)', [snapshotAvatar, sender.id]);
 
   const messageRowsBeforeSingle = await desktop.locator('[data-seq]').count();
-  const singleForwardRow = desktop.locator('[data-seq]').filter({ hasText: '多选转发测试二' }).last();
+  // 返回合并记录后，最近一条同文预览是卡片，只有原始序号能唯一指定正文。
+  const singleForwardRow = desktop.locator('[data-message-history] [data-seq="' + sourceSeq + '"]');
+  await singleForwardRow.getByText('多选转发测试二', { exact: true }).waitFor();
   await singleForwardRow.getByRole('button', { name: '更多消息操作' }).click();
   await desktop.getByRole('menuitem', { name: '转发', exact: true }).click();
   const singleForwardDialog = desktop.getByRole('dialog').filter({ hasText: '逐条转发 1 条消息' });
   await singleForwardDialog.waitFor();
-  await singleForwardDialog.locator('[data-conversation-choice]').filter({ hasText: 'Peer' }).first().click();
-  await singleForwardDialog.getByRole('button', { name: '转发', exact: true }).click();
-  await desktop.getByText('已逐条转发', { exact: true }).last().waitFor();
+  const singleTarget = singleForwardDialog.locator('[data-conversation-choice="' + conversationId + '"]');
+  await singleTarget.click();
+  assert.ok(await singleTarget.locator('input[type="checkbox"]').isChecked());
+  const result = desktop.getByText(/^(已逐条转发|转发失败|转发确认超时)$/).last();
+  await Promise.all([
+    result.waitFor({ timeout: 12_000 }),
+    singleForwardDialog.getByRole('button', { name: '转发', exact: true }).click(),
+  ]);
+  assert.equal(await result.innerText(), '已逐条转发');
+  await singleForwardDialog.waitFor({ state: 'detached' });
   await waitForNumber(async () => await desktop.locator('[data-seq]').count(),
     count => count > messageRowsBeforeSingle, 'single-message forward sends through the default single path');
   const [senderProfileRows] = await pool.query('SELECT nickname, username FROM users WHERE account_id = UUID_TO_BIN(?)', [sender.id]);
@@ -1715,7 +1764,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const orderSetting = messageSettingsPage.getByRole('button', { name: '搜索会话排序' });
   await gapSetting.waitFor();
   const groups = messageSettingsPage.locator('[data-message-settings] h2');
-  assert.deepEqual(await groups.allTextContents(), ['聊天记录', '转发', '搜索']);
+  assert.deepEqual(await groups.allTextContents(), ['聊天记录', '发送', '转发', '搜索']);
   assert.equal(await messageSettingsPage.locator('[data-message-settings] select').count(), 0);
   for (const width of [320, 600, 960]) {
     await messageSettingsPage.setViewportSize({ width, height: 740 });
@@ -2165,6 +2214,22 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await verifyPlugins(desktop, conversationId, imageSeq, 129);
   await desktop.goto(base + '/messages/' + conversationId);
   await desktop.locator('[aria-label="输入消息"][contenteditable=true]').waitFor();
+  await verifyComposer(desktop, base, conversationId, mark, stickerGate, async (ordinary, sticker) => {
+    const result = await store.forward({ conversationId, sourceConversationId: conversationId,
+      senderAccountId: sender.id, senderDeviceId: sender.deviceId, clientMsgId: 'picker-group',
+      seqs: [ordinary, sticker], mode: 'group', includeSource: true, now: Date.now() });
+    const group = await store.forwardGroup(sender.id, conversationId, result.messages[0]!.content!.forward_group!.group_id);
+    assert.equal(group?.items[0]?.text, '[图片]');
+    assert.equal(group?.items[1]?.images[0]?.presentation, 'sticker');
+    assert.notEqual(group?.items[0]?.images[0]?.id, group?.items[1]?.images[0]?.id);
+    const text = '对方发来的落点测试';
+    const peer = await store.append({ conversationId, senderAccountId: receiver.id, senderDeviceId: receiver.deviceId,
+      clientMsgId: 'browser-mobile-landing', chatType: 'cloud', body: text, now: Date.now() });
+    await desktop.reload();
+    await verifyMobileLanding(desktop, conversationId, peer.stored.seq, text, store, gateway);
+  });
+  mark('full sticker library: settled flyout, bounded rows and independent preview and GIF requests');
+  await verifyFullPicker(desktop, store, stickerGate);
   // Revoke on the server only after the old client is actually ready to send.
   // Editable alone is insufficient while the shared socket catches up.
   await desktop.getByRole('textbox', { name: '输入消息' }).fill('非好友状态下不应发出');
@@ -2248,4 +2313,645 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   }
 
   assert.deepEqual(pageErrors, [], 'browser runtime errors');
+}
+
+async function verifyComposer(page: Page, base: string, conversation: string, mark: (label: string) => void,
+  stickerGate: { preview?: Promise<void> }, landing: (ordinary: number, sticker: number) => Promise<void>) {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const root = page.locator('[data-chat-composer]');
+  const editor = root.getByRole('textbox', { name: '输入消息' });
+  const list = page.locator('[data-message-history]');
+  const committed = list.locator('[data-send-state="sent"]');
+  const path = '/messages/' + conversation;
+  const size = (width: number) => page.setViewportSize({ width, height: 780 });
+  await page.bringToFront();
+  await size(960);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await editor.fill('保留拖入前的文字');
+  await button('发送').and(page.locator(':enabled')).waitFor();
+  const frames = Buffer.alloc(96 * 192 * 4);
+  for (let y = 0; y < 192; y++) for (let x = 0; x < 96; x++) {
+    const offset = (y * 96 + x) * 4;
+    frames.fill(y < 96 ? 45 : 210, offset, offset + 3);
+    frames[offset + 3] = Math.hypot(x - 48, (y % 96) - 48) <= 42 ? 255 : 0;
+  }
+  const gif = await sharp(frames,
+    { raw: { width: 96, height: 192, pageHeight: 96, channels: 4 } }).gif({ delay: [100, 140], loop: 0 }).toBuffer();
+  const drop = async (target: typeof editor, mixed = false) => {
+    await target.evaluate((node, input) => {
+      const dataTransfer = new DataTransfer();
+      const bytes = Uint8Array.from(atob(input.data), c => c.charCodeAt(0));
+      dataTransfer.items.add(new File([bytes], 'motion.gif', { type: 'image/gif' }));
+      if (input.mixed) dataTransfer.items.add(new File(['x'], 'reject.txt', { type: 'text/plain' }));
+      for (const type of ['dragenter', 'dragover', 'drop']) {
+        const event = new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true });
+        if (node.dispatchEvent(event)) throw new Error('file navigation was not suppressed');
+      }
+    }, { mixed, data: gif.toString('base64') });
+  };
+  mark('desktop image drop, cancellation and sealed GIF send');
+  await drop(editor, true);
+  await page.getByText('无法拖入图片', { exact: true }).first().waitFor();
+  assert.equal(await editor.locator('[data-draft-image]').count(), 0);
+  await drop(editor);
+  await editor.locator('[data-draft-image] img').waitFor();
+  await editor.press('End');
+  await editor.press('Backspace');
+  await editor.locator('[data-draft-image]').waitFor({ state: 'detached' });
+  const dialog = page.getByRole('dialog').filter({ hasText: 'motion.gif' });
+  await drop(list);
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await drop(list);
+  await dialog.getByRole('button', { name: '发送（1）' }).click();
+  const playing = committed.locator('[data-gif="playing"]');
+  await playing.last().waitFor({ timeout: 20_000 });
+  assert.equal(await editor.textContent(), '保留拖入前的文字');
+  const mime = await playing.last().locator('img').evaluate(async node => (await (await fetch((node as HTMLImageElement).src)).blob()).type);
+  assert.equal(mime, 'image/gif');
+  assert.equal(await playing.last().evaluate(el => !!el.closest('[data-sticker]')), false);
+  const originalSeq = await playing.last().evaluate(node => Number(node.closest('[data-seq]')!.getAttribute('data-seq')));
+  await playing.last().click();
+  const collected = page.waitForResponse(response => new URL(response.url()).pathname === EP.stickers.collect);
+  await button('添加到表情').click();
+  assert.deepEqual(Object.keys((await (await collected).json()).data), ['ciphertext']);
+  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
+  // 只改变滚动距离，让真实账号表情先停在屏幕外的预取带。
+  const gap = await page.addStyleTag({ content: '[data-library-grid]::before { content:""; flex:0 0 370px }' });
+  const tickets: string[] = [];
+  const watchSticker = (request: import('playwright').Request) => {
+    const url = new URL(request.url()).pathname;
+    if (url.startsWith(EP.stickers.root + '/') && url.endsWith('/ticket')) tickets.push(url);
+  };
+  page.on('request', watchSticker);
+  await editor.press('Home');
+  await editor.press('ArrowRight');
+  await button('表情').click();
+  const popup = page.locator('[data-input-popover]');
+  await popup.getByRole('button', { name: '表情符号', pressed: true }).waitFor();
+  await popup.getByRole('button', { name: '😀', exact: true }).click();
+  assert.equal(await editor.textContent(), '保😀留拖入前的文字');
+  await popup.getByRole('button', { name: '退格', exact: true }).click();
+  assert.equal(await editor.textContent(), '保留拖入前的文字');
+  assert.equal(tickets.length, 0, 'symbols must not request any account sticker');
+  const verifyTabs = async (container: typeof popup) => {
+    const bounds = await container.evaluate(el => {
+      const panel = el.getBoundingClientRect();
+      const tabs = el.querySelector('[aria-label="输入面板"]')!.getBoundingClientRect();
+      return { centered: Math.abs(panel.left + panel.right - tabs.left - tabs.right) < 2,
+        bottom: panel.bottom - tabs.bottom, height: panel.height, top: panel.top };
+    });
+    assert.ok(bounds.centered && bounds.bottom >= 6 && bounds.bottom <= 16 && bounds.height > 180 && bounds.top >= 0,
+      'floating picker geometry ' + JSON.stringify(bounds));
+  };
+  await verifyTabs(popup);
+  if (process.env.CLOSECHAT_TEST_SCREENSHOTS === 'motion') await popup.screenshot({ path: '.local/picker-desktop.png' });
+  let allowPreview!: () => void;
+  stickerGate.preview = new Promise<void>(resolve => { allowPreview = resolve; });
+  const grid = page.locator('[data-library-grid]');
+  try {
+    await popup.getByRole('button', { name: 'GIF', exact: true }).click();
+    const outline = grid.locator('[data-sticker-outline="alpha"]');
+    await outline.waitFor({ state: 'attached' });
+    assert.ok(await outline.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.width > 30 && Math.abs(box.width - box.height) < 1
+        && getComputedStyle(el).maskImage.includes('data:image/svg+xml')
+        && el.closest('button')!.getAttribute('aria-busy') === 'true';
+    }), 'the sealed transparent preview must expose a shaped placeholder before media transfer');
+  } finally {
+    allowPreview();
+    delete stickerGate.preview;
+  }
+  const thumb = grid.locator('img').first();
+  await thumb.waitFor({ state: 'attached' });
+  const nearby = await thumb.evaluate(async node => {
+    const image = node as HTMLImageElement;
+    await image.decode();
+    return { src: image.src, top: image.getBoundingClientRect().top, type: (await (await fetch(image.src)).blob()).type,
+      bottom: image.closest('[data-library-grid]')!.getBoundingClientRect().bottom };
+  });
+  assert.ok(nearby.top > nearby.bottom && nearby.top - nearby.bottom < 160);
+  assert.equal(nearby.type, 'image/webp');
+  assert.equal(tickets.filter(path => path.endsWith('/preview/ticket')).length, 1);
+  assert.equal(tickets.filter(path => path.endsWith('/original/ticket')).length, 0);
+  await grid.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await page.waitForFunction(src => {
+    const image = document.querySelector<HTMLImageElement>('[data-library-grid] img');
+    return image && image.src !== src && image.complete && image.naturalWidth > 0;
+  }, nearby.src);
+  assert.equal(await thumb.evaluate(async node => (await (await fetch((node as HTMLImageElement).src)).blob()).type), 'image/gif');
+  assert.equal(tickets.filter(path => path.endsWith('/original/ticket')).length, 1);
+  assert.equal(tickets.filter(path => path.endsWith('/preview/ticket')).length, 1);
+  page.off('request', watchSticker);
+  await gap.evaluate(node => node.parentNode?.removeChild(node));
+  await button('插入表情').first().click();
+  await editor.locator('[data-draft-image]').waitFor();
+  await button('发送').click();
+  const insertedSticker = committed.filter({ hasText: '保留拖入前的文字' }).locator('[data-sticker] [data-gif="playing"]');
+  await insertedSticker.waitFor();
+  const stickerSeq = await insertedSticker.evaluate(node => Number(node.closest('[data-seq]')!.getAttribute('data-seq')));
+  await insertedSticker.click();
+  await page.getByRole('dialog', { name: '动画表情' }).getByRole('button', { name: '关闭', exact: true }).click();
+  assert.ok(await insertedSticker.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    const image = node.querySelector('img')!;
+    return rect.width <= 157 && rect.height <= 157 && getComputedStyle(image).objectFit === 'contain' && image.alt === '动画表情';
+  }));
+  await verifyInputTab(page, 'gif');
+  mark('cloud preference invalidates an open library and a narrow settings page');
+  const settings = await page.context().newPage();
+  try {
+    await settings.setViewportSize({ width: 320, height: 780 });
+    await settings.goto(base + '/settings/messages');
+    const toggle = settings.getByRole('switch', { name: '桌面端点击表情直接发送' });
+    await toggle.and(settings.locator(':enabled')).waitFor();
+    assert.equal(await toggle.isChecked(), false);
+    await button('表情').click();
+    await button('插入表情').first().waitFor();
+    await toggle.click();
+    await button('发送表情').first().waitFor();
+    await settings.reload();
+    await settings.getByRole('switch', { name: '桌面端点击表情直接发送', checked: true }).waitFor();
+    await page.bringToFront();
+    const materialized = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/materialize') && r.ok());
+    await button('发送表情').first().click();
+    assert.deepEqual(Object.keys((await (await materialized).json()).data), ['ciphertext']);
+    await button('关闭表情库').click();
+    await toggle.click();
+    await settings.getByRole('switch', { name: '桌面端点击表情直接发送', checked: false }).waitFor();
+  } finally { await settings.close(); }
+  mark('large GIF poster, explicit download, authorized encrypted cache replay');
+  await page.bringToFront();
+  const large = await sharp(randomBytes(960 * 1920 * 3), { raw: { width: 960, height: 1920, pageHeight: 960, channels: 3 } })
+    .gif({ delay: [100, 140], loop: 0, effort: 1, dither: 0 }).toBuffer();
+  assert.ok(large.length > 1536 * 1024 && large.length < 10 * 1024 * 1024);
+  await root.locator('input[type=file]').first().setInputFiles({ name: 'large.gif', mimeType: 'image/gif', buffer: large });
+  await editor.locator('[data-draft-image]').waitFor();
+  await button('发送').click();
+  const poster = committed.getByRole('button', { name: /^加载动图 .* MiB$/ });
+  await poster.waitFor({ timeout: 20_000 });
+  const id = await poster.evaluate(el => el.closest('[data-media-preview]')?.getAttribute('data-media-preview'));
+  assert.ok(id);
+  const original = EP.media.object(id, 'original');
+  const requests: string[] = [];
+  const watch = (req: import('playwright').Request) => {
+    const url = new URL(req.url());
+    if (url.pathname === original || url.pathname === EP.media.download(id, 'original') ||
+      (url.pathname.endsWith('/original.enc') && req.method() === 'GET')) requests.push(url.pathname);
+  };
+  page.on('request', watch);
+  await page.reload();
+  await poster.waitFor();
+  assert.equal(requests.filter(route => route.includes(id)).length, 0);
+  await poster.click();
+  const cached = list.locator('[data-media-preview="' + id + '"] [data-gif="playing"]');
+  await cached.waitFor();
+  assert.ok(requests.includes(EP.media.download(id, 'original')));
+  requests.length = 0;
+  await page.reload();
+  await cached.waitFor();
+  assert.ok(requests.includes(EP.media.download(id, 'original')));
+  assert.equal(requests.filter(route => route.includes(id) && !route.endsWith('/ticket')).length, 0);
+  page.off('request', watch);
+  mark('mobile symbol geometry, grapheme backspace, direct library send and input-to-bubble transition');
+  const settled = () => root.evaluate(async el => {
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    await Promise.all(el.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations === 1)
+      .map(a => a.finished.catch(() => undefined)));
+  });
+  await size(320);
+  const face = root.locator('[data-input-symbol]');
+  await face.waitFor();
+  await settled();
+  const restored = await face.boundingBox();
+  assert.ok(restored && Math.abs(restored.width - 23) < 1 && Math.abs(restored.height - 19) < 1);
+  await button('表情').click();
+  const panel = page.locator('[data-input-panel]');
+  await panel.getByRole('button', { name: 'GIF', pressed: true }).waitFor();
+  await panel.getByRole('button', { name: '表情符号', exact: true }).click();
+  await verifyInputTab(page, 'symbols');
+  await button('切换到键盘').click();
+  await panel.waitFor({ state: 'hidden' });
+  await settled();
+  for (const width of [320, 548, 600]) {
+    await size(width);
+    await root.locator('[data-input-symbol]').waitFor();
+    await settled();
+    const error = await root.locator('[data-input-symbol]').evaluate(node => {
+      const a = node.getBoundingClientRect(), b = node.closest('button')!.getBoundingClientRect();
+      return Math.max(Math.abs(a.x + a.width / 2 - b.x - b.width / 2), Math.abs(a.y + a.height / 2 - b.y - b.height / 2));
+    });
+    assert.ok(error < 1, 'smile icon centered inside its own button at ' + width);
+    const image = await root.getByRole('button', { name: '选择图片', exact: true }).evaluate(button => {
+      const hit = button.getBoundingClientRect();
+      const glyph = button.querySelector('svg path')!.getBoundingClientRect();
+      const face = button.closest('[data-chat-composer]')!.querySelector('[data-input-symbol]')!.getBoundingClientRect();
+      return { target: [hit.width, hit.height], width: glyph.width, height: glyph.height,
+        dx: (glyph.left + glyph.right - hit.left - hit.right) / 2,
+        dy: (glyph.top + glyph.bottom - face.top - face.bottom) / 2, difference: glyph.height - face.height };
+    });
+    assert.deepEqual(image.target, [40, 40]);
+    assert.ok(Math.abs(image.width - 22) < 1 && Math.abs(image.height - 22) < 1
+      && Math.abs(image.dx) < 1 && Math.abs(image.dy) < 1 && Math.abs(image.difference) <= 1.5,
+      'image outline should align with the smile at ' + width + ' ' + JSON.stringify(image));
+    if (process.env.CLOSECHAT_TEST_SCREENSHOTS === 'motion') {
+      await page.screenshot({ path: '.local/send-image-' + width + '.png', clip: { x: 0, y: 690, width, height: 90 } });
+    }
+  }
+  await size(320);
+  await root.evaluate(el => {
+    const motions = new Set<string>();
+    Object.assign(el, { __motions: motions });
+    el.addEventListener('transitionrun', event => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const property = (event as TransitionEvent).propertyName;
+      if (target.matches('[data-input-symbol]')) motions.add('face:' + property);
+      if (target.matches('[data-input-symbol] > i')) motions.add('eyes:' + property);
+      if (target.matches('[data-input-symbol] > svg')) motions.add('mouth:' + property);
+      if (target.matches('[data-send-symbol]')) motions.add('send:' + property);
+    });
+  });
+  await button('表情').click();
+  await panel.getByRole('button', { name: '表情符号', pressed: true }).waitFor();
+  await settled();
+  await verifyTabs(panel);
+  const keyboard = await root.locator('[data-input-symbol]').boundingBox();
+  assert.ok(keyboard && keyboard.width > keyboard.height, 'keycap frame expands from the smile circle');
+  await panel.getByRole('button', { name: '😀', exact: true }).click();
+  assert.equal(await editor.textContent(), '😀');
+  await settled();
+  const motions = await root.evaluate(el => Array.from((el as HTMLElement & { __motions: Set<string> }).__motions));
+  for (const expected of ['face:width', 'face:height', 'eyes:transform', 'mouth:transform', 'send:transform', 'send:opacity']) {
+    assert.ok(motions.includes(expected), 'missing ' + expected + ' among ' + motions.join(', '));
+  }
+  const symbols = panel.locator('[data-symbol-scroll]');
+  const cells = symbols.locator('[data-symbol-row] button');
+  if (await page.evaluate(() => typeof OffscreenCanvas === 'function' && typeof Worker === 'function')) {
+    const glyph = symbols.locator('[data-symbol-glyph]').first();
+    await glyph.waitFor({ state: 'attached', timeout: 12_000 });
+    assert.ok(await glyph.evaluate(node => getComputedStyle(node).backgroundImage.includes('blob:')),
+      'only a locally prepared sheet may replace a native symbol');
+  }
+  const firstCount = await cells.count();
+  assert.ok(firstCount >= 28 && firstCount <= 84, 'first paint must stay bounded: ' + firstCount);
+  const traversal = await symbols.evaluate(async root => {
+    const frame = () => new Promise<void>(done => requestAnimationFrame(() => done()));
+    const height = root.scrollHeight;
+    const seen = new Set<string>();
+    let peak = 0;
+    let empty = 0;
+    const end = height - root.clientHeight;
+    for (let step = 0; step <= 32; step++) {
+      root.scrollTop = Math.round((step <= 24 ? step / 24 : (32 - step) / 8) * end);
+      await frame();
+      await frame();
+      const bounds = root.getBoundingClientRect();
+      const keys = Array.from(root.querySelectorAll<HTMLElement>('[data-symbol-row] button'));
+      peak = Math.max(peak, keys.length);
+      let inView = 0;
+      for (const key of keys) {
+        seen.add(key.getAttribute('aria-label')!);
+        const box = key.getBoundingClientRect();
+        if (box.top < bounds.bottom - 56 && box.bottom > bounds.top) inView++;
+      }
+      if (!inView || root.scrollHeight !== height) empty++;
+    }
+    return { peak, empty, distinct: seen.size, height };
+  });
+  assert.ok(traversal.height > 4000 && traversal.peak < 230 && traversal.empty === 0
+    && traversal.distinct > 700, 'unstable or incomplete symbol window ' + JSON.stringify(traversal));
+  await panel.getByRole('button', { name: '旗帜', exact: true }).click();
+  await panel.getByRole('button', { name: '🇺🇳', exact: true }).waitFor();
+  await panel.getByRole('button', { name: '旗帜', pressed: true }).waitFor();
+  const find = panel.getByRole('searchbox', { name: '搜索表情符号' });
+  await find.fill('没有这个分类');
+  await panel.getByText('没有匹配的表情符号').waitFor();
+  await find.fill('人物宝宝');
+  await panel.getByRole('button', { name: '👩‍💻', exact: true }).click();
+  assert.equal(await editor.textContent(), '😀👩‍💻');
+  await button('退格').click();
+  assert.equal(await editor.textContent(), '😀');
+  await button('退格').click();
+  assert.equal(await editor.textContent(), '');
+  await button('GIF').click();
+  const library = panel.locator('[data-sticker-panel]');
+  await library.getByText('1/100', { exact: true }).waitFor();
+  const init = page.waitForResponse(r => new URL(r.url()).pathname === EP.stickers.uploadInit);
+  const complete = page.waitForResponse(r => new URL(r.url()).pathname.startsWith(EP.stickers.root + '/uploads/')
+    && new URL(r.url()).pathname.endsWith('/complete'));
+  await verifyInputTab(page, 'gif');
+  const albumGif = await sharp(gif, { animated: true }).gif({ delay: [90, 160], loop: 0 }).toBuffer();
+  await library.locator('input[type=file]').setInputFiles({ name: 'album.gif', mimeType: 'image/gif', buffer: albumGif });
+  for (const response of await Promise.all([init, complete])) {
+    assert.ok(response.ok(), 'sticker upload status ' + response.status());
+    assert.deepEqual(Object.keys((await response.json()).data), ['ciphertext']);
+  }
+  await library.getByText('2/100', { exact: true }).waitFor();
+  const mobileDirect = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/materialize') && r.ok());
+  await button('发送表情').first().click();
+  await mobileDirect;
+  assert.equal(await editor.textContent(), '');
+  await library.getByRole('button', { name: '管理', exact: true }).click();
+  await library.getByRole('button', { name: '删除表情' }).first().click();
+  const remove = page.getByRole('dialog').filter({ hasText: '删除表情' });
+  await remove.getByRole('button', { name: '删除', exact: true }).click();
+  await remove.waitFor({ state: 'hidden' });
+  await library.getByText('1/100', { exact: true }).waitFor();
+  await button('切换到键盘').click();
+  await panel.waitFor({ state: 'hidden' });
+  await button('表情').click();
+  await panel.getByRole('button', { name: 'GIF', pressed: true }).waitFor();
+  await button('切换到键盘').click();
+  await panel.waitFor({ state: 'hidden' });
+  mark('live outgoing bubble crosses the editor edge before docking beside the avatar');
+  await editor.fill('你好呀');
+  await settled();
+  const origin = await editor.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const line = range.getClientRects()[0]!;
+    const field = el.getBoundingClientRect();
+    return { left: line.left, top: line.top, fieldTop: field.top, right: el.parentElement!.getBoundingClientRect().right - 4 };
+  });
+  type Flight = { node: HTMLElement; animations: Animation[]; observer: MutationObserver; count: number };
+  await list.evaluate(el => {
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        const node = record.target as HTMLElement;
+        if (!node.hasAttribute('data-sending-motion')) continue;
+        const prior = (window as unknown as { __flight?: Flight }).__flight;
+        if (prior) { prior.count++; continue; }
+        // 一起暂停输入栏，否则慢速取帧时占位文字会先于气泡恢复。
+        const composer = document.querySelector('[data-chat-composer]')!;
+        const animations = [
+          ...el.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().duration === 240),
+          ...composer.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations === 1),
+        ];
+        for (const a of animations) { a.pause(); a.currentTime = 0; }
+        Object.assign(window, { __flight: { node, animations, observer, count: 1 } });
+      }
+    });
+    observer.observe(el, { attributes: true, subtree: true, attributeFilter: ['data-sending-motion'] });
+  });
+  await button('发送').click();
+  const moving = list.locator('[data-message-bubble][data-sending-motion]');
+  await moving.waitFor();
+  const samples = [];
+  for (const ms of [0, 38, 64, 115, 190, 239]) {
+    samples.push(await moving.evaluate((bubble, ms) => {
+      const { animations } = (window as unknown as { __flight: Flight }).__flight;
+      for (const animation of animations) animation.currentTime = ms;
+      const rect = bubble.getBoundingClientRect();
+      const text = bubble.querySelector('[data-send-text]')!.getBoundingClientRect();
+      bubble.style.pointerEvents = 'auto';
+      const hit = document.elementFromPoint(text.left + 4, text.top + text.height / 2);
+      bubble.style.pointerEvents = 'none';
+      return { left: rect.left, top: rect.top, right: rect.right, width: rect.width, bottom: rect.bottom,
+        textLeft: text.left, textTop: text.top, painted: bubble.contains(hit), color: getComputedStyle(bubble).backgroundColor };
+    }, ms));
+    if (process.env.CLOSECHAT_TEST_SCREENSHOTS === 'motion') {
+      await page.screenshot({ path: '.local/send-frame-' + ms + '.png', clip: { x: 0, y: 520, width: 320, height: 260 } });
+    }
+  }
+  await page.evaluate(() => {
+    for (const animation of (window as unknown as { __flight: Flight }).__flight.animations) {
+      animation.currentTime = 0;
+      animation.play();
+    }
+  });
+  await moving.waitFor({ state: 'detached' });
+  const finalText = committed.getByText('你好呀', { exact: true }).last();
+  await finalText.waitFor();
+  const final = await finalText.evaluate(el => {
+    const state = (window as unknown as { __flight: Flight }).__flight;
+    const rect = state.node.getBoundingClientRect();
+    return { same: state.node.contains(el), style: state.node.style.position, top: rect.top, right: rect.right };
+  });
+  const first = samples[0]!, early = samples[1]!, middle = samples[2]!, end = samples.at(-1)!;
+  const trace = JSON.stringify({ origin, samples, final });
+  assert.ok(samples.every(s => s.painted), 'bubble clipped by history or covered by editor ' + trace);
+  assert.ok(Math.abs(first.textLeft - origin.left) < 2 && Math.abs(first.textTop - origin.top) < 4, trace);
+  assert.ok(Math.abs(early.right - origin.right) < 2 && early.left > first.left && early.width < first.width, trace);
+  assert.ok(early.color !== first.color && early.color !== end.color && middle.top < origin.fieldTop && middle.bottom > origin.fieldTop, trace);
+  assert.ok((early.left - first.left) / (end.left - first.left) > .5 && (first.top - early.top) / (first.top - end.top) < .2, trace);
+  assert.ok(final.same && !final.style && Math.abs(final.right - end.right) < 1 && Math.abs(final.top - end.top) < 1, trace);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await editor.fill('减少动态效果');
+  await button('发送').click();
+  await committed.getByText('减少动态效果', { exact: true }).last().waitFor();
+  assert.equal(await page.evaluate(() => {
+    const state = (window as unknown as { __flight: Flight }).__flight;
+    state.observer.disconnect();
+    Reflect.deleteProperty(window, '__flight');
+    return state.count;
+  }), 1);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await size(390);
+  await landing(originalSeq, stickerSeq);
+  await size(960);
+  await page.goto(base + path);
+}
+
+async function verifyFullPicker(page: Page, store: MySqlChatStore, gate: { synthetic?: Promise<void> }) {
+  // 扩充真实设备封包内的目录，隔离服务暂挂票据，不往测试库写虚构对象。
+  const seal = store.sealForDevice;
+  const ticket = (url: URL) => url.pathname.startsWith(EP.stickers.root + '/') && url.pathname.endsWith('/ticket');
+  const requests = { preview: new Set<string>(), original: new Set<string>() };
+  let unblock!: () => void;
+  gate.synthetic = new Promise<void>(resolve => { unblock = resolve; });
+  let filled!: () => void;
+  const full = new Promise<void>(resolve => { filled = resolve; });
+  const popup = page.locator('[data-input-popover]');
+  const grid = popup.locator('[data-library-grid]');
+  const capture = (request: import('playwright').Request) => {
+    const url = request.url();
+    if (!ticket(new URL(url))) return;
+    requests[url.endsWith('/preview/ticket') ? 'preview' : 'original'].add(url);
+    if (requests.preview.size >= 8 && requests.original.size >= 2) filled();
+  };
+  page.on('request', capture);
+  store.sealForDevice = async function(device, bytes) {
+    if (bytes.toString('utf8', 0, 13) === '{"stickers":[') {
+      const { stickers } = JSON.parse(bytes.toString()) as import('@closechat/shared/protocol').StickerList;
+      assert.ok(stickers[0]?.outline && stickers[0].outline.length === 96);
+      bytes = Buffer.from(JSON.stringify({ stickers: Array.from({ length: 100 }, (_, i) =>
+        ({ ...stickers[0], id: randomUUID(), ...(i === 1 ? { outline: undefined, width: 48 } : {}) })) }));
+    }
+    return seal.call(this, device, bytes);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await page.getByRole('button', { name: '表情', exact: true }).click();
+    await popup.getByText('100/100', { exact: true }).waitFor();
+    await Promise.race([full, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('pending preview/original tickets ' + requests.preview.size + '/' + requests.original.size)), 8000);
+    })]);
+    assert.equal(requests.preview.size, 8);
+    assert.equal(requests.original.size, 2);
+    await popup.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished.catch(() => undefined))));
+    const stats = await grid.evaluate(el => {
+      const rows = Array.from(el.querySelectorAll('[data-sticker-row]'), row => row.getBoundingClientRect());
+      const box = el.querySelector('[data-sticker-outline="bounds"]')!.getBoundingClientRect();
+      return { total: rows.length, width: box.width, height: box.height, near: el.querySelectorAll('button').length,
+        gap: rows[1]!.top - rows[0]!.bottom, last: rows.at(-1)!.bottom - rows[0]!.top,
+        scroll: el.scrollHeight, alpha: el.querySelectorAll('[data-sticker-outline="alpha"]').length };
+    });
+    assert.equal(stats.total, 25);
+    assert.ok(stats.near >= 16 && stats.near <= 32 && stats.alpha === stats.near - 1, JSON.stringify(stats));
+    assert.ok(Math.abs(stats.width * 2 - stats.height) < 1 && Math.abs(stats.gap - 6) < 1
+      && stats.scroll >= stats.last && stats.last > 1800, JSON.stringify(stats));
+    if (process.env.CLOSECHAT_TEST_SCREENSHOTS === 'motion') await popup.screenshot({ path: '.local/picker-outline.png' });
+    await popup.getByRole('button', { name: '表情符号', exact: true }).click();
+    await popup.getByRole('button', { name: '😀', exact: true }).waitFor();
+    await popup.getByRole('button', { name: 'GIF', exact: true }).click();
+    await grid.locator('[data-sticker-outline]').first().waitFor();
+    await grid.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await grid.locator('[data-sticker-row]').last().locator('button').first().waitFor();
+    await grid.locator('[data-sticker-row]').first().locator('button').first().waitFor({ state: 'detached' });
+    await popup.getByRole('button', { name: '关闭表情库' }).click();
+    await popup.waitFor({ state: 'hidden' });
+  } finally {
+    clearTimeout(timer);
+    store.sealForDevice = seal;
+    unblock();
+    delete gate.synthetic;
+    page.off('request', capture);
+  }
+  await page.reload();
+}
+
+async function verifyInputTab(page: Page, expected: 'gif' | 'symbols') {
+  assert.equal(await page.evaluate(() => localStorage.getItem('closechat.ui-input-tab.v1')), expected);
+}
+
+async function verifyMobileLanding(page: Page, conversation: string, seq: number, source: string,
+  store: MySqlChatStore, gateway: ChatGateway) {
+  const root = page.locator('[data-chat-composer]');
+  const list = page.locator('[data-message-history]');
+  const editor = root.getByRole('textbox', { name: '输入消息' });
+  const peer = list.locator('[data-seq="' + seq + '"]').getByText(source, { exact: true });
+  const send = root.getByRole('button', { name: '发送', exact: true });
+  const frame = (width: number, height: number) => sharp({ create: { width, height, channels: 3,
+    background: { r: 72, g: 120, b: 216 } } }).png().toBuffer();
+  type Landing = {
+    observer: MutationObserver; bubble?: HTMLElement; row?: HTMLElement;
+    end?: number[]; problems: string[]; starts: number; read: () => number[];
+  };
+  type Probe = { __landing: Landing };
+  await peer.waitFor({ timeout: 20_000 });
+  for (const kind of ['reply', 'image', 'both'] as const) {
+    const reply = kind !== 'image';
+    const image = kind !== 'reply';
+    if (reply) {
+      await peer.click();
+      await page.getByRole('menuitem', { name: '回复', exact: true }).click();
+      await root.getByRole('button', { name: '取消回复' }).waitFor();
+    }
+    if (image) {
+      await root.locator('input[type=file]').first().setInputFiles({ name: kind + '.png', mimeType: 'image/png',
+        buffer: kind === 'image' ? await frame(480, 270) : await frame(280, 360) });
+      await root.locator('[data-shelf-image]').waitFor();
+    }
+    if (reply) await editor.fill(kind === 'reply' ? '收到' : '图片和文字一起回复，正文在移动端需要换行。');
+    await send.and(page.locator(':enabled')).waitFor();
+    await list.evaluate((el, expected) => {
+      const state: Landing = {
+        starts: 0, problems: [],
+        read: () => {
+          const box = state.bubble!.getBoundingClientRect();
+          return [box.left, box.top, box.right, box.bottom];
+        },
+        observer: new MutationObserver(records => {
+          for (const record of records) {
+            if (record.attributeName !== 'data-sending-motion') continue;
+            const bubble = record.target as HTMLElement;
+            if (!bubble.hasAttribute('data-sending-motion')) continue;
+            state.starts++;
+            state.bubble = bubble;
+            state.row = bubble.closest<HTMLElement>('[data-row-key]')!;
+            const animation = bubble.getAnimations().find(a => a.effect?.getTiming().duration === 240)!;
+            const current = animation.currentTime;
+            animation.currentTime = 239;
+            state.end = state.read();
+            animation.currentTime = current ?? 0;
+            if (document.querySelector('[data-chat-composer] :is([aria-label="取消回复"], [data-shelf-image])')) {
+              state.problems.push('composer still occupied');
+            }
+          }
+          if (!state.bubble || state.problems.length) return;
+          if (!el.contains(state.bubble) || !state.row?.contains(state.bubble)) state.problems.push('row replaced');
+          const quote = state.bubble.querySelector('[data-reply-to="' + expected.seq + '"]');
+          if (expected.reply && !quote?.textContent?.includes(expected.source)) state.problems.push('quote disappeared');
+          if (expected.image && !state.bubble.querySelector('[data-media-preview]')) state.problems.push('image disappeared');
+        }),
+      };
+      Object.assign(window, { __landing: state });
+      state.observer.observe(el, { childList: true, characterData: true, subtree: true, attributes: true,
+        attributeFilter: ['data-send-state', 'data-awaiting-reply', 'data-sending-motion'] });
+    }, { reply, source, seq, image });
+
+    // 分开测量落位、ACK 和服务端投影，不靠固定延时碰运气。
+    let write!: () => void, echo!: () => void;
+    const allowWrite = new Promise<void>(resolve => { write = resolve; });
+    const allowEcho = new Promise<void>(resolve => { echo = resolve; });
+    const append = store.append;
+    const publish = gateway.publishCommitted;
+    let committedId: string | undefined;
+    store.append = async function(input) {
+      if (input.conversationId !== conversation) return append.call(store, input);
+      await allowWrite;
+      const result = await append.call(store, input);
+      committedId = result.stored.server_msg_id;
+      return result;
+    };
+    gateway.publishCommitted = async function(message, participants) {
+      if (message.server_msg_id === committedId) await allowEcho;
+      return publish.call(gateway, message, participants);
+    };
+    try {
+      await send.click();
+      await page.waitForFunction(() => {
+        const s = (window as unknown as Probe).__landing;
+        return s.end && !s.bubble?.hasAttribute('data-sending-motion');
+      }, undefined, { timeout: 6000 });
+      const pending = await page.evaluate(() => {
+        const s = (window as unknown as Probe).__landing;
+        return { box: s.read(), end: s.end!, spinner: !!s.row!.querySelector('[role=status]:is([aria-label="正在上传图片"], [aria-label="正在发送消息"])') };
+      });
+      assert.ok(pending.spinner, kind + ': missing pending state');
+      write();
+      await page.waitForFunction(() => (window as unknown as Probe).__landing.row?.dataset.sendState === 'sent');
+      const ack = await page.evaluate(() => {
+        const s = (window as unknown as Probe).__landing;
+        return { box: s.read(), waiting: s.row!.hasAttribute('data-awaiting-reply'), spinner: !!s.row!.querySelector('[role=status]:is([aria-label="正在上传图片"], [aria-label="正在发送消息"])') };
+      });
+      assert.equal(ack.spinner, false);
+      assert.equal(ack.waiting, reply);
+      echo();
+      await page.waitForFunction(() => !(window as unknown as Probe).__landing.row!.hasAttribute('data-awaiting-reply'));
+      const final = await page.evaluate(async () => {
+        const s = (window as unknown as Probe).__landing;
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        return { box: s.read(), problems: s.problems, starts: s.starts, style: s.bubble!.style.position };
+      });
+      const trace = JSON.stringify({ kind, pending, ack, final });
+      assert.ok(final.starts === 1 && !final.style && !final.problems.length, trace);
+      for (const sample of [pending.box, ack.box, final.box]) {
+        assert.ok(sample.every((value, i) => Math.abs(value - pending.end[i]!) < 1), trace);
+      }
+      console.log('[landing] ' + trace);
+    } finally {
+      write();
+      echo();
+      store.append = append;
+      gateway.publishCommitted = publish;
+      await page.evaluate(() => {
+        (window as unknown as Probe).__landing.observer.disconnect();
+        Reflect.deleteProperty(window, '__landing');
+      });
+    }
+  }
 }

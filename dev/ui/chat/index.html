@@ -163,7 +163,7 @@
   .frame.compact .draft-shelf:not(:empty) { display:flex; gap:6px; overflow-x:auto; padding:4px 8px; }
   .draft-shelf img { flex:none; width:var(--draft-width); height:auto; aspect-ratio:var(--draft-ratio); object-fit:cover; object-position:center; border-radius:6px; background:var(--panel); }
   .frame.compact .input { min-height:36px; line-height:20px; padding:7px 8px; }
-  .frame.compact .mobile-add-btn { width:36px; height:36px; margin-bottom:0; }
+  .frame.compact .mobile-add-btn { width:40px; height:40px; padding:0; margin-bottom:0; }
   .frame.compact .send { margin-bottom:0; }
   .frame.compact .resizer { display:none; }
   .composer-side { flex:none; align-self:stretch; display:flex; flex-direction:column; align-items:stretch; gap:4px; }
@@ -246,6 +246,35 @@
   /* 轻提示 */
   .toast { position:absolute; left:50%; bottom:92px; z-index:50; transform:translate(-50%,8px); max-width:80%; padding:6px 14px; border-radius:14px; background:rgba(0,0,0,.78); color:#fff; font-size:12px; opacity:0; pointer-events:none; transition:opacity .2s, transform .2s; }
   .toast.show { opacity:1; transform:translate(-50%,0); }
+  .chat { position:relative }
+  .chat[data-drop]::after { content:'松开后确认发送图片'; position:absolute; inset:0 0 var(--base); display:grid; place-items:center; background:color-mix(in srgb,var(--accent) 70%,transparent); backdrop-filter:blur(8px); color:white; z-index:8; pointer-events:none }
+  .chat[data-drop="draft"]::after { content:'插入输入框'; inset:auto 0 0; height:var(--base) }
+  .picker { display:none; padding:8px; background:var(--surface); border-radius:18px; box-shadow:0 -4px 22px #0001; z-index:4 }
+  .picker.open { display:flex; flex-direction:column; position:absolute; bottom:calc(100% + 6px); width:min(360px,100%); height:min(398px,56vh); box-sizing:border-box; overflow:hidden }
+  .picker .keys { padding-bottom:60px; overscroll-behavior:contain }
+  .picker .keys button { min-width:0; min-height:44px; border-radius:12px }
+  .picker .keys button:hover { background:var(--accent-soft) }
+  .picker .keys { display:grid; grid-template-columns:repeat(7,1fr); overflow:auto; flex:1; align-content:start }
+  .picker button,.compact .mobile-add-btn { color:var(--ink); background:none; border:none; font-size:22px; cursor:pointer; padding:6px }
+  .picker footer { position:absolute; bottom:8px; left:50%; transform:translateX(-50%); display:grid; grid-template-columns:96px 64px; padding:4px; border:1px solid var(--line); border-radius:24px; background:color-mix(in srgb,var(--surface) 86%,transparent); backdrop-filter:blur(20px); box-shadow:0 3px 12px #0002 }
+  .picker footer::before { content:""; position:absolute; inset:4px auto 4px 4px; width:96px; border-radius:20px; z-index:-1; background:var(--accent-soft) }
+  .picker footer:has(button:last-child[aria-pressed=true])::before { transform:translateX(96px); width:64px }
+  @media(prefers-reduced-motion:no-preference) { .picker footer::before { transition:transform .18s ease-out,width .18s ease-out } }
+  .picker footer button { font-size:14px; border-radius:20px; padding:6px; min-height:32px }
+  .picker [aria-pressed=true] { color:var(--accent) }
+  .compact .picker.open { position:relative; width:100%; height:min(37vh,320px); bottom:auto; animation:panel .25s ease-out }
+  .compact .composer-row { border-radius:25px; background:var(--panel); margin:6px; gap:2px; padding:5px }
+  .compact .composer-row .input { background:none; border:none; padding-inline:3px; min-width:0 }
+  .compact .input:empty::before { content:'输入消息';color:var(--muted) }
+  .compact .composer-row .send { border-radius:50%; width:40px; height:40px; padding:0; font-size:20px }
+  .compact .composer-row .send::after { content:'↑' }
+  .compact .composer-row .send:disabled::after { content:'≋' }
+  .compact .composer-row .send span { display:none }
+  .compact .mobile-add-btn svg { width:28px; height:28px; flex:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linejoin:round }
+  .dropDialog { background:var(--surface);color:var(--ink);border:none;border-radius:14px;padding:20px;min-width:min(300px,80vw) }
+  .dropDialog::backdrop { background:#0006 }
+  @keyframes panel { from { height:0; opacity:0 } }
+  @media(prefers-reduced-motion:reduce){.compact .picker.open {animation:none}}
 </style>
 </head>
 <body>
@@ -255,6 +284,7 @@
   <button data-state="default" aria-pressed="true">默认</button>
   <button data-state="long" aria-pressed="false">长文本</button>
   <button data-width="320" aria-pressed="false">320</button>
+  <button data-width="600" aria-pressed="false">600</button>
   <button data-width="960" aria-pressed="true">960</button>
   <button id="theme" aria-pressed="false">深色</button>
 </div>
@@ -482,7 +512,7 @@
           <button class="round-btn" id="float-bottom" type="button" title="回到最新消息" aria-label="回到最新消息" onclick="scrollToBottom()"><svg><use href="#icon-down"/></svg></button>
         </div>
         <div class="composer-toolbar">
-          <button title="文件" type="button" onclick="pickAttach('file')"><svg><use href="#icon-file"/></svg></button>
+          <button title="表情" type="button" onclick="togglePicker()">☻</button>
           <div class="toolbar-sep"></div>
           <button title="图片" type="button" onclick="pickAttach('image')"><svg><use href="#icon-image"/></svg></button>
         </div>
@@ -511,13 +541,22 @@
 
         <div class="draft-shelf" id="draft-shelf" aria-label="待发送图片"></div>
         <div class="composer-row">
-          <button class="mobile-add-btn" id="btn-add" type="button" aria-label="更多" aria-expanded="false" onclick="toggleAttach(event)">+</button>
+          <button class="mobile-add-btn" id="btn-add" type="button" aria-label="表情" onclick="togglePicker()">☻</button>
           <div class="input" id="msg-input" role="textbox" aria-label="输入消息" contenteditable="true"></div>
+          <button class="mobile-add-btn" type="button" aria-label="选择图片" onclick="insertDraftImage()">
+            <svg viewBox="0 0 28 28" aria-hidden="true">
+              <rect x="3.75" y="3.75" width="20.5" height="20.5" rx="3"/>
+              <circle cx="18.5" cy="10" r="1.75"/>
+              <path d="M4.6 23.3 13.1 15a1.3 1.3 0 0 1 1.8 0l8.5 8.3"/>
+            </svg>
+          </button>
           <div class="composer-side">
             <button class="expand-btn" id="btn-expand" type="button" title="全屏编辑" aria-label="全屏编辑" onclick="toggleEdit()"><svg><use href="#icon-fullscreen"/></svg></button>
-            <button class="send" id="btn-send" type="button">发送</button>
+            <button class="send" id="btn-send" type="button" aria-label="发送"><span>发送</span></button>
           </div>
         </div>
+        <section class="picker"><div class="keys"></div><footer role="group" aria-label="输入面板"><button onclick="pickTab(false)">表情符号</button><button onclick="pickTab(true)">GIF</button></footer></section>
+        <dialog class="dropDialog"><form method="dialog"><h3>发送给 lin-ux</h3><p>合成图片.gif　2.4 MiB</p><button>取消</button> <button class="send" value="send">发送</button></form></dialog>
       </div>
     </div>`;
   }
@@ -849,6 +888,7 @@
   function autoGrow() {
     const input = document.getElementById('msg-input');
     if (!input) return;
+    document.querySelector('#btn-send').disabled = !input.textContent.trim() && !pane.querySelector('[data-draft-image]');
     input.style.height = 'auto';
     if (frame.classList.contains('compact')) input.style.height = input.scrollHeight + 'px';
     updateExpandBtn();
@@ -1055,7 +1095,8 @@
     img.contentEditable = 'false';
     if (frame.classList.contains('compact')) {
       document.getElementById('draft-shelf').append(img);
-      img.addEventListener('click', () => img.remove());
+      img.addEventListener('click', () => { img.remove(); autoGrow(); });
+      autoGrow();
       return;
     }
     range.deleteContents();
@@ -1068,10 +1109,82 @@
     autoGrow();
   }
 
+  const pickerKey = 'closechat.prototype.input-tab.v1';
+  let showLibrary = false;
+  try { showLibrary = localStorage.getItem(pickerKey) === 'gif'; } catch {}
+  function togglePicker() {
+    const open = pane.querySelector('.picker').classList.toggle('open');
+    document.getElementById('btn-add').textContent = open ? '⌨' : '☻';
+    if (open) pickTab(showLibrary, false);
+    else document.getElementById('msg-input').focus();
+  }
+
+  function sendSample(manual) {
+    const list = document.getElementById('message-container');
+    const msg = {id:'sample-'+Date.now(), sender:'own', name:'ME', text:'', time:'12:45', type:'image', ...fixtureImage(240,180,224)};
+    msgStore.set(msg.id,msg);
+    list.insertAdjacentHTML('beforeend',messageRow(msg));
+    revealMockPreviews(list);
+    const bubble = list.lastElementChild.querySelector('.bubble');
+    if (manual) {
+      const download = document.createElement('button');
+      download.textContent = '↓ 2.4 MiB';
+      download.style.cssText='position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);border-radius:28px;padding:12px;background:#0009;color:white;border:none';
+      download.onclick=()=>{download.remove();bubble.animate([{opacity:.5},{opacity:1}],200)};
+      bubble.append(download);
+    }
+    list.scrollTop=list.scrollHeight;
+  }
+
+  function pickTab(gif, persist = true) {
+    showLibrary = gif;
+    if (persist) {
+      try { localStorage.setItem(pickerKey, gif ? 'gif' : 'symbols'); } catch {}
+    }
+    const keys = pane.querySelector('.keys');
+    keys.replaceChildren();
+    keys.scrollTop = 0;
+    pane.querySelectorAll('.picker footer button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(gif))));
+    keys.style.gridTemplateColumns = gif ? 'repeat(4,1fr)' : '';
+    const input = document.getElementById('msg-input');
+    for (const symbol of gif ? [1,2,3,4,5,6,7,8] : Array.from('😘😂❤️😊😁👍😌😎😍🥲🥰😢😱🙄🤗😜🙂🤔😉😴🤨🙃😅😆🤭😬🙈😪😝🥳👏🐶🐱🍎⚽🚙💡⭐🔥'.replace('️',''))) {
+      const b=document.createElement('button');
+      b.onpointerdown = event => event.preventDefault();
+      if(gif) {
+        const img = new Image();
+        img.src=fixtureImage(120,120,Number(symbol)*42).imgUrl;
+        img.style.width='100%';img.alt='合成表情';
+        b.append(img);
+        b.onclick=()=>frame.classList.contains('compact') ? sendSample(false) : insertDraftImage();
+      } else {
+        b.textContent=symbol;
+        b.onclick=()=>{input.focus();document.execCommand('insertText',false,symbol);autoGrow()};
+      }
+      keys.append(b);
+    }
+  }
+
   function setupInput() {
     const input = document.getElementById('msg-input');
     if (!input) return;
 
+    const chat = input.closest('.chat');
+    const dialog = chat.querySelector('dialog');
+    dialog.onclose=()=>{ if(dialog.returnValue==='send') sendSample(true); };
+    chat.ondragover=event=>{
+      event.preventDefault();
+      if(selectionActive||frame.classList.contains('compact')||!event.dataTransfer.types.includes('Files'))return;
+      chat.style.setProperty('--base',chat.querySelector('.composer').offsetHeight+'px');
+      chat.dataset.drop=event.target.closest('.composer')?'draft':'confirm';
+    };
+    chat.ondragleave=event=>{if(!chat.contains(event.relatedTarget)) delete chat.dataset.drop};
+    chat.ondrop=event=>{
+      event.preventDefault();
+      const mode=chat.dataset.drop;
+      delete chat.dataset.drop;
+      if(mode==='draft') insertDraftImage();
+      if(mode==='confirm'){dialog.returnValue='';dialog.showModal()}
+    };
     input.addEventListener('input', autoGrow);
     input.addEventListener('paste', event => {
       if (!Array.from(event.clipboardData.files).some(file => file.type.startsWith('image/'))) return;
@@ -1108,6 +1221,9 @@
     if (!text && !hasImages) return;
     
     const container = document.getElementById('message-container');
+    const origin = input.getBoundingClientRect();
+    const edge = input.closest('.composer-row').getBoundingClientRect().right - 4;
+    const before = Array.from(container.children, node => [node, node.getBoundingClientRect().top]);
     const msgId = 'new-' + Date.now();
     const newMsg = {
       id: msgId, sender: 'own', name: 'ME', text, ...(hasImages ? { type: 'mixed', parts } : {}),
@@ -1127,6 +1243,43 @@
     autoGrow();
     closePanel();
     cancelReply();
+    if(frame.classList.contains('compact') && !matchMedia('(prefers-reduced-motion:reduce)').matches){
+      const bubble = container.lastElementChild.querySelector('.bubble');
+      container.scrollTo({top:container.scrollHeight,behavior:'instant'});
+      const box = bubble.getBoundingClientRect();
+      const stack = bubble.parentElement;
+      const start = origin.left - 9;
+      const top = origin.top + (origin.height-box.height)/2;
+      const timing = {duration:240,fill:'both'};
+      const path = [[0,0,0,0],[.075,.24,.01,0],[.17,.68,.12,.02],[.28,.91,.35,.14],[.42,.99,.61,.53],[.6,1,.84,.89],[.8,1,.97,1],[1,1,1,1]];
+      const animations = [];
+      const mix = (a,b,t) => a+(b-a)*t;
+      for(const [node,y] of before) {
+        const dy=y-node.getBoundingClientRect().top;
+        if(dy && Math.abs(dy)<container.clientHeight)
+          animations.push(node.animate(path.map(([offset,,v])=>({offset,transform:'translateY('+dy*(1-v)+'px)'})),timing));
+      }
+      const color = getComputedStyle(bubble).backgroundColor;
+      stack.style.minWidth=box.width+'px';
+      stack.style.paddingTop=box.height+'px';
+      Object.assign(bubble.style,{position:'fixed',margin:'0',maxWidth:'none',zIndex:10,pointerEvents:'none',overflow:'hidden'});
+      bubble.dataset.sendingMotion='';
+      const flight=bubble.animate(path.map(([offset,x,y,r])=>{
+        const left=mix(start,box.left,x);
+        return {offset,left:left+'px',top:mix(top,box.top,y)+'px',width:(mix(edge,box.right,r)-left)+'px',
+          height:box.height+'px',borderRadius:mix(20,12,x)+'px',
+          backgroundColor:'color-mix(in srgb, '+color+' '+Math.min(100,offset*255)+'%, transparent)'};
+      }),timing);
+      const finish=()=>{
+        animations.forEach(a=>a.cancel());
+        flight.cancel();
+        stack.style.removeProperty('min-width');
+        stack.style.removeProperty('padding-top');
+        bubble.removeAttribute('style');
+        delete bubble.dataset.sendingMotion;
+      };
+      flight.finished.then(finish,finish);
+    }
   }
 
   frame.dataset.navFolded = '';

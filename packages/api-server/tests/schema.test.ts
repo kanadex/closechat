@@ -40,6 +40,13 @@ test('the legacy runtime permits only the named additive media upgrade', () => {
   assert.equal(isPendingChatMessageExtension({ table: 'media_objects', sql: 'ALTER TABLE media_objects DROP COLUMN descriptor' }), false);
 });
 
+test('a missing desktop sticker switch allows history and media but no arbitrary user schema drift', () => {
+  const sql = 'ALTER TABLE `users` ADD COLUMN `desktop_sticker_direct` BOOLEAN NOT NULL DEFAULT FALSE';
+  assert.equal(isPendingChatMessageExtension({ table: 'users', sql }), true);
+  assert.equal(isPendingChatMessageExtension({ table: 'users', sql: sql.replace('ADD', 'DROP') }), false);
+  assert.equal(isPendingChatMessageExtension({ table: 'users', sql: sql.replace('desktop_sticker_direct', 'status') }), false);
+});
+
 test('the anchor column degrades one display rule instead of the whole media upgrade', () => {
   const anchor = { table: 'messages', sql: 'ALTER TABLE `messages` ADD COLUMN `anchor_seq` BIGINT UNSIGNED NULL' };
   assert.equal(isDeferredMessageColumn(anchor), true);

@@ -9,6 +9,7 @@ import type { MySqlChatStore } from './mysql-store.ts';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { normalizeUsername, parseAvatarDataUrl, projectExactDiscovery, projectProfile, updateProfile, type ProfileRecord } from '@closechat/shared/profile';
+import { forwardItemBody } from '@closechat/shared/forward';
 import type { ConversationState, DeviceCiphertext, FriendState, MessageContent, Presence, ServerFrame } from '@closechat/shared/protocol';
 import { readHistoryWindow, resolveHistoryQuery, type MessageStore, type StoredConversationState, type StoredMessage } from '@closechat/shared/chat-store';
 import { parseSearchCommand } from './search/matching.ts';
@@ -25,6 +26,7 @@ export interface SocialEvents {
 }
 
 export interface SocialDeps {
+  stickerSettingAvailable?: boolean;
   pool: Pool;
   store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice' | 'plugins'>>;
   passkeyOrigins?:readonly string[] | undefined;
@@ -520,21 +522,31 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     return true;
   }
 
-  if (path === EP.messageSettings && method === 'GET') {
+  if (path === EP.messageSettings && (method === 'GET' || method === 'PUT')) {
+    const available = deps.stickerSettingAvailable !== false;
+    if (method === 'PUT') {
+      const [field] = Object.keys(body);
+      if (Object.keys(body).length !== 1 || (field !== 'forward_privacy' && field !== 'desktop_sticker_direct')
+        || typeof body[field] !== 'boolean') {
+        write(400, 'invalid_request', 'Expected one boolean message setting');
+        return true;
+      }
+      if (field === 'desktop_sticker_direct' && !available) {
+        write(409, 'message_settings_pending', 'Message settings require a database upgrade');
+        return true;
+      }
+      await deps.pool.execute("UPDATE users SET " + field +
+        " = ?, updated_at = UTC_TIMESTAMP(3) WHERE account_id = UUID_TO_BIN(?) AND status = 'active'", [body[field], claims.sub]);
+    }
     const [rows] = await deps.pool.execute(
-      "SELECT forward_privacy FROM users WHERE account_id = UUID_TO_BIN(?) AND status = 'active' LIMIT 1", [claims.sub]);
-    const row = (rows as Array<{ forward_privacy: number }>)[0];
+      "SELECT forward_privacy" + (available ? ", desktop_sticker_direct" : "") +
+      " FROM users WHERE account_id = UUID_TO_BIN(?) AND status = 'active' LIMIT 1", [claims.sub]);
+    const row = (rows as Array<{ forward_privacy: number; desktop_sticker_direct?: number }>)[0];
     if (!row) { write(404, 'not_found', 'Settings are unavailable'); return true; }
-    ctx.body = { code: 0, message: 'ok', data: { forward_privacy: Boolean(row.forward_privacy) } };
-    return true;
-  }
-
-  if (path === EP.messageSettings && method === 'PUT') {
-    const value = body.forward_privacy;
-    if (typeof value !== 'boolean') { write(400, 'invalid_request', 'Expected a boolean forward_privacy'); return true; }
-    await deps.pool.execute(
-      'UPDATE users SET forward_privacy = ?, updated_at = UTC_TIMESTAMP(3) WHERE account_id = UUID_TO_BIN(?)', [value, claims.sub]);
-    ctx.body = { code: 0, message: 'ok', data: { forward_privacy: value } };
+    ctx.set?.('Cache-Control', 'no-store');
+    ctx.body = { code: 0, message: 'ok', data: { forward_privacy: Boolean(row.forward_privacy),
+      desktop_sticker_direct: available && Boolean(row.desktop_sticker_direct), sticker_setting_available: available } };
+    if (method === 'PUT') deps.events.toAccount(claims.sub, { type: 'message-settings.changed' });
     return true;
   }
 
@@ -642,7 +654,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
       const messages = await Promise.all(group.items.slice(start, end).map(async (item, offset) => {
         const seq = start + offset + 1;
         const content: MessageContent = {
-          text: item.images.length > 0 && item.text.startsWith('[图片] ') ? item.text.slice(4) : item.text,
+          text: forwardItemBody(item),
           forward_sender_name: item.name,
           ...(item.account_id ? { forward_sender_account_id: item.account_id } : {}),
           ...(item.account_username ? { forward_sender_account_username: item.account_username } : {}),

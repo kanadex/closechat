@@ -359,7 +359,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
       await row.getByRole('button',{name:'更多消息操作'}).click();
       const command=passkeyPage.getByRole('menuitem',{name:'上锁',exact:true});
       await command.waitFor();
-      assert.ok(await passkeyPage.getByRole('menuitem',{name:/收藏.*为表情/}).count()>0,'ordinary images retain sticker collection');
+      assert.ok(await passkeyPage.getByRole('menuitem',{name:/添加.*到表情/}).count()>0,'ordinary images retain sticker collection');
       await command.evaluate(node=>Promise.all(node.closest('[role=menu]')?.parentElement?.getAnimations().map(a=>a.finished.catch(()=>{}))??[]));
       const bounds=await command.boundingBox();
       await command.click();
@@ -506,7 +506,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await click(body,'查看大图');
     const viewer=passkeyPage.getByRole('dialog',{name:'聊天图片'});
     assert.ok(await decode(viewer.getByAltText('聊天图片大图'))>0);
-    assert.equal(await viewer.getByRole('button',{name:'收藏为表情'}).count(),0);
+    assert.equal(await viewer.getByRole('button',{name:'添加到表情'}).count(),0);
     await click(viewer,'关闭');
     await viewer.waitFor({state:'detached'});
     await row.locator('[data-bubble-action=conceal]').click();
@@ -526,7 +526,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await body.hover();
     await row.getByRole('button',{name:'更多消息操作'}).click();
     await passkeyPage.getByRole('menuitem',{name:'移除保护',exact:true}).waitFor();
-    assert.equal(await passkeyPage.getByRole('menuitem',{name:/收藏.*为表情/}).count(),0);
+    assert.equal(await passkeyPage.getByRole('menuitem',{name:/添加.*到表情/}).count(),0);
     await passkeyPage.getByRole('menuitem',{name:'移除保护',exact:true}).click();
     await click(dialog,'取消');
     await dialog.waitFor({state:'detached'});

@@ -229,6 +229,14 @@ node packages/api-server/src/admin/admin-server.ts      # 127.0.0.1:17883，直�
 
 一条命令跑完本地全部检查（离线套件、三包类型检查、前端产物、完整集成）：`pnpm run test:local`。它会自动发现本机 WSL 发行版（可用 `CLOSECHAT_TEST_WSL_DISTRO` 指定），启动 MySQL 与 Redis、重建三个测试库、按需重建前端产物，再把 `CLOSECHAT_TEST_*` 传给集成用例；已经自行提供四个 URL 时直接用，不再碰 WSL。`--skip-offline` 只跑集成，`--no-wsl` 在缺 URL 时直接报错而不探测 WSL。
 
+[本地脚本](../../scripts/test-local.mjs)在连接前校验四个 URL 是否齐全、协议、回环地址、指定库名与路径，拒绝额外查询参数和片段。只设置浏览器开关不算已配置数据库。隔离集成会重建测试库，禁止与使用同一组库的其他测试并行。
+
+[前端构建入口](../../scripts/build/build-frontend.mjs)默认按顺序构建聊天、管理两个入口，逐一核验 HTML 引用的主脚本存在且非空。隔离服务只使用聊天产物。已有入口非空且比前端、共享源码、插件装载器和入口配置更新时复用，否则调用同一脚本的 `--chat` 模式。若手工删过 assets、更新过依赖或切换分支后时间戳失真，用 `node scripts/build/build-frontend.mjs --chat` 重建聊天产物。不要清理账号数据、数据库或其他入口。
+
+完整用例总预算为 420 秒，内层浏览器阶段上限为 315 秒。网络、定位和操作保留各自的短超时。发生失败先查 TAP 的首个失败及最近一条带耗时的 `[fixture]` 记录。动图与输入的验证顺序为双区拖入、跨页同步、手动下载与刷新、移动端图标与文字过渡。核对[动图回归依据](../media/ANIMATED-IMAGES.md)，本地未配置隔离 MinIO 时必须单列桶路径未验证。
+
+隔离浏览器默认只断言几何，不保存图片。需要复盘[发送过渡](../ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md#从输入框到气泡)时，在本次测试进程中设置 `CLOSECHAT_TEST_SCREENSHOTS=motion`。夹具只截取合成好友会话底部。空输入栏按 320、548、600 像素视口写入 `.local/send-image-<宽度>.png`，发送过程按相对时间写入 `.local/send-frame-<毫秒>.png`，不覆盖未读角标截图。取帧时同步暂停底栏和消息区域的动画，避免占位文字和图标在气泡静止时提前恢复。复盘后取消这个测试变量。暂停动画采样用于检查形状和遮挡，不能据此估算实际帧率。
+
 没有 Docker 时，也可以在 WSL 里装 MySQL 8 当测试库；Redis 用本机实例，浏览器用已安装的 Edge。先建三个空库与账号，然后手工执行下面这段（与 `test:local` 等价）：
 
 ```powershell
@@ -269,7 +277,11 @@ pnpm run test:integration
 node scripts/check-browser-fixture.mjs
 ```
 
-没有内置 Chromium 时，用 `CLOSECHAT_TEST_BROWSER_CHANNEL=msedge` 指定已安装的浏览器（CI 不设这个变量）。脚本用本机浏览器构造与聊天页同形的 DOM，验证夹具依赖的选择器、函数求值、分界线夹取、视口轮询、图片裁切与全屏缩放。它证明夹具与浏览器之间的契约，不证明数据库、存储与业务链路。
+这条离线命令使用 `CLOSECHAT_BROWSER_CHANNEL=msedge` 指定已安装的浏览器，Windows 默认选用 Edge。上面的真实服务集成单独读取 `CLOSECHAT_TEST_BROWSER_CHANNEL`。脚本用本机浏览器构造与聊天页同形的 DOM，验证夹具依赖的选择器、函数求值、分界线夹取、视口轮询、图片裁切与全屏缩放。它证明夹具与浏览器之间的契约，不证明数据库、存储与业务链路。
+
+[移动发送](../ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md#引用和图片的落点)有两层浏览器判据。离线脚本直接载入正式发送动画模块，模拟引用、图片及两者叠放的高度，交换本地行与入队应答到达的先后。检查底栏收起前动画尚未开始、其他 ID 无法触发本次动画、末帧与静止位置一致、临时样式已移除。时间线单测另行验证引用预览的可见性。
+
+完整集成在短文本采样后追加三次发送，日志以 `[landing]` 开头。每条记录中的 `pending.end` 是 239 毫秒时的四边，`pending.box`、`ack.box` 和 `final.box` 依次是解除定位、回执确认、回推处理后的四边，顺序均为左、上、右、下。先查哪一段发生偏移，再看 `problems` 是否报告引文消失、节点替换或底栏仍占位。夹具在退出时释放等待并恢复原写入和投递方法。
 
 ## CI
 

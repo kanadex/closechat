@@ -10,13 +10,13 @@ export interface DraftToSend {
   text: string;
   reply?: MessageReplyHeader;
   /** Bytes rather than File objects: Safari cannot always structured-clone a File over a MessagePort. */
-  images: Array<{ data: ArrayBuffer; name: string; offset: number; width: number; height: number }>;
+  images: Array<{ data: ArrayBuffer; sticker?: boolean; name: string; offset: number; width: number; height: number }>;
 }
 type Sealed = { iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer };
 type Attachment = Omit<DraftToSend['images'][number], 'data'> & { data: Sealed; size: number; uploaded?: ImageAttachment };
 type Entry = { order?: number; scope: string; id: string; conversationId: string; at: number;
   draft: Sealed; images: Attachment[]; failed?: string; failedOnUpload?: boolean };
-export type PendingUpload = { index: number; data: ArrayBuffer; offset: number; width: number; height: number };
+export type PendingUpload = { index: number; data: ArrayBuffer; sticker?: boolean; offset: number; width: number; height: number };
 export type OutboxView = { id: string; conversationId: string; at: number; content: MessageContent;
   files: Array<{ name: string; size: number; progress: number; uploaded: boolean }>;
   status: 'uploading' | 'sending' | 'failed'; error?: string; stage: 'upload' | 'send' };
@@ -160,6 +160,7 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     const draft = await draftOf(entry);
     const inline = entry.images.map((image, index) => ({ offset: image.offset, attachment: image.uploaded ?? {
       id: entry.id + ':' + index, kind: 'image' as const, width: image.width, height: image.height, bytes: image.size, mime: 'image/webp' as const,
+      ...(image.sticker ? { presentation: 'sticker' as const } : {}),
     } }));
     views.set(entry.id, { id: entry.id, conversationId: entry.conversationId, at: entry.at,
       content: { text: draft.text, ...(draft.reply ? { reply_to: draft.reply } : {}), ...(inline.length ? { inline_media: inline } : {}) },
@@ -299,7 +300,7 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
       const out: PendingUpload[] = [];
       for (const [index, image] of entry.images.entries()) {
         if (image.uploaded) continue;
-        out.push({ index, data: await open(id, String(index), image.data), offset: image.offset, width: image.width, height: image.height });
+        out.push({ index, ...(image.sticker ? { sticker: true } : {}), data: await open(id, String(index), image.data), offset: image.offset, width: image.width, height: image.height });
       }
       return out;
     },

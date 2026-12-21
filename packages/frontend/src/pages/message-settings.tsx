@@ -10,7 +10,7 @@ import { useAppToast } from '../feedback.tsx';
 import type { SearchPreferences } from '@closechat/shared/protocol';
 import { searchCloud, openTrashPage, type TrashMessage } from '../secure-projection.ts';
 import { sharedChat } from '../session-channel.ts';
-import { conversationsStore, sessionStore, useStore } from '../stores.ts';
+import { useMessagePreferences, conversationsStore, sessionStore, useStore } from '../stores.ts';
 import { ChoiceMenu } from '../surface-motion.tsx';
 import { navigate } from '../router.tsx';
 import { EmptyState, ErrorState, LoadingState, PageHeader, SettingRow, SettingsBody, SettingsGroup } from '../ui.tsx';
@@ -101,39 +101,23 @@ function SearchSettings() {
 
 export function MessageSettingsPage() {
   const toast = useAppToast();
-  const session = useStore(sessionStore);
-  const [forwardMode, setForwardMode] = useState<ForwardProfileMode>('live');
-  const [settingsPhase, setSettingsPhase] = useState<'loading' | 'ready' | 'error'>('loading');
+  const { value, failed, retry } = useMessagePreferences(true);
   const [saving, setSaving] = useState(false);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    if (session.phase !== 'authenticated') return;
-    let disposed = false;
-    setSettingsPhase('loading');
-    void api.messageSettings().then(result => {
-      if (disposed) return;
-      setForwardMode(result.forward_privacy ? 'snapshot' : 'live');
-      setSettingsPhase('ready');
-    }).catch(error => {
-      if (disposed) return;
-      setSettingsPhase('error');
-      toast.error('消息设置加载失败', error);
-    });
-    return () => { disposed = true; };
-  }, [session.phase, toast, retry]);
-  const changeForwardMode = async (next: ForwardProfileMode) => {
-    if (saving || settingsPhase !== 'ready') return;
-    const previous = forwardMode;
-    setForwardMode(next);
+  const forwardMode = value?.forward_privacy ? 'snapshot' : 'live';
+  const save = async (patch: Parameters<typeof api.updateMessageSettings>[0]) => {
+    if (saving || !value) return;
     setSaving(true);
     try {
-      const result = await api.updateMessageSettings(next === 'snapshot');
-      setForwardMode(result.forward_privacy ? 'snapshot' : 'live');
-      toast.success(next === 'snapshot' ? '逐条转发将使用创建时资料快照' : '逐条转发将实时同步来源资料');
+      const result = await api.updateMessageSettings(patch);
+      toast.success('forward_privacy' in patch
+        ? (result.forward_privacy ? '逐条转发将使用创建时资料快照' : '逐条转发将实时同步来源资料')
+        : (result.desktop_sticker_direct ? '桌面端点击表情将直接发送' : '桌面端点击表情将插入输入框'));
     } catch (error) {
-      setForwardMode(previous);
       toast.error('消息设置保存失败', error);
-    } finally { setSaving(false); }
+    } finally {
+      setSaving(false);
+      window.dispatchEvent(new Event('closechat:message-settings'));
+    }
   };
   return <>
     <PageHeader title="消息" ancestors={[{ label: '设置', to: '/settings' }]} />
@@ -141,14 +125,23 @@ export function MessageSettingsPage() {
       <SettingsGroup title="聊天记录" rows>
         <SettingRow to="/settings/messages/trash" icon={<DeleteRegular />} title="消息回收站" hint="按会话和日期查看、恢复已删除的消息" />
       </SettingsGroup>
+      <SettingsGroup title="发送" rows>
+        <SettingRow name="desktop-sticker-direct" title="桌面端点击表情直接发送"
+          hint={value && !value.sticker_setting_available ? '服务器升级后可修改。当前点击表情会插入输入框。'
+            : '关闭时插入输入框。手机端点击 GIF 栏中的表情始终直接发送。'}>
+          {failed ? <Button onClick={retry}>重新加载</Button> :
+            <Switch aria-label="桌面端点击表情直接发送" checked={!!value?.desktop_sticker_direct}
+              disabled={saving || !value?.sticker_setting_available} onChange={(_, data) => void save({ desktop_sticker_direct: data.checked })} />}
+        </SettingRow>
+      </SettingsGroup>
       <SettingsGroup title="转发" rows>
         <SettingRow name="forward-profile" title="他人转发我的消息时" stack
           hint="逐条和合并转发可显示你当前的昵称和头像，也可保留转发时的资料快照。">
-          {settingsPhase === 'error' ? <Button onClick={() => setRetry(n => n + 1)}>重新加载</Button> :
+          {failed ? <Text>消息设置加载失败</Text> :
             <ChoiceMenu<ForwardProfileMode> label="他人转发我的消息时显示的来源资料" value={forwardMode}
-              disabled={settingsPhase !== 'ready' || saving} {...(settingsPhase === 'loading' ? { selectedLabel: '正在读取…' } : {})}
+              disabled={!value || saving} {...(!value ? { selectedLabel: '正在读取…' } : {})}
               options={[{ value: 'live', label: '实时同步' }, { value: 'snapshot', label: '创建时快照' }]}
-              onChange={next => void changeForwardMode(next)} />}
+              onChange={next => void save({ forward_privacy: next === 'snapshot' })} />}
         </SettingRow>
         <SettingRow name="forward-cards" title="聊天记录卡片"
           hint="卡片保留转发时的标题和预览。打开后按需加载记录，最多展开三层。" />

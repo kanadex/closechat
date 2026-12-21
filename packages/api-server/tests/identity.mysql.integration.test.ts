@@ -16,7 +16,8 @@ import { createChatApi } from '../src/http.ts';
 import { EP } from '@closechat/shared/endpoints';
 import { createAdmissionRedis, AdmissionLimiter } from '../src/rate-limit.ts';
 import { createCredentialVerifier, registerAccount } from '../src/registration.ts';
-import { ChatImages } from '../src/media/images.ts';
+import { ChatStickers } from '../src/media/stickers.ts';
+import { ChatImages, fingerprint } from '../src/media/images.ts';
 import { LocalMediaStore, MediaStorage, S3MediaStore, multipartThreshold } from '../src/media/storage.ts';
 import { ChatSessions } from '../src/session.ts';
 import { AuditStore } from '../src/admin/audit-store.ts';
@@ -368,9 +369,11 @@ test('schema source is replayable and supports registration transactions', async
       });
       const downloadKey = randomBytes(256);
       await store.saveDeviceKey({ accountId: peer, deviceId: credentials.get(peer)!.deviceId, authKey: downloadKey });
+      const deviceKeys = new Map<string, Buffer>([[peer, downloadKey]]);
       const localStore = new LocalMediaStore(join(cwd, 'media-root'));
       const makeImages = (router: MediaStorage, mode?: 'direct' | 'relay') => new ChatImages(business, store, router, limiter, key, mode);
-      let active = makeImages(new MediaStorage(localStore));
+      let router = new MediaStorage(localStore);
+      let active = makeImages(router);
       const mediaServer = createChatApi({ pool: business, registrationLimiter: limiter,
         authenticate: async ctx => {
           const claims = sessions.verifyAccess(ctx.get('authorization').slice(7));
@@ -404,16 +407,64 @@ test('schema source is replayable and supports registration transactions', async
         decipher.setAuthTag(bytes.subarray(13, 29));
         return Buffer.concat([decipher.update(bytes.subarray(29)), decipher.final()]);
       }
+      const mediaBase = 'http://127.0.0.1:' + endpoint.port;
+      async function openUpload<T>(response: Response, account = owner): Promise<T> {
+        const { data } = await response.json() as { data: { ciphertext: string } };
+        assert.deepEqual(Object.keys(data), ['ciphertext'], 'only sealed device projections may leave upload endpoints');
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        return JSON.parse(decodePlaintext(openMessage(deviceKeys.get(account)!, Buffer.from(data.ciphertext, 'base64'),
+          'server-to-client')).payload.toString()) as T;
+      }
+      async function uploadFixture(input: Buffer, account = owner, conversation = conversationId, gif = false) {
+        if (!deviceKeys.has(account)) {
+          const authKey = randomBytes(256);
+          await store.saveDeviceKey({ accountId: account, deviceId: credentials.get(account)!.deviceId, authKey });
+          deviceKeys.set(account, authKey);
+        }
+        const base = mediaBase;
+        const authorization = 'Bearer ' + credentials.get(account)!.token;
+        const post = (path: string, body: unknown) => fetch(base + path, {
+          method: 'POST', headers: { authorization, 'content-type': 'application/json' },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+        });
+        const original = gif ? input : await sharp(input).webp({ quality: 87 }).toBuffer();
+        const { width, height } = await sharp(original).metadata();
+        const preview = await sharp(input).resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 76 }).toBuffer();
+        const init = await post(EP.media.uploadInit(conversation), {
+          width, height, mime: gif ? 'image/gif' : 'image/webp', ...fingerprint(original),
+          variants: { original: { size: original.length + 29 }, preview: { size: preview.length + 29 } },
+        });
+        assert.equal(init.status, 201);
+        const ticket = await openUpload<ImageUploadTicket | { attachment: ImageAttachment }>(init, account);
+        if ('attachment' in ticket) return ticket.attachment;
+        const sha256: Record<string, string> = {};
+        for (const variant of ['original', 'preview'] as const) {
+          const bytes = variant === 'original' ? original : preview;
+          const { envelope, sha256: hash } = await encryptImageVariant(ticket.key, ticket.key_prefix + '/' + variant + '.enc',
+            Uint8Array.from(bytes).buffer);
+          const target: ImageUploadTicket['uploads']['original'] = ticket.uploads[variant];
+          assert.ok('url' in target);
+          const direct: boolean = ticket.mode === 's3';
+          const url: URL = new URL(target.url, base);
+          assert.equal(url.origin, direct ? process.env.CLOSECHAT_TEST_S3_ENDPOINT : base);
+          const result = await fetch(url, { method: 'PUT', headers: { 'content-type': 'application/octet-stream',
+            ...(!direct ? { authorization } : {}) }, body: envelope, redirect: 'error', signal: AbortSignal.timeout(15_000) });
+          assert.ok(result.ok, 'ciphertext PUT status ' + result.status);
+          sha256[variant] = hash;
+        }
+        const completed = await post(EP.media.uploadComplete(ticket.media_id), { sha256 });
+        assert.equal(completed.status, 200);
+        return openUpload<ImageAttachment>(completed, account);
+      }
       const uploadPath = EP.media.upload(conversationId);
       const source = await sharp({ create: { width: 800, height: 100, channels: 3, background: '#112233' } }).png().toBuffer();
       assert.equal((await request(uploadPath, undefined, source)).status, 401);
       assert.equal((await request(uploadPath, outsider, source)).status, 404);
-      assert.equal((await request(uploadPath, owner, Buffer.from('<svg/>'))).status, 422);
+      assert.equal((await request(uploadPath, owner, Buffer.from('<svg/>'))).status, 415);
       const upload = async (background?: string) => {
         const input = background ? await sharp({ create: { width: 800, height: 100, channels: 3, background } }).png().toBuffer() : source;
-        const response = await request(uploadPath, owner, input);
-        assert.equal(response.status, 201);
-        const data = (await response.json() as { data: ImageAttachment }).data;
+        const data = await uploadFixture(input);
         assert.deepEqual([data.width, data.height], [800, 100]);
         assert.equal((await request(EP.media.object(data.id, 'preview'), peer)).status, 404);
         return data;
@@ -465,11 +516,7 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal((await request(EP.media.object(copy.id, 'preview'), peer)).status, 404);
       const sendPeer = (id: string) => store.append({ conversationId, senderAccountId: peer,
         senderDeviceId: credentials.get(peer)!.deviceId, clientMsgId: 'peer-' + id, chatType: 'cloud', body: '', mediaId: id, now: Date.now() });
-      const asPeer = async (bytes: Buffer) => {
-        const response = await request(uploadPath, peer, bytes);
-        assert.equal(response.status, 201);
-        return (await response.json() as { data: ImageAttachment }).data;
-      };
+      const asPeer = (bytes: Buffer) => uploadFixture(bytes, peer);
       const sharedImage = await asPeer(source);
       await sendPeer(sharedImage.id);
       const [sharedLocations] = await business.execute(`SELECT backend_id, key_prefix FROM media_objects
@@ -549,6 +596,32 @@ test('schema source is replayable and supports registration transactions', async
       await store.recall({ conversationId, senderAccountId: owner, senderDeviceId: credentials.get(owner)!.deviceId, seq: multi.stored.seq, now: Date.now() });
       for (const attachment of inline) assert.equal((await request(EP.media.object(attachment.id, 'preview'), peer)).status, 404);
 
+      async function gifRoundTrip(label: string, value: number) {
+        const width = 48, height = 24;
+        const pixels = Buffer.concat([Buffer.alloc(width * height * 3, value), Buffer.alloc(width * height * 3, 230)]);
+        const gif = await sharp(pixels, { raw: { width, height: height * 2, pageHeight: height, channels: 3 } })
+          .gif({ delay: [80, 160], loop: 0 }).toBuffer();
+        const attachment = await uploadFixture(gif, owner, conversationId, true);
+        assert.equal(attachment.mime, 'image/gif');
+        const before = (await cloudFiles(business, owner, {})).used;
+        const message = await sendMedia(attachment, 'gif-' + label, 'two frames');
+        assert.equal((await cloudFiles(business, owner, {})).used - before, gif.length);
+        const ticket = await downloadTicket(attachment.id, 'original');
+        assert.equal(ticket.mime, 'image/gif');
+        assert.equal(!!ticket.direct_url, label === 'bucket');
+        const original = await decodeImage(await request(EP.media.object(attachment.id, 'original'), peer), ticket);
+        assert.deepEqual(original, gif);
+        const meta = await sharp(original, { animated: true }).metadata();
+        assert.equal(meta.pages, 2);
+        assert.deepEqual(meta.delay, [80, 160]);
+        const poster = await downloadTicket(attachment.id, 'preview');
+        assert.equal(poster.mime, 'image/webp');
+        assert.equal((await sharp(await decodeImage(await request(EP.media.object(attachment.id, 'preview'), peer), poster)).metadata()).format, 'webp');
+        await store.recall({ conversationId, senderAccountId: owner, senderDeviceId: credentials.get(owner)!.deviceId,
+          seq: message.stored.seq, now: Date.now() });
+        assert.equal((await request(EP.media.download(attachment.id, 'original'), peer)).status, 404);
+      }
+      await gifRoundTrip('local', 12);
       const testS3 = process.env.CLOSECHAT_TEST_S3_ENDPOINT;
       if (process.env.CI) assert.equal(testS3, 'http://127.0.0.1:9000');
       if (testS3) {
@@ -561,6 +634,7 @@ test('schema source is replayable and supports registration transactions', async
         await firstRouter.start();
         mediaTest.after(() => firstRouter.close());
         active = makeImages(firstRouter);
+        await gifRoundTrip('bucket', 50);
         // Lossless noise exercises multipart independently of the browser encoder's compression ratio.
         const width = 2000;
         const height = 1650;
@@ -575,7 +649,7 @@ test('schema source is replayable and supports registration transactions', async
         const init = await postJson(EP.media.uploadInit(conversationId), { width, height, multipart: true,
           variants: { original: { size: originalSize }, preview: { size: small.length + 29 } } });
         assert.equal(init.status, 201);
-        const ticket = (await init.json() as { data: ImageUploadTicket }).data;
+        const ticket = await openUpload<ImageUploadTicket>(init);
         assert.equal(ticket.mode, 's3');
         assert.ok('parts' in ticket.uploads.original && 'url' in ticket.uploads.preview);
         assert.deepEqual(ticket.uploads.original.parts.map(part => part.size), [5 * 1024 * 1024, originalSize - 5 * 1024 * 1024]);
@@ -591,7 +665,7 @@ test('schema source is replayable and supports registration transactions', async
           sha256: { original: largeSealed.sha256, preview: smallSealed.sha256 },
         });
         assert.equal(complete.status, 200);
-        const completed = (await complete.json() as { data: ImageAttachment }).data;
+        const completed = await openUpload<ImageAttachment>(complete);
         assert.equal(completed.id, ticket.media_id);
         await sendMedia(completed, 'multipart', 'large direct image');
         const peerPreview = await request(EP.media.object(ticket.media_id, 'preview'), peer);
@@ -625,7 +699,8 @@ test('schema source is replayable and supports registration transactions', async
 
         const s3Image = await upload('#225588');
         await sendMedia(s3Image, 'primary', '');
-        active = makeImages(new MediaStorage(localStore, next, [first]));
+        router = new MediaStorage(localStore, next, [first]);
+        active = makeImages(router);
         const rotatedImage = await upload('#889933');
         await sendMedia(rotatedImage, 'rotation', 'new bucket');
         for (const [attachment, backend] of [[s3Image, first], [rotatedImage, next]] as const) {
@@ -684,9 +759,7 @@ test('schema source is replayable and supports registration transactions', async
           const session = await sessions.start(store, account, deviceId);
           credentials.set(account, { deviceId, token: session.accessToken });
         }
-        const uploadResponse = await request(EP.media.upload(sourceConv), fwdA, source);
-        assert.equal(uploadResponse.status, 201);
-        const srcImage = (await uploadResponse.json() as { data: ImageAttachment }).data;
+        const srcImage = await uploadFixture(source, fwdA, sourceConv);
         const srcMessage = await store.append({ conversationId: sourceConv, senderAccountId: fwdA, senderDeviceId: credentials.get(fwdA)!.deviceId,
           clientMsgId: 'fwd-source', chatType: 'cloud', body: '转发源图片', mediaId: srcImage.id, now: Date.now() });
         const before = await cloudFiles(business, fwdA, { scope: 'sent' });
@@ -1714,12 +1787,13 @@ test('schema source is replayable and supports registration transactions', async
           assert.match(JSON.stringify(records),/at crashServer \(server\.js:1:/);
           assert.ok(!JSON.stringify(records).includes(traceSecret));
           assert.ok((await store.plugins.publicCatalog()).items.some(item => item.bundle.id === 'fixture.formui'));
-          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 255_000 }, browserTest =>
+          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 315_000 }, browserTest =>
             verifyChatBrowser(browserTest, { catalog, presence: new RedisPresence(redis, 'browser:' + randomUUID() + ':'), upgradeHosted:async(reprompt=false)=>{
                 if(!reprompt)return publishHosted(true);
                 await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'configure',
                   policy:'recommended',reason:'',enabled:true,distribution:{automatic:true,defaultEnabled:true,prompt:1}},owner,formAudit);
               },pool: business, store, sessions, limiter, media: active, conversationId, image: source,
+              stickers: new ChatStickers(business, store, router, limiter, key),
               users: [{ name: winner.username, id: owner, deviceId: credentials.get(owner)!.deviceId },
                 { name: 'peer-' + suffix, id: peer, deviceId: credentials.get(peer)!.deviceId }],
             }));

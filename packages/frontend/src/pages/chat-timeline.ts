@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { randomUuid } from '../platform-crypto.ts';
 import { base64ToBytes, openMessage, type DeviceSession } from '@closechat/shared/client-crypto';
-import { maskedReply, placedImages, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame, type VisibilitySnapshot } from '@closechat/shared/protocol';
+import { maskedReply, replyMedia, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame, type VisibilitySnapshot } from '@closechat/shared/protocol';
 import { openDeviceValue } from '../secure-projection.ts';
 import { mediaCache } from '../media-cache.ts';
 import { api, describeError, type HistoryMessage } from '../api.ts';
@@ -30,6 +30,7 @@ export interface TimelineMessage extends MessageContent {
   status: 'uploading' | 'sending' | 'sent' | 'failed';
   clientMsgId?: string;
   command?: SendMessageBody;
+  awaitingReplyProjection?: true;
 }
 
 type Direction = 'latest' | 'older' | 'newer' | 'around';
@@ -39,7 +40,38 @@ export function replyPreview(link: MessageReplyHeader, target?: TimelineMessage)
   if (!target || target.seq !== link.reply_to_msg_id || target.is_recalled) return link;
   if (target.protected_by) return maskedReply(link, target.protected_by);
   return { reply_to_msg_id: target.seq, sender_account_id: link.sender_account_id, quote_text: target.text.slice(0, 240),
-    ...(placedImages(target).length ? { reply_media: 'image' } : {}) };
+    ...replyMedia(target) };
+}
+
+export function acknowledgePending(row: TimelineMessage, seq: number): TimelineMessage {
+  return { ...row, seq, status: 'sent', ...(row.reply_to ? { awaitingReplyProjection: true } : {}) };
+}
+
+// ACK 只补序号。待发和已确认的本地链接都从当前窗口投影，绝不把预览写回发件箱。
+export function projectLocalReplies(windowRows: TimelineMessage[], pending: TimelineMessage[]): TimelineMessage[] {
+  let targets: Map<number, TimelineMessage> | undefined;
+  function project(row: TimelineMessage) {
+    const link = row.reply_to;
+    if (!link || link.protected_by || row.protected_by || row.reply_recalled || row.is_recalled) return row;
+    targets ??= new Map(windowRows.map(item => [item.seq, item]));
+    const target = targets.get(link.reply_to_msg_id);
+    if (target?.is_recalled) return { ...row, reply_recalled: true };
+    const preview = replyPreview(link, target);
+    return preview === link ? row : { ...row, reply_to: preview };
+  }
+  let result: TimelineMessage[] | undefined;
+  windowRows.forEach((row, index) => {
+    if (!row.awaitingReplyProjection) return;
+    const next = project(row);
+    if (next === row) return;
+    result ??= windowRows.slice();
+    result[index] = next;
+  });
+  if (pending.length) {
+    result ??= windowRows.slice();
+    for (const row of pending) result.push(project(row));
+  }
+  return result ?? windowRows;
 }
 
 export function maskTimeline(rows: TimelineMessage[], changed: ReadonlySet<number>, provider?: string): TimelineMessage[] {
@@ -104,6 +136,7 @@ export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage
     const key = identity(row);
     const current = merged.get(key);
     if (current?.is_recalled && !row.is_recalled) continue;
+    if (current && !current.awaitingReplyProjection && row.awaitingReplyProjection) continue;
     // A committed server row keeps the optimistic row's React key so ACK/new/history
     // arrival order changes props in place instead of unmounting and reinserting the bubble.
     merged.set(key, { ...row, ...(current ? { key: current.key } : {}) });
@@ -443,6 +476,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
               let committed = row;
               if (message.client_msg_id) {
                 const pending = pendingById.current.get(message.client_msg_id);
+                if (pending) materialized.current.add(message.client_msg_id);
                 pendingById.current.delete(message.client_msg_id);
                 setPendingRows(previous => previous.filter(item => item.clientMsgId !== message.client_msg_id));
                 // 键必须与 materialize 一致，否则同一条消息会以两个键各显示一次。
@@ -572,7 +606,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     pendingById.current.delete(clientMsgId);
     materialized.current.add(clientMsgId);
     rowKeys.current.set(clientMsgId, row.key);
-    live.current.set(seq, { ...row, seq, key: row.key, status: 'sent' });
+    if (!live.current.has(seq)) live.current.set(seq, acknowledgePending(row, seq));
     flushLive();
     setPendingRows(previous => previous.filter(item => item.clientMsgId !== clientMsgId));
   }
@@ -645,12 +679,8 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   }
 
   // 稳定的数组身份：列表的投影与行布局以它做记忆化，不能每帧都换新数组。
-  const messages = useMemo(() => {
-    if (hasNewer || !pendingRows.length) return windowRows;
-    return [...windowRows, ...pendingRows.map(row => row.reply_to ? {
-      ...row, reply_to: replyPreview(row.reply_to, windowRows.find(target => target.seq === row.reply_to!.reply_to_msg_id)),
-    } : row)];
-  }, [hasNewer, pendingRows, windowRows]);
+  const messages = useMemo(() => projectLocalReplies(windowRows, hasNewer ? [] : pendingRows),
+    [hasNewer, pendingRows, windowRows]);
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
 
   return { resume, resumeKey, messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),

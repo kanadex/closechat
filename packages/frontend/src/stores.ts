@@ -3,9 +3,11 @@
  * fetches, separate loading and error states, separate components. Nothing filters one
  * list to build the other.
  */
-import { useSyncExternalStore } from 'react';
-import type { Conversation } from './api';
-import type { Friend, FriendRequest, UserProfile } from './api';
+import { api } from './api.ts';
+import type { MessageSettings } from '@closechat/shared/protocol';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { Conversation } from './api.ts';
+import type { Friend, FriendRequest, UserProfile } from './api.ts';
 import type { DeviceSession } from '@closechat/shared/client-crypto';
 
 export interface Store<T> {
@@ -32,6 +34,35 @@ export function createStore<T>(initial: T): Store<T> {
 
 export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
+// 面板关闭时不持有快照，换号、重连与另一设备写入都会使在途请求失效。
+export function useMessagePreferences(enabled: boolean) {
+  const session = useStore(sessionStore);
+  const id = enabled && session.phase === 'authenticated' ? session.identity?.session_id : undefined;
+  const [state, set] = useState<{ id: string; value?: MessageSettings; failed?: boolean }>();
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!id) { set(undefined); return; }
+    let controller: AbortController | undefined;
+    const refresh = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      set({ id });
+      void api.messageSettings(signal).then(value => {
+        if (!signal.aborted) set({ id, value });
+      }, () => { if (!signal.aborted) set({ id, failed: true }); });
+    };
+    refresh();
+    window.addEventListener('closechat:message-settings', refresh);
+    return () => {
+      controller?.abort();
+      window.removeEventListener('closechat:message-settings', refresh);
+    };
+  }, [id, attempt]);
+  const current = id && state?.id === id ? state : undefined;
+  return { value: current?.value, failed: !!current?.failed, retry: () => retry(n => n + 1) };
 }
 
 export type LoadPhase = 'idle' | 'loading' | 'ready' | 'error';

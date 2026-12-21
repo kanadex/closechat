@@ -15,7 +15,7 @@ import {getPasskeyAssertion,passkeysSupported} from './passkeys.ts';
 import {useExpiry,passkeyFailure} from '../plugin-web.tsx';
 import {interact,selectProtectedRows} from '../../../plugin-loader/isolate.ts';
 import type {TimelineMessage} from '../pages/chat-timeline.ts';
-import type {MessageContent, MessageReplyHeader} from '@closechat/shared/protocol';
+import { mediaSummaryLabel, type MessageContent, type MessageReplyHeader } from '@closechat/shared/protocol';
 
 import type {InteractionItem,Interactions,InteractionReply} from '@closechat/shared/plugins';
 import {usePluginLocal} from './preferences.ts';
@@ -308,7 +308,7 @@ function WithheldPreview({provider}: {provider:string}) {
 
 export function ReplyPreview({reply}: {reply:MessageReplyHeader}) {
   if (reply.protected_by) return <WithheldPreview provider={reply.protected_by} />;
-  return <>{reply.reply_media ? '[图片] ' : ''}{reply.quote_text}</>;
+  return <>{reply.reply_media ? mediaSummaryLabel(reply.reply_media) + ' ' : ''}{reply.quote_text}</>;
 }
 
 export function useDisplayTicket(message:TimelineMessage|undefined) {

@@ -28,7 +28,10 @@ const useStyles = makeStyles({
   controls: { display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'end', '& > div': { flex: '1 1 155px', minWidth: 0 } },
   control: { width: '100%', minWidth: 0, '& select': { width: '100%', minWidth: 0, textOverflow: 'ellipsis' } },
   usage: { display: 'grid', gap: '8px' },
-  day: { position: 'sticky', top: 0, zIndex: 2, margin: 0, paddingBlock: '10px', textAlign: 'start',
+  day: { position: 'sticky', top: 0, zIndex: 2, margin: '0 -16px', padding: '10px 16px', textAlign: 'start',
+    // 滚动裁剪和吸顶图层在非整数缩放下可能向相反方向取整。
+    '::before': { content: '""', position: 'absolute', insetInline: 0, top: '-2px', height: '3px',
+      backgroundColor: tokens.colorNeutralBackground1, pointerEvents: 'none' },
     fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
     backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground1 },
   cards: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 410px), 1fr))', gap: '12px', paddingBottom: '12px' },
@@ -77,7 +80,7 @@ export function FilesPage({ related }: { related?: string }) {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState<(Item & { all?: boolean }) | 'auto'>();
-  const [viewer, setViewer] = useState<{ id: string; open: boolean }>();
+  const [viewer, setViewer] = useState<{ id: string; open: boolean; sticker: boolean }>();
   const active = useRef<AbortController>();
   const invalid = draft.start && draft.end && draft.start > draft.end;
 
@@ -209,11 +212,11 @@ export function FilesPage({ related }: { related?: string }) {
         <div className={styles.cards}>
           {items.map(item => <article key={item.image.id} className={styles.row} data-file-id={item.image.id}
             data-file-direction={item.sent ? 'sent' : 'received'}>
-            <ImageFrame thumbnail attachment={item.image} onOpen={() => setViewer({ id: item.image.id, open: true })} />
+            <ImageFrame thumbnail attachment={item.image} onOpen={() => setViewer({ id: item.image.id, open: true, sticker: item.image.presentation === 'sticker' })} />
             <div className={styles.meta}>
               <Text weight="semibold">{item.sent ? '发给' : '来自'} {names.get(item.conversationId) ?? '历史会话'}</Text>
               <Text size={200} className={styles.muted}>{formatClock(item.time)}　{size(item.image.bytes)}</Text>
-              <Text size={200} className={styles.muted}>{item.image.width} × {item.image.height}　WebP</Text>
+              <Text size={200} className={styles.muted}>{item.image.width} × {item.image.height}　{item.image.presentation === 'sticker' ? '动画表情 · ' : ''}{item.image.mime === 'image/gif' ? 'GIF' : 'WebP'}</Text>
               <Text size={200}>{item.sent ? item.reclaim ? '可释放 ' + size(item.reclaim) : `已发 ${item.refs} 次，单条释放 0 B` : '不占空间'}</Text>
             </div>
             <div className={styles.actions}>
@@ -251,7 +254,7 @@ export function FilesPage({ related }: { related?: string }) {
       void load(filter, removal ? { remove: removal.image.id,
         ...(removal.all && removal.revision ? { revision: removal.revision } : {}) } : { auto: true }, pages.current);
     }} />
-    {viewer && <ImageViewer id={viewer.id} open={viewer.open} onClose={() => setViewer({ ...viewer, open: false })}
+    {viewer && <ImageViewer id={viewer.id} open={viewer.open} sticker={viewer.sticker} onClose={() => setViewer({ ...viewer, open: false })}
       onExited={() => setViewer(undefined)} />}
   </section>;
 }

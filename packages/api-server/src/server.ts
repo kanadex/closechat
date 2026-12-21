@@ -14,7 +14,7 @@ import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
 import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch,
-  isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, planSchema } from './schema-reconcile.ts';
+  isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, isDeferredStickerSetting, planSchema } from './schema-reconcile.ts';
 import { deviceBus, loginEvents,loginProxies } from './devices.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { AdmissionLimiter, createAdmissionRedis } from './rate-limit.ts';
@@ -199,7 +199,8 @@ async function main(): Promise<void> {
           await store.plugins.note('host', (!pluginsReady ? '聊天插件等待结构升级，请审阅 pnpm run db:plan，修订号 '
             : missing.length ? '聊天插件已载入，日志表待同步，修订号 ' : '聊天插件已载入，修订号 ')
             + (await store.plugins.read(connection)).revision);
-          mediaReady = plan.actions.every(action => isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
+          social.stickerSettingAvailable = !plan.actions.some(isDeferredStickerSetting);
+          mediaReady = plan.actions.every(action => isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
           store.search.ready = mediaReady && !plan.actions.some(isPendingSearch);
           if (!store.search.ready) log('db', '搜索待升级，请审阅 pnpm run db:plan');
           anchorReady = mediaReady && !plan.actions.some(isDeferredMessageColumn);

@@ -40,6 +40,23 @@ test('a queued reply retains its target without duplicating the quoted text or m
   assert.equal(reply.quote_text, 'original private caption');
 });
 
+test('mixed drafts preserve UTF-16 offsets and keep sticker references out of public snapshots', async t => {
+  const queue = createOutbox('mixed-account', () => {}, () => undefined);
+  t.after(() => queue.close());
+  const secret = 'fixture-private-sticker-id';
+  await queue.enqueue('mixed', 'chat', { text: '😸ok', images: [
+    { name: '表情', data: new TextEncoder().encode(secret).buffer, width: 8, height: 4, offset: 2, sticker: true },
+    { name: 'image.gif', data: new Uint8Array([5, 8]).buffer, width: 1, height: 1, offset: 4 },
+  ] });
+  assert.equal(JSON.stringify(queue.snapshot()).includes(secret), false);
+  const [first, second] = await queue.bytes('mixed');
+  assert.ok(first?.sticker);
+  assert.equal(new TextDecoder().decode(first.data), secret);
+  assert.equal(first.offset, 2);
+  assert.equal(second?.sticker, undefined);
+  assert.equal(second?.offset, 4);
+});
+
 test('a suspended upload owner loses its lease after takeover and the draft survives', async t => {
   let now = 100000;
   t.mock.method(Date, 'now', () => now);

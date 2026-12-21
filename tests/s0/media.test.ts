@@ -56,6 +56,8 @@ import { deliverOnPublicBase, LocalMediaStore, MediaStorage, S3MediaStore, type 
 import { encodePlaintext, sealMessage } from '../../packages/shared/src/crypto.ts';
 import { encryptImageVariant, uploadImageVariants } from '../../packages/frontend/src/image-upload.ts';
 import { api, ApiError } from '../../packages/frontend/src/api.ts';
+import { imageSelectionError, MAX_GIF_AUTO_BYTES, normalizeGif } from '../../packages/shared/src/protocol.ts';
+import { verifyImageVariant } from '../../packages/api-server/src/media/images.ts';
 import { EP } from '../../packages/shared/src/endpoints.ts';
 
 const key = 'media/2026-12/42/019adbbe-5100-7000-8000-000000000042/original.enc';
@@ -64,6 +66,87 @@ const bytes = Buffer.from('encrypted bytes');
 const digest = createHash('sha256').update(bytes).digest('hex');
 const s3 = { endpoint: 'https://storage.example.org', region: 'test-region', forcePathStyle: true,
   accessKeyId: 'fixture', secretAccessKey: 'fixture-only' };
+
+test('only sticker previews yield a bounded 24 by 24 alpha silhouette in row order', async () => {
+  const shape = Buffer.from('UklGRiQAAABXRUJQVlA4TBcAAAAvF8AFEA8QEfMfQiBASHduQEBE/yOcAAA=', 'base64');
+  const solid = Buffer.from('UklGRhoAAABXRUJQVlA4TA4AAAAvF8AFAAcQEf0PRET/Aw==', 'base64');
+  const empty = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvF8AFEAcQERGIiP4HAA==', 'base64');
+  const item = { kind: 'image', id: 'sample', mime: 'image/webp', bytes: shape.length, width: 24, height: 24 } as const;
+  const mask = await verifyImageVariant(shape, item, 'preview', true);
+  assert.deepEqual(mask, Buffer.from('ff0001'.repeat(24), 'hex'));
+  assert.equal(await verifyImageVariant(shape, item, 'preview'), undefined);
+  assert.equal(await verifyImageVariant(shape, item, 'original', true), undefined);
+  assert.equal(await verifyImageVariant(solid, item, 'preview', true), undefined);
+  assert.equal(await verifyImageVariant(empty, item, 'preview', true), undefined);
+  await assert.rejects(verifyImageVariant(shape.subarray(0, 20), item, 'preview', true), /invalid_image/);
+});
+
+const gifHead = Buffer.from('47494638396101000100800000000000ffffff', 'hex');
+const gifLoop = Buffer.from('21ff0b4e45545343415045322e300301000000', 'hex');
+const dark = Buffer.from('21f90404080000002c0000000001000100000202440100', 'hex');
+const light = Buffer.from('21f90404100000002c00000000010001000002024c0100', 'hex');
+const tail = Buffer.from([0x3b]);
+const animation = Buffer.concat([gifHead, gifLoop, dark, light, tail]);
+
+test('GIF preserves both frames and loop timing while dropping metadata and rejecting invalid variants', async () => {
+  const comment = Buffer.from('21fe0361626300', 'hex');
+  const input = Buffer.concat([gifHead, comment, gifLoop, dark, light, tail]);
+  const clean = normalizeGif(input);
+  assert.deepEqual(Buffer.from(clean.data), animation);
+  assert.equal(clean.frames, 2);
+  const attachment = { id: 'gif', kind: 'image', mime: 'image/gif', width: 1, height: 1, bytes: animation.length } as const;
+  await verifyImageVariant(animation, attachment, 'original');
+  await assert.rejects(verifyImageVariant(animation, attachment, 'preview'), /invalid_image/);
+  await assert.rejects(verifyImageVariant(animation, { ...attachment, width: 2 }, 'original'), /invalid_image/);
+  await assert.rejects(verifyImageVariant(animation, { ...attachment, mime: 'image/webp' }, 'original'), /invalid_image/);
+  await assert.rejects(verifyImageVariant(input, { ...attachment, bytes: input.length }, 'original'), /invalid_image/);
+  const single = Buffer.concat([gifHead, light, tail]);
+  assert.equal(normalizeGif(single).frames, 1);
+  await assert.rejects(verifyImageVariant(single, { ...attachment, bytes: single.length }, 'original'), /invalid_image/);
+});
+
+test('GIF parser refuses truncated blocks, excess frames, impossible rectangles and compositing overflow', () => {
+  for (let i = 0; i < animation.length; i++) assert.throws(() => normalizeGif(animation.subarray(0, i)));
+  const outside = Buffer.from(dark);
+  outside[9] = 2;
+  const large = Buffer.from(gifHead);
+  large.writeUInt16LE(2000, 6);
+  large.writeUInt16LE(2000, 8);
+  for (const gif of [Buffer.concat([animation, tail]), Buffer.concat([gifHead, outside, tail]),
+    Buffer.concat([gifHead, ...Array(301).fill(dark), tail]), Buffer.concat([large, ...Array(13).fill(dark), tail]),
+    Buffer.concat([gifHead, gifLoop, gifLoop, light, tail])]) assert.throws(() => normalizeGif(gif), /invalid_image/);
+  const file = new Blob([animation], { type: 'image/gif' });
+  assert.equal(imageSelectionError([file], 1), '');
+  assert.ok(imageSelectionError([file, new Blob(['x'], { type: 'text/plain' })], 2));
+  assert.ok(imageSelectionError([file, file], 1));
+  assert.ok(imageSelectionError([new Blob([], { type: 'image/gif' })], 1));
+  assert.equal(MAX_GIF_AUTO_BYTES, 1572864);
+});
+
+test('GIF cache probe never fetches an object on miss and explicit download yields a GIF Blob', async t => {
+  const device = Buffer.alloc(256, 7);
+  const fileKey = Buffer.alloc(32, 8).toString('base64');
+  const { envelope, sha256 } = await encryptImageVariant(fileKey, key, Uint8Array.from(animation).buffer);
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/ticket')) {
+      const ticket = { media_id: 'test', variant: 'original', key: fileKey, object_key: key,
+        mime: 'image/gif', size: envelope.size, sha256, direct_url: null };
+      const ciphertext = sealMessage(device, encodePlaintext({ salt: 0n, sessionId: 0n, msgId: 0n, seqNo: 0, timestamp: 0 },
+        Buffer.from(JSON.stringify(ticket))), 'server-to-client').toString('base64');
+      return Response.json({ data: { ciphertext } });
+    }
+    requests++;
+    return new Response(envelope, { headers: { 'content-type': 'application/octet-stream' } });
+  });
+  const load = (probe: boolean) => api.image('test', 'original', device, new AbortController().signal, undefined, undefined, probe);
+  await assert.rejects(load(true), /media_cache_miss/);
+  assert.equal(requests, 0);
+  const result = await load(false);
+  assert.equal(result.type, 'image/gif');
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()), animation);
+  assert.equal(requests, 1);
+});
 
 test('image initialization sends both ciphertext sizes under variants', async t => {
   const sizes = { original: { size: 1200 }, preview: { size: 350 } };
@@ -282,6 +365,46 @@ test('media scheduler: preview byte window refills immediately when a transfer f
   await new Promise(resolve => setTimeout(resolve, 0));
   for (const unsubscribe of releasesSubscriptions) unsubscribe();
 });
+test('sticker preview lookahead leaves slots for visible tiles and promotes a queued tile without restarting it', async t => {
+  const started: string[] = [];
+  const delivered: string[] = [];
+  const visible = new Set<string>();
+  const responses = new Map<string, () => void>();
+  const scheduler = new MediaScheduler(async (id, variant, signal) => {
+    assert.equal(variant, 'preview');
+    started.push(id);
+    await new Promise<void>((resolve, reject) => {
+      responses.set(id, resolve);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    return new Blob([id]);
+  }, () => 0);
+  t.after(() => scheduler.dispose());
+  const observe = (id: string) => scheduler.subscribe(id, 'preview', image => {
+    if (image) delivered.push(id);
+  }, () => visible.has(id));
+  const cancel = observe('a');
+  observe('b');
+  observe('c');
+  observe('d');
+  assert.deepEqual(started, ['a', 'b']);
+  visible.add('d');
+  scheduler.pump();
+  assert.deepEqual(started, ['a', 'b', 'd']);
+  visible.add('b');
+  scheduler.pump();
+  cancel();
+  responses.get('d')!();
+  responses.get('b')!();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(started, ['a', 'b', 'd', 'c']);
+  assert.equal(scheduler.has('a', 'preview'), false);
+  assert.equal(scheduler.has('b', 'preview'), true);
+  observe('b');
+  assert.equal(started.filter(id => id === 'b').length, 1);
+  assert.deepEqual(delivered.sort(), ['b', 'b', 'd']);
+});
+
 test('media scheduler: completed previews are reused from the bounded memory cache', async () => {
   let calls = 0;
   let delivered = 0;
@@ -381,20 +504,17 @@ test('sticker API requests use the sticker endpoints and payloads', async t => {
     const url = String(input);
     seen.push({ url, method: init?.method ?? 'GET', ...(typeof init?.body === 'string' ? { body: init.body } : {}) });
     if (url === EP.stickers.list) return Response.json({ data: { packet: 'fixture' } });
-    if (url === EP.stickers.collect) return Response.json({ data: { id: 'sticker-1' } });
-    if (url === EP.stickers.uploadInit) {
-      return Response.json({ data: { sticker_id: 'sticker-1', key: 'key', key_prefix: 'prefix', mode: 's3',
-        uploads: { original: { size: 100, url: 'https://upload.invalid/original' }, preview: { size: 50, url: 'https://upload.invalid/preview' } } } });
-    }
-    if (url === EP.stickers.uploadComplete('sticker-1')) return Response.json({ data: { id: 'sticker-1' } });
-    if (url === EP.stickers.materialize('sticker-1')) return Response.json({ data: { id: 'media-1' } });
+    if ([EP.stickers.collect, EP.stickers.uploadInit, EP.stickers.uploadComplete('sticker-1'),
+      EP.stickers.materialize('sticker-1')].includes(url)) return Response.json({ data: { ciphertext: 'sealed-fixture' } });
     return Response.json({ data: null });
   });
   await api.stickerList();
-  await api.collectSticker('source-media');
-  await api.initSticker({ width: 120, height: 90, original: { size: 100 }, preview: { size: 50 }, local: false });
-  await api.completeSticker('sticker-1', { original: 'a'.repeat(64), preview: 'b'.repeat(64) });
-  await api.materializeSticker('sticker-1', 'conversation-1');
+  const sealed = { ciphertext: 'sealed-fixture' };
+  assert.deepEqual(await api.collectSticker('source-media'), sealed);
+  assert.deepEqual(await api.initSticker({ width: 120, height: 90, mime: 'image/gif',
+    original: { size: 100 }, preview: { size: 50 }, local: false }), sealed);
+  assert.deepEqual(await api.completeSticker('sticker-1', { original: 'a'.repeat(64), preview: 'b'.repeat(64) }), sealed);
+  assert.deepEqual(await api.materializeSticker('sticker-1', 'conversation-1'), sealed);
   await api.removeSticker('sticker-1');
   assert.deepEqual(seen.map(entry => [entry.url, entry.method]), [
     [EP.stickers.list, 'GET'],
@@ -405,7 +525,7 @@ test('sticker API requests use the sticker endpoints and payloads', async t => {
     [EP.stickers.remove('sticker-1'), 'DELETE'],
   ]);
   assert.deepEqual(JSON.parse(seen[1]!.body!), { media_id: 'source-media' });
-  assert.deepEqual(JSON.parse(seen[2]!.body!), { width: 120, height: 90,
+  assert.deepEqual(JSON.parse(seen[2]!.body!), { width: 120, height: 90, mime: 'image/gif',
     variants: { original: { size: 100 }, preview: { size: 50 } }, multipart: true, local: false });
   assert.deepEqual(JSON.parse(seen[3]!.body!), { sha256: { original: 'a'.repeat(64), preview: 'b'.repeat(64) } });
   assert.deepEqual(JSON.parse(seen[4]!.body!), { conversation_id: 'conversation-1' });

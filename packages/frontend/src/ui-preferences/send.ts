@@ -1,4 +1,7 @@
-/* Persists the desktop send-shortcut preference. Mobile keeps Enter sending and never reads it. */
+/*
+ * 本机输入偏好只接受固定枚举。桌面快捷键与两端共用的面板页签独立存储，
+ * 表情点击是否直接发送由账号设置决定。
+ */
 import { useSyncExternalStore } from 'react';
 
 export const sendStorageKey = 'closechat.ui-send.v1';
@@ -38,6 +41,51 @@ const preferences = createSendPreferences(() => typeof window === 'undefined' ? 
 export function useSendMode() {
   const value = useSyncExternalStore(preferences.subscribe, preferences.get, () => defaults.sendMode);
   return [value, (next: SendMode) => preferences.set(next)] as const;
+}
+
+export const inputTabKey = 'closechat.ui-input-tab.v1';
+export type InputTab = 'symbols' | 'gif';
+
+export function createInputTabPreferences(storage: () => SendStorage | undefined) {
+  let current: InputTab = 'symbols';
+  const listeners = new Set<() => void>();
+  let memoryOnly = false;
+  function update(tab: InputTab) {
+    if (current === tab) return;
+    current = tab;
+    for (const listener of listeners) listener();
+  }
+  function refresh() {
+    if (memoryOnly) return;
+    try {
+      update(storage()?.getItem(inputTabKey) === 'gif' ? 'gif' : 'symbols');
+    } catch { /* 禁用站点存储时保留本页选择。 */ }
+  }
+  refresh();
+  return {
+    get: () => current,
+    refresh,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    set(tab: InputTab) {
+      if (tab !== 'symbols' && tab !== 'gif') return;
+      try {
+        const target = storage();
+        target?.setItem(inputTabKey, tab);
+        memoryOnly = !target;
+      } catch { memoryOnly = true; }
+      update(tab);
+    },
+  };
+}
+
+const inputTabs = createInputTabPreferences(() => typeof window === 'undefined' ? undefined : window.localStorage);
+
+export function useInputTab() {
+  const tab = useSyncExternalStore(inputTabs.subscribe, inputTabs.get, () => 'symbols' as const);
+  return { gif: tab === 'gif', setGif: (gif: boolean) => inputTabs.set(gif ? 'gif' : 'symbols'), refresh: inputTabs.refresh };
 }
 
 export interface EnterKey {

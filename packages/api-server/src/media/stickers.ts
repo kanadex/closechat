@@ -4,15 +4,15 @@
  * media_objects row (the same contract as an uploaded image), so message storage, download
  * authorization, recall and cleanup keep their existing rules.
  */
+import { sealValue } from '@closechat/shared/projection';
 import { readableBy } from '../plugins/loader.ts';
 import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Context } from 'koa';
 import type { Pool, PoolConnection, ResultSetHeader } from 'mysql2/promise';
-import sharp from 'sharp';
 import { EP, pathWithin } from '@closechat/shared/endpoints';
 import {
   MAX_IMAGE_UPLOAD_BYTES, MAX_STICKERS_PER_ACCOUNT, type ImageAttachment,
-  type StickerDownloadTicket, type StickerUploadTicket,
+  type StickerDownloadTicket, type StickerUploadTicket, type StickerList,
 } from '@closechat/shared/protocol';
 import type { DeviceKeyStore, MessageStore } from '@closechat/shared/chat-store';
 import type { AdmissionLimiter } from '../rate-limit.ts';
@@ -21,7 +21,7 @@ import { log } from '../log.ts';
 import { checkCapacity } from './cloud.ts';
 import type { MediaStorage, UploadTarget } from './storage.ts';
 import {
-  UploadError, fingerprint, imageId, keyFor, maxPixels, openVariant, readJson, readUpload,
+  UploadError, verifyImageVariant, openUploadVariant, fingerprint, imageId, keyFor, maxPixels, openVariant, readJson, readUpload,
   sealVariant, stagedLifetimeMs, uploadPattern, variants, type Descriptor, type Variant,
 } from './images.ts';
 
@@ -86,6 +86,14 @@ export class ChatStickers {
     await this.cleanupTask;
   }
 
+  private libraryItem(descriptor: Descriptor): StickerList['stickers'][number] {
+    const { attachment, sealedOutline } = descriptor;
+    if (!sealedOutline) return attachment;
+    const bits = openVariant(this.key, 'sticker-outline/v1/' + attachment.id, Buffer.from(sealedOutline, 'base64'));
+    if (bits.length !== 72) throw new Error('invalid_sticker_outline');
+    return { ...attachment, outline: bits.toString('base64') };
+  }
+
   private async ensureUploadRate(ctx: Context, claims: AccessClaims): Promise<void> {
     const limit = await this.admission.mediaUpload(ctx.req.socket.remoteAddress ?? '127.0.0.1', claims.sub);
     if (limit.allowed) return;
@@ -135,6 +143,8 @@ export class ChatStickers {
   }
 
   async handle(ctx: Context, claims: AccessClaims, path: string): Promise<boolean> {
+    ctx.set('Cache-Control', 'no-store');
+    const project = (value: unknown) => sealValue((id, data) => this.chat.sealForDevice(id, Buffer.from(data)), claims.deviceId, value);
     try {
       if (path === EP.stickers.list) {
         if (ctx.method !== 'GET') return false;
@@ -146,7 +156,7 @@ export class ChatStickers {
           [claims.sub],
         );
         const stickers = (rows as Array<{ descriptor: Descriptor | string }>)
-          .map(row => parseDescriptor(row.descriptor).attachment);
+          .map(row => this.libraryItem(parseDescriptor(row.descriptor)));
         const packet = await this.chat.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify({ stickers })));
         ctx.body = { code: 0, message: 'ok', data: { packet } };
         return true;
@@ -158,18 +168,18 @@ export class ChatStickers {
       if (ctx.method === 'POST' && first === 'collect' && parts.length === 1) {
         const attachment = await this.collect(ctx, claims);
         ctx.status = 201;
-        ctx.body = { code: 0, message: 'ok', data: attachment };
+        ctx.body = { code: 0, message: 'ok', data: await project(attachment) };
         return true;
       }
       if (ctx.method === 'POST' && first === 'uploads' && second === 'init' && parts.length === 2) {
         const ticket = await this.uploadInit(ctx, claims);
         ctx.status = 201;
-        ctx.body = { code: 0, message: 'ok', data: ticket };
+        ctx.body = { code: 0, message: 'ok', data: await project(ticket) };
         return true;
       }
       if (ctx.method === 'POST' && first === 'uploads' && third === 'complete' && parts.length === 3 && uploadPattern.test(second ?? '')) {
         const attachment = await this.complete(ctx, claims, second!);
-        ctx.body = { code: 0, message: 'ok', data: attachment };
+        ctx.body = { code: 0, message: 'ok', data: await project(attachment) };
         return true;
       }
       if (ctx.method === 'PUT' && first === 'uploads' && parts.length === 3
@@ -181,7 +191,7 @@ export class ChatStickers {
       if (ctx.method === 'POST' && uploadPattern.test(first ?? '') && second === 'materialize' && parts.length === 2) {
         const attachment = await this.materialize(ctx, claims, first!);
         ctx.status = 201;
-        ctx.body = { code: 0, message: 'ok', data: attachment };
+        ctx.body = { code: 0, message: 'ok', data: await project(attachment) };
         return true;
       }
       if (ctx.method === 'GET' && uploadPattern.test(first ?? '') && (second === 'original' || second === 'preview')
@@ -252,6 +262,7 @@ export class ChatStickers {
     try {
       const ticket: StickerDownloadTicket = {
         sticker_id: stickerId, variant, key: key.toString('base64'), object_key: objectKey,
+        mime: variant === 'original' ? row.descriptor.attachment.mime : 'image/webp',
         size: info.size, sha256: info.sha256, direct_url: directUrl,
       };
       return await this.chat.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(ticket)));
@@ -283,8 +294,9 @@ export class ChatStickers {
     const keyPrefix = ['stickers', new Date(now).toISOString().slice(0, 7), id.slice(-2), id].join('/');
     const fileKey = randomBytes(32);
     const sealedKey = sealVariant(this.key, 'sticker-key/' + id, fileKey).toString('base64');
+    if (body.mime !== undefined && body.mime !== 'image/gif' && body.mime !== 'image/webp') throw new UploadError(422, 'invalid_image');
     const attachment: ImageAttachment = {
-      id, kind: 'image', width, height, bytes: originalSize - 29, mime: 'image/webp',
+      id, kind: 'image', width, height, bytes: originalSize - 29, mime: body.mime ?? 'image/webp',
     };
     const descriptor: Descriptor = {
       attachment, key: sealedKey, ready: false,
@@ -336,7 +348,7 @@ export class ChatStickers {
     const descriptor = parseDescriptor(row.descriptor);
     if (descriptor.ready) throw new UploadError(409, 'invalid_request');
     const bytes = await readUpload(ctx);
-    if (bytes.length !== descriptor.variants[variant].size) throw new UploadError(400, 'invalid_request');
+    if (bytes[0] !== 1 || bytes.length !== descriptor.variants[variant].size) throw new UploadError(400, 'invalid_request');
     await this.storage.writeLocal(keyFor(row.key_prefix, variant), bytes);
   }
 
@@ -372,7 +384,7 @@ export class ChatStickers {
     await connection.execute('SELECT account_id FROM users WHERE account_id = UUID_TO_BIN(?) FOR UPDATE', [ownerId]);
   }
 
-  private async storeStickerFromPlain(ownerId: string, width: number, height: number, original: Buffer, preview: Buffer,
+  private async storeStickerFromPlain(ownerId: string, source: ImageAttachment, original: Buffer, preview: Buffer,
     digest: string, proof: string): Promise<ImageAttachment> {
     const now = Date.now();
     const id = imageId(now);
@@ -384,12 +396,14 @@ export class ChatStickers {
     });
     const sealedKey = sealVariant(this.key, 'sticker-key/' + id, fileKey).toString('base64');
     fileKey.fill(0);
-    const attachment: ImageAttachment = { id, kind: 'image', width, height, bytes: original.length, mime: 'image/webp' };
+    const attachment: ImageAttachment = { ...source, id, bytes: original.length };
     const info = (bytes: Buffer) => ({ size: bytes.length, sha256: sha256(bytes) });
     const descriptor: Descriptor = {
       attachment, key: sealedKey, ready: true, digest, proof,
       variants: { original: info(blobs[0]!.bytes), preview: info(blobs[1]!.bytes) },
     };
+    const outline = await verifyImageVariant(preview, attachment, 'preview', true);
+    if (outline) descriptor.sealedOutline = sealVariant(this.key, 'sticker-outline/v1/' + id, outline).toString('base64');
     const backendId = await this.storage.put(blobs);
     let discarded = false;
     const discard = async () => {
@@ -443,7 +457,7 @@ export class ChatStickers {
     if (!descriptor.key) throw new UploadError(404, 'not_found');
     const hashesFor: Record<Variant, string> = { original: originalHash, preview: previewHash };
     if (row.ready || descriptor.ready) {
-      if (variants.every(variant => descriptor.variants[variant].sha256 === hashesFor[variant])) return descriptor.attachment;
+      if (variants.every(variant => descriptor.variants[variant].sha256 === hashesFor[variant])) return this.libraryItem(descriptor);
       throw new UploadError(409, 'invalid_request');
     }
     const fileKey = openVariant(this.key, 'sticker-key/' + stickerId, Buffer.from(descriptor.key, 'base64'));
@@ -454,12 +468,9 @@ export class ChatStickers {
         if (info.uploadId) await this.storage.completeMultipart(row.backend_id, key, info.size, info.uploadId);
         const bytes = await this.storage.get(row.backend_id, key, info.size, hashesFor[variant]);
         if (!bytes) throw new UploadError(404, 'not_found');
-        const decoded = openVariant(fileKey, key, bytes);
-        const plain = await sharp(decoded, { failOn: 'warning', limitInputPixels: maxPixels }).metadata();
-        if (plain.format !== 'webp' || !plain.width || !plain.height
-          || (variant === 'original' && (plain.width !== descriptor.attachment.width || plain.height !== descriptor.attachment.height))) {
-          throw new UploadError(422, 'invalid_image');
-        }
+        const decoded = openUploadVariant(fileKey, key, bytes);
+        const outline = await verifyImageVariant(decoded, descriptor.attachment, variant, true);
+        if (outline) descriptor.sealedOutline = sealVariant(this.key, 'sticker-outline/v1/' + stickerId, outline).toString('base64');
         if (variant === 'original') Object.assign(descriptor, fingerprint(decoded));
         info.sha256 = hashesFor[variant];
         delete info.uploadId;
@@ -473,7 +484,7 @@ export class ChatStickers {
         await this.lockOwner(connection, claims.sub);
         const existing = await this.findStickerByDigest(connection, claims.sub, descriptor.digest, descriptor.proof);
         if (existing) {
-          duplicate = existing.attachment;
+          duplicate = this.libraryItem(existing);
           await connection.execute('DELETE FROM stickers WHERE sticker_id = UUID_TO_BIN(?) AND ready = FALSE', [stickerId]);
           await connection.commit();
         } else if (await this.readyCount(connection, claims.sub) >= MAX_STICKERS_PER_ACCOUNT) {
@@ -504,7 +515,7 @@ export class ChatStickers {
       }
       log('sticker', '表情上传校验完成', { request: String(ctx.state.requestId), sticker: stickerId,
         mode: this.storage.isLocal(row.backend_id) ? 'local' : 's3' });
-      return descriptor.attachment;
+      return this.libraryItem(descriptor);
     } finally { fileKey.fill(0); }
   }
 
@@ -545,7 +556,7 @@ export class ChatStickers {
       if (await this.readyCount(this.pool, claims.sub) >= MAX_STICKERS_PER_ACCOUNT) {
         throw new UploadError(409, 'sticker_limit_reached');
       }
-      return await this.storeStickerFromPlain(claims.sub, source.attachment.width, source.attachment.height,
+      return await this.storeStickerFromPlain(claims.sub, source.attachment,
         original, preview, identity.digest, identity.proof);
     } finally { sourceKey.fill(0); }
   }
@@ -573,7 +584,7 @@ export class ChatStickers {
       const d = row ? parseDescriptor(row.descriptor) : undefined;
       if (!row || !d?.ready || !d.key || d.digest !== digest || d.proof !== proof
         || row.backend_id !== source.backend_id || row.key_prefix !== source.key_prefix
-        || d.attachment.bytes !== attachment.bytes || d.attachment.width !== attachment.width || d.attachment.height !== attachment.height) {
+        || d.attachment.mime !== attachment.mime || d.attachment.bytes !== attachment.bytes || d.attachment.width !== attachment.width || d.attachment.height !== attachment.height) {
         await connection.rollback();
         return null;
       }
@@ -611,8 +622,8 @@ export class ChatStickers {
       const now = Date.now();
       const mediaId = imageId(now);
       const attachment: ImageAttachment = {
-        id: mediaId, kind: 'image', width: descriptor.attachment.width, height: descriptor.attachment.height,
-        bytes: descriptor.attachment.bytes, mime: 'image/webp',
+        id: mediaId, kind: 'image', presentation: 'sticker', width: descriptor.attachment.width, height: descriptor.attachment.height,
+        bytes: descriptor.attachment.bytes, mime: descriptor.attachment.mime,
       };
       const knownDigest = descriptor.digest;
       const knownProof = descriptor.proof;

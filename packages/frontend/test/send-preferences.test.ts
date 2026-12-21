@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createSendPreferences, enterSends, projectSendMode, sendStorageKey } from '../src/ui-preferences/send.ts';
+import { createInputTabPreferences, inputTabKey, createSendPreferences, enterSends, projectSendMode, sendStorageKey } from '../src/ui-preferences/send.ts';
 
 function fixture(initial: string | null = null) {
   let data = initial;
@@ -41,6 +41,45 @@ test('send preference rejects unknown storage values and blocked storage keeps l
   stop();
   store.set('enter');
   assert.equal(updates, 1);
+});
+
+test('the input panel only persists its local tab and refreshes other windows on the next open', () => {
+  const data = new Map([[sendStorageKey, '{"sendMode":"ctrl-enter"}']]);
+  const storage = () => ({ getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value); } });
+  const panel = createInputTabPreferences(storage);
+  assert.equal(panel.get(), 'symbols');
+  assert.equal(data.size, 1);
+  let calls = 0;
+  const stop = panel.subscribe(() => { calls++; });
+  panel.set('gif');
+  panel.set('gif');
+  assert.equal(data.get(inputTabKey), 'gif');
+  assert.equal(createInputTabPreferences(storage).get(), 'gif');
+  assert.equal(createSendPreferences(storage).get(), 'ctrl-enter');
+  Reflect.apply(panel.set, undefined, ['{"gif":true}']);
+  assert.equal(data.get(inputTabKey), 'gif');
+  data.set(inputTabKey, 'unknown');
+  assert.equal(panel.get(), 'gif');
+  panel.refresh();
+  assert.equal(panel.get(), 'symbols');
+  assert.equal(calls, 2);
+  stop();
+  panel.set('gif');
+  assert.equal(calls, 2);
+  assert.equal(data.size, 2);
+});
+
+test('denied or full local storage still allows switching the panel in memory', () => {
+  for (const storage of [() => undefined, () => { throw new Error('disabled'); },
+    () => ({ getItem: () => 'symbols', setItem: () => { throw new Error('full'); } })]) {
+    const panel = createInputTabPreferences(storage);
+    panel.set('gif');
+    panel.refresh();
+    assert.equal(panel.get(), 'gif');
+    panel.set('symbols');
+    assert.equal(panel.get(), 'symbols');
+  }
 });
 
 test('enterSends keeps Enter sending in default mode and requires Ctrl/Meta in ctrl-enter mode', () => {

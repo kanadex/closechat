@@ -5,6 +5,7 @@
 import { flushSync } from 'react-dom';
 import { MessageMenuSlot, ReplyPreview, useMessageBubble, useDisplayTicket, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
 import { ShortcutMessageItems } from '../plugins/shortcuts.tsx';
+import { cancelSendMotion, playSendMotion } from './send-motion.ts';
 import {
   Fragment, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
 } from 'react';
@@ -390,7 +391,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         event.preventDefault();
         if (!event.repeat) props.onToggleSelect?.(message.seq);
       } : undefined}
-      tabIndex={selectable ? 0 : -1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key} data-send-state={message.status}>
+      tabIndex={selectable ? 0 : -1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key}
+      data-send-state={message.status} data-awaiting-reply={message.awaitingReplyProjection}>
       {selectable ? <span aria-hidden="true" data-selection-check className={mergeClasses(styles.pick, props.selected && styles.checked)}>
         {props.selected ? <CheckmarkRegular /> : null}
       </span> : null}
@@ -478,14 +480,14 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             {images.map(({ attachment, offset }, index) => {
               const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
               return <Fragment key={attachment.id}>
-                {text ? <span className={styles.mediaCopy}>{copy(text, images[index - 1]?.offset ?? 0)}</span> : null}
+                {text ? <span data-send-text className={styles.mediaCopy}>{copy(text, images[index - 1]?.offset ?? 0)}</span> : null}
                 <MediaAccess.Provider value={props.mediaTicket??contribution.temporary?.ticket}>
                 {sent && props.onOpenImage ? <ImageFrame attachment={attachment} passive={selecting} onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
                   : <ImageFrame attachment={attachment} />}
                 </MediaAccess.Provider>
               </Fragment>;
             })}
-            {message.text.length > (images.at(-1)?.offset ?? 0) ? <span className={styles.mediaCopy}>
+            {message.text.length > (images.at(-1)?.offset ?? 0) ? <span data-send-text className={styles.mediaCopy}>
               {copy(message.text.slice(images.at(-1)?.offset ?? 0), images.at(-1)?.offset ?? 0)}
             </span> : null}
           </>}
@@ -526,11 +528,13 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
       {!message.protected_by && props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
       {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
-        {images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
+        {attachment.presentation === 'sticker'
+          ? images.length === 1 ? '查看动画表情' : '查看第 ' + (index + 1) + ' 个动画表情'
+          : images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
       </MenuItem> : null)}
       {sent && !message.protected_by && props.onCollectSticker ? images.map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
         icon={<StickerAddRegular />} onClick={() => props.onCollectSticker?.(attachment.id)}>
-        {images.length === 1 ? '收藏为表情' : '收藏第 ' + (index + 1) + ' 张为表情'}
+        {images.length === 1 ? '添加到表情' : '添加第 ' + (index + 1) + ' 张到表情'}
       </MenuItem>) : null}
       {own && props.onRecall ? <MenuItem icon={<ArrowUndoRegular />} disabled={Boolean(!props.canRecall || recallPending)} onClick={() => props.onRecall?.(message.seq)}>撤回</MenuItem> : null}
       {!message.protected_by && message.forward_group?.group_id && props.onOpenGroup ? <MenuItem icon={<ChatRegular />} onClick={() => props.onOpenGroup?.(message.forward_group!.group_id)}>打开聊天记录</MenuItem> : null}
@@ -930,6 +934,14 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     lastScrollTop.current = element.scrollTop;
   }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, target]);
 
+  useLayoutEffect(() => {
+    if (container.current) playSendMotion(container.current);
+  }, [rows, timeline.pinTick]);
+  useLayoutEffect(() => {
+    const list = container.current;
+    return () => { if (list) cancelSendMotion(list); };
+  }, [conversationId]);
+
   // A jump is the only case that moves the scroller towards a row.
   useLayoutEffect(() => {
     if (target === undefined) return;
@@ -1169,6 +1181,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     {timeline.pageError ? <ErrorState message={timeline.pageError.message}
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}
     {viewer && !unavailable ? <MediaAccess.Provider value={viewerTicket}><ImageViewer key={viewer.id} id={viewer.id} open={viewer.open}
+      sticker={!!viewed && placedImages(viewed).some(({ attachment }) => attachment.id === viewer.id && attachment.presentation === 'sticker')}
       onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)}
       {...(!viewed?.protected_by && props.onCollectSticker ? { onCollect: () => props.onCollectSticker!(viewer.id) } : {})} /></MediaAccess.Provider> : null}
   </>;

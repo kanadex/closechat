@@ -4,6 +4,8 @@
  * A periodic sweep retries entries whose claim or request failed without a new snapshot.
  */
 import { api, ApiError, renewAccess } from './api.ts';
+import { openMediaResult } from './secure-projection.ts';
+import type { ImageAttachment } from '@closechat/shared/protocol';
 import { socketStore } from './socket.ts';
 import { prepareAndUploadImage } from './image-upload.ts';
 import { sharedChat, subscribeOutbox } from './session-channel.ts';
@@ -28,15 +30,10 @@ async function upload(item: OutboxView, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return;
     const file = new Blob([part.data]);
     try {
-      let attachment;
-      try {
-        attachment = await prepareAndUploadImage(item.conversationId, file, signal,
+      const attachment = part.sticker
+        ? await openMediaResult<ImageAttachment>(api.materializeSticker(new TextDecoder().decode(part.data), item.conversationId, signal))
+        : await prepareAndUploadImage(openMediaResult, item.conversationId, file, signal,
           value => sharedChat.uploadProgress(item.id, part.index, value));
-      } catch (error) {
-        if (signal.aborted||error instanceof ApiError && error.status === 401) throw error;
-        attachment = await api.uploadImage(item.conversationId, file, signal,
-          value => sharedChat.uploadProgress(item.id, part.index, value));
-      }
       if (signal.aborted) return;
       await sharedChat.markUploaded(item.id, part.index, attachment);
     } catch (error) {

@@ -1,12 +1,13 @@
 /*
- * 浏览器先把图片编码成 WebP，再用每张图片独立的 AES-256-GCM 密钥加密。
+ * 浏览器保留多帧 GIF，静图和首帧预览编码成 WebP，再用每张图片独立的 AES-256-GCM 密钥加密。
  * 先按压缩大图申请复用，未命中才加密上传；S3 不可用时重新申请本地票据。
  */
 import { api, ApiError, type ImageUploadTicket } from './api.ts';
-import type { ImageAttachment, StickerUploadTicket } from '@closechat/shared/protocol';
+import { isGif, normalizeGif, MAX_IMAGE_UPLOAD_BYTES, type DeviceCiphertext, type ImageAttachment, type StickerUploadTicket } from '@closechat/shared/protocol';
+
+type OpenMediaResult = <T>(packet: Promise<DeviceCiphertext>) => Promise<T>;
 
 const maxPixels = 24_000_000;
-const maxInputBytes = 10 * 1024 * 1024;
 const envelopeHeader = 1 + 12 + 16;
 
 async function encode(bitmap: ImageBitmap, max: number, quality: number): Promise<{ blob: Blob; width: number; height: number }> {
@@ -107,35 +108,40 @@ export async function uploadImageVariants(ticket: ImageUploadTicket | StickerUpl
 }
 
 async function prepareFile(file: Blob) {
-  if (file.size > maxInputBytes) throw new Error('图片过大，请选择 10 MiB 以内的图片');
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
+  if (file.size > MAX_IMAGE_UPLOAD_BYTES) throw new Error('图片过大，请选择 10 MiB 以内的图片');
+  const gif = isGif(new Uint8Array(await file.slice(0, 6).arrayBuffer()))
+    ? normalizeGif(new Uint8Array(await file.arrayBuffer())) : undefined;
+  const animation = gif && gif.frames > 1 ? new Blob([gif.data], { type: 'image/gif' }) : undefined;
+  const bitmap = await createImageBitmap(animation ?? file, { imageOrientation: 'from-image' }).catch(() => null);
   if (!bitmap || bitmap.width * bitmap.height > maxPixels) {
     bitmap?.close();
     throw new Error('图片无法识别或尺寸过大');
   }
   try {
-    const original = await encode(bitmap, 2560, 0.87);
+    const original = animation && gif ? { blob: animation, width: gif.width, height: gif.height }
+      : await encode(bitmap, 2560, 0.87);
+    const mime = animation ? 'image/gif' as const : 'image/webp' as const;
     const preview = await encode(bitmap, 512, 0.76);
     const bytes = await original.blob.arrayBuffer();
     const previewBytes = await preview.blob.arrayBuffer();
     const proofInput = new Blob(['closechat/media/proof/v1:', bytes]);
     const digest = await sha256Hex(new Uint8Array(bytes));
     const proof = await sha256Hex(new Uint8Array(await proofInput.arrayBuffer()));
-    return { original, preview, bytes, previewBytes, digest, proof };
+    return { original, mime, preview, bytes, previewBytes, digest, proof };
   } finally {
     bitmap.close();
   }
 }
 
-export async function prepareAndUploadImage(conversationId: string, file: Blob, signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
-  const { original, bytes, previewBytes, digest, proof } = await prepareFile(file);
+export async function prepareAndUploadImage(openMediaResult: OpenMediaResult, conversationId: string, file: Blob, signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
+  const { original, mime, bytes, previewBytes, digest, proof } = await prepareFile(file);
   for (let local = false; ; local = true) {
     signal?.throwIfAborted();
-    const ticket = await api.initImage(conversationId, {
-      width: original.width, height: original.height, digest, proof, local,
+    const ticket = await openMediaResult<ImageUploadTicket | { attachment: ImageAttachment }>(api.initImage(conversationId, {
+      mime, width: original.width, height: original.height, digest, proof, local,
       original: { size: bytes.byteLength + envelopeHeader },
       preview: { size: previewBytes.byteLength + envelopeHeader },
-    }, signal);
+    }, signal));
     if ('attachment' in ticket) {
       progress?.(1);
       return ticket.attachment;
@@ -146,34 +152,34 @@ export async function prepareAndUploadImage(conversationId: string, file: Blob, 
     ]);
     try {
       await uploadImageVariants(ticket, { original: full.envelope, preview: small.envelope }, signal, progress);
-      return await api.completeImage(ticket.media_id, { original: full.sha256, preview: small.sha256 }, signal);
+      return await openMediaResult<ImageAttachment>(api.completeImage(ticket.media_id, { original: full.sha256, preview: small.sha256 }, signal));
     } catch (error) {
       if (signal?.aborted || local || ticket.mode !== 's3') throw error;
-      if (error instanceof ApiError && [401, 409, 422, 429].includes(error.status)) throw error;
+      if (!(error instanceof ApiError) || (error.status > 0 && error.status < 500 && error.status !== 408)) throw error;
       progress?.(0);
     }
   }
 }
 
-export async function prepareAndUploadSticker(file: Blob, signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
-  const { original, bytes, previewBytes } = await prepareFile(file);
+export async function prepareAndUploadSticker(openMediaResult: OpenMediaResult, file: Blob, signal?: AbortSignal, progress?: (fraction: number) => void): Promise<ImageAttachment> {
+  const { original, mime, bytes, previewBytes } = await prepareFile(file);
   for (let local = false; ; local = true) {
     signal?.throwIfAborted();
-    const ticket = await api.initSticker({
-      width: original.width, height: original.height, local,
+    const ticket = await openMediaResult<StickerUploadTicket>(api.initSticker({
+      mime, width: original.width, height: original.height, local,
       original: { size: bytes.byteLength + envelopeHeader },
       preview: { size: previewBytes.byteLength + envelopeHeader },
-    }, signal);
+    }, signal));
     const [full, small] = await Promise.all([
       encryptImageVariant(ticket.key, ticket.key_prefix + '/original.enc', bytes),
       encryptImageVariant(ticket.key, ticket.key_prefix + '/preview.enc', previewBytes),
     ]);
     try {
       await uploadImageVariants(ticket, { original: full.envelope, preview: small.envelope }, signal, progress);
-      return await api.completeSticker(ticket.sticker_id, { original: full.sha256, preview: small.sha256 }, signal);
+      return await openMediaResult<ImageAttachment>(api.completeSticker(ticket.sticker_id, { original: full.sha256, preview: small.sha256 }, signal));
     } catch (error) {
       if (signal?.aborted || local || ticket.mode !== 's3') throw error;
-      if (error instanceof ApiError && [401, 409, 422, 429].includes(error.status)) throw error;
+      if (!(error instanceof ApiError) || (error.status > 0 && error.status < 500 && error.status !== 408)) throw error;
       progress?.(0);
     }
   }
