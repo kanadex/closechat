@@ -76,9 +76,7 @@ jobs:
       - name: 后端编译产物
         run: pnpm run build:server
       - name: 双入口构建
-        run: |
-          pnpm --filter @closechat/frontend run build:chat
-          pnpm --filter @closechat/frontend run build:admin
+        run: pnpm run build:frontend
       - name: 产物齐全
         run: |
           test -f packages/frontend/dist/index.html

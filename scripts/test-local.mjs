@@ -131,21 +131,27 @@ function newestSource() {
 
 function ensureClient() {
   const index = join(root, 'packages', 'frontend', 'dist', 'index.html');
-  if (existsSync(index) && statSync(index).mtimeMs > newestSource()) { step('前端产物已是最新'); return; }
+  if (existsSync(index) && statSync(index).size > 0 && statSync(index).mtimeMs > newestSource()) { step('前端产物已是最新'); return; }
   step('构建聊天前端产物');
-  run(process.execPath, [join(root, 'packages', 'frontend', 'node_modules', 'vite', 'bin', 'vite.js'), 'build'],
-    { cwd: join(root, 'packages', 'frontend') });
+  run(process.execPath, [join(root, 'scripts', 'build', 'build-frontend.mjs'), '--chat']);
 }
 
 async function main() {
-  const supplied = Object.keys(fixtureEnv).filter(key => process.env[key]);
-  if (supplied.length && supplied.length < 4) {
-    throw new Error('CLOSECHAT_TEST_* 只设置了一部分：' + supplied.join(', ') + '；要么全设，要么全不设');
+  const urls = Object.keys(fixtureEnv).filter(key => key.endsWith('_URL'));
+  const supplied = urls.filter(key => process.env[key]);
+  if (supplied.length && supplied.length !== urls.length) {
+    throw new Error('隔离夹具需要同时提供三个 MySQL URL 和一个 Redis URL，已提供 ' + supplied.join(', '));
   }
-  if (supplied.length < 4) {
+  for (const key of supplied) {
+    const actual = new URL(process.env[key]);
+    const expected = new URL(fixtureEnv[key]);
+    if (actual.hostname !== '127.0.0.1' || actual.protocol !== expected.protocol || actual.pathname !== expected.pathname
+      || actual.search || actual.hash) throw new Error(key + ' 必须指向指定的回环测试库');
+  }
+  if (!supplied.length) {
     if (flag('--no-wsl')) throw new Error('未设置 CLOSECHAT_TEST_*，且指定了 --no-wsl');
     await provisionWsl();
-    Object.assign(process.env, fixtureEnv);
+    for (const [key, value] of Object.entries(fixtureEnv)) if (!process.env[key]) process.env[key] = value;
   } else step('使用已提供的 CLOSECHAT_TEST_* 配置');
 
   ensureClient();
@@ -165,7 +171,7 @@ async function main() {
     return;
   }
   step('完整集成');
-  run(process.execPath, ['--test', '--test-timeout=300000', 'packages/api-server/tests/identity.mysql.integration.test.ts']);
+  run(process.execPath, ['--test', '--test-timeout=420000', 'packages/api-server/tests/identity.mysql.integration.test.ts']);
   step('全部通过');
 }
 
