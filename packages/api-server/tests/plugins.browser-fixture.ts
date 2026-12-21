@@ -43,28 +43,33 @@ export async function preparePlugins(survivor:Page, context:Context) {
     await card.getByRole('switch').press('Space');
     await card.locator('input:checked').waitFor({state:'attached'});
     assert.equal(downloads.length,1);
+    await desktop.bringToFront();
+    await desktop.getByRole('link',{name:'好友',exact:true}).click();
+    await desktop.locator('[data-friends-list]').waitFor();
     await context.upgradeHosted();
-    await desktop.getByRole('button',{name:'刷新插件'}).click();
-    await card.getByRole('button',{name:'保持停用'}).click();
-    await desktop.reload();
-    await card.getByRole('button',{name:'允许并启用'}).waitFor();
-    assert.equal(await card.getByRole('switch').isChecked(),false);
+    const dialog=desktop.getByRole('dialog');
+    await dialog.getByText('确认新增权限').waitFor();
     assert.equal(downloads.length,1);
-    await card.getByRole('button',{name:'允许并启用'}).click();
+    await dialog.getByRole('button',{name:'稍后再说'}).click();
+    await desktop.getByRole('link',{name:'插件',exact:true}).click();
+    await card.getByRole('button',{name:'查看权限'}).waitFor();
+    await desktop.reload();
+    await card.getByRole('button',{name:'查看权限'}).click();
+    assert.equal(downloads.length,1);
+    await dialog.getByRole('button',{name:'允许并启用'}).click();
     await card.locator('input:checked').waitFor({state:'attached'});
     assert.equal(new Set(downloads).size,2);
     await desktop.reload();
     await card.locator('input:checked').waitFor({state:'attached'});
     assert.equal(downloads.length,2);
     await context.upgradeHosted(true);
-    await desktop.getByRole('button',{name:'刷新插件'}).click();
-    await card.getByText(/管理员已更新分发策略/).waitFor();
+    await dialog.getByText(/管理员已更新分发策略/).waitFor();
+    await desktop.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
     await desktop.reload();
-    await card.getByRole('button',{name:'保持停用'}).click();
-    await card.getByText(/管理员已更新分发策略/).waitFor({state:'hidden'});
-    await desktop.reload();
-    await card.locator('input:not(:checked)').waitFor({state:'attached'});
-    assert.equal(await card.getByRole('button',{name:'保持停用'}).count(),0);
+    await card.getByRole('button',{name:'查看权限'}).click();
+    await dialog.getByRole('button',{name:'允许并启用'}).click();
+    await card.locator('input:checked').waitFor({state:'attached'});
     assert.equal(downloads.length,2);
     desktop.off('request',observe);
     await desktop.goto(base+'/messages/'+conversationId);
@@ -88,7 +93,8 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   await desktop.locator('input[type=file][accept=".ccplug"]').setInputFiles({
     name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(shortcut as never)),
   });
-  await desktop.getByRole('button',{name:'批准并安装，暂不启用'}).click();
+  await desktop.getByRole('button',{name:'审核安装'}).click();
+  await desktop.getByRole('dialog').getByRole('button',{name:'确认安装'}).click();
   const shortcutCard=desktop.locator('[data-plugin="fixture.tool"]');
   await shortcutCard.getByRole('switch').press('Space');
   await shortcutCard.locator('input:checked').waitFor({state:'attached'});
@@ -110,7 +116,8 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   await desktop.locator('input[type=file][accept=".ccplug"]').setInputFiles({
     name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(inspector as never)),
   });
-  await desktop.getByRole('button',{name:'批准并安装，暂不启用'}).click();
+  await desktop.getByRole('button',{name:'审核安装'}).click();
+  await desktop.getByRole('dialog').getByRole('button',{name:'确认安装'}).click();
   const inspectorCard=desktop.locator('[data-plugin="fixture.inspect"]');
   await inspectorCard.getByRole('switch').press('Space');
   await inspectorCard.locator('input:checked').waitFor({state:'attached'});
@@ -171,13 +178,17 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   const surfaceFixture = {
     id:'fixture.surface',name:'界面夹具',author:'Fixture',description:'验证设置页、主导航与宿主桥。',version:'1.0.0',apiVersion:1,
     readme:'# 界面夹具\n\n验证隔离界面。',engines:{client:'^1.0.0'},platforms:['web'],requires:[],optional:[],
-    permissions:['ui.surface.v1','settings.page.v1'],
-    client:{slots:['settings.page','primary.navigation'],surfaces:[
-      {id:'settings',title:'设置',slot:'settings.page',pages:[{id:'detail',title:'二级设置'}],entry:'ui/settings/index.html',html:surfaceDocument('设置','<div id="surface-state">等待</div><button id="trace">测试错误</button><button id="child">详情</button>',
+    permissions:['ui.surface.v1','settings.page.v1','client.conversations.v1'],
+    client:{context:['conversations'],slots:['settings.page','primary.navigation'],surfaces:[
+      {id:'settings',title:'设置',slot:'settings.page',pages:[{id:'detail',title:'二级设置'}],entry:'ui/settings/index.html',html:surfaceDocument('设置','<div id="surface-state">等待</div><button id="request">申请</button><button id="trace">测试错误</button><button id="child">详情</button>',
         `void (async()=>{
           const api=window.closechat, init=await api.ready;
           document.getElementById('surface-state').textContent='settings:'+init.surface.title;
           window.addEventListener('error',e=>e.preventDefault());
+          const button=document.querySelector('#request');
+          const right='client.conversations.v1';
+          button.textContent=String(await api.permissions.has(right))+':'+init.context.conversations.length+':'+String(await api.permissions.request('network.fetch.v1'));
+          button.onclick=async()=>{button.textContent=String(await api.permissions.request(right))};
           document.querySelector('#trace').onclick=function crashSurface(){throw Error('private-surface')};
           document.querySelector('#child').onclick=()=>api.openPage('detail');
           const size=ctx=>api.resize(ctx.page?200:1800);
@@ -194,10 +205,15 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   await desktop.locator('input[type=file][accept=".ccplug"]').setInputFiles({
     name:'closechat.plugin.ccplug',mimeType:'application/zip',buffer:Buffer.from(bundleToPackage(surfaceFixture as never)),
   });
-  await desktop.getByRole('button',{name:'批准并安装，暂不启用'}).click();
+  await desktop.getByRole('button',{name:'审核安装'}).click();
+  await desktop.getByRole('dialog').getByRole('button',{name:'确认安装'}).click();
   const surfaceCard=desktop.locator('[data-plugin="fixture.surface"]');
   await surfaceCard.getByRole('switch').press('Space');
   await surfaceCard.locator('input:checked').waitFor({state:'attached'});
+  await surfaceCard.getByRole('button',{name:'详情'}).click();
+  await desktop.getByRole('switch',{name:'允许读取会话列表'}).press('Space');
+  await desktop.goBack();
+  await surfaceCard.waitFor();
   const pluginList = desktop.locator('[data-plugin-scroll]');
   const listPosition = await pluginList.evaluate(el => { el.scrollTop=el.scrollHeight; return el.scrollTop; });
   assert.ok(listPosition > 0);
@@ -211,6 +227,14 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   const settingsSurface=desktop.frameLocator('iframe[data-plugin-surface="fixture.surface:settings"]');
   await settingsSurface.locator('#surface-state').waitFor();
   assert.equal(await settingsSurface.locator('#surface-state').textContent(),'settings:设置','settings surface did not receive init context');
+  const request=settingsSurface.locator('#request');
+  await settingsSurface.getByText('false:0:false',{exact:true}).waitFor();
+  await request.click();
+  await desktop.getByRole('dialog').getByRole('button',{name:'稍后再说'}).click();
+  await settingsSurface.getByText('false',{exact:true}).waitFor();
+  await request.click();
+  await desktop.getByRole('dialog').getByRole('button',{name:'允许',exact:true}).click();
+  await settingsSurface.getByText('true',{exact:true}).waitFor();
   const surfaceBody = desktop.locator('[data-settings-body]');
   await desktop.waitForFunction(()=>document.querySelector('[data-settings-body]')!.scrollHeight>1500);
   await desktop.emulateMedia({reducedMotion:'no-preference'});

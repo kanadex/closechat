@@ -185,7 +185,7 @@ test('version gates, strict permissions, namespace, platform and graph order',()
   }
   const veil=builtin.find(bundle=>bundle.id===veilId)!;
   assert.deepEqual(veil.permissions.slice().sort(),['ui.interaction.v1','message.protect.v1','settings.page.v1','ui.chat.toolbar.v1','ui.message.menu.v1','ui.selection.menu.v1',
-    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.active.v1',
+    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.active.v1','message.collection.v1',
     'events.protection.v1','ui.message.bubble.v1','ui.feedback.v1','ui.message.badge.v1','ui.surface.v1','client.conversations.v1','storage.schema.v1'].sort());
   assert.throws(()=>parseBundle({...veil,permissions:veil.permissions.filter(permission=>permission!=='ui.message.menu.v1')},true));
   assert.throws(()=>parseBundle({...veil,permissions:veil.permissions.filter(p=>p!=='message.active.v1')},true));
@@ -393,6 +393,11 @@ test('platform handshake restricts only client resources, including graph depend
   assert.ok(!partial.slots.includes('chat.toolbar'));
   assert.equal(negotiate(veil,{...webProfile,platform:'ios'}).recovery,'platform');
   assert.equal(negotiate(veil,{...webProfile,protocol:2}).state,'unknown');
+  assert.equal(veil.client?.surfaces?.find(s=>s.slot==='settings.page')?.legacySettings,'veil');
+  const previous=negotiate(veil,{...webProfile,features:webProfile.features.filter(f=>f!=='message.collection.v1')});
+  assert.equal(previous.state,'unavailable');
+  assert.deepEqual(previous.missing,['message.collection.v1']);
+  assert.deepEqual(negotiate(veil,{...webProfile,features:webProfile.features.filter(f=>f!=='ui.collection.v1')}).missing,['ui.collection.v1']);
   assert.equal(negotiate(veil,{...webProfile,features:[]}).state,'unavailable');
   assert.throws(()=>pluginProfileSchema.parse({...webProfile,features:['a','a']}));
   assert.throws(()=>pluginProfileSchema.parse({...webProfile,admin:true}));
@@ -509,6 +514,47 @@ test('only matching views are hidden, including quotes, without changing source 
   assert.equal(matchesAnyRule([rule],'a','a','chat','猫呀咪'),false);
   assert.equal(revealLabel({text:'',forward_group:{}}),'聊天记录');
   assert.equal(revealLabel({text:'',attachment:true}),'附件');
+});
+
+test('collection access uses a separate challenge, scoped reads and an absolute deadline across pages',()=>{
+  const bundle=builtin.find(b=>b.id===veilId)!;
+  const parser=accessCommand(bundle.access!);
+  const conversation=crypto.randomUUID();
+  const view={action:'reveal',whole:true,conversation,seqs:[],display:true,secret:'longenough'};
+  assert.ok(parser.safeParse(view).success);
+  for(const invalid of [{...view,seqs:[1]},{...view,display:false},{...view,action:'release'},
+    {action:'guardPage',scope:'all',secret:'longenough'},{action:'guardCount',conversation:'all'},
+    {action:'guardRead',conversation,ticket:'a'.repeat(64),seqs:Array.from({length:101},(_,i)=>i+1)}])
+    assert.equal(parser.safeParse(invalid).success,false);
+  const nativePage={action:'guardPage',scope:'all',native:true,secret:{ticket:'a'.repeat(64)}};
+  assert.ok(parser.safeParse(nativePage).success);
+  assert.equal(parser.safeParse({...nativePage,content:{text:'untrusted'}}).success,false);
+  const {nativeCollection,...summaryOnly}=bundle.access!;
+  assert.equal(nativeCollection,true);
+  assert.equal(accessCommand(summaryOnly).safeParse(nativePage).success,false);
+  const {collection,...legacy}=bundle.access!;
+  assert.equal(collection,true);
+  assert.equal(accessCommand(legacy).safeParse(view).success,false);
+  assert.equal(accessCommand(legacy).safeParse({action:'guardCount',conversation}).success,false);
+  const actor={sub:'one',deviceId:'device',sessionId:'login'};
+  let now=0;
+  const grants=new DisplayGrants(()=>now);
+  const {ticket}=grants.openWindow(actor,veilId,conversation,4,'binding',7);
+  const read=()=>grants.window(actor,ticket,'binding',7,conversation);
+  for(const key of Object.keys(actor))
+    assert.throws(()=>grants.window({...actor,[key]:'other'},ticket,'binding',7,conversation),/plugin_expired/);
+  assert.throws(()=>grants.window(actor,ticket,'other',7,conversation),/plugin_expired/);
+  assert.throws(()=>grants.window(actor,ticket,'binding',8,conversation),/plugin_expired/);
+  const page=(offset:number)=>Array.from({length:64},(_,i)=>({seq:offset+i+1,content:{text:'page'}}));
+  for(let i=0;i<4;i++)assert.equal(read()(page(i*64)).rows.length,64);
+  const inFlight=read();
+  grants.close(actor,veilId,ticket,200);
+  assert.equal(inFlight(page(192)).rows.length,63);
+  now=59999;
+  assert.equal(read()(page(0)).ttlMs,1);
+  now++;
+  assert.throws(()=>inFlight(page(0)),/plugin_expired/);
+  assert.throws(read,/plugin_expired/);
 });
 
 test('temporary media grants bind to each selected row, provider, login and device, without sliding expiry',()=>{
@@ -745,13 +791,19 @@ test('settings access expires at idle and absolute limits, even across ticket ro
   const sessions=new SettingsSessions(()=>time);
   const issue=()=>sessions.issue('first',3)!.ticket;
   const expired=issue();
+  const live=sessions.lifetime(expired);
+  assert.ok(live());
   time=60_000;
+  assert.equal(live(),false);
   assert.throws(()=>sessions.consume(expired,'first',3),/plugin_expired/);
   let ticket=issue();
   for(let index=0;index<3;index++){
     time+=55_000;
+    const prior=sessions.lifetime(ticket);
+    assert.ok(prior());
     const entry=sessions.consume(ticket,'first',3);
     ticket=sessions.issue('first',3,entry)!.ticket;
+    assert.equal(prior(),false,'a page change must retire the preceding media grant');
   }
   time+=15_000;
   assert.throws(()=>sessions.consume(ticket,'first',3),/plugin_expired/);
@@ -772,10 +824,10 @@ test('guard manifests can drop slots, declare distinct operations and compose or
   const seed=builtin.find(b=>b.id===veilId)!;
   const guard=parseBundle({...seed,id:'fixture.combined',client:{...seed.client,
     optionalSlots:['selection.toolbar'],slots:seed.client!.slots.filter(s=>s!=='chat.toolbar'&&s!=='message.badge')},
-    access:{...seed.access,table:'policy',operations:[{name:'pin',kind:'mark'},
+    access:{...seed.access,nativeCollection:undefined,collection:undefined,table:'policy',operations:[{name:'pin',kind:'mark'},
       {name:'save',kind:'manage',fields:{choices:'json',enabled:'boolean'}}]},
     storage:{tables:[{...seed.storage!.tables![0],name:'policy'}],buckets:[{name:'clips',quotaBytes:70000}]},
-    permissions:[...seed.permissions.filter(p=>p!=='ui.chat.toolbar.v1'&&p!=='ui.message.badge.v1'),
+    permissions:[...seed.permissions.filter(p=>p!=='message.collection.v1'&&p!=='ui.chat.toolbar.v1'&&p!=='ui.message.badge.v1'),
       'server.command.v1','storage.objects.v1','server.task.v1','http.route.v1','network.fetch.v1','server.rpc.provide.v1',
       'message.before_send.v1','message.after_send.v1','message.validate.v1'],
     server:{...seed.server,validateSend:true,commands:[{name:'count',label:'统计'}],hooks:['message.beforeSend','message.afterSend'],
@@ -804,7 +856,8 @@ test('guard manifests can drop slots, declare distinct operations and compose or
   const menus=await activateClient(menusOnly);
   assert.equal(menus.bubble,undefined);
   assert.ok(menus.interactions?.items.every(i=>i.slot!=='message.bubble'));
-  const headless=parseBundle({...seed,id:'fixture.headless',client:undefined,platforms:[],
+  assert.throws(()=>parseBundle({...seed,client:undefined,platforms:[],permissions:seed.permissions.filter(p=>!p.startsWith('ui.')&&p!=='settings.page.v1'&&p!=='client.conversations.v1')}));
+  const headless=parseBundle({...seed,id:'fixture.headless',access:{...seed.access,nativeCollection:undefined},client:undefined,platforms:[],
     permissions:seed.permissions.filter(p=>!p.startsWith('ui.')&&p!=='settings.page.v1'&&p!=='client.conversations.v1')});
   assert.deepEqual(await activateClient(headless),{});
 });

@@ -3,6 +3,8 @@
 body { margin: 0; background: transparent; color: var(--cc-colorNeutralForeground1, #242424); }
 .stack { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
 .waiting { display: grid; place-items: center; min-height: 160px; }
+.filterActions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: end; }
+.summary { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .recovery { min-width: 0; overflow-wrap: anywhere; }
 .stack form { width: 100%; max-width: 400px; align-self: center; }
 .credential { margin: clamp(24px, 7vw, 68px) auto 24px; width: min(100%, 324px); display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }

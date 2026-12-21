@@ -25,10 +25,10 @@ export function inspect(input: { settings: VeilSettings; sender: string; convers
   return matchesAnyRule(input.settings.rules, input.settings.owner, input.sender, input.conversation, input.text, matchesText, input);
 }
 
-export async function protect(input: { account: string; deviceRef: string; authorized?: boolean; command: VeilCommand; nonce: string }, call: ProtectionCall) {
+export async function protect(input: { account: string; deviceRef: string; rpId?: string; authorized?: boolean; command: VeilCommand; nonce: string }, call: ProtectionCall) {
   validate(input.command);
   const { host, flush } = createAdapter(call, input.nonce);
-  const result = await executeCommand(host, input.account, input.command, input.deviceRef, input.authorized);
+  const result = await executeCommand(host, input.account, input.command, input.deviceRef, input.authorized, input.rpId);
   await flush();
   return result;
 }

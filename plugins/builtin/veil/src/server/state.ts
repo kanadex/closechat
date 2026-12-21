@@ -8,7 +8,7 @@ import type { MessageContent, PasskeyAssertionCredential, PasskeyAssertionOption
 import type { Rule, VeilCommand, VeilPasskeySummary, VeilResult } from '../protocol.ts';
 import { matchesAnyRule, matchesRule, revealLabel } from './rules.ts';
 
-export interface VeilPasskey { deviceRef?: string; id: string; publicKey: string; createdAt: number; signCount: number }
+export interface VeilPasskey { rpId?:string; userHandle?:string; deviceRef?: string; id: string; publicKey: string; createdAt: number; signCount: number }
 export interface VeilSettings { timing?:import('../protocol.ts').Timing; motion?: boolean; restrictedDevices?: string[]; owner: string; verifier: string; rules: Rule[]; recovery?: string; passkeys?: VeilPasskey[] }
 export interface VeilStoredSettings { settings: string; revision: number }
 export interface VeilScanRow { conversation_id: string; seq: number; sender: string; content: MessageContent }
@@ -44,10 +44,10 @@ export function activate(host: { matches: (text: string, keyword: string, gap: n
 }
 
 /** Applies one parsed command to the account's Veil state. */
-export async function executeCommand(host: VeilCommandHost, account: string, command: VeilCommand, deviceRef?: string, authorized = false): Promise<VeilResult> {
+export async function executeCommand(host: VeilCommandHost, account: string, command: VeilCommand, deviceRef?: string, authorized = false, rpId?: string): Promise<VeilResult> {
   const summaries = (passkeys: readonly VeilPasskey[] | undefined): VeilPasskeySummary[] =>
-    (passkeys ?? []).map(({ id, createdAt, signCount, deviceRef: registered }) => ({
-      id, createdAt, signCount, ...(registered && deviceRef ? { currentDevice: registered === deviceRef } : {}),
+    (passkeys ?? []).map(({ id, createdAt, signCount, deviceRef: registered, rpId: site }) => ({
+      id, createdAt, signCount, ...(site && rpId ? { currentSite: site===rpId } : {}), ...(registered && deviceRef ? { currentDevice: registered === deviceRef } : {}),
     }));
   const row = await host.load(command.action !== 'status');
   if (command.action === 'status') {

@@ -44,6 +44,7 @@
         "id": "settings",
         "title": "消息锁",
         "slot": "settings.page",
+        "legacySettings": "veil",
         "entry": "ui/settings/index.html",
         "pages": [
           { "id": "device", "title": "设备限制" },
@@ -54,6 +55,7 @@
           { "id": "password", "title": "更换口令" },
           { "id": "recover", "title": "用恢复码重置口令" },
           { "id": "reissue", "title": "重置恢复码" },
+          { "id": "locked", "title": "上锁消息列表" },
           { "id": "keys", "title": "通行密钥" }
         ]
       }
@@ -99,6 +101,7 @@
     "message.scan.v1",
     "message.observe.v1",
     "message.active.v1",
+    "message.collection.v1",
     "events.protection.v1",
     "ui.message.badge.v1",
     "ui.message.bubble.v1",
@@ -107,7 +110,7 @@
     "client.conversations.v1",
     "storage.schema.v1"
   ],
-  "version": "1.1.0",
+  "version": "1.2.0",
   "apiVersion": 1,
   "author": "CloseChat",
   "engines": {
@@ -121,6 +124,8 @@
   "optional": [],
   "access": {
     "activeView": true,
+    "collection": true,
+    "nativeCollection": true,
     "table": "settings",
     "passwordField": "verifier",
     "alternateField": "recovery",

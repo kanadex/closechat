@@ -128,7 +128,7 @@ test('passkey registration, unlock, removal and assertion failures stay in plugi
     matches:()=>true,hash:async value=>'hash:'+value,verify:async (hash,value)=>hash==='hash:'+value,random:()=> 'a'.repeat(32),
     passkeyRegisterOptions:async exclude=>{registrations++;return {challenge:'reg-challenge',rp:{id:'chat.example.test',name:'CloseChat'},
       user:{id:'dQ',name:'me',displayName:'Me'},pubKeyCredParams:[{type:'public-key',alg:-7}],timeout:300000,attestation:'none',
-      authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'discouraged',userVerification:'required'},
+      authenticatorSelection:{residentKey:'preferred',userVerification:'required'},
       excludeCredentials:exclude.map(id=>({type:'public-key',id}))};},
     passkeyRegisterVerify:async credential=>({id:credential.id,publicKey:'{"kty":"EC"}',createdAt:123,signCount:0}),
     passkeyAssertionOptions:async passkeys=>{if(!passkeys.length)throw Error('access_passkey');return {challenge:'assert-challenge',rpId:'chat.example.test',
@@ -214,7 +214,7 @@ test('settings page is a plugin-owned isolated surface with command and passkey 
   for (const part of ['host.passkey.create', "host.local.set('publicComputer'", 'visibilitychange',
     '60_000', '@closechat/plugin-sdk/ui', 'host.onContext', 'host.openPage', 'host.pickConversation', 'host.back']) includes(part);
   assert.deepEqual(manifest.client.surfaces[0].pages.map(page => page.id),
-    ['device','register','remove','rules','scan','password','recover','reissue','keys']);
+    ['device','register','remove','rules','scan','password','recover','reissue','locked','keys']);
 });
 
 test('rule validation and chat verification belong to the package',()=>{
@@ -227,7 +227,17 @@ test('rule validation and chat verification belong to the package',()=>{
   const event={id:'reveal',phase:'open',slot:'message.bubble',context:{local:{},rows:[{seq:1}],passkeysSupported:true,status:{passkeys:[{}]}}};
   assert.equal(interact(event).key.finish,'passkeyReveal');
   assert.equal(interact({...event,id:'release'}).key.finish,'passkeyRelease');
+  const chat={...event,slot:'chat.toolbar',context:{...event.context,rows:[],scopedSettings:true,
+    status:{configured:true,passkeys:[{currentDevice:false,currentSite:true}]}}};
+  assert.equal(interact(chat).title,'临时解锁本会话');
+  assert.equal(interact(chat).key.finish,'passkeyReveal');
+  assert.equal(interact(chat).shortcutPage,'register');
+  const foreignSite={...chat,context:{...chat.context,status:{configured:true,passkeys:[{currentSite:false,currentDevice:true}]}}};
+  assert.equal(interact(foreignSite).key,undefined);
+  assert.equal(interact(foreignSite).shortcutPage,'register');
+  assert.deepEqual(interact({...chat,id:'locked'}),{kind:'settings',scoped:true,page:'locked'});
   event.context.local.publicComputer=true;
+  assert.equal(interact(chat).shortcutPage,undefined);
   assert.equal(interact(event).key,undefined);
   assert.equal(interact(event).blur,true);
   assert.equal(interact({...event,id:'scope'}).scoped,true);

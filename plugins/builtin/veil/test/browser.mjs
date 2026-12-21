@@ -12,6 +12,33 @@ async function unlock(frame,secret='browser veil recovered') {
   await click(frame,'解锁设置');
 }
 
+// Pause the actual route animation, not the network. The session must be
+// revoked while the inert outgoing document is still showing its last page.
+async function holdExit(page, action) {
+  await page.evaluate(selector=>{
+    const frame=document.querySelector(selector);
+    const observer=new MutationObserver(()=>{
+      const parent=frame.closest('[data-route-state="leaving"]');
+      const animation=parent?.getAnimations().find(a=>a.effect?.getKeyframes().at(-1)?.opacity==='0');
+      if(!animation)return;
+      observer.disconnect();
+      animation.pause();
+      animation.currentTime=Number(animation.effect.getTiming().duration)*0.5;
+      window.__heldPluginExit=animation;
+    });
+    observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-route-state']});
+  },target);
+  const response=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.endsWith('/plugins'),{timeout:5000});
+  await action();
+  assert.equal((await response).status(),200,'settings close must not wait for fade completion');
+  await page.waitForFunction(()=>window.__heldPluginExit?.playState==='paused',null,{timeout:3000});
+  assert.ok(await page.evaluate(()=>window.__heldPluginExit.effect.target.inert));
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+}
+async function finishExit(page) {
+  await page.evaluate(()=>{window.__heldPluginExit.finish();delete window.__heldPluginExit;});
+}
+
 export async function prepare({survivor,base,mark}) {
   mark('password setup, recovery and public computer mode');
   await survivor.goto(base + '/settings/veil');
@@ -115,8 +142,24 @@ export async function prepare({survivor,base,mark}) {
     return {id:history.state?.visit,top:body.scrollTop,height:body.scrollHeight};
   });
   assert.equal(originalVisit.top,200);
-  await survivor.getByRole('link',{name:'好友',exact:true}).click();
+  await survivor.emulateMedia({reducedMotion:'no-preference'});
+  const leaveSettings=()=>survivor.getByRole('link',{name:'好友',exact:true}).click();
+  await holdExit(survivor,leaveSettings);
+  assert.ok(await sharedComputer.isVisible(),'password form replaced the settings during exit');
+  assert.equal(await veilSurface.getByLabel('当前口令',{exact:true}).count(),0);
+  await survivor.goBack();
+  await veilSurface.getByLabel('当前口令',{exact:true}).waitFor({timeout:5000});
+  assert.equal(await sharedComputer.count(),0,'reversing the fade must not revive the previous grant');
+  await survivor.evaluate(()=>{delete window.__heldPluginExit;});
+  await unlock(veilSurface);
+  await sharedComputer.waitFor();
+  await survivor.locator(target).evaluate(el=>{el.closest('[data-settings-body]').scrollTop=200;});
+  await holdExit(survivor,leaveSettings);
+  assert.ok(await sharedComputer.isVisible());
+  await finishExit(survivor);
   await survivor.locator('[data-friends-list]').waitFor();
+  await survivor.emulateMedia({reducedMotion:'reduce'});
+  mark('settings exit retains the inert page and interrupted navigation reopens locked');
   await survivor.getByRole('link',{name:'设置',exact:true}).click();
   await unlock(veilSurface);
   await sharedComputer.waitFor();
@@ -132,11 +175,14 @@ export async function prepare({survivor,base,mark}) {
   await veilSurface.getByText('不使用通行密钥，切换窗口时清空临时内容。').waitFor();
   await click(veilSurface,'通行密钥');
   await veilSurface.getByText('公用电脑模式下不登记也不使用通行密钥').waitFor();
-  assert.equal(await veilSurface.getByRole('button',{name:'登记本机通行密钥'}).count(),0);
-  await survivor.goBack();
+  assert.equal(await veilSurface.getByRole('button',{name:'添加通行密钥'}).count(),0);
+  await survivor.locator('nav[aria-label="页面层级"]').getByRole('link',{name:'消息锁',exact:true}).click();
   await click(veilSurface,'更换口令');
   await veilSurface.getByLabel('新口令',{exact:true}).fill('transient fixture');
-  await veilSurface.locator('body').evaluate(()=>window.dispatchEvent(new Event('blur')));
+  await survivor.evaluate(()=>{
+    Object.defineProperty(document,'hasFocus',{value:()=>false,configurable:true});
+    try { window.dispatchEvent(new Event('blur')); } finally { delete document.hasFocus; }
+  });
   await veilSurface.getByRole('button',{name:'解锁设置',exact:true}).waitFor();
   assert.equal(await veilSurface.getByLabel('当前口令',{exact:true}).inputValue(),'');
   await survivor.goBack();
@@ -144,14 +190,14 @@ export async function prepare({survivor,base,mark}) {
   await sharedComputer.press('Space');
   await veilSurface.getByText('仅影响此浏览器的所有标签页。').waitFor();
   await click(veilSurface,'通行密钥');
-  await click(veilSurface,'登记本机通行密钥');
+  await click(veilSurface,'添加通行密钥');
   await veilSurface.getByRole('button',{name:'打开 localhost'}).waitFor();
   await click(veilSurface,'取消');
   await veilSurface.getByText('尚未登记通行密钥').waitFor();
-  await click(veilSurface,'登记本机通行密钥');
+  await click(veilSurface,'添加通行密钥');
   await click(veilSurface,'打开 localhost');
   const localLogin=new URL('/login',base.replace('127.0.0.1','localhost'));
-  localLogin.searchParams.set('next','/settings/plugins/closechat.veil?page=register');
+  localLogin.searchParams.set('next','/settings/plugins/closechat.veil/settings?page=register');
   await survivor.waitForURL(localLogin.href);
   assert.equal(await survivor.evaluate(()=>document.referrer),'');
   mark('loopback switches to localhost without a referrer or session');
@@ -212,14 +258,14 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await passkeySurface.locator('[aria-label="上锁与解锁动画"]:checked:not(:disabled)').waitFor({state:'attached'});
     await click(passkeySurface,'通行密钥');
     await passkeySurface.getByText('尚未登记通行密钥').waitFor();
-    await click(passkeySurface,'登记本机通行密钥');
+    await click(passkeySurface,'添加通行密钥');
     await click(passkeySurface,'取消');
     await passkeySurface.getByText('尚未登记通行密钥').waitFor();
     const cdp=await passkeyContext.newCDPSession(passkeyPage);
     await cdp.send('WebAuthn.enable');
     await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
       hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
-    await click(passkeySurface,'登记本机通行密钥');
+    await click(passkeySurface,'添加通行密钥');
     assert.equal(await passkeySurface.locator('input[type=password]').count(),0);
     await click(passkeySurface,'登记');
     await passkeySurface.getByText('通行密钥 1',{exact:true}).waitFor();
@@ -230,6 +276,10 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await click(passkeySurface,'使用通行密钥');
     await motion.waitFor();
     assert.equal(await passkeySurface.locator('input[type=password]').count(),0);
+    // These scenarios share a real account. The settings and attachment flows
+    // spend all eight assertion requests. Respect the real Redis window before
+    // testing a separate long-message flow, without replacing the limiter.
+    const nextAssertionWindow=Date.now()+61_000;
     mark('settings opened through an independent platform assertion');
     const checkOrigin=async (element,bounds)=>{
       await element.waitFor();
@@ -267,9 +317,12 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     const saved=await anchor();
     assert.ok(saved && await history.evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop>100));
     await click(passkeyPage,'消息锁');
-    await passkeyPage.getByRole('menuitem',{name:'本会话设置'}).click();
+    await passkeyPage.getByRole('menuitem',{name:'消息锁设置'}).click();
     await passkeyPage.waitForURL(chat+'/plugins/closechat.veil');
     await unlock(passkeySurface);
+    await click(passkeySurface,'全局设置');
+    await passkeySurface.getByText('全局规则',{exact:true}).waitFor();
+    await passkeyPage.goBack();
     await click(passkeySurface,'扫描本会话');
     await click(passkeySurface,'取消');
     await passkeySurface.getByText('本会话规则').waitFor();
@@ -306,6 +359,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
       await row.getByRole('button',{name:'更多消息操作'}).click();
       const command=passkeyPage.getByRole('menuitem',{name:'上锁',exact:true});
       await command.waitFor();
+      assert.ok(await passkeyPage.getByRole('menuitem',{name:/收藏.*为表情/}).count()>0,'ordinary images retain sticker collection');
       await command.evaluate(node=>Promise.all(node.closest('[role=menu]')?.parentElement?.getAnimations().map(a=>a.finished.catch(()=>{}))??[]));
       const bounds=await command.boundingBox();
       await command.click();
@@ -452,6 +506,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await click(body,'查看大图');
     const viewer=passkeyPage.getByRole('dialog',{name:'聊天图片'});
     assert.ok(await decode(viewer.getByAltText('聊天图片大图'))>0);
+    assert.equal(await viewer.getByRole('button',{name:'收藏为表情'}).count(),0);
     await click(viewer,'关闭');
     await viewer.waitFor({state:'detached'});
     await row.locator('[data-bubble-action=conceal]').click();
@@ -459,6 +514,65 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     assert.equal(await body.textContent(),'消息已上锁');
     await scene('lock',1020);
     await peerPresence('在线');
+    await click(passkeyPage,'消息锁');
+    const temporary=passkeyPage.getByRole('menuitem',{name:/临时解锁/});
+    await temporary.waitFor();
+    assert.ok(await temporary.isEnabled());
+    await temporary.click();
+    await click(dialog,'用通行密钥查看');
+    await scene('unlock',940);
+    await row.locator('[data-bubble-action=conceal]').waitFor();
+    assert.ok(await decode(preview)>0);
+    await body.hover();
+    await row.getByRole('button',{name:'更多消息操作'}).click();
+    await passkeyPage.getByRole('menuitem',{name:'移除保护',exact:true}).waitFor();
+    assert.equal(await passkeyPage.getByRole('menuitem',{name:/收藏.*为表情/}).count(),0);
+    await passkeyPage.getByRole('menuitem',{name:'移除保护',exact:true}).click();
+    await click(dialog,'取消');
+    await dialog.waitFor({state:'detached'});
+    assert.match(await body.textContent(),/移动端文字在前/);
+    await click(passkeyPage,'消息锁');
+    await passkeyPage.getByRole('menuitem',{name:'立即重锁',exact:true}).click();
+    await scene('lock',1020);
+    assert.equal(await body.textContent(),'消息已上锁');
+    await click(passkeyPage,'消息锁');
+    await passkeyPage.getByRole('menuitem',{name:'上锁消息列表',exact:true}).click();
+    await unlock(passkeySurface);
+    const nativeList=passkeyPage.locator('[data-plugin-collection]');
+    const nativeBubble=nativeList.locator('[data-archive-message] [data-message-bubble]').filter({hasText:'移动端文字在前'});
+    await nativeBubble.first().waitFor();
+    await nativeBubble.first().scrollIntoViewIfNeeded();
+    assert.ok(await decode(nativeBubble.first().locator('[data-media-preview] img').first())>0);
+    await click(nativeBubble.first(),'查看大图');
+    assert.ok(await decode(viewer.getByAltText('聊天图片大图'))>0);
+    await click(viewer,'关闭');
+    await viewer.waitFor({state:'detached'});
+    mark('native collection renders mixed content and opens the authorized original');
+    assert.equal(await passkeySurface.getByText(/移动端文字在前/).count(),0);
+    await click(passkeySurface,'本会话设置');
+    await click(passkeySurface,'全局设置');
+    await click(passkeySurface,'上锁消息列表');
+    await nativeBubble.first().waitFor();
+    await click(passkeySurface,'选择会话');
+    await picker.locator('[data-conversation-choice="'+conversationId+'"]').click();
+    await picker.getByRole('button',{name:'确定'}).click();
+    await passkeySurface.getByRole('button',{name:'全部会话',exact:true}).waitFor();
+    await nativeBubble.first().waitFor();
+    const nextList=passkeyPage.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname.endsWith('/plugins'));
+    await click(passkeySurface,'全部会话');
+    assert.equal((await nextList).status(),200,'filtered preview must not consume the credential budget');
+    await click(passkeySurface,'选择会话');
+    await picker.locator('[data-conversation-choice="'+conversationId+'"]').click();
+    await picker.getByRole('button',{name:'确定'}).click();
+    await nativeBubble.first().waitFor();
+    await holdExit(passkeyPage,()=>nativeBubble.first().locator('xpath=ancestor::article[@data-archive-message]').getByRole('button',{name:'定位',exact:true}).click());
+    assert.ok(await nativeBubble.first().isVisible(),'native collection disappeared during the exit animation');
+    assert.equal(await passkeySurface.getByLabel('当前口令',{exact:true}).count(),0);
+    await finishExit(passkeyPage);
+    await passkeyPage.waitForURL(chat+'?from=plugin&seq='+seq);
+    await passkeyPage.waitForFunction(s=>document.activeElement?.getAttribute('data-seq')===s,seq);
+    await row.locator('[data-bubble-action=reveal]').waitFor();
+    mark('conversation grant, cancellation, scoped list, picker and sealed message jump');
     await disconnectPeer();
     await peerPresence('离线');
     await body.hover();
@@ -499,6 +613,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     assert.ok(await journal.locator('[data-source="closechat.veil"]').count()>0);
     assert.equal(await journal.locator('[data-source]:not([data-source="closechat.veil"])').count(),0);
     mark('client journal lists active package and successful actions without server or content data');
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,nextAssertionWindow-Date.now())));
     mark('long message collapse, temporary expansion and re-lock keep the following row fixed');
     await passkeyPage.setViewportSize({width:390,height:780});
     await passkeyPage.goto(chat+'?from=search&seq='+tallSeq);
@@ -617,7 +732,7 @@ export function command(name) {
   throw Error('unexpected command');
 }
 
-export async function surface({frame, events, width, menuAction}) {
+export async function surface({frame, events, width, menuAction, revokeConversations}) {
   await frame.getByRole('button',{name:'解锁设置',exact:true}).waitFor();
   assert.equal(await frame.getByRole('button',{name:'用恢复码重置口令'}).count(),0);
   assert.ok(events.some(e=>e.method==='log'&&e.args.event==='settingsReady'));
@@ -663,6 +778,19 @@ export async function surface({frame, events, width, menuAction}) {
   assert.deepEqual(saved.timing,{[saved.rules.at(-1).conversation]:'300'});
   assert.ok(!('secret' in saved));
   assert.equal(await frame.getByRole('button',{name:'立即上锁'}).count(),0);
+  await click(frame,'全局设置');
+  await frame.getByText('指定会话',{exact:true}).waitFor();
+  await revokeConversations();
+  await click(frame,'上锁消息列表');
+  await click(frame,'允许访问会话列表');
+  await frame.getByRole('button',{name:'选择会话'}).waitFor();
+  assert.ok(events.some(event=>event.method==='permissions.request'&&event.args.permission==='client.conversations.v1'));
+  await click(frame,'选择会话');
+  await frame.getByRole('button',{name:'全部会话',exact:true}).waitFor();
+  await click(frame,'本会话设置');
+  await frame.getByText('本会话规则',{exact:true}).waitFor();
+  assert.deepEqual(events.filter(e=>e.method==='settings.showCollection').map(e=>e.args.scope),['all',conversations[0].id]);
+  assert.equal(events.filter(event=>event.method==='settings.unlock').length,1);
   await menuAction('lock');
   await frame.getByRole('button',{name:'解锁设置',exact:true}).waitFor();
   assert.equal(await frame.locator('input[type=password]').inputValue(),'');

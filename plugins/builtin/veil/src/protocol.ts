@@ -38,12 +38,12 @@ export type VeilCommand =
   | {action:'passkeyRemove';secret:string;id:string}
   | {action:'settingsKeyStart'}
   | {action:'settingsKeyFinish';credential:PasskeyAssertionCredential}
-  | {action:'passkeyUnlockStart'}
-  | {action:'passkeyReveal';conversation:string;seqs:number[];credential:PasskeyAssertionCredential}
+  | {action:'passkeyUnlockStart';whole?:true;conversation?:string}
+  | {action:'passkeyReveal';whole?:true;conversation:string;seqs:number[];credential:PasskeyAssertionCredential}
   | {action:'passkeyRelease';conversation:string;seqs:number[];credential:PasskeyAssertionCredential}
   | {action:'scan';secret:string;cursor?:VeilResult['cursor'];scope:'all'|string}
   | {action:'lock';conversation:string;seqs:number[]}
-  | {action:'reveal';conversation:string;seqs:number[];secret:string}
+  | {action:'reveal';whole?:true;conversation:string;seqs:number[];secret:string}
   | {action:'release';conversation:string;seqs:number[];secret:string};
 export interface VeilResult {
   timing?:Timing; preferences?:Record<string,boolean>; configured:boolean; recoveryAvailable?:boolean; revision?:number; rules?:Rule[]; rows?:{seq:number;text:string}[]; recoveryCode?:string;
@@ -51,7 +51,7 @@ export interface VeilResult {
   cursor?:{created:string;conversation:string;seq:number;revision:number;scope:string};
   scanned?:number; locked?:number; limited?:boolean; changes?:{conversation:string;seqs:number[]}[];
 }
-export interface VeilPasskeySummary { currentDevice?:boolean; id:string; createdAt:number; signCount:number }
+export interface VeilPasskeySummary { currentSite?:boolean; currentDevice?:boolean; id:string; createdAt:number; signCount:number }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const kinds = new Set(['any','attachment','record']);

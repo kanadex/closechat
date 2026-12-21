@@ -25,6 +25,7 @@ import { handleProfileRead, handleSocial, type SocialDeps } from '../src/social.
 
 export async function verifyChatBrowser(t: TestContext, fixture: {
   presence: PresenceStore;
+  catalog:ReturnType<typeof import('../src/plugins/loader.ts').catalogBus>;
   upgradeHosted:(reprompt?:boolean)=>Promise<void>;
   pool: Pool; store: MySqlChatStore; sessions: ChatSessions; limiter: AdmissionLimiter; media: ChatImages;
   conversationId: string; users: [{ name: string; id: string; deviceId: string }, { name: string; id: string; deviceId: string }];
@@ -144,6 +145,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   server.listen(0, '127.0.0.1');
   let closeBrowser: (() => Promise<void>) | undefined;
   t.after(async () => {
+    fixture.catalog.close();
     mark('closing browser');
     try { await closeBrowser?.(); } finally {
       mark('closing gateway');
@@ -154,6 +156,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     }
   });
   await once(server, 'listening');
+  await fixture.catalog.start(()=>gateway.notifyCatalogChange());
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const base = 'http://127.0.0.1:' + address.port;

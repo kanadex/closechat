@@ -25,7 +25,7 @@ type Scan = Pick<VeilResult, 'cursor' | 'scanned' | 'locked'>;
 type Work = 'unlock' | 'device' | 'setup' | 'password' | 'recover' | 'reissue' | 'save' | 'scan' | 'register' | 'remove';
 const labels: Record<Work,string> = {
   device: '启用限制', setup: '设置口令', password: '更换口令', recover: '重置口令', reissue: '生成新恢复码',
-  unlock: '解锁设置', save: '保存规则', scan: '开始扫描', register: '登记本机通行密钥', remove: '移除通行密钥',
+  unlock: '解锁设置', save: '保存规则', scan: '开始扫描', register: '添加通行密钥', remove: '移除通行密钥',
 };
 
 function Settings() {
@@ -135,12 +135,12 @@ function Settings() {
     const hide = () => { if (document.hidden) lock(); };
     document.addEventListener('visibilitychange', hide);
     window.addEventListener('pagehide', lock);
-    if (isPublic) window.addEventListener('blur', lock);
+    const unsubscribe = isPublic ? host.settings.onWindowBlur(lock) : undefined;
     const timer = code ? window.setTimeout(clear, 60_000) : undefined;
     return () => {
       document.removeEventListener('visibilitychange', hide);
       window.removeEventListener('pagehide', lock);
-      window.removeEventListener('blur', lock);
+      unsubscribe?.();
       window.clearTimeout(timer);
     };
   }, [isPublic, code]);
@@ -228,11 +228,20 @@ function Settings() {
         <Group title="请重新选择通行密钥"><Actions><Button onClick={() => go('keys')}>查看列表</Button></Actions></Group>
       : page === 'register' && (isPublic || !context.passkeysSupported) ? workflow()
       : task || page === 'keys' ? workflow(task)
-      : scope ? <Group title={chat!.label} rows>
+      : page === 'locked' && context.conversationAccess === false ?
+        <Group title="上锁消息列表"><Actions>
+          <Button appearance="primary" onClick={()=>void host.permissions.request('client.conversations.v1')
+            .catch(()=>host.toast('error','无法申请会话列表权限'))}>允许访问会话列表</Button>
+        </Actions></Group>
+      : page === 'locked' ? <LockedMessages key={scope??'all'} context={context} />
+      : scope ? <><Group title={chat!.label} rows>
           <ActionRow title="本会话规则" onClick={() => go('rules', scope)} />
           <ActionRow title="扫描本会话" onClick={() => go('scan', scope)} />
+          <ActionRow title="上锁消息列表" onClick={() => go('locked', scope)} />
         </Group>
+        <Group title="消息锁" rows><ActionRow title="全局设置" onClick={() => go(null)} /></Group></>
       : <>
+        <Group title="消息" rows><ActionRow title="上锁消息列表" onClick={() => go('locked')} /></Group>
         <Group title="自动上锁" rows>
           <ActionRow title="全局规则" hint="适用于所有会话" onClick={() => go('rules')} />
           <ActionRow title="指定会话" onClick={choose} />
@@ -254,6 +263,44 @@ function Settings() {
         {local}
       </>}
   </div>;
+}
+
+// Only the current page holds previews. History holds cursors, never text or credentials.
+function LockedMessages({context}:{context:SurfaceContext}) {
+  const [scope,filter]=useState(context.scope);
+  const [failed,setFailed]=useState(false);
+  const [reload,retry]=useState(0);
+  const [busy,setBusy]=useState(false);
+  const name=context.conversations.find(item=>item.id===scope)?.label;
+  useEffect(()=>{
+    let live=true;
+    setFailed(false);
+    queueMicrotask(()=>{
+      if(live)void host.settings.showCollection(scope).catch(()=>{if(live)setFailed(true);});
+    });
+    return ()=>{live=false;};
+  },[scope,reload]);
+  async function choose(){
+    setBusy(true);
+    try{
+      const selected=await host.pickConversation();
+      if(selected)filter(selected);
+    }catch{void host.toast('error','无法选择会话');}
+    finally{setBusy(false);}
+  }
+  return <>
+    <Group title="筛选条件" rows>
+      <Row title={<span className="summary">{scope?name??'指定会话':'全部会话'}</span>}>
+        <div className="filterActions">
+          <Button disabled={busy} onClick={()=>void choose()}>选择会话</Button>
+          {scope&&<Button disabled={busy} onClick={()=>filter(null)}>全部会话</Button>}
+        </div>
+      </Row>
+      {scope&&name&&<ActionRow title="本会话设置" onClick={()=>void host.openPage(null,scope)}/>}
+      <ActionRow title="全局设置" onClick={()=>void host.openPage(null,null)}/>
+    </Group>
+    {failed&&<Actions><Button onClick={()=>retry(n=>n+1)}>重新加载</Button></Actions>}
+  </>;
 }
 
 function Workflow({ work, access, context, status, current, scan, finish, cancel, clear, keyId, manageKey }: {
@@ -291,7 +338,7 @@ function Workflow({ work, access, context, status, current, scan, finish, cancel
     return () => window.clearTimeout(timer);
   }, [secret, next, repeat, recovery, editing, rules]);
 
-  const canUseKey=needsSecret && !isPublic && context.passkeysSupported && keys.length>0;
+  const canUseKey=needsSecret && !isPublic && context.passkeysSupported && keys.some(key=>key.currentSite!==false);
   async function submit(withKey=false) {
     if (!action || busy || (withKey ? !canUseKey : !canSubmit)) return;
     const ticket = ++current.current;
@@ -360,13 +407,13 @@ function Workflow({ work, access, context, status, current, scan, finish, cancel
   const address = context.passkeyAddress;
   if (!action) return <Group title="已登记的通行密钥" rows>
     {keys.length ? keys.map((key,index) => <Row key={key.id} title={'通行密钥 ' + (index + 1)}
-      hint={'登记于 ' + new Date(key.createdAt).toLocaleString() + (key.currentDevice === undefined ? '' : key.currentDevice ? '（本设备）' : '（其他设备）')}>
+      hint={'登记于 ' + new Date(key.createdAt).toLocaleString() + (key.currentSite===false?'（其他站点）':key.currentDevice === undefined ? '' : key.currentDevice ? '（本设备）' : '（其他设备）')}>
       <Button onClick={() => manageKey(key.id)}>移除</Button>
     </Row>) : <Row title="尚未登记通行密钥" />}
     {isPublic ? <Row title="公用电脑模式下不登记也不使用通行密钥" /> :
       !context.passkeysSupported ? <Row title="当前环境不支持通行密钥"
         hint={address?.issue === 'insecure' ? '浏览器未提供安全上下文，请通过 HTTPS 访问。' : '请检查浏览器的通行密钥支持。'} /> :
-      <ActionRow title="登记本机通行密钥" disabled={keys.length >= 16} onClick={() => manageKey()} />}
+      <ActionRow title="添加通行密钥" disabled={keys.length >= 16} onClick={() => manageKey()} />}
   </Group>;
 
   if (editing) {
@@ -408,7 +455,7 @@ function Workflow({ work, access, context, status, current, scan, finish, cancel
   }
 
   if (action === 'register') {
-    const local = address?.issue === 'loopback' && !scope;
+    const local = address?.issue === 'loopback';
     return <div className="credential">
       <h2>{local ? '在 localhost 登记' : '添加通行密钥'}</h2>
       {invalid ? <div role="alert"><Hint>{invalid}</Hint></div>
@@ -457,6 +504,8 @@ function Workflow({ work, access, context, status, current, scan, finish, cancel
       </>}
       <div className="credentialActions">{action !== 'setup' && <Button type="button" disabled={busy} onClick={cancel}>取消</Button>}
       <Button type="button" onClick={() => void submit()} appearance="primary" disabled={!canSubmit}>{busy ? '处理中…' : label}</Button></div>
+      {action==='unlock'&&context.page!=='register'&&!isPublic&&context.passkeysSupported&&keys.length<16&&!keys.some(key=>key.currentDevice&&key.currentSite!==false)&&
+        <Button type="button" disabled={busy} onClick={()=>manageKey()}>添加通行密钥</Button>}
       {canUseKey && <div className="alternateAuth">
         <Button type="button" appearance="subtle" icon={<FingerprintRegular/>} disabled={busy}
           onClick={()=>void submit(true)}>使用通行密钥</Button>

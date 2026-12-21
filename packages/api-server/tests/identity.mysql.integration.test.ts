@@ -21,7 +21,7 @@ import { LocalMediaStore, MediaStorage, S3MediaStore, multipartThreshold } from 
 import { ChatSessions } from '../src/session.ts';
 import { AuditStore } from '../src/admin/audit-store.ts';
 import { PluginRegistry } from '../src/plugins/loader.ts';
-import { PluginPackageStore,loadDistribution } from '../src/plugins/store.ts';
+import { PluginPackageStore,loadDistribution,packageDigest } from '../src/plugins/store.ts';
 import { applyPluginStorage, planPluginStorage } from '../src/plugins/schema.ts';
 import { digest as pluginDigest, parseBundle, type Bundle } from '../../plugin-loader/registry.ts';
 import { MySqlChatStore } from '../src/mysql-store.ts';
@@ -33,6 +33,7 @@ import type { ImageAttachment, ImageDownloadTicket } from '@closechat/shared/pro
 import sharp from 'sharp';
 import {listDevices,terminateDevice,deviceBus,loginEvents,loginProxies} from '../src/devices.ts';
 import { verifyChatBrowser } from './chat.browser-fixture.ts';
+import { catalogBus } from '../src/plugins/loader.ts';
 import { RedisPresence } from '../src/presence.ts';
 import { webauthnFixture } from './webauthn-fixture.ts';
 import type { ImageUploadTicket } from '../../frontend/src/api.ts';
@@ -1144,6 +1145,46 @@ test('schema source is replayable and supports registration transactions', async
           const inspection=(await lifecycle()).find(e=>e.message.startsWith('message.inspect · 命中 '));
           assert.ok(inspection&&!inspection.message.includes('墨与迹'));
           const target={conversation:sourceConv,seqs:[sent.stored.seq]};
+          {
+            const countGuards={action:'guardCount',conversation:sourceConv};
+            assert.equal((await view(countGuards)).total,2);
+            const whole={action:'reveal',whole:true,display:true,conversation:sourceConv,seqs:[],secret};
+            await assert.rejects(view({...whole,secret:randomUUID()}),/access_denied/);
+            const windowGrant=(await view(whole)).display!;
+            assert.ok(windowGrant.ticket);
+            assert.deepEqual(windowGrant.rows,[]);
+            const part={action:'guardRead',ticket:windowGrant.ticket,...target};
+            await assert.rejects(secondary(part),/plugin_expired/);
+            await assert.rejects(view({...part,conversation:targetConv}),/plugin_expired/);
+            assert.equal((await view(part)).display?.rows[0]?.content.text,'墨与迹');
+            const earlier={...part,seqs:[srcMessage.stored.seq]};
+            assert.deepEqual((await view(earlier)).display?.rows[0]?.content,srcMessage.stored.content);
+            await view({action:'closeDisplay',ticket:windowGrant.ticket,seq:sent.stored.seq});
+            assert.deepEqual((await view(part)).display?.rows,[]);
+            assert.equal((await view(earlier)).display?.rows.length,1);
+            await view({action:'closeDisplay',ticket:windowGrant.ticket});
+            await assert.rejects(view(earlier),/plugin_expired/);
+            const settingsGrant=(await view({action:'settings',begin:true,secret})).grant!;
+            const list={action:'guardPage',scope:sourceConv,secret:{ticket:settingsGrant.ticket}};
+            const first=await view(list);
+            assert.equal(first.collection?.items.length,2);
+            assert.ok(first.collection?.items.some(item=>item.kind==='attachment'&&item.own));
+            assert.ok(first.collection?.items.some(item=>item.preview==='墨与迹'&&item.sentAt>0));
+            assert.ok(!JSON.stringify(first.collection).includes(srcImage.id));
+            await assert.rejects(view(list),/plugin_expired/);
+            const all=await view({...list,scope:'all',secret:{ticket:first.grant!.ticket}});
+            assert.ok(all.collection!.items.length>=2);
+            const native=await view({...list,native:true,secret:{ticket:all.grant!.ticket}});
+            assert.equal(native.collection,undefined);
+            const bubble=native.collectionView!.items.find(item=>item.seq===srcMessage.stored.seq)!;
+            assert.deepEqual(bubble.content,srcMessage.stored.content);
+            assert.ok(bubble.ticket);
+            const path=EP.media.download(srcImage.id,'preview');
+            assert.equal((await request(path,fwdA,undefined,bubble.ticket)).status,200);
+            assert.equal((await request(path,fwdB,undefined,bubble.ticket)).status,404);
+            await view({action:'closeSettings',secret:{ticket:native.grant!.ticket}});
+            assert.equal((await request(path,fwdA,undefined,bubble.ticket)).status,404);
+          }
           const hits={action:'query' as const,scope:'hits' as const,conversation:sourceConv,text:'墨与迹'};
           assert.equal((await store.search.run(fwdA,hits)).hits.length,0);
           assert.equal((await store.search.run(fwdB,hits)).hits[0]?.seq,sent.stored.seq);
@@ -1188,16 +1229,28 @@ test('schema source is replayable and supports registration transactions', async
           const budgetAccount=randomUUID();
           for(let i=0;i<40;i++)assert.ok(await limiter.pluginTraffic('127.0.0.1',budgetAccount,true));
           assert.equal(await limiter.pluginTraffic('127.0.0.1',budgetAccount,true),false);
+          for(let i=0;i<40;i++)assert.ok(await limiter.pluginTraffic('127.0.0.1',budgetAccount,'collection'));
+          assert.equal(await limiter.pluginTraffic('127.0.0.1',budgetAccount,'collection'),false);
           assert.ok(await limiter.pluginTraffic('127.0.0.1',budgetAccount,false));
           const origin='https://chat.example.test';
           const passkey=webauthnFixture();
           await command({action:'lock',conversation:sourceConv,seqs:[sent.stored.seq]});
           const passkeyStart=await command({action:'passkeyRegisterStart',secret},origin);
+          assert.deepEqual(passkeyStart.passkeyRegistration!.authenticatorSelection,{residentKey:'preferred',userVerification:'required'});
           assert.equal(passkeyStart.passkeyRegistration!.rp.id,'chat.example.test');
           const registeredPasskey=await command({action:'passkeyRegisterFinish',
             credential:passkey.registration(passkeyStart.passkeyRegistration!.challenge,origin)},origin);
           assert.equal(registeredPasskey.passkeys?.length,1);
           assert.equal((await command({action:'status'})).passkeys?.length,1);
+          const fromSite=await command({action:'status'},origin);
+          assert.equal(fromSite.passkeys?.[0]?.currentSite,true);
+          assert.equal((await command({action:'status'},'https://else.example.test')).passkeys?.[0]?.currentSite,false);
+          const wholeKey=(input:unknown)=>plugins.command(fwdA,device,input,origin,'closechat.veil',loginId);
+          const startWhole=await wholeKey({action:'passkeyUnlockStart',whole:true,conversation:sourceConv});
+          const proofWhole={action:'passkeyReveal',whole:true,conversation:sourceConv,seqs:[],display:true,
+            credential:passkey.assertion(startWhole.passkeyAssertion!.challenge,origin,1)};
+          await assert.rejects(wholeKey({action:'passkeyReveal',conversation:sourceConv,seqs:[sent.stored.seq],display:true,credential:proofWhole.credential}),/access_passkey/);
+          await assert.rejects(wholeKey({...proofWhole,credential:{...proofWhole.credential,userHandle:'wrong'}}),/access_passkey/);
           const passkeyUnlock=await command({action:'passkeyUnlockStart'},origin);
           const passkeyReveal=await command({action:'passkeyReveal',conversation:sourceConv,seqs:[sent.stored.seq],
             credential:passkey.assertion(passkeyUnlock.passkeyAssertion!.challenge,origin,1)},origin);
@@ -1291,6 +1344,33 @@ test('schema source is replayable and supports registration transactions', async
           assert.ok(tail.changes?.some(change=>change.seqs.includes(sent.stored.seq)));
           await command({action:'newRecovery',secret:historyRequest.secret});
           await assert.rejects(command({...historyRequest,cursor:first.cursor}),/plugin_stale/);
+          // Same timestamp, more than one selection and five collection pages.
+          const chunk=seqs.slice(0,121);
+          const beforeCount=(await view({action:'guardCount',conversation:sourceConv})).total!;
+          for(let i=0;i<chunk.length;i+=100)await command({action:'lock',conversation:sourceConv,seqs:chunk.slice(i,i+100)});
+          assert.equal((await view({action:'guardCount',conversation:sourceConv})).total,beforeCount+chunk.length);
+          const window=(await view({action:'reveal',conversation:sourceConv,whole:true,seqs:[],secret:historyRequest.secret,display:true})).display!;
+          for(let i=0;i<chunk.length;i+=64){
+            const batch=chunk.slice(i,i+64);
+            const result=await view({action:'guardRead',ticket:window.ticket,conversation:sourceConv,seqs:batch});
+            assert.deepEqual(result.display?.rows.map(item=>item.seq),batch);
+          }
+          await view({action:'closeDisplay',ticket:window.ticket});
+          let grant=(await view(begin)).grant!;
+          const seen:number[]=[];
+          let afterCursor:import('@closechat/shared/plugins').GuardPage['cursor'];
+          do{
+            const next=await view({action:'guardPage',secret:{ticket:grant.ticket},scope:sourceConv,cursor:afterCursor});
+            grant=next.grant!;
+            assert.ok(next.collection&&next.collection.items.length<=20);
+            seen.push(...next.collection.items.map(row=>row.seq));
+            afterCursor=next.collection.cursor;
+            assert.ok(seen.length<=beforeCount+chunk.length);
+          }while(afterCursor);
+          assert.deepEqual(seen.filter(id=>chunk.includes(id)),chunk.slice().reverse());
+          assert.equal(new Set(seen).size,beforeCount+chunk.length);
+          await view({action:'closeSettings',secret:{ticket:grant.ticket}});
+          for(let i=0;i<chunk.length;i+=100)await command({action:'release',conversation:sourceConv,seqs:chunk.slice(i,i+100),secret:historyRequest.secret});
           // Restore this fixture's small history window before the peer visibility assertions below.
           await business.execute("DELETE FROM messages WHERE conversation_id=UUID_TO_BIN(?) AND seq>? AND client_msg_id LIKE 'scan-%'",
             [sourceConv,sample.stored.seq]);
@@ -1590,7 +1670,8 @@ test('schema source is replayable and supports registration transactions', async
         // namespace is random per run, so this never touches counters of another run.
         const spent = await redis.keys('*{mediaUpload}:*');
         if (spent.length) await redis.del(...spent);
-        const formAdmin = new PluginRegistry(business,packageStore);
+        const catalog=catalogBus(redis,'browser:'+randomUUID()+':');
+        const formAdmin = new PluginRegistry(business,packageStore,catalog.notify);
         const formAudit = new AuditStore(business, pools[2]!);
         const formProgram = 'var CloseChatExtension={activate:function(){return true},command:function(name,input,state,host){'
           + 'if(name==="load"&&input.secret){function crashServer(data){throw Error(data.secret)}crashServer(input)}'
@@ -1616,18 +1697,25 @@ test('schema source is replayable and supports registration transactions', async
             client:{slots:upgrade?['settings.page','chat.toolbar']:['settings.page'],page:'测试页面',
               program:'var CloseChatExtension={activate:function(){return {page:"测试页面"}},run:function(){return ""}};'}});
           await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'install',bundle:client,
-            policy:'optional',reason:'',enabled:true,distribution:{automatic:false,defaultEnabled:false,prompt:0}},owner,formAudit);
+            policy:'optional',reason:'',enabled:true,distribution:{automatic:false,defaultEnabled:false,prompt:0}},owner,formAudit,randomUUID(),{digest:packageDigest(client)});
         };
         try {
           await publishHosted(false);
+          const pendingRegistry=await formAdmin.read();
+          const upgradeCheck={id:hostedId,revision:pendingRegistry.revision,action:'install' as const,
+            bundle:{...pendingRegistry.items.find(i=>i.bundle.id===hostedId)!.bundle,version:'1.0.1'},
+            policy:'optional' as const,reason:'',enabled:true};
+          await assert.rejects(formAdmin.change(upgradeCheck,owner,formAudit,randomUUID(),{digest:undefined}),/plugin_review/);
+          await assert.rejects(formAdmin.change(upgradeCheck,owner,formAudit,randomUUID(),{digest:'0'.repeat(64)}),/plugin_review/);
+          assert.equal((await formAdmin.read()).revision,pendingRegistry.revision);
           const traceSecret=randomUUID();
           await assert.rejects(store.plugins.runCommand(owner,credentials.get(owner)!.deviceId,'fixture.formui','load',{secret:traceSecret}));
           const [records]=await business.query("SELECT message FROM plugin_logs WHERE source='fixture.formui'");
           assert.match(JSON.stringify(records),/at crashServer \(server\.js:1:/);
           assert.ok(!JSON.stringify(records).includes(traceSecret));
           assert.ok((await store.plugins.publicCatalog()).items.some(item => item.bundle.id === 'fixture.formui'));
-          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 220_000 }, browserTest =>
-            verifyChatBrowser(browserTest, { presence: new RedisPresence(redis, 'browser:' + randomUUID() + ':'), upgradeHosted:async(reprompt=false)=>{
+          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 255_000 }, browserTest =>
+            verifyChatBrowser(browserTest, { catalog, presence: new RedisPresence(redis, 'browser:' + randomUUID() + ':'), upgradeHosted:async(reprompt=false)=>{
                 if(!reprompt)return publishHosted(true);
                 await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'configure',
                   policy:'recommended',reason:'',enabled:true,distribution:{automatic:true,defaultEnabled:true,prompt:1}},owner,formAudit);

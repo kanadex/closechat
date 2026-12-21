@@ -8,6 +8,7 @@
 | --- | --- |
 | [信任与密码学](01-TRUST-AND-CRYPTOGRAPHY.md) | 传输与落库加密、设置密封、Argon2id 口令与恢复码、WebAuthn、临时查看、明确不支持的安全承诺 |
 | [消息锁定与收发流程](02-MESSAGE-LOCKING-AND-RECEIVE-FLOW.md) | 新消息自动上锁、手动上锁、历史扫描、历史/同步/实时/摘要投影、解锁与重锁、失败路径 |
+| [整个会话的临时解锁与上锁消息列表](03-CONVERSATION-ACCESS.md) | 统计范围、分页、票据、重锁与定位 |
 
 ## 工程职责
 
