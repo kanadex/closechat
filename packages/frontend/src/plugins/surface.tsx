@@ -7,7 +7,7 @@ import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontalRegular } from '@fluentui/react-icons';
 import { triggerCenter, AppMenu, frameAnchor, type Anchor } from '../surface-motion.tsx';
-import { Button, MenuTrigger, MenuList, MenuItem, MenuPopover, Text, makeStyles } from '@fluentui/react-components';
+import { Button, MenuTrigger, MenuList, MenuItem, MenuPopover, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {PluginFault,sourceFrames} from '../../../plugin-loader/diagnostics.ts';
 import { ArchiveDay, ArchiveMessage } from '../pages/message-settings.tsx';
 import { useCalendarClock } from '../calendar-clock.ts';
@@ -39,7 +39,9 @@ const fallbackStorage = new Map<string, string>();
 const useStyles = makeStyles({
   viewport:{ width:'100%', flexShrink:0, position:'relative', overflow:'clip' },
   frame:{ display:'block', border:'none', backgroundColor:'transparent' },
-  loading:{ position:'absolute', inset:0, display:'flex' },
+  loading:{ position:'absolute', inset:0, display:'flex', zIndex:1, backgroundColor:tokens.colorNeutralBackground1 },
+  embeddedLoading:{ backgroundColor:tokens.colorNeutralBackground2 },
+  failure:{ display:'flex', flexDirection:'column', alignItems:'center', gap:'12px', paddingBlock:'24px' },
 });
 
 // Some emulated mobile viewports size opaque frames in physical pixels while
@@ -172,36 +174,49 @@ function leavesDocument(route:string|undefined, live:string) {
 }
 
 export function PluginSurface(props: FrameProps) {
+  const classes = useStyles();
   const live = useLivePath();
   const leaving = leavesDocument(props.route, live);
   // Back during a fade can reuse the outgoing React tree. A retired sandbox
   // must never become interactive again, even for one frame.
-  const [visit, setVisit] = useState({ leaving, key: 0 });
-  if (visit.leaving !== leaving) {
-    setVisit({ leaving, key: leaving ? visit.key : visit.key + 1 });
+  const html = props.surface.html;
+  const [visit, setVisit] = useState({ leaving, html, key: 0, failed: false });
+  if (visit.leaving !== leaving || visit.html !== html) {
+    setVisit(leaving ? { ...visit, html, leaving } : { html, leaving, key: visit.key + 1, failed: false });
   }
-  return <SurfaceDocument key={visit.key} {...props} leaving={leaving} />;
+  if (visit.failed) return <div role="alert" className={classes.failure}>
+    <Text>插件界面未能完成初始化。</Text>
+    <Button onClick={() => setVisit({ html, leaving, key: visit.key + 1, failed: false })}>重新加载</Button>
+  </div>;
+  return <SurfaceDocument key={JSON.stringify([props.entry.bundle.id, props.surface.id, visit.key])} {...props} leaving={leaving}
+    onTimeout={() => {
+      props.setMenu?.([]);
+      setVisit(current => ({ ...current, failed: true }));
+    }} />;
 }
 
-function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayout, minHeight = 120, leaving }: FrameProps & { leaving:boolean }) {
+function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayout, minHeight = 120, leaving, onTimeout }:
+  FrameProps & { leaving:boolean; onTimeout:()=>void }) {
   const classes = useStyles();
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(minHeight);
   const measured = useRef(false);
   const ready = useRef(false);
-  const [painted,setPainted]=useState<string|null>(null);
+  const [painted,setPainted]=useState(false);
   const revealTimer=useRef<number>();
-  const mounting=useRef(0);
+  const mounting=useRef(performance.now());
+  const loaded=useRef(false);
   const shown=useRef(false);
+  const menuItems = useRef<Omit<HeaderAction,'select'>[]>([]);
   const reveal=(fallback=false)=>{
-    if(shown.current)return;
+    if(shown.current || retired.current)return;
     shown.current=true;
     // A static document without resize support uses its initial layout.
-    if (!ready.current && !measured.current) onLayout?.(true);
+    if (fallback && !measured.current) onLayout?.(true);
     trace(latest.current.entry.bundle,'界面 '+surface.id+(fallback?' · 兼容显示':' · 主题已应用'),mounting.current,
       fallback&&ready.current?'warning':'info');
     window.clearTimeout(revealTimer.current);
-    setPainted(document);
+    setPainted(true);
   };
   const lastTheme = useRef('');
   const toast = useAppToast();
@@ -273,16 +288,25 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
   const latest = useRef({ theme, context, entry, surface, toast, setAccent, accentOptions, path, conversation, canConversations });
   latest.current = { theme, context, entry, surface, toast, setAccent, accentOptions, path, conversation, canConversations };
 
+  // WebKit can deliver ready before StrictMode replays effects on the same srcDoc.
+  // Reattach the deadline without resetting the document's one-shot handshake.
+  const armDeadline = () => {
+    window.clearTimeout(revealTimer.current);
+    if (!document || shown.current || retired.current) return;
+    if (ready.current) {
+      revealTimer.current = window.setTimeout(() => reveal(true), 500);
+    } else if (loaded.current && !document.includes('<script data-closechat-runtime>')) {
+      revealTimer.current = window.setTimeout(() => reveal(true), 120);
+    } else revealTimer.current = window.setTimeout(() => {
+      if (shown.current || retired.current) return;
+      trace(latest.current.entry.bundle, '界面 '+surface.id+' · SDK 初始化超时', mounting.current, 'error');
+      onTimeout();
+    }, 8000);
+  };
   useLayoutEffect(() => {
-    mounting.current=performance.now();
-    shown.current=false;
-    ready.current = false;
     if(!document)trace(latest.current.entry.bundle,'界面 '+surface.id+' · 文档校验失败',mounting.current,'error');
-    setPainted(null);
-    lastTheme.current = '';
-    setHeight(minHeight);
-    measured.current = false;
-    onLayout?.(false);
+    if (!measured.current && !shown.current) onLayout?.(false);
+    armDeadline();
     return ()=>window.clearTimeout(revealTimer.current);
   }, [pluginId, surface.id, document]);
 
@@ -312,6 +336,10 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
       if (target) target.postMessage(message, '*');
       return Boolean(target);
     };
+    const bindMenu = () => setMenu?.(menuItems.current.map(item => ({ ...item,
+      select: () => send({source:'closechat.host', type:'event', event:'menu.action', data:item.id}),
+    })));
+    if (menuItems.current.length) bindMenu();
     const access = settingsAccess(pluginId, entry.bundle.access, () => {
       if (!alive) return;
       if (retired.current) {
@@ -348,7 +376,7 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
       send({source:'closechat.host',type:'event',event:'window.blur'});
     };
     window.addEventListener('blur', windowBlur);
-    let firstPaint=0, faults=0;
+    let faults=0;
     const onMessage = (event: MessageEvent) => {
       const target = frame.current?.contentWindow;
       if (retired.current || !target || event.source !== target) return;
@@ -361,11 +389,12 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
         return;
       }
       if(message.type==='themed'&&ready.current){
-        if(!firstPaint)firstPaint=requestAnimationFrame(()=>{firstPaint=requestAnimationFrame(()=>reveal());});
+        reveal();
         return;
       }
       if (message.type === 'ready') {
-        if(!ready.current)trace(owner,'界面 '+surface.id+' · SDK 已就绪',mounting.current);
+        if (ready.current) return;
+        trace(owner,'界面 '+surface.id+' · SDK 已就绪',mounting.current);
         ready.current = true;
         const current = latest.current;
         lastTheme.current = JSON.stringify(current.theme);
@@ -375,6 +404,7 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
           theme: current.theme,
           context: current.context,
         } });
+        armDeadline();
         return;
       }
       if (message.type !== 'request' || !Number.isInteger(message.id) || typeof message.id !== 'number'
@@ -510,10 +540,10 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
                 || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/u.test(item.label)
                 || (item.disabled !== undefined && typeof item.disabled !== 'boolean')) throw Error('plugin_invalid');
               ids.add(item.id);
-              return { id:item.id, label:item.label.trim(), disabled:item.disabled === true,
-                select:() => send({ source:'closechat.host', type:'event', event:'menu.action', data:item.id }) };
+              return { id:item.id, label:item.label.trim(), disabled:item.disabled === true };
             });
-            setMenu(actions);
+            menuItems.current = actions;
+            bindMenu();
             reply(true, true);
             return;
           }
@@ -618,7 +648,6 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
       alive=false;
       cancelRight(validRequest);
       if(ready.current||shown.current)trace(owner,'界面 '+surface.id+' · 已关闭',mounting.current);
-      cancelAnimationFrame(firstPaint);
       window.removeEventListener('message', onMessage);
       window.document.removeEventListener('visibilitychange', hide);
       window.removeEventListener('pagehide', clear);
@@ -636,17 +665,18 @@ function SurfaceDocument({ entry, surface, route, conversation, setMenu, onLayou
   return <>
     {scale > 1 && createPortal(<div aria-hidden="true" data-surface-raster=""
       style={{position:'absolute',top:0,left:0,width:scale * 100 + 'vw',height:1,pointerEvents:'none'}}/>, window.document.body)}
-    <div className={classes.viewport} style={{height, minHeight:route && painted!==document ? '100%' : undefined}} data-plugin-viewport="">
-    {painted!==document && <div className={classes.loading}><PageSpinner/></div>}
+    <div className={classes.viewport} style={{height, minHeight:route && !painted ? '100%' : undefined}} data-plugin-viewport="">
+    {!painted && <div className={mergeClasses(classes.loading, !route && classes.embeddedLoading)}><PageSpinner/></div>}
     <iframe ref={frame} className={classes.frame} srcDoc={document} sandbox="allow-scripts"
+    {...(!painted ? { inert: '' } : {})}
     onLoad={()=>{
-      // Old SDK and static pages do not acknowledge the first themed paint.
-      window.clearTimeout(revealTimer.current);
-      revealTimer.current=window.setTimeout(()=>reveal(true),ready.current?500:120);
+      if (loaded.current) return;
+      loaded.current = true;
+      if (!ready.current && !document.includes('<script data-closechat-runtime>')) armDeadline();
     }}
     referrerPolicy="no-referrer" title={surface.title}
-    data-plugin-surface={entry.bundle.id + ':' + surface.id} data-themed={painted===document}
-    style={{width:scale * 100 + '%', height:Math.ceil(height * scale), colorScheme:isDark?'dark':'light',visibility:painted===document?'visible':'hidden' }} />
+    data-plugin-surface={entry.bundle.id + ':' + surface.id} data-themed={painted}
+    style={{width:scale * 100 + '%', height:Math.ceil(height * scale), colorScheme:isDark?'dark':'light' }} />
     </div>
     {collection&&collection.path===path&&canConversations&&
       <NativeCollection key={JSON.stringify([path,collection.scope])} request={collection}/>}

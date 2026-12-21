@@ -15,7 +15,6 @@ export type OwnerRequest = { id: string } & (
   | { type: 'logout' | 'reconnect' | 'renew' }
   | { type: 'send'; conversationId: string; command: SendMessageBody; clientMsgId: string }
   | { type: 'enqueue'; conversationId: string; clientMsgId: string; draft: DraftToSend }
-  | { type: 'enqueue-media'; conversationId: string; clientMsgId: string; attachment: ImageAttachment }
   | { type: 'entry-bytes'; lease:string; clientMsgId: string }
   | { type: 'upload-progress'; lease:string; clientMsgId: string; index: number; progress: number }
   | { type: 'uploaded'; lease:string; clientMsgId: string; index: number; attachment: ImageAttachment }
@@ -269,9 +268,6 @@ export function createSessionOwner() {
             break;
           case 'enqueue':
             await (await requireOutbox()).enqueue(message.clientMsgId, message.conversationId, message.draft);
-            break;
-          case 'enqueue-media':
-            await (await requireOutbox()).enqueueMedia(message.clientMsgId, message.conversationId, message.attachment);
             break;
           case 'entry-bytes': {
             const queue = await requireOutbox();

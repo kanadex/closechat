@@ -1,5 +1,5 @@
 /*
- * 桌面弹层和移动底栏共用选择器。移动端输入面板与系统键盘共用底部空间。切换期间保留较高的一方，避免输入栏先落下再弹起。
+ * 桌面弹层和移动底栏共用选择器。窄屏会话跟随当前可见矩形，原生选图交接编辑焦点，面板退场可中断。
  * 按固定行距保留整张字符表的滚动范围，只排版视口和缓冲行。内置字符只写进编辑区，账号表情沿用桌面表情库。最近使用仅保存在当前会话组件中。
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
@@ -7,7 +7,7 @@ import type { GlyphBatch, GlyphSheet } from './symbol-worker.ts';
 import { flushSync } from 'react-dom';
 import { Button, Input, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {
-  AnimalCatRegular, BackspaceRegular, EmojiRegular, FlagRegular, FoodAppleRegular, HeartRegular,
+  AnimalCatRegular, BackspaceRegular, DismissRegular, EmojiRegular, FlagRegular, FoodAppleRegular, HeartRegular,
   HistoryRegular, LightbulbRegular, SearchRegular, SportSoccerRegular, VehicleCarRegular,
 } from '@fluentui/react-icons';
 import type { ImageAttachment } from '@closechat/shared/protocol';
@@ -74,14 +74,14 @@ const stylesFor = makeStyles({
   desktop: { borderRadius: 0, paddingTop: '4px', boxSizing: 'border-box',
     '& [data-symbol-row] button': { fontSize: '26px', borderRadius: '12px' },
     '& [data-symbol-glyph]': { width: '33px' } },
-  switching: { opacity: 0, transform: 'translateY(14px)', transitionDuration: '85ms', transitionProperty: 'transform, opacity' },
   categories: { display: 'flex', padding: '3px 8px', gap: '2px', overflowX: 'auto', flexShrink: 0, scrollbarWidth: 'none' },
   icon: { width: '34px', minWidth: '34px', height: '34px', borderRadius: '50%', padding: 0, color: tokens.colorNeutralForeground3 },
   active: { backgroundColor: tokens.colorNeutralBackground1Selected, color: tokens.colorBrandForeground1 },
   scroll: { overflowY: 'auto', overscrollBehavior: 'contain', overflowAnchor: 'none', flexGrow: 1, minHeight: 0, paddingInline: '10px',
-    paddingBottom: 'calc(56px + env(safe-area-inset-bottom))', position: 'relative', scrollbarWidth: 'none' },
+    paddingBottom: 'calc(50px + var(--picker-edge, 8px))', position: 'relative', scrollbarWidth: 'none' },
   searchBox: { height: searchHeight + 'px', display: 'flex', alignItems: 'center' },
-  search: { width: '100%', borderRadius: '18px', marginBlock: '3px 6px' },
+  search: { width: '100%', borderRadius: '18px', marginBlock: '3px 6px',
+    '@media (max-width: 767px)': { '& input': { fontSize: '16px' } } },
   sheet: { position: 'relative', contain: 'layout' },
   grid: { position: 'absolute', contain: 'layout paint', insetInline: 0, height: rowHeight + 'px', display: 'grid',
     gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))', columnGap: '1px' },
@@ -94,7 +94,7 @@ const stylesFor = makeStyles({
     ':active': { transform: 'scale(.84)', backgroundColor: tokens.colorNeutralBackground1Pressed },
     ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' } },
   title: { position: 'absolute', insetInline: 0, margin: 0, lineHeight: titleHeight + 'px', color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  tabs: { position: 'absolute', bottom: 'calc(8px + env(safe-area-inset-bottom))', left: '50%', transform: 'translateX(-50%)',
+  tabs: { position: 'absolute', bottom: 'var(--picker-edge, 8px)', left: '50%', transform: 'translateX(-50%)',
     isolation: 'isolate', display: 'grid', gridTemplateColumns: '96px 64px', alignItems: 'center',
     padding: '4px', borderRadius: '24px', border: '1px solid ' + tokens.colorNeutralStrokeAlpha,
     backgroundColor: 'color-mix(in srgb, ' + tokens.colorNeutralBackground1 + ' 86%, transparent)',
@@ -106,81 +106,256 @@ const stylesFor = makeStyles({
   indicatorGif: { transform: 'translateX(96px)', width: '64px' },
   tab: { minWidth: 0, padding: '5px 6px', borderRadius: '20px', whiteSpace: 'nowrap',
     '&[aria-pressed=true]': { backgroundColor: 'transparent', color: tokens.colorBrandForeground1 } },
-  erase: { position: 'absolute', bottom: 'calc(9px + env(safe-area-inset-bottom))', right: '10px',
+  dismiss: { left: '10px' },
+  erase: { right: '10px' },
+  corner: { position: 'absolute', bottom: 'calc(1px + var(--picker-edge, 8px))',
+    width: '40px', height: '40px', minWidth: '40px', padding: 0,
     backdropFilter: 'blur(18px)', backgroundColor: tokens.colorNeutralBackgroundAlpha },
 });
 
-export function useInputPanel(editor: RefObject<HTMLDivElement>, blocked: boolean) {
+export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefObject<HTMLInputElement>,
+  restoreEditor: () => void, blocked: boolean) {
   const [mobile, setMobile] = useState(() => matchMedia('(max-width: 767px)').matches);
-  const [open, setOpen] = useState(false);
   const { gif, setGif, refresh } = useInputTab();
+  const [open, setOpen] = useState(false);
   const [expanded, expand] = useState(false);
-  const [height, setHeight] = useState(0);
-  const [covered, cover] = useState(0);
-  const [switching, switchToKeyboard] = useState(false);
-  const lastKeyboard = useRef(0);
-  const lastWidth = useRef(innerWidth);
+  const [present, setPresent] = useState(false);
+  const surface = useRef<HTMLDivElement>(null);
+  const openPicker = useRef<() => void>();
+  const picking = useRef<'idle' | 'choosing' | 'unfocused' | 'returning' | 'returned'>('idle');
+  const [heldSize, hold] = useState<number>();
+  const close = useCallback(() => {
+    setOpen(false);
+    expand(false);
+  }, []);
   useEffect(() => {
-    if (!blocked && !open && !gif) return prepareFirstRows();
-  }, [mobile, blocked, open, gif]);
+    if (!blocked && !present && !gif) return prepareFirstRows();
+  }, [mobile, blocked, present, gif]);
+
   useLayoutEffect(() => {
+    const field = editor.current;
+    const file = fileInput.current;
+    const chat = field?.closest<HTMLElement>('[data-chat-viewport]');
+    const stage = chat?.parentElement;
+    if (!field || !file || !chat || !stage || blocked) return;
     const viewport = window.visualViewport;
     const query = matchMedia('(max-width: 767px)');
-    const measure = () => {
+    let editingWindow: { width: number; height: number } | undefined;
+    let pending: { height: number; timeout: number; events: AbortController } | undefined;
+    let frame = 0;
+    const reset = () => {
+      editingWindow = undefined;
+      chat.style.removeProperty('--chat-top');
+      chat.style.removeProperty('--chat-visible');
+      chat.style.removeProperty('--chat-full');
+      chat.style.removeProperty('--chat-covered');
+    };
+    const cancelLaunch = () => {
+      if (!pending) return;
+      window.clearTimeout(pending.timeout);
+      pending.events.abort();
+      pending = undefined;
+    };
+    const launch = (editing: boolean) => {
+      if (pending) {
+        cancelLaunch();
+        if (!query.matches || document.hidden || !document.hasFocus() || !navigator.userActivation.isActive ||
+            !field.isContentEditable || field.closest('[inert]') || document.activeElement !== document.body) return;
+      }
+      picking.current = editing ? 'choosing' : 'unfocused';
+      reset();
+      file.click();
+    };
+    const availableHeight = () => Math.min(stage.clientHeight, viewport?.height ?? Infinity);
+    openPicker.current = () => {
+      if (!query.matches) return file.click();
+      if (pending) return;
+      if (document.activeElement !== field) return launch(false);
+      const full = Math.max(stage.clientHeight, editingWindow?.height ?? 0);
+      const contracted = Math.round(availableHeight()) < full && (!viewport || viewport.scale === 1);
+      field.blur();
+      // 原生窗口切走时可能冻结尚未归还的输入法区域。只在已有遮挡且能检查用户激活时等待。
+      if (!contracted || !navigator.userActivation?.isActive) return launch(true);
+      const events = new AbortController();
+      pending = { height: full, timeout: window.setTimeout(() => launch(true), 450), events };
+      for (const name of ['pointerdown', 'keydown', 'focusin']) {
+        document.addEventListener(name, cancelLaunch, { capture: true, signal: events.signal });
+      }
+      window.addEventListener('blur', cancelLaunch, { signal: events.signal });
+      schedule();
+    };
+    const layout = () => {
+      frame = 0;
+      if (pending && Math.round(availableHeight()) >= pending.height) launch(true);
+      if (!query.matches || document.hidden || picking.current !== 'idle' ||
+          (viewport && (viewport.scale !== 1 || viewport.height <= 0))) {
+        reset();
+        return;
+      }
+      const height = stage.clientHeight;
+      if (editingWindow && editingWindow.width !== stage.clientWidth) reset();
+      // 窗口已为键盘缩小时，未平移的视觉视口可能再扣一次相同遮挡。只选一个高度来源。
+      const full = Math.max(height, editingWindow?.height ?? 0);
+      const panned = (viewport?.offsetTop ?? 0) > 0;
+      const visible = height < full && !panned ? height : Math.min(height, viewport?.height ?? height);
+      if (editingWindow && full === height && visible === height && document.activeElement !== field) {
+        editingWindow = undefined;
+        chat.style.removeProperty('--chat-full');
+      }
+      if (Math.round(visible) < height) {
+        chat.style.setProperty('--chat-visible', visible + 'px');
+        chat.style.setProperty('--chat-top', (viewport?.offsetTop ?? 0) + 'px');
+      } else {
+        chat.style.removeProperty('--chat-visible');
+        chat.style.removeProperty('--chat-top');
+      }
+      if (Math.round(visible) < full) chat.style.setProperty('--chat-covered', full - visible + 'px');
+      else chat.style.removeProperty('--chat-covered');
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(layout);
+    };
+    const edit = (event: Event) => {
+      if (!query.matches || !(event.target instanceof Element)) return;
+      const switching = event.type === 'pointerdown' && event.target.closest('[data-input-pill] button[aria-expanded="true"]');
+      if (!switching && event.target !== field && !event.target.matches('input[type="search"]')) return;
+      // 系统恢复焦点不等于再次请求输入。已有焦点的编辑器也能通过触摸或键入开启下一次编辑。
+      if (event.type === 'focusin' && event.target === field && picking.current !== 'idle' &&
+          !surface.current?.hasAttribute('data-panel-open')) return;
+      if (editingWindow && picking.current === 'idle') return;
+      picking.current = 'idle';
+      editingWindow ??= { width: stage.clientWidth, height: stage.clientHeight };
+      chat.style.setProperty('--chat-full', editingWindow.height + 'px');
+      if (!switching) schedule();
+    };
+    const breakpoint = () => {
+      cancelLaunch();
       setMobile(query.matches);
-      if (Math.abs(lastWidth.current - innerWidth) > 40) lastKeyboard.current = 0;
-      lastWidth.current = innerWidth;
-      const bottom = query.matches && viewport && viewport.scale === 1
-        ? Math.max(0, Math.round(innerHeight - viewport.height - viewport.offsetTop)) : 0;
-      cover(bottom);
-      if (bottom > 100 && editor.current === document.activeElement) lastKeyboard.current = bottom;
-      setHeight(Math.min(innerHeight * .52, lastKeyboard.current || Math.max(228, Math.round(innerHeight * .38))));
+      schedule();
     };
-    measure();
-    viewport?.addEventListener('resize', measure);
-    viewport?.addEventListener('scroll', measure);
-    window.addEventListener('resize', measure);
+    const hide = () => {
+      cancelLaunch();
+      cancelAnimationFrame(frame);
+      frame = 0;
+      reset();
+      if (!query.matches) return;
+      const active = document.activeElement;
+      if (active === field) field.blur();
+      else if (active instanceof HTMLInputElement && chat.contains(active)) active.blur();
+    };
+    const resume = () => {
+      if (document.hidden) return;
+      const active = document.activeElement;
+      if (picking.current === 'returning') {
+        if (!document.hasFocus()) return;
+        picking.current = 'returned';
+        if (query.matches && field.isContentEditable && !field.closest('[inert]') &&
+            (active === document.body || active === file)) restoreEditor();
+      }
+      schedule();
+    };
+    const visibility = () => document.hidden ? hide() : resume();
+    const finishPicking = () => {
+      if (picking.current === 'choosing') picking.current = 'returning';
+      else if (picking.current === 'unfocused') picking.current = 'returned';
+      resume();
+    };
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    query.addEventListener('change', breakpoint, options);
+    viewport?.addEventListener('resize', schedule, options);
+    viewport?.addEventListener('scroll', schedule, options);
+    window.addEventListener('resize', schedule, options);
+    window.addEventListener('focus', resume, options);
+    window.addEventListener('pageshow', resume, options);
+    window.addEventListener('pagehide', hide, options);
+    document.addEventListener('visibilitychange', visibility, options);
+    for (const name of ['pointerdown', 'focusin', 'beforeinput', 'keydown']) chat.addEventListener(name, edit, options);
+    file.addEventListener('change', finishPicking, options);
+    file.addEventListener('cancel', finishPicking, options);
+    layout();
     return () => {
-      viewport?.removeEventListener('resize', measure);
-      viewport?.removeEventListener('scroll', measure);
-      window.removeEventListener('resize', measure);
+      cancelLaunch();
+      openPicker.current = undefined;
+      events.abort();
+      cancelAnimationFrame(frame);
+      reset();
     };
-  }, [editor]);
-  const close = () => { setOpen(false); expand(false); switchToKeyboard(false); };
-  useEffect(() => { if (!mobile || blocked) close(); }, [mobile, blocked]);
+  }, [editor, fileInput, restoreEditor, blocked]);
+
+  // 视口变化只裁掉面板已覆盖的部分。最后一段变化结束后才释放差额，键盘没有改变视口时也能退场。
+  useLayoutEffect(() => {
+    const node = surface.current;
+    const chat = node?.closest<HTMLElement>('[data-chat-viewport]');
+    if (!node || !chat || heldSize === undefined) return;
+    const release = () => hold(undefined);
+    let previous = chat.clientHeight;
+    let timer = window.setTimeout(release, 600);
+    const resize = () => {
+      if (previous === chat.clientHeight) return;
+      previous = chat.clientHeight;
+      window.clearTimeout(timer);
+      if (!node.offsetHeight) {
+        setPresent(false);
+        release();
+      } else timer = window.setTimeout(release, 150);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(chat);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [heldSize]);
+
+  useLayoutEffect(() => {
+    if (!mobile || blocked) {
+      picking.current = 'idle';
+      close();
+      hold(undefined);
+      setPresent(false);
+      return;
+    }
+    if (open || !present || heldSize !== undefined) return;
+    let current = true;
+    const finish = () => {
+      if (!current) return;
+      const active = surface.current?.getAnimations().filter(a => a.playState === 'running') ?? [];
+      if (active.length) {
+        // CSS 改变目标会取消旧过渡，只有最后一段结束才能卸载面板。
+        void Promise.allSettled(active.map(effect => effect.finished)).then(finish);
+        return;
+      }
+      setPresent(false);
+    };
+    finish();
+    return () => { current = false; };
+  }, [mobile, blocked, open, present, close, heldSize]);
+
   useEffect(() => {
     if (!open) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('[role="dialog"]')) close(); };
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Element && event.target.closest('[data-message-history]')) close();
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !document.querySelector('[role="dialog"]')) close();
     };
     window.addEventListener('keydown', dismiss);
-    document.addEventListener('pointerdown', outside);
-    return () => { window.removeEventListener('keydown', dismiss); document.removeEventListener('pointerdown', outside); };
-  }, [open]);
-  useEffect(() => {
-    if (!switching) return;
-    const timer = window.setTimeout(close, 420);
-    return () => window.clearTimeout(timer);
-  }, [switching]);
-  const keyboard = () => {
-    if (!open) return;
-    switchToKeyboard(true);
-    expand(false);
-    editor.current?.focus({ preventScroll: true });
-  };
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [open, close]);
+
   const show = () => {
+    hold(undefined);
     refresh();
-    if (covered > 100) { lastKeyboard.current = covered; setHeight(covered); }
     editor.current?.blur();
+    setPresent(true);
     setOpen(true);
-    switchToKeyboard(false);
   };
-  const keyboardSpace = covered > 60 ? covered : 0;
-  const total = !open ? keyboardSpace : expanded
-    ? Math.max(height, Math.round(innerHeight * .7)) : Math.max(height, keyboardSpace);
-  return { mobile, open, gif, setGif, refresh, show, close, expanded, expand, keyboard, total, switching,
-    covered: keyboardSpace, panelSize: expanded ? Math.max(0, total - keyboardSpace) : height };
+  const keyboard = () => {
+    picking.current = 'idle';
+    const node = surface.current;
+    if (node) hold(parseFloat(getComputedStyle(node).getPropertyValue('--cc-panel-size')) || node.offsetHeight);
+    close();
+  };
+  const pickImage = () => openPicker.current?.();
+  return { mobile, open, gif, setGif, refresh, show, close, keyboard, heldSize, expanded, expand, surface, present, pickImage };
 }
 
 const recentByEditor = new WeakMap<HTMLElement, string[]>();
@@ -443,10 +618,10 @@ const Symbols = memo(function Symbols({ editor, pick, expand }: {
   </>;
 });
 
-export function InputPanel({ editor, conversationId, canSend, close, input, expand, gif, switchTab, switching, desktop }: {
+export function InputPanel({ editor, conversationId, canSend, close, input, expand, gif, switchTab, desktop }: {
   desktop?: { className: string; disabled: boolean; onOpen: () => void; onInsert: (sticker: ImageAttachment, preview: File) => void };
   editor: RefObject<HTMLDivElement>;
-  gif: boolean; switchTab: (gif: boolean) => void; switching: boolean;
+  gif: boolean; switchTab: (gif: boolean) => void;
   conversationId: string; canSend: boolean; close: () => void; input: (value: string) => void; expand: (value: boolean) => void;
 }) {
   const styles = stylesFor();
@@ -459,7 +634,7 @@ export function InputPanel({ editor, conversationId, canSend, close, input, expa
   }, [editor]);
   return <StickerPicker conversationId={conversationId} canSend={canSend} gif={gif}
     {...(desktop ?? { onClose: close })}
-    renderPanel={(library, present) => <div className={mergeClasses(styles.panel, desktop && styles.desktop, switching && styles.switching)} data-input-panel>
+    renderPanel={(library, present) => <div className={mergeClasses(styles.panel, desktop && styles.desktop)} data-input-panel>
     {gif ? library : present && <Symbols editor={editor} pick={pick} expand={desktop ? undefined : expand} />}
     <div className={styles.tabs} role="group" aria-label="输入面板"
       onPointerDown={event => event.preventDefault()}>
@@ -467,7 +642,9 @@ export function InputPanel({ editor, conversationId, canSend, close, input, expa
       <Button className={styles.tab} appearance="subtle" aria-pressed={!gif} onClick={() => switchTab(false)}>表情符号</Button>
       <Button className={styles.tab} appearance="subtle" aria-pressed={gif} onClick={() => switchTab(true)}>GIF</Button>
     </div>
-    {!gif && <Button className={styles.erase} shape="circular" appearance="subtle" aria-label="退格" icon={<BackspaceRegular />}
+    {!desktop && !gif && <Button className={mergeClasses(styles.corner, styles.dismiss)} shape="circular" appearance="subtle"
+      aria-label="关闭表情符号" icon={<DismissRegular />} onClick={close} />}
+    {!gif && <Button className={mergeClasses(styles.corner, styles.erase)} shape="circular" appearance="subtle" aria-label="退格" icon={<BackspaceRegular />}
       onPointerDown={event => event.preventDefault()} onClick={() => input('')} />}
   </div>} />;
 }

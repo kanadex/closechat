@@ -37,7 +37,8 @@ const useStyles = makeStyles({
   },
   chatPane: { display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, backgroundColor: tokens.colorNeutralBackground1 },
   // 窄屏时同一个 /messages/:id 直接把聊天面板铺满视口：不新增路由，也不改外壳几何。
-  chatPaneFullscreen: { '@media (max-width: 767px)': { position: 'fixed', inset: 0, zIndex: 12 } },
+  chatStage: { display: 'contents', '@media (max-width: 767px)': { display: 'block', position: 'fixed',
+    inset: 0, zIndex: 12, overflow: 'clip', backgroundColor: tokens.colorNeutralBackground1 } },
   hiddenNarrow: { '@media (max-width: 767px)': { display: 'none' } },
   listHeader: { '@container conversation-list (max-width: 160px)': { '& > header': { paddingInline: '6px', gap: '2px', flexWrap: 'wrap' } } },
   listBody: { flexGrow: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0 },
@@ -134,17 +135,19 @@ export function MessagesPage({ conversationId, forwardGroupId, search }: { searc
         <div className={styles.listSplit} role="separator" aria-label="调整会话列表宽度" aria-orientation="vertical" tabIndex={0}
           aria-valuemin={listWidthBounds.min} aria-valuemax={listWidthBounds.max} aria-valuenow={Math.round(split.value)} {...split.handle} />
       </section>
-      <section className={mergeClasses(styles.chatPane, conversationId ? '' : styles.hiddenNarrow, conversationId ? styles.chatPaneFullscreen : '')}>
-        {active
-          ? forwardGroupId
-            ? <ForwardRecordPane key={forwardGroupId} conversation={active} groupId={forwardGroupId} />
-            : <ChatPane key={active.conversation_id} conversation={active} />
-          : (
-            <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
-              <EmptyState title="选择一个会话" description="消息与好友是两个独立列表，未读与在线状态各自更新" />
-            </div>
-          )}
-      </section>
+      <div data-chat-stage className={mergeClasses(styles.chatStage, !conversationId && styles.hiddenNarrow)}>
+        <section data-chat-viewport className={styles.chatPane}>
+          {active
+            ? forwardGroupId
+              ? <ForwardRecordPane key={forwardGroupId} conversation={active} groupId={forwardGroupId} />
+              : <ChatPane key={active.conversation_id} conversation={active} />
+            : (
+              <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
+                <EmptyState title="选择一个会话" description="消息与好友是两个独立列表，未读与在线状态各自更新" />
+              </div>
+            )}
+        </section>
+      </div>
     </div>
   );
 }

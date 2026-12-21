@@ -1,7 +1,7 @@
 /*
  * Account sticker library: the composer trigger, library grid, album upload and delete.
- * Previews are decrypted locally through the device-scoped MediaScheduler; sending materializes a media id
- * and hands it to the shared outbox so the ordinary WS commit path remains the only sender.
+ * Previews are decrypted locally through the device-scoped MediaScheduler; direct sends and draft inserts
+ * share the outbox's encrypted sticker reference and background upload path.
  */
 import { memo, startTransition, useDeferredValue, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -20,6 +20,7 @@ import { formatBytes } from '../format.ts';
 import { sessionStore, useStore, useMessagePreferences } from '../stores.ts';
 import { AppPopover } from '../surface-motion.tsx';
 import { ConfirmDialog } from '../ui.tsx';
+import { stickerPart } from '../outbox.ts';
 import { sharedChat } from '../session-channel.ts';
 
 const useStyles = makeStyles({
@@ -32,7 +33,7 @@ const useStyles = makeStyles({
       boxSizing: 'border-box', paddingBottom: '62px', overscrollBehavior: 'contain' } },
   embedded: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, paddingInline: '8px',
     '& [data-library-content]': { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' },
-    '& [data-library-grid]': { maxHeight: 'none', paddingBottom: '58px' } },
+    '& [data-library-grid]': { maxHeight: 'none', paddingBottom: 'calc(50px + var(--picker-edge, 8px))' } },
   gif: { position: 'absolute', bottom: '3px', left: '3px', backgroundColor: 'rgba(0,0,0,.68)', color: 'white',
     fontSize: '11px', padding: '1px 4px', borderRadius: tokens.borderRadiusMedium },
   header: { position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', gap: '4px', minHeight: '32px' },
@@ -55,8 +56,6 @@ const useStyles = makeStyles({
   tileImage: { display: 'block', maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto',
     objectFit: 'contain', pointerEvents: 'none' },
   loading: { paddingBlock: '12px' },
-  tileOverlay: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
-    backgroundColor: tokens.colorNeutralBackgroundAlpha },
   deleteBadge: { position: 'absolute', top: '2px', right: '2px', width: '20px', height: '20px',
     borderRadius: tokens.borderRadiusCircular, display: 'grid', placeItems: 'center',
     backgroundColor: tokens.colorPaletteRedBackground3, color: tokens.colorNeutralForegroundOnBrand, fontSize: '14px' },
@@ -150,7 +149,7 @@ const StickerSkeleton = memo(function StickerSkeleton({ item }: { item: LibraryI
 });
 
 // 行的高度由四列等宽和间距决定，观察范围与图像是否就绪无关。
-function StickerRow({ items, sending, ...props }: GridProps & { items: LibraryItem[]; sending: ReadonlySet<string> }) {
+function StickerRow({ items, ...props }: GridProps & { items: LibraryItem[] }) {
   const styles = useStyles();
   const row = useRef<HTMLDivElement>(null);
   const [region, setRegion] = useState<Region>('away');
@@ -160,7 +159,7 @@ function StickerRow({ items, sending, ...props }: GridProps & { items: LibraryIt
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
     {(region !== 'away' || focused) && <div className={styles.cells}>
       {items.map(sticker => <StickerTile key={sticker.id} {...props} sticker={sticker}
-        visible={region === 'visible'} sending={sending.has(sticker.id)} />)}
+        visible={region === 'visible'} />)}
     </div>}
   </div>;
 }
@@ -191,8 +190,8 @@ function subscribeDecoded(reads: MediaScheduler, id: string, variant: 'preview' 
   };
 }
 
-const StickerTile = memo(function StickerTile({ sticker, managing, sending, disabled, choose, direct, authKey, reduced, visible }: GridProps & {
-  sticker: LibraryItem; sending: boolean; visible: boolean;
+const StickerTile = memo(function StickerTile({ sticker, managing, disabled, choose, direct, authKey, reduced, visible }: GridProps & {
+  sticker: LibraryItem; visible: boolean;
 }) {
   const styles = useStyles();
   const [preview, setPreview] = useState<{ blob: Blob; url: string } | null>();
@@ -218,9 +217,10 @@ const StickerTile = memo(function StickerTile({ sticker, managing, sending, disa
   const url = (visible && animate && motion) || preview?.url;
   const failed = preview === null;
   return <button type="button" className={mergeClasses(styles.tile, managing && styles.manageTile)} draggable={false}
-    disabled={disabled || sending || (!managing && !failed && !preview)}
+    disabled={disabled || (!managing && !failed && !preview)}
     aria-busy={!failed && !preview}
     aria-label={managing ? '删除表情' : failed ? '重试加载表情' : direct ? '发送表情' : '插入表情'}
+    onPointerDown={event => { if (!direct && !managing && preview) event.preventDefault(); }}
     onClick={() => {
       if (managing || preview) choose(sticker, preview?.blob);
       else if (failed) { setPreview(undefined); setAttempt(value => value + 1); }
@@ -228,7 +228,6 @@ const StickerTile = memo(function StickerTile({ sticker, managing, sending, disa
     {failed ? <span>重试</span> : url ? <img className={styles.tileImage} src={url} decoding="async" alt="表情" draggable={false} />
       : <StickerSkeleton item={sticker} />}
     {sticker.mime === 'image/gif' && !animate && <span className={styles.gif}>GIF · {formatBytes(sticker.bytes)}</span>}
-    {sending && !managing && <span className={styles.tileOverlay}><Spinner size="tiny" /></span>}
     {managing && <span className={styles.deleteBadge}><DeleteRegular /></span>}
   </button>;
 });
@@ -259,8 +258,6 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [managing, setManaging] = useState(false);
-  const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
-  const sendingRef = useRef(new Set<string>());
   const [pendingDelete, setPendingDelete] = useState<ImageAttachment | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [upload, setUpload] = useState<{ fraction: number } | null>(null);
@@ -304,17 +301,11 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
   }, [open, gif, load]);
 
   async function sendSticker(sticker: ImageAttachment) {
-    if (!canSend || sendingRef.current.has(sticker.id)) return;
-    sendingRef.current.add(sticker.id);
-    setSending(new Set(sendingRef.current));
+    if (!canSend) return;
     try {
-      const attachment = await openMediaResult<ImageAttachment>(api.materializeSticker(sticker.id, conversationId));
-      await sharedChat.enqueueMedia(conversationId, randomUuid(), attachment);
+      await sharedChat.enqueue(conversationId, randomUuid(), { text: '', images: [stickerPart(sticker, 0)] });
     } catch (error) {
       toast.error('表情发送失败', error);
-    } finally {
-      sendingRef.current.delete(sticker.id);
-      setSending(new Set(sendingRef.current));
     }
   }
 
@@ -412,7 +403,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
             </div>
             : <div className={styles.grid} data-library-grid aria-label="我的表情">
               {rows.map(items => <StickerRow key={items[0]!.id} items={items} direct={direct}
-                observe={observe} reduced={reduced} authKey={authKey} managing={managing} sending={sending}
+                observe={observe} reduced={reduced} authKey={authKey} managing={managing}
                 disabled={managing ? deleting : (!canSend || !ready)} choose={choose} />)}
             </div>}
         </div>

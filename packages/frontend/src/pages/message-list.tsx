@@ -97,6 +97,10 @@ const useStyles = makeStyles({
     // 滚动条常驻占位：宽度变化会让文字重新换行，行高跟着抖动，测出的高度就失去意义。
     overflowAnchor: 'none', scrollbarGutter: 'stable', flexGrow: 1, overflowY: 'auto', minHeight: 0, padding: '0 16px',
     position: 'relative',
+    '@media (max-width: 767px)': {
+      marginBottom: 'calc(0px - var(--chat-overlap, 0px))', paddingBottom: 'var(--chat-overlap, 0px)',
+      scrollPaddingBottom: 'var(--chat-overlap, 0px)',
+    },
   },
   // Use real sizes. Only this list owns anchoring, so native compensation
   // cannot double-apply the same insertion or deletion.
@@ -126,6 +130,7 @@ const useStyles = makeStyles({
     padding: '8px 12px', borderRadius: tokens.borderRadiusLarge, backgroundColor: tokens.colorNeutralBackground2,
     whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: tokens.fontSizeBase300,
     width: 'fit-content', maxWidth: '100%',
+    '&[data-sending-motion]': { position: 'relative', zIndex: 5, pointerEvents: 'none' },
   },
   touchBubble: { '@media (pointer: coarse), (max-width: 767px)': {
     userSelect: 'none', WebkitTouchCallout: 'none', '& img': { WebkitUserDrag: 'none' },
@@ -502,7 +507,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           </time>
           {!props.readOnly && (message.status === 'uploading' || message.status === 'sending')
             ? <span role="status" className={styles.bubbleSpinner}
-              aria-label={message.status === 'uploading' ? '正在上传图片' : '正在发送消息'}>
+              aria-label={message.status === 'uploading' && images.some(item => item.attachment.presentation !== 'sticker') ? '正在上传图片' : '正在发送消息'}>
               <Spinner size="tiny" />
             </span> : null}
           {!props.readOnly && message.status === 'failed' ? <>
@@ -852,6 +857,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         Math.abs(element.scrollTop-limit) <= 1 && extents.current.length) return;
     if(outside(element))return;
     const movement = element.scrollTop - lastScrollTop.current;
+    // 自己写入的滚动位置已同步到 ref。事件到达时可见高度可能已经是下一帧的值。
+    if (movement === 0 && element.style.getPropertyValue('--chat-overlap')) return;
     if (movement && !props.selecting && anchorFrame.current !== undefined) {
       window.cancelAnimationFrame(anchorFrame.current);
       anchorFrame.current = undefined;
@@ -932,6 +939,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     discardShift();
     element.scrollTop = element.scrollHeight;
     lastScrollTop.current = element.scrollTop;
+    atBottom.current = !timeline.hasNewer;
   }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, target]);
 
   useLayoutEffect(() => {
@@ -1014,10 +1022,26 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     const body = element?.querySelector<HTMLElement>('[data-history-body]');
     if (!element || !body) return;
     let width = element.clientWidth;
+    let visibleHeight = element.parentElement?.clientHeight ?? element.clientHeight;
     const sizes = new WeakMap<Element,number>();
     const watch = new ResizeObserver(changes => {
       for (const change of changes) {
         sizes.set(change.target, change.borderBoxSize?.[0]?.blockSize ?? (change.target as HTMLElement).offsetHeight);
+      }
+      const viewport = changes.find(entry => entry.target === element);
+      const resized = viewport && Math.abs(visibleHeight - viewport.contentRect.height) > .01;
+      const overlap = element.style.getPropertyValue('--chat-overlap');
+      const previousGap = resized && overlap ? element.scrollHeight - parseFloat(overlap) - visibleHeight - lastScrollTop.current : Infinity;
+      if (viewport) visibleHeight = viewport.contentRect.height;
+      // 面板连续改变可读高度。上一帧的跟随滚动不能使下一帧丢失贴底意图。
+      const followResize = resized && overlap &&
+        (atBottom.current || Math.abs(previousGap) <= 2) && !timelineRef.current.hasNewer &&
+        !touching.current && !pendingShift.current &&
+        !selectionAnchor.current && !locating.current && !restoring.current && !outside(element);
+      if (followResize) {
+        atBottom.current = true;
+        element.scrollTop = element.scrollHeight;
+        lastScrollTop.current = element.scrollTop;
       }
       const next:RowExtent[] = [];
       for (const {node,key,message} of ordered.current) {
@@ -1033,8 +1057,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         correctSelectionAnchor();
         return;
       }
-      if (!before.length || reflow || !width || locating.current || restoring.current || forcePin.current) return;
-      const bottom = element.clientHeight + lastScrollTop.current + pendingShift.current;
+      if (followResize || !before.length || reflow || !width || locating.current || restoring.current || forcePin.current) return;
+      const bottom = visibleHeight + lastScrollTop.current + pendingShift.current;
       const delta = readingShift(before, next, bottom);
       const pinned = atBottom.current && !timelineRef.current.hasNewer && !touching.current &&
         performance.now() - lastScrollAt.current > 160;

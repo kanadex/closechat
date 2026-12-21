@@ -3,24 +3,24 @@
  * 底栏提交收起布局后在原气泡上播放一次过渡，结束或中断时归还布局。
  */
 type Origin = {
-  id: string; editor: HTMLElement; field: DOMRect; line: DOMRect; right: number; at: number;
-  font: number; color: string; rows: Map<HTMLElement, number>; accept: () => void; released: boolean;
+  id: string; editor: HTMLElement; field: DOMRect; line: DOMRect; at: number;
+  rows: Map<HTMLElement, number>; accept: () => void; released: boolean;
 };
 const origins = new WeakMap<HTMLElement, Origin>();
 const flights = new WeakMap<HTMLElement, { bubble: HTMLElement; finish: () => void }>();
 const reduceMotion = '(prefers-reduced-motion: reduce)';
 
-// 时间、正文横移、气泡抬升、右缘离开输入栏、背景显色。右缘最后才让出头像的位置。
+// 时间、左缘收拢、上移、显现。横向运动在离开编辑区之前完成。
 const trajectory = [
-  [0, 0, 0, 0, 0],
-  [.07, .24, .01, 0, .13],
-  [.16, .64, .11, .01, .37],
-  [.26, .89, .32, .09, .67],
-  [.37, .97, .53, .36, .88],
-  [.48, 1, .71, .68, 1],
-  [.62, 1, .87, .94, 1],
-  [.79, 1, .98, 1, 1],
-  [1, 1, 1, 1, 1],
+  [0, 0, 0, .52],
+  [.07, .32, .01, .59],
+  [.16, .78, .11, .72],
+  [.26, .98, .32, .88],
+  [.34, 1, .49, 1],
+  [.48, 1, .71, 1],
+  [.62, 1, .87, 1],
+  [.79, 1, .98, 1],
+  [1, 1, 1, 1],
 ] as const;
 
 function firstLine(element: HTMLElement) {
@@ -44,11 +44,9 @@ export function measureSend(pane: HTMLElement, editor: HTMLElement, id: string, 
     const box = row.getBoundingClientRect();
     if (box.bottom > view.top && box.top < view.bottom) rows.set(row, box.top);
   }
-  const style = getComputedStyle(editor);
   const field = editor.getBoundingClientRect();
   const line = firstLine(editor);
-  origins.set(list, { id, editor, field, line, right: pill.getBoundingClientRect().right - 4,
-    font: parseFloat(style.fontSize), color: style.color, rows, accept, released: false, at: performance.now() });
+  origins.set(list, { id, editor, field, line, rows, accept, released: false, at: performance.now() });
 }
 
 // 入队应答和本地行可按任意顺序到达。引用栏、附件栏退出布局后才有真实落点。
@@ -93,17 +91,14 @@ export function playSendMotion(list: HTMLElement) {
   const start = source.field;
   const line = source.line;
   const end = text && firstLine(text);
-  const simple = !!end && !bubble.querySelector('[data-reply-to], [data-media-preview]');
-  const style = getComputedStyle(bubble);
-  const radius = parseFloat(style.borderTopLeftRadius);
-  const color = style.color, fill = style.backgroundColor, font = parseFloat(style.fontSize);
-  const slot = holder.getBoundingClientRect();
-  const left = end ? line.left - (end.left - target.left) : start.left;
-  const height = Math.min(start.height, target.height);
-  const top = simple && start.height <= 42
-    ? line.top + (line.height - end.height) / 2 - (end.top - target.top)
-    : start.top + (start.height - height) / 2;
-  const right = Math.max(source.right, left + 1);
+  const simple = text && end && start.height <= 42 && text.getClientRects().length === 1 &&
+    !bubble.querySelector('[data-reply-to], [data-media-preview]');
+  const extra = simple ? Math.max(0, end.left - line.left) : 0;
+  const copy = extra > 0 ? text : null;
+  const display = copy?.style.display ?? '';
+  const dy = simple
+    ? line.top - end.top + (line.height - end.height) / 2
+    : start.bottom - target.bottom;
   const timing = { duration: 240, fill: 'both' as const };
   const animations: Animation[] = [];
   const changes: Array<[HTMLElement, number]> = [];
@@ -113,17 +108,13 @@ export function playSendMotion(list: HTMLElement) {
     if (Math.abs(delta) >= 1 && Math.abs(delta) <= list.clientHeight) changes.push([previous, delta]);
   }
 
-  // 保持列表测量盒不变，让原气泡跨过滚动裁剪区。回执继续更新同一节点。
-  const holderStyle = holder.getAttribute('style');
-  const bubbleStyle = bubble.getAttribute('style');
   const effects = new AbortController();
   const finish = () => {
     if (flights.get(list)?.finish !== finish) return;
     flights.delete(list);
     effects.abort();
     for (const animation of animations) animation.cancel();
-    if (holderStyle === null) holder.removeAttribute('style'); else holder.setAttribute('style', holderStyle);
-    if (bubbleStyle === null) bubble.removeAttribute('style'); else bubble.setAttribute('style', bubbleStyle);
+    if (copy) copy.style.display = display;
     delete bubble.dataset.sendingMotion;
     delete source.editor.dataset.sendOrigin;
   };
@@ -131,32 +122,37 @@ export function playSendMotion(list: HTMLElement) {
   const options = { signal: effects.signal };
   window.addEventListener('closechat:invalidate', finish, options);
   window.addEventListener('resize', finish, options);
+  window.visualViewport?.addEventListener('resize', finish, options);
   document.addEventListener('visibilitychange', finish, options);
   motion.addEventListener('change', finish, options);
   list.addEventListener('pointerdown', finish, options);
   list.addEventListener('wheel', finish, options);
   try {
-    Object.assign(holder.style, { width: slot.width + 'px', height: slot.height + 'px' });
-    Object.assign(bubble.style, { position: 'fixed', top: '0', left: '0', zIndex: '5', pointerEvents: 'none',
-      maxWidth: 'none', width: target.width + 'px', height: target.height + 'px', boxSizing: 'border-box',
-      overflow: 'hidden', contain: 'layout paint', transformOrigin: 'top left' });
-    const base = bubble.getBoundingClientRect();
-    const mix = (a: number, b: number, t: number) => a + (b - a) * t;
-    const frames = trajectory.map(([offset, x, y, edge, ink]) => {
-      const l = mix(left, target.left, x);
-      const r = mix(right, target.right, edge);
-      const t = mix(top, target.top, y);
-      return {
-        offset, transform: 'translate3d(' + (l - base.left) + 'px,' + (t - base.top) + 'px,0)',
-        width: Math.max(1, r - l) + 'px', height: mix(height, target.height, y) + 'px',
-        borderRadius: mix(Math.min(22, height / 2), radius, y) + 'px',
-        backgroundColor: 'color-mix(in srgb, ' + fill + ' ' + (100 * ink) + '%, transparent)',
-        color: 'color-mix(in srgb, ' + color + ' ' + (100 * x) + '%, ' + source.color + ')',
-        fontSize: (simple ? mix(source.font, font, x) : font) + 'px',
-      };
-    });
+    // 气泡绕右缘收拢，文字绕同一气泡的左缘反向缩放。两条轨迹共用时间轴，行宽始终等于最终排版宽度。
+    const frames: Keyframe[] = [];
+    const letters: Keyframe[] = [];
+    const inset = end ? end.left - target.left : 0;
+    for (const [index, [offset, x, y, opacity]] of trajectory.entries()) {
+      const scale = 1 + extra * (1 - x) / target.width;
+      frames.push({ offset, transformOrigin: '0 0', opacity,
+        transform: 'translate(' + (-extra * (1 - x)) + 'px,' + dy * (1 - y) + 'px) scaleX(' + scale + ')' });
+      if (!copy) continue;
+      const next = trajectory[index + 1];
+      // 两条线性插值曲线的乘积并不恒为一。按缩放比细分倒数曲线，限制单字在收拢时的伸缩。
+      const ratio = next ? scale / (1 + extra * (1 - next[1]) / target.width) : 1;
+      const steps = Math.max(1, Math.ceil(Math.log(ratio) / Math.log(1.1)));
+      for (let i = 0; i < steps; i++) {
+        const factor = Math.pow(ratio, -i / steps);
+        const progress = ratio > 1 ? (1 - factor) / (1 - 1 / ratio) : 0;
+        letters.push({ offset: offset + ((next?.[0] ?? offset) - offset) * progress,
+          transformOrigin: -inset + 'px center', transform: 'scaleX(' + 1 / (scale * factor) + ')' });
+      }
+    }
+    bubble.dataset.sendingMotion = '';
+    if (copy) copy.style.display = 'inline-block';
     const flight = bubble.animate(frames, timing);
     animations.push(flight);
+    if (copy) animations.push(copy.animate(letters, timing));
     for (const [previous, delta] of changes) {
       animations.push(previous.animate(trajectory.map(([offset, , y]) => ({
         offset, transform: 'translateY(' + (1 - y) * delta + 'px)',
@@ -166,11 +162,11 @@ export function playSendMotion(list: HTMLElement) {
     const meta = holder.nextElementSibling;
     for (const accessory of [avatar, meta]) {
       if (!accessory || accessory.contains(bubble)) continue;
-      animations.push(accessory.animate(trajectory.map(([offset, , y, edge]) => ({
-        offset, opacity: edge, transform: 'translateY(' + (1 - y) * (top - target.top) + 'px)',
+      const travel = Math.min(dy, view.bottom - accessory.getBoundingClientRect().bottom);
+      animations.push(accessory.animate(trajectory.map(([offset, , y]) => ({
+        offset, opacity: y, translate: '0px ' + (1 - y) * travel + 'px',
       })), timing));
     }
-    bubble.dataset.sendingMotion = '';
     source.editor.dataset.sendOrigin = '';
     flight.finished.then(finish, finish);
   } catch {

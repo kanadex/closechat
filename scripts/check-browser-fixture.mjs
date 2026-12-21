@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 
@@ -99,7 +100,7 @@ const page_html = `<!doctype html><meta charset="utf-8">
 </script>`;
 
 const checks = [];
-const check = (name, run) => checks.push({ name, run });
+const check = (name, run, options = {}) => checks.push({ name, run, options });
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 
 check('chat clock follows visible messages and yields to the next timestamp', async page => {
@@ -324,9 +325,20 @@ check('composer switches from a seven-column Unicode grid to the account GIF lib
       assert(await keys.locator('img').count() > 0, 'narrow picker lost the selected GIF tab');
       await page.locator('.picker footer').getByText('表情符号', { exact: true }).click();
     }
+    const close = page.getByRole('button', { name: '关闭表情符号', exact: true });
+    await close.click();
+    assert(!await keys.isVisible() && await page.evaluate(() => document.activeElement !== document.querySelector('#msg-input')),
+      'close should dismiss the picker without focusing the editor');
+    await page.locator('#btn-add').click();
     assert(await keys.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length === 7), 'symbol grid columns');
     await keys.locator('button').first().click();
     assert((await page.locator('#msg-input').textContent()).includes('😘'), 'symbol did not enter the editor');
+    const input = page.locator('#msg-input');
+    assert(await input.evaluate(el => document.activeElement !== el), 'mobile symbol summoned the keyboard');
+    await page.locator('#btn-add').click();
+    assert(!await keys.isVisible() && await input.evaluate(el => document.activeElement === el), 'keyboard switch lost focus');
+    await page.locator('#btn-add').click();
+    assert(await input.evaluate(el => document.activeElement !== el), 'picker kept the mobile editor focused');
     await page.locator('.picker footer').getByText('GIF', { exact: true }).click();
     assert(await keys.locator('img').count() > 0, 'account library is empty');
     await keys.locator('button').first().click();
@@ -336,13 +348,28 @@ check('composer switches from a seven-column Unicode grid to the account GIF lib
       document.querySelector('#btn-send').click();
       const bubble = document.querySelector('.bubble.own[data-sending-motion]');
       const keys = bubble?.getAnimations()[0]?.effect.getKeyframes();
-      return keys?.map(key => [parseFloat(key.left), parseFloat(key.width)]);
+      const flight = bubble?.getAnimations()[0];
+      flight?.pause();
+      const samples = keys?.map(key => {
+        flight.currentTime = key.offset * 240;
+        const box = bubble.getBoundingClientRect();
+        return [box.left,box.width];
+      });
+      flight?.play();
+      return samples;
     });
     assert(motion?.length >= 7 && motion[0][1] > motion.at(-1)[1], 'missing in-composer bubble contraction');
-    assert(Math.abs(motion[0][0] + motion[0][1] - motion[1][0] - motion[1][1]) < 1, 'right edge moved too early');
+    assert(motion.every(([left,width]) => Math.abs(left+width-motion.at(-1)[0]-motion.at(-1)[1]) < 1), 'right edge missed avatar gutter');
     await page.locator('[data-sending-motion]').waitFor({ state: 'detached' });
   }
   await page.locator('[data-width="960"]').click();
+  const editor = page.locator('#msg-input');
+  await editor.fill('');
+  await page.locator('.composer-toolbar [title="表情"]').click();
+  await page.locator('.picker.open .keys button').first().click();
+  await page.keyboard.type('x');
+  assert(await editor.evaluate(el => document.activeElement === el && el.querySelector('[data-draft-image]') &&
+    el.lastChild.textContent === 'x'), 'empty desktop editor lost the caret after inserting a sticker');
   await page.locator('.composer-toolbar [title="表情"]').click();
   const picker = page.locator('.picker.open');
   await picker.getByRole('button', { name: 'GIF', pressed: true }).waitFor();
@@ -369,6 +396,9 @@ check('mobile replies and images land at the released composer boundary in eithe
     section { height:42px; padding:0 42px; display:flex; align-items:center }
     [data-row-key] { display:flex; flex-direction:row-reverse; gap:10px; padding:0 16px 8px }
     [data-message-bubble] { width:204px; background:#dfd; border-radius:8px; overflow:hidden }
+    .short > div { display:flex; flex-direction:row-reverse; width:fit-content }
+    .short [data-message-bubble] { width:fit-content; font-size:14px; padding:6px 13px; max-width:100%;
+      background:linear-gradient(33deg, #bbc, #dfd); border-radius:15px 2px 9px 8px; box-shadow:1px 2px 3px #aaa }
     [data-reply-to] { height:30px } [data-media-preview] { height:140px }
   </style><main data-message-history></main>
   <footer><aside></aside><section><div contenteditable>发送</div></section></footer>`);
@@ -380,7 +410,7 @@ check('mobile replies and images land at the released composer boundary in eithe
     const editor = pane.querySelector('[contenteditable]');
     const shelf = pane.querySelector('aside');
     const samples = [];
-    for (const early of [false, true]) for (const height of [36, 91, 127]) {
+    for (const early of [false, true]) for (const height of [0, 36, 91, 127]) {
       const id = String(samples.length);
       list.replaceChildren();
       shelf.style.height = height + 'px';
@@ -397,6 +427,10 @@ check('mobile replies and images land at the released composer boundary in eithe
         (height === 91 ? '' : '<div data-reply-to>对方</div><span data-send-text>发送</span>') +
         (height === 36 ? '' : '<div data-media-preview></div>') +
         '</div></div><div style="height:26px"></div></div></div>';
+      if (!height) {
+        list.firstElementChild.classList.add('short');
+        list.querySelector('[data-message-bubble]').innerHTML = '<span data-send-text>i</span>';
+      }
       const bubble = list.querySelector('[data-message-bubble]');
       const rect = () => {
         const r = bubble.getBoundingClientRect();
@@ -411,12 +445,35 @@ check('mobile replies and images land at the released composer boundary in eithe
       }
       const flight = bubble.getAnimations()[0];
       if (!flight) throw Error('missing motion after composer commit');
-      flight.pause();
-      flight.currentTime = 239;
+      const tracks = bubble.getAnimations({ subtree: true });
+      for (const track of tracks) {
+        track.pause();
+        if (track.effect.getKeyframes().some(frame => 'minWidth' in frame || 'width' in frame || 'marginLeft' in frame))
+          throw Error('layout animation on bubble');
+      }
+      const snapshots = [];
+      if (!height) for (const ms of [0, 38, 64, 115, 190]) {
+        for (const track of tracks) track.currentTime = ms;
+        const css = getComputedStyle(bubble);
+        snapshots.push({ box: rect(), theme: [css.backgroundImage,css.borderRadius,css.boxShadow,css.fontSize],
+          position: css.position, text: bubble.firstChild.getBoundingClientRect().left,
+          letters: bubble.firstChild.getBoundingClientRect().width, layout: bubble.offsetWidth });
+      }
+      for (const track of tracks) track.currentTime = 239;
       const end = rect();
       flight.finish();
       await flight.finished;
       const final = rect();
+      if (!height) {
+        const css = getComputedStyle(bubble);
+        const theme = [css.backgroundImage,css.borderRadius,css.boxShadow,css.fontSize];
+        if (!snapshots.every(s => s.position !== 'fixed' && Math.abs(s.box[2] - final[2]) < 1 &&
+            s.layout === bubble.offsetWidth && Math.abs(s.letters - bubble.firstChild.getBoundingClientRect().width) < .5 &&
+            JSON.stringify(s.theme) === JSON.stringify(theme)) ||
+            snapshots[0].text >= snapshots[1].text || Math.abs(snapshots[2].box[0] - final[0]) > 7) {
+          throw Error('different bubble during contraction ' + JSON.stringify({ snapshots, final }));
+        }
+      }
       motion.playSendMotion(list);
       samples.push({ height, early, end, final, clean: !bubble.style.position &&
         !bubble.hasAttribute('data-sending-motion') && !editor.hasAttribute('data-send-origin') });
@@ -517,6 +574,371 @@ check('plugin prototype filters cards and opens details and logs at narrow width
   assert((await page.locator('pre').innerText()).includes('INFO'),'plugin log');
 });
 
+// Exercise production components and the SDK in memory. No service, account or LAN is involved.
+const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
+  colorScheme: 'dark', reducedMotion: 'no-preference' };
+let hostBundle;
+async function openHost(page, path) {
+  const sdk = readFileSync(new URL('../plugins/sdk/plugin-ui.js', import.meta.url), 'utf8').replace(/<\/script/gi, '<\\/script');
+  const html = '<!doctype html><html><head><script data-closechat-runtime>' + sdk + '</script></head>' +
+    '<body><button id="action">waiting</button><script>closechat.ready.then(({surface})=>{closechat.resize(128);' +
+    'if(surface.id==="settings"){closechat.menu.set([{id:"inspect",label:"Inspect"}]);' +
+    'closechat.menu.onAction(()=>document.getElementById("action").textContent="menu")}' +
+    'const a=document.getElementById("action");a.textContent="ready";a.onclick=()=>a.textContent="pressed"})</script></body></html>';
+  hostBundle ??= build({
+    write: false, bundle: true, format: 'esm', jsx: 'automatic', define: { 'import.meta.env': '{}' },
+    external: ['module'], loader: { '.svg':'dataurl', '.jpg':'dataurl', '.png':'dataurl' },
+    stdin: { loader: 'tsx', resolveDir: fileURLToPath(new URL('../packages/frontend/src/', import.meta.url)), contents: `
+      import { StrictMode } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { AppThemeProvider } from './theme.tsx';
+      import { AppToastProvider } from './feedback.tsx';
+      import { PageTransition } from './motion.tsx';
+      import { SettingsPage } from './pages/settings.tsx';
+      import { ChatComposer } from './pages/chat-composer.tsx';
+      import { pluginState } from './plugins/runtime.ts';
+      import { sessionStore } from './stores.ts';
+      import { navigate, usePath } from './router.tsx';
+      window.go = navigate;
+      sessionStore.set(s => ({...s,profile:{account_id:'fixture',username:'fixture',nickname:'Fixture'}}));
+      const slots = ['settings.page','appearance.accent'];
+      const bundle = {id:'fixture.host',name:'Fixture',version:'1.0.0',permissions:['ui.surface.v1','settings.page.v1'],
+        client:{slots,colors:[['blue','Blue','#1166aa']],surfaces:slots.map((slot,i)=>({
+          slot,id:i?'accent':'settings',title:'Fixture',html:${JSON.stringify(html)}}))}};
+      pluginState.set(s => ({...s,pending:false,ready:true,entries:[{bundle,active:true}]}));
+      function Screen() {
+        const path = usePath();
+        if(path === '/composer') return <div data-chat-stage style={{position:'fixed',inset:0}}>
+          <section data-chat-viewport style={{display:'flex',flexDirection:'column'}}>
+            <div data-message-history style={{flex:1}}/>
+            <ChatComposer isFriend canSend accountId="fixture" conversationId="fixture" onClearReply={()=>{}}/>
+          </section></div>;
+        return <PageTransition path="/settings"><SettingsPage/></PageTransition>;
+      }
+      createRoot(document.querySelector('#root')).render(<StrictMode><AppThemeProvider><AppToastProvider>
+        <Screen/></AppToastProvider></AppThemeProvider></StrictMode>);
+    ` },
+  });
+  const js = Buffer.from((await hostBundle).outputFiles[0].contents);
+  const css = readFileSync(new URL('../packages/frontend/src/styles.css', import.meta.url), 'utf8');
+  const url = 'https://fixture.test' + path;
+  await page.route('**/*', route => {
+    const target = route.request().url();
+    if (target === url) return route.fulfill({ contentType:'text/html', body:
+      '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<style>' + css + '</style><div id="root"></div><script type="module" src="/host.js"></script>' });
+    if (target === 'https://fixture.test/host.js') return route.fulfill({ contentType:'text/javascript', body:js });
+    return route.abort();
+  });
+  await page.goto(url, {timeout:12000});
+  page.setDefaultTimeout(5000);
+}
+
+check('composer keeps the dock between the two endpoints throughout a delayed IME transition', async page => {
+  await openHost(page, '/composer');
+  await page.getByRole('button', {name:'表情',exact:true}).tap();
+  await page.waitForFunction(() => document.querySelector('[data-input-panel]')?.getBoundingClientRect().height >= 299);
+  const traces = await page.evaluate(async () => {
+    const frame = () => new Promise(done => requestAnimationFrame(done));
+    const visual = window.visualViewport;
+    const bottom = () => Math.round(document.querySelector('[data-input-pill]').getBoundingClientRect().bottom - visual.offsetTop);
+    const resize = (height, offsetTop) => {
+      Object.defineProperties(visual, {height:{configurable:true,value:height}, offsetTop:{configurable:true,value:offsetTop}});
+      visual.dispatchEvent(new Event('resize'));
+      visual.dispatchEvent(new Event('scroll'));
+    };
+    const traces = [];
+    for (const [target, pan] of [[614,0],[494,240],[614,180]]) {
+      const start = bottom();
+      const samples = [start];
+      document.querySelector('[aria-label="切换到键盘"]').click();
+      for (let i=0; i<7; i++) { await frame(); samples.push(bottom()); }
+      for (const fraction of [.08,.24,.49,.72,.9,1]) {
+        resize(Math.round(844+(target-844)*fraction),Math.round(pan*fraction));
+        await frame();
+        samples.push(bottom());
+      }
+      const end = performance.now()+400;
+      do { await frame(); samples.push(bottom()); } while(performance.now()<end);
+      traces.push({start,samples,goal:target-6});
+      const reverse = [bottom()];
+      document.querySelector('[aria-label="表情"]').click();
+      await frame();
+      reverse.push(bottom());
+      for(const fraction of [.8,.5,.2,0]) {
+        resize(Math.round(844+(target-844)*fraction),Math.round(pan*fraction));
+        await frame();
+        reverse.push(bottom());
+      }
+      const finish = performance.now()+260;
+      do { await frame(); reverse.push(bottom()); } while(performance.now()<finish);
+      traces.push({start:target-6,samples:reverse,goal:start});
+    }
+    return traces;
+  });
+  for (const {start,samples,goal} of traces) {
+    console.log('dock', start, '->', goal, 'range', Math.min(...samples), Math.max(...samples), 'frames', samples.length);
+    const direction = Math.sign(goal-start);
+    assert(Math.abs(samples[0]-start)<=1 && Math.abs(samples.at(-1)-goal)<=1 &&
+      samples.every((v,i)=> !i || direction*(v-samples[i-1]) >= -1) &&
+      (Math.abs(goal-start)<2 || samples.some(v=>v>Math.min(start,goal)+1 && v<Math.max(start,goal)-1)), JSON.stringify({start,goal,samples}));
+  }
+}, phone);
+
+check('keyboard and composer share space when the browser resizes the layout itself', async page => {
+  await openHost(page, '/composer');
+  await page.getByRole('textbox',{name:'输入消息'}).tap();
+  const layout = height => page.setViewportSize({width:390,height});
+  await layout(514);
+  await page.waitForFunction(()=>document.documentElement.clientHeight===514);
+  await page.evaluate(()=>{
+    window.positions=[];
+    function record() {
+      window.positions.push(Math.round(document.querySelector('[data-input-pill]').getBoundingClientRect().bottom));
+      window.record=requestAnimationFrame(record);
+    }
+    record();
+    document.querySelector('[aria-label="表情"]').click();
+  });
+  const pause = ms => page.evaluate(ms=>new Promise(resolve=>setTimeout(resolve,ms)),ms);
+  await pause(170);
+  for (const height of [575,682,761,844]) await layout(height);
+  await pause(280);
+  const forward = await page.evaluate(()=>{
+    const positions=window.positions;
+    window.positions=[];
+    document.querySelector('[aria-label="切换到键盘"]').click();
+    return positions;
+  });
+  await pause(440);
+  await layout(750);
+  await pause(115);
+  await layout(614);
+  await pause(410);
+  const backward = await page.evaluate(()=>{cancelAnimationFrame(window.record);return window.positions;});
+  for (const [samples,from,to] of [[forward,508,538],[backward,538,608]]) {
+    const low=Math.min(...samples), high=Math.max(...samples);
+    console.log('layout dock',from,'->',to,'range',low,high);
+    assert(Math.abs(samples[0]-from)<=1 && Math.abs(samples.at(-1)-to)<=1 && low>=from-1 && high<=to+1 &&
+      samples.every((y,i)=>!i || y>=samples[i-1]-1), JSON.stringify(samples));
+  }
+  await layout(844);
+  await page.getByRole('button',{name:'表情',exact:true}).tap();
+  await page.waitForFunction(()=>document.querySelector('[data-input-panel]')?.getBoundingClientRect().height>=299);
+  await page.getByRole('button',{name:'切换到键盘'}).tap();
+  await layout(735);
+  await page.getByRole('button',{name:'表情',exact:true}).tap();
+  await layout(844);
+  await pause(680);
+  const reopened = await page.locator('[data-input-panel]').evaluate(node=>({
+    height:node.getBoundingClientRect().height, inert:!!node.closest('[inert]'),
+  }));
+  assert(Math.abs(reopened.height-300)<1 && !reopened.inert,'previous handoff closed a reopened panel');
+}, phone);
+
+check('keyboard handoff never crops an already resized chat a second time', async page => {
+  await openHost(page, '/composer');
+  const layout = height => page.setViewportSize({width:354,height});
+  await layout(616);
+  await page.getByRole('button',{name:'表情',exact:true}).tap();
+  await page.waitForFunction(()=>document.querySelector('[data-input-panel]')?.getBoundingClientRect().height>=299);
+  await page.evaluate(()=>{
+    window.track=[];
+    function record() {
+      const chat=document.querySelector('[data-chat-viewport]');
+      window.track.push([chat.parentElement.clientHeight,chat.clientHeight,
+        Math.round(document.querySelector('[data-input-pill]').getBoundingClientRect().bottom)]);
+      window.record=requestAnimationFrame(record);
+    }
+    record();
+  });
+  await page.getByRole('button',{name:'切换到键盘'}).tap();
+  await layout(389);
+  const report = height => page.evaluate(async height=>{
+    const visual=window.visualViewport;
+    if (height === null) Reflect.deleteProperty(visual,'height');
+    else Object.defineProperty(visual,'height',{configurable:true,value:height});
+    visual.dispatchEvent(new Event('resize'));
+    for (let i=0;i<3;i++) await new Promise(resolve=>requestAnimationFrame(resolve));
+  },height);
+  // The layout has lost 227 px. An intermediate visual viewport subtracts that inset again.
+  await report(162);
+  await report(164.5);
+  await report(null);
+  await page.locator('[data-input-panel]').waitFor({state:'detached'});
+  const samples=await page.evaluate(()=>{cancelAnimationFrame(window.record);return window.track;});
+  const last=samples.at(-1);
+  const trajectory = samples.map(([, , y])=>y);
+  console.log('overlapping resize',trajectory[0],'->',last[2],'range',Math.min(...trajectory),Math.max(...trajectory));
+  assert(last[0]===389 && last[2]===383 &&
+    samples.some(([, , y])=>y>311 && y<382) &&
+    samples.every(([stage,chat,y],i)=>stage===chat && y>=309 && y<=384 && (!i || y>=samples[i-1][2]-1)),
+    JSON.stringify(samples));
+  await page.evaluate(()=>{
+    Object.defineProperty(visualViewport,'offsetTop',{configurable:true,value:85});
+    visualViewport.dispatchEvent(new Event('scroll'));
+  });
+  await report(304);
+  const panned=await page.locator('[data-chat-viewport]').boundingBox();
+  assert(panned?.y===85 && panned.height===304,'panned viewport was ignored after layout resize');
+  await page.evaluate(()=>Reflect.deleteProperty(visualViewport,'offsetTop'));
+  await report(null);
+  await layout(616);
+  await report(162);
+  assert(await page.locator('[data-chat-viewport]').evaluate(el=>el.clientHeight===162),'legitimate visual-only resize lost');
+  await report(null);
+  await page.getByRole('button',{name:'表情',exact:true}).tap();
+  await page.waitForFunction(()=>document.querySelector('[data-input-panel]')?.getBoundingClientRect().height>=299);
+  await page.getByRole('button',{name:'切换到键盘'}).tap();
+  const first=await page.evaluate(async ()=>{
+    const chat=document.querySelector('[data-chat-viewport]');
+    chat.parentElement.style.height='389px';
+    window.dispatchEvent(new Event('resize'));
+    const samples=[];
+    for(let i=0;i<4;i++) {
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      samples.push(document.querySelector('[data-input-pill]').getBoundingClientRect().bottom);
+    }
+    return samples;
+  });
+  assert(first.every(y=>Math.abs(y-310)<1),'stage changed before dvh '+JSON.stringify(first));
+}, phone);
+
+check('native chooser leaves the resized editing window before launch and resumes once in foreground', async page => {
+  await openHost(page, '/composer');
+  const field = page.getByRole('textbox',{name:'输入消息'});
+  const button = page.getByRole('button',{name:'选择图片'});
+  const focused = () => field.evaluate(el=>document.activeElement===el);
+  await field.tap();
+  await field.evaluate(el=>{
+    window.chooserFocus = [];
+    for (const name of ['blur','focus']) el.addEventListener(name,()=>window.chooserFocus.push(name));
+    window.launches = [];
+    document.querySelector('[data-chat-composer] input[type=file]').addEventListener('click',()=>{
+      window.launches.push([document.activeElement===el,document.querySelector('[data-chat-stage]').clientHeight]);
+    });
+  });
+  const layout = async height => {
+    await page.setViewportSize({width:390,height});
+    await page.waitForFunction(h=>document.querySelector('[data-chat-stage]').clientHeight===h,height);
+  };
+  await layout(514);
+  const pending = page.waitForEvent('filechooser');
+  await button.tap();
+  for (const h of [610,765,844]) await layout(h);
+  const chooser = await pending;
+  const launches = await page.evaluate(()=>window.launches);
+  console.log('chooser launch [editing, height]',JSON.stringify(launches));
+  assert(JSON.stringify(launches)==='[[false,844]]','launched over the keyboard '+JSON.stringify(launches));
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false});
+    window.dispatchEvent(new Event('blur'));
+  });
+  const gif = {mimeType:'image/gif',buffer:Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64')};
+  await chooser.setFiles(['one','two'].map(name=>({...gif,name:name+'.gif'})));
+  await page.getByAltText('two.gif').waitFor();
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  assert(!await focused(),'visible page without window focus claimed the editor');
+  await page.evaluate(()=>{
+    Reflect.deleteProperty(document,'hasFocus');
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  assert(await focused() && await page.evaluate(()=>window.chooserFocus.join(',')==='blur,focus'),
+    'missing or repeated editing session after file selection');
+  await page.keyboard.type('a');
+  assert(await field.textContent()==='a','typing did not resume at returned caret');
+  await page.keyboard.press('Backspace');
+  const [second] = await Promise.all([page.waitForEvent('filechooser'),button.tap()]);
+  await button.focus();
+  await second.element().dispatchEvent('cancel');
+  assert(await button.evaluate(el=>el===document.activeElement),'cancel stole focus from another control');
+  await field.tap();
+  await layout(514);
+  await button.tap();
+  await field.tap();
+  await layout(844);
+  await page.evaluate(()=>new Promise(done=>setTimeout(done,500)));
+  assert(await focused() && await page.evaluate(()=>window.launches.length===2),'interrupted chooser opened late');
+}, phone);
+
+check('native chooser return ignores stale viewport until the next edit', async page => {
+  await openHost(page, '/composer');
+  const field = page.getByRole('textbox',{name:'输入消息'});
+  await field.tap();
+  const resize = height => page.evaluate(async height => {
+    Object.defineProperty(visualViewport,'height',{value:height,configurable:true});
+    visualViewport.dispatchEvent(new Event('resize'));
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    return document.querySelector('[data-chat-viewport]').clientHeight;
+  }, height);
+  for (const cancel of [false,true]) {
+    assert(await resize(510) === 510,'initial keyboard');
+    const opening = page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择图片'}).tap();
+    if (!cancel) {
+      assert(await resize(635)===635,'editor dropped behind a partially closed keyboard');
+      await resize(844);
+    }
+    const chooser = await opening;
+    assert(!await field.evaluate(el=>el===document.activeElement),'native chooser kept an editing session');
+    if (cancel) await resize(844);
+    if (cancel) await chooser.element().dispatchEvent('cancel');
+    else await chooser.setFiles({ name:'fixture.gif',mimeType:'image/gif',buffer:Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64') });
+    const height = await resize(508.75);
+    assert(height===844 && await field.evaluate(el=>el===document.activeElement),'stale chooser height '+height);
+    assert(await resize(510)===844,'old keyboard was reapplied on scroll');
+    await field.tap();
+    assert(await resize(844)===844 && await resize(510)===510,'fresh keyboard');
+  }
+  await field.evaluate(el=>el.blur());
+  await resize(844);
+  const [other] = await Promise.all([page.waitForEvent('filechooser'),page.getByRole('button',{name:'选择图片'}).tap()]);
+  await other.element().dispatchEvent('cancel');
+  assert(await resize(509)===844 && !await field.evaluate(el=>el===document.activeElement),'unfocused chooser restored the IME');
+}, phone);
+
+check('settings page and embedded SDK surface become interactive and recover from lost ready', async page => {
+  await openHost(page, '/settings');
+  const enter = path => page.locator('[data-settings-mobile-root] a[href="'+path+'"]').tap();
+  const active = async () => {
+    const frame = page.locator('[data-plugin-viewport] iframe[data-themed=true]');
+    await frame.waitFor({timeout:2500});
+    assert(!await frame.evaluate(el=>el.inert || !!el.parentElement.querySelector('[aria-label="正在加载"]')), 'loader still active');
+    const action = page.frameLocator('iframe').getByRole('button',{name:'ready'});
+    await action.tap();
+    await page.frameLocator('iframe').getByRole('button',{name:'pressed'}).waitFor();
+    if (page.url().endsWith(path)) {
+      await page.getByRole('button',{name:'更多操作'}).tap();
+      await page.getByRole('menuitem',{name:'Inspect'}).tap();
+      await page.frameLocator('iframe').getByRole('button',{name:'menu',exact:true}).waitFor();
+    }
+  };
+  const path = '/settings/plugins/fixture.host/settings';
+  for (const to of [path,'/settings/appearance']) {
+    await enter(to);
+    await active();
+    await page.evaluate(()=>window.go('/settings'));
+  }
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>{
+    window.addEventListener('message',event=>{
+      const frame = document.querySelector('[data-plugin-viewport] iframe');
+      if (!window.held && frame && event.source===frame.contentWindow && event.data?.source==='closechat.plugin' && event.data.type==='ready') {
+        event.stopImmediatePropagation();
+        window.held=frame;
+        window.postMessage({source:'closechat.plugin',type:'ready'},'*');
+      }
+    },true);
+  });
+  await enter(path);
+  await page.waitForFunction(()=>!!window.held);
+  assert(await page.evaluate(()=>window.held.inert && getComputedStyle(window.held).visibility==='visible'), 'frame must lay out under the cover');
+  await page.getByRole('alert').getByRole('button',{name:'重新加载'}).tap({timeout:11000});
+  await active();
+  assert(await page.evaluate(()=>!window.held.isConnected),'retry retained previous document');
+}, phone);
+
 check('sandboxed plugin surface runs its own HTML, theme tokens and message bridge', async page => {
   const root = mkdtempSync(join(tmpdir(), 'closechat-surface-browser-'));
   try {
@@ -597,8 +1019,8 @@ const failures = [];
 let contractsRun = 0;
 
 async function runEngine(engine, browser) {
-  for (const { name, run } of checks) {
-    const page = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });
+  for (const { name, run, options } of checks) {
+    const page = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
     const label = engine + ' · ' + name;
     try {
       const errors = [];

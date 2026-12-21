@@ -3,13 +3,14 @@
  * The editable DOM belongs to the browser so React updates never interrupt IME or move the caret.
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ChevronDownRegular, ChevronUpRegular, DismissRegular, Image28Regular, ImageRegular, SoundWaveCircleRegular } from '@fluentui/react-icons';
 import { imageSelectionError, imageTypes, type ImageAttachment, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
 import { normalizeMessageEnding } from '../format.ts';
 import { randomUuid } from '../platform-crypto.ts';
+import { stickerPart } from '../outbox.ts';
 import { sharedChat } from '../session-channel.ts';
 import { AppMenu } from '../surface-motion.tsx';
 import { ReplyPreview } from '../plugins/web-slots.tsx';
@@ -36,18 +37,27 @@ const minimumHistory = 130;
 const useStyles = makeStyles({
   pane: { position: 'relative', flexShrink: 0, display: 'flex', flexDirection: 'column',
     height: 'var(--chat-composer-height)', minHeight: minimumHeight + 'px', maxHeight: '65dvh', borderTop: '1px solid ' + tokens.colorNeutralStroke2,
-    [narrow]: { height: 'auto', minHeight: 0, maxHeight: '88dvh', borderTop: 0, paddingBottom: 'env(safe-area-inset-bottom)' } },
+    [narrow]: { height: 'auto', minHeight: 0, maxHeight: 'calc(100% - 64px)', borderTop: 0,
+      pointerEvents: 'none', '& > *': { pointerEvents: 'auto' },
+      '--picker-edge': '6px',
+      '@media (display-mode: standalone), (display-mode: fullscreen)': {
+         '--picker-edge': 'max(6px, calc(env(safe-area-inset-bottom) - var(--chat-crop)))',
+      },
+      '::before': { content: '""', position: 'absolute', inset: 0, pointerEvents: 'none',
+        backgroundImage: 'linear-gradient(transparent, color-mix(in srgb, ' + tokens.colorNeutralBackground1 + ' 48%, transparent))' } } },
   selecting: {
     '& > :not([data-selection-bar])': { visibility: 'hidden', pointerEvents: 'none' },
-    [narrow]: { minHeight: 'calc(56px + env(safe-area-inset-bottom))' },
+    [narrow]: { minHeight: 'calc(50px + var(--picker-edge))' },
   },
   split: { position: 'absolute', zIndex: 1, insetInline: 0, top: '-5px', height: '9px', cursor: 'ns-resize', touchAction: 'none',
     ':focus-visible': { outline: '1px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' },
     [narrow]: { display: 'none' } },
   editing: { display: 'grid', flex: '1 1 auto', minHeight: 0, minWidth: 0, gap: '4px 8px', padding: '2px 12px 8px',
     gridTemplateAreas: '"tools tools" "editor send"', gridTemplateColumns: 'minmax(0, 1fr) auto', gridTemplateRows: 'auto minmax(0, 1fr)',
-    [narrow]: { margin: '6px 7px 8px', padding: '3px', borderRadius: '24px', gap: '2px',
-      backgroundColor: tokens.colorNeutralBackground3, border: '1px solid ' + tokens.colorNeutralStroke2,
+    [narrow]: { position: 'relative', margin: '6px 7px var(--picker-edge)', padding: '3px', borderRadius: '24px', gap: '2px',
+      backgroundColor: 'color-mix(in srgb, ' + tokens.colorNeutralBackground3 + ' 77%, transparent)',
+      backdropFilter: 'blur(18px) saturate(135%)', border: '1px solid ' + tokens.colorNeutralStroke2,
+      '&[data-panel-open]': { marginBottom: '6px' },
       gridTemplateAreas: '"tools editor image send"', gridTemplateColumns: '40px minmax(0, 1fr) auto 40px',
       gridTemplateRows: 'minmax(40px, 1fr)', alignItems: 'end', flexShrink: 0 } },
   tools: { gridArea: 'tools', justifySelf: 'start', display: 'flex', alignItems: 'center', gap: '2px',
@@ -57,7 +67,7 @@ const useStyles = makeStyles({
     '& svg': { width: '28px', height: '28px', flexShrink: 0 } },
   mobileImage: { gridArea: 'image', overflow: 'hidden', transitionProperty: 'width, opacity, transform, min-width', transitionDuration: '170ms' },
   collapsed: { [narrow]: { width: 0, minWidth: 0, opacity: 0, transform: 'scale(.5) rotate(15deg)', pointerEvents: 'none' } },
-  round: { position: 'relative', overflow: 'hidden', width: '40px', minWidth: '40px', height: '40px', padding: 0,
+  round: { position: 'relative', borderRadius: '50%', clipPath: 'circle(50%)', overflow: 'hidden', width: '40px', minWidth: '40px', height: '40px', padding: 0,
     '&:disabled': { color: tokens.colorNeutralForegroundOnBrand, backgroundColor: tokens.colorBrandBackground, border: 0 } },
   face: { position: 'relative', display: 'block', boxSizing: 'border-box', width: '21px', height: '21px',
     borderRadius: '50%', border: '1.65px solid currentColor', color: tokens.colorNeutralForeground2, pointerEvents: 'none',
@@ -82,9 +92,16 @@ const useStyles = makeStyles({
   hiddenWave: { transform: 'translateY(-10px) scale(.5)', opacity: 0 },
   expandSymbol: { transitionProperty: 'transform, opacity', transitionDuration: '170ms' },
   expanded: { transform: 'rotate(180deg)' },
-  panel: { overflow: 'hidden', flexShrink: 0, transitionProperty: 'height', transitionDuration: '260ms',
-    transitionTimingFunction: 'cubic-bezier(.18,.8,.23,1)' },
-  followKeyboard: { transitionDuration: '0ms' },
+  panel: { position: 'relative', overflow: 'clip', flex: '0 1 auto', minHeight: 0,
+    '--cc-panel-size': 'var(--chat-covered, 0px)',
+    '&[data-panel-open]': { '--cc-panel-size': 'min(300px, calc(var(--chat-span) * .52))' },
+    '&[data-panel-open][data-expanded]': { '--cc-panel-size': 'calc(var(--chat-span) * .7)' },
+    height: '0px',
+    '&[data-present]': { height: 'max(0px, calc(var(--cc-panel-size) - var(--chat-crop)))' },
+    '&:has(input[type="search"]:focus)': { height: 'min(var(--cc-panel-size), calc(var(--chat-visible, 100dvh) * .62))' },
+    '@media (prefers-reduced-motion: no-preference)': { '&[data-present]': { transitionProperty: '--cc-panel-size', transitionDuration: '200ms' },
+      transitionTimingFunction: 'cubic-bezier(.18,.8,.23,1)' } },
+  panelBody: { height: '100%', overflow: 'hidden' },
   sendArea: { gridArea: 'send', alignSelf: 'end', display: 'inline-flex', justifyContent: 'stretch', position: 'relative', verticalAlign: 'middle' },
   send: { whiteSpace: 'nowrap', borderTopRightRadius: 0, borderBottomRightRadius: 0,
     borderRightColor: tokens.colorNeutralStrokeOnBrand, ':hover': { borderRightColor: tokens.colorNeutralStrokeOnBrand },
@@ -103,13 +120,13 @@ const useStyles = makeStyles({
         '0%': { opacity: 0 }, '25%': { opacity: .08 }, '100%': { opacity: 1 },
       }, animationDuration: '165ms', animationTimingFunction: 'ease-out' },
       '& [data-draft-image]': { display: 'none' } } },
-  attachmentStrip: { display: 'flex', alignItems: 'flex-start', flexShrink: 0, gap: '6px', overflowX: 'auto', padding: '4px 12px',
+  attachmentStrip: { position: 'relative', display: 'flex', alignItems: 'flex-start', flexShrink: 0, gap: '6px', overflowX: 'auto', padding: '4px 12px',
     '&:not(:has([data-shelf-image]))': { display: 'none', [narrow]: { display: 'flex' } },
     '& > :not([data-shelf-image])': { display: 'none', [narrow]: { display: 'block' } } },
   attachmentTile: { ...draftPreviewFrame, flex: 'none' },
   attachmentImage: draftPreviewImage,
   removeImage: { position: 'absolute', top: 0, insetInlineEnd: 0, minWidth: '24px', minHeight: '24px', width: '24px', height: '24px', padding: 0 },
-  accessory: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, padding: '0 12px', backgroundColor: tokens.colorNeutralBackground2 },
+  accessory: { position: 'relative', display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, padding: '0 12px', backgroundColor: tokens.colorNeutralBackground2 },
   quoteName: { color: tokens.colorBrandForeground1, fontWeight: tokens.fontWeightSemibold, flexShrink: 0 },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
 });
@@ -172,23 +189,52 @@ interface ComposerProps {
 export function ChatComposer({ selection, conversationId, isFriend, canSend, blockedReason, accountId, selfName, peerName, reply, onClearReply }: ComposerProps) {
   const styles = useStyles();
   const toast = useAppToast();
-  const [hasDraft, setHasDraft] = useState(false);
+  const [hasText, setHasText] = useState(false);
   const [draftImages, setDraftImages] = useState<Array<{ id: string; image: DraftImage }>>([]);
+  const hasDraft = hasText || draftImages.length > 0;
   const [height, saveHeight] = useLayoutPreference('composerHeight');
   const [sendMode, setSendMode] = useSendMode();
   const pane = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
-  const panel = useInputPanel(editor, !!selection || !isFriend);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const savedRange = useRef<Range>();
+  const focusEditorAtSavedRange = useCallback(() => {
+    const element = editor.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    const range = savedRange.current;
+    if (!range || !element.contains(range.commonAncestorContainer)) return;
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }, []);
+  const panel = useInputPanel(editor, fileInput, focusEditorAtSavedRange, !!selection || !isFriend);
+  useLayoutEffect(() => {
+    const root = pane.current;
+    const pill = editor.current?.parentElement;
+    const history = root?.parentElement?.querySelector<HTMLElement>('[data-message-history]');
+    if (!panel.mobile || !pill || !root || !history || selection) return;
+    const measure = () => {
+      const style = getComputedStyle(pill);
+      const height = pill.getBoundingClientRect().height + parseFloat(style.marginBlockStart) + parseFloat(style.marginBlockEnd);
+      history.style.setProperty('--chat-overlap', height + 'px');
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pill, { box: 'border-box' });
+    return () => {
+      observer.disconnect();
+      history.style.removeProperty('--chat-overlap');
+    };
+  }, [panel.mobile, panel.open, selection]);
   const [releasedId, setReleasedId] = useState<string>();
   useLayoutEffect(() => {
     if (releasedId && pane.current) composerReleased(pane.current, releasedId);
   }, [releasedId]);
   const sending = useRef(false);
   const revision = useRef(0);
-  const fileInput = useRef<HTMLInputElement>(null);
   const imageFiles = useRef(new Map<string, DraftImage>());
   const nextImage = useRef(0);
-  const savedRange = useRef<Range>();
   const split = usePaneResize(height, saveHeight, () => ({ value: pane.current?.getBoundingClientRect().height ?? height, unitsPerPixel: 1 }), next => {
     const available = pane.current?.parentElement?.clientHeight ?? window.innerHeight;
     return Math.max(minimumHeight, Math.min(next, available - minimumHistory, window.innerHeight * 0.65, composerHeightBounds.max));
@@ -204,19 +250,8 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     clearImages();
     setDraftImages([]);
     savedRange.current = undefined;
-    setHasDraft(false);
+    setHasText(false);
     onClearReply();
-  }
-
-  function focusEditorAtSavedRange() {
-    const element = editor.current;
-    if (!element) return;
-    element.focus({ preventScroll: true });
-    const range = savedRange.current;
-    if (!range || !element.contains(range.commonAncestorContainer)) return;
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
   }
 
   // 桌面端发送按钮上方是编辑区右列的空白：点它也算点输入区，聚焦编辑区并回到之前的光标。
@@ -296,7 +331,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
       updateImages = true;
     }
     const draft = readDraft(element, imageFiles.current);
-    setHasDraft(Boolean(draft.text.trim() || imageFiles.current.size));
+    setHasText(Boolean(draft.text.trim()));
     if (updateImages) setDraftImages(Array.from(imageFiles.current, ([id, image]) => ({ id, image })));
   }
 
@@ -351,14 +386,12 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
       updateDraft(true);
       return;
     }
-    const caret = document.createTextNode('');
-    fragment.append(caret);
+    const last = fragment.lastChild!;
     range.insertNode(fragment);
-    range.setStart(caret, 0);
+    range.setStartAfter(last);
     range.collapse(true);
-    selection?.removeAllRanges();
-    selection?.addRange(range);
     savedRange.current = range.cloneRange();
+    focusEditorAtSavedRange();
     updateDraft(true);
   }
 
@@ -440,18 +473,10 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     const version = revision.current;
     try {
       const images = await Promise.all(placements.map(async ({ image, offset }) => {
-        // 复用选图时的尺寸探测，避免立即发送时先生成正方形占位。
-        const [data] = await Promise.all([
-          image.sticker ? new TextEncoder().encode(image.sticker.id).buffer : image.file.arrayBuffer(),
-          mobile && !image.sticker ? image.dimensions : undefined,
-        ]);
-        return {
-          data, ...(image.sticker ? { sticker: true } : {}),
-          name: image.file.name || '图片',
-          offset: mobile ? text.length : Math.min(offset, text.length),
-          width: image.sticker?.width ?? image.width ?? 0,
-          height: image.sticker?.height ?? image.height ?? 0,
-        };
+        const position = mobile ? text.length : Math.min(offset, text.length);
+        if (image.sticker) return stickerPart(image.sticker, position);
+        const [data] = await Promise.all([image.file.arrayBuffer(), mobile ? image.dimensions : undefined]);
+        return { data, name: image.file.name || '图片', offset: position, width: image.width ?? 0, height: image.height ?? 0 };
       }));
       if (!element.isConnected || editor.current !== element || version !== revision.current) return;
       // 发件箱快照与入队应答走不同的消息，先到的一方接管当前草稿。
@@ -476,16 +501,16 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   }
 
   const pickImage = <Button className={mergeClasses(styles.toolButton, panel.mobile && styles.mobileImage,
-    panel.mobile && hasDraft && styles.collapsed)} appearance="subtle"
+    panel.mobile && hasText && styles.collapsed)} appearance="subtle"
     icon={panel.mobile ? { className: styles.mobileImageIcon, children: <Image28Regular /> } : <ImageRegular />}
-    aria-label="选择图片" title="选择图片" disabled={!isFriend || (panel.mobile && hasDraft)}
-    onPointerDown={event => event.preventDefault()} onClick={() => fileInput.current?.click()} />;
-  const picker = <InputPanel editor={editor} gif={panel.gif} switchTab={panel.setGif} switching={panel.switching}
+    aria-label="选择图片" title="选择图片" disabled={!isFriend || (panel.mobile && (hasText || draftImages.length >= MAX_MESSAGE_IMAGES))}
+    onPointerDown={event => event.preventDefault()} onClick={panel.pickImage} />;
+  const picker = <InputPanel editor={editor} gif={panel.gif} switchTab={panel.setGif}
     conversationId={conversationId} canSend={canSend} close={panel.close} expand={panel.expand} input={enterEmoji}
     {...(!panel.mobile && { desktop: { className: styles.toolButton, disabled: !isFriend, onOpen: panel.refresh,
       onInsert: (sticker: ImageAttachment, preview: File) => insertImages([preview], sticker) } })} />;
-  const showGif = panel.gif && !hasDraft && (!panel.open || panel.switching);
-  const expandButton = panel.open && !hasDraft && !panel.switching && (panel.gif || panel.expanded);
+  const showGif = panel.gif && !hasDraft && !panel.open;
+  const expandButton = panel.open && !hasDraft && (panel.gif || panel.expanded);
   return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer
     onClick={selection ? undefined : focusEditorFromBlank}>
     <div className={styles.split} role="separator" aria-label="调整发送区域高度" aria-orientation="horizontal" tabIndex={0}
@@ -501,7 +526,8 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
         style={previewSize(image.width ?? 0, image.height ?? 0, mobilePreviewScale) as CSSProperties}>
         <img className={styles.attachmentImage} src={image.url} alt={image.file.name || '待发送图片'} />
         <Button className={styles.removeImage} shape="circular" size="small" icon={<DismissRegular />}
-          aria-label={'移除第 ' + (index + 1) + ' 张图片'} onClick={() => {
+          aria-label={'移除第 ' + (index + 1) + ' 张图片'}
+          onPointerDown={event => event.preventDefault()} onClick={() => {
             editor.current?.querySelector('[data-draft-image="' + id + '"]')?.remove();
             URL.revokeObjectURL(image.url);
             imageFiles.current.delete(id);
@@ -509,17 +535,17 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
           }} />
       </div>)}
     </div> : null}
-    <div className={styles.editing}>
+    <div className={styles.editing} data-input-pill data-panel-open={panel.open || undefined}>
       <input hidden type="file" multiple accept={imageTypes.join(',')} ref={fileInput}
         onChange={event => { insertImages(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />
       <div className={styles.tools}>
         {panel.mobile ? <Button appearance="subtle" className={styles.toolButton} disabled={!isFriend}
           aria-label={panel.open ? '切换到键盘' : '表情'} aria-expanded={panel.open}
           onPointerDown={event => event.preventDefault()} onClick={() => {
-            if (panel.open) { panel.keyboard(); focusEditorAtSavedRange(); }
+            if (panel.open) focusEditorAtSavedRange();
             else panel.show();
           }}>
-          <span aria-hidden data-input-symbol className={mergeClasses(styles.face, showGif && styles.gifFace, panel.open && !panel.switching && styles.keyboard)}>
+          <span aria-hidden data-input-symbol className={mergeClasses(styles.face, showGif && styles.gifFace, panel.open && styles.keyboard)}>
             <span className={mergeClasses(styles.gifLabel, showGif && styles.gifVisible)}>GIF</span>
             <i /><svg viewBox="0 0 12 6" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6">
               <path d="M2 1.5 Q6 6.4 10 1.5" />
@@ -531,7 +557,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
       </div>
       {panel.mobile && pickImage}
       <div ref={editor} className={styles.editor} contentEditable={isFriend} role="textbox"
-        onFocus={() => { if (panel.open) panel.keyboard(); }}
+        onFocus={panel.open ? panel.keyboard : undefined}
         aria-multiline="true" aria-label="输入消息" aria-disabled={!isFriend}
         onInput={() => updateDraft()} onPaste={paste} onDrop={event => event.preventDefault()} onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -585,9 +611,10 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
         </AppMenu>
       </div>
     </div>
-    {panel.mobile ? <div className={mergeClasses(styles.panel, !!panel.covered && styles.followKeyboard)}
-      style={{ height: panel.total }} data-keyboard-space>
-      {panel.open && <div style={{ height: panel.panelSize, backgroundColor: tokens.colorNeutralBackground2 }} {...(panel.switching ? { inert: '' } : {})}>
+    {panel.mobile ? <div ref={panel.surface} className={styles.panel} data-panel-open={panel.open || undefined}
+      style={panel.heldSize === undefined ? undefined : { '--cc-panel-size': panel.heldSize + 'px' } as CSSProperties}
+      data-present={panel.present || undefined} data-expanded={panel.expanded || undefined}>
+      {panel.present && <div className={styles.panelBody} {...(!panel.open ? { inert: '' } : {})}>
         {picker}
       </div>}
     </div> : <DesktopDrop pane={pane} conversationId={conversationId} peerName={peerName} canSend={canSend}

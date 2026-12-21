@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createOutbox, nextSendable, type OutboxView, type QueueCandidate } from '../../packages/frontend/src/outbox.ts';
+import { createOutbox, nextSendable, stickerPart, type OutboxView, type QueueCandidate } from '../../packages/frontend/src/outbox.ts';
 import type { ChatSocket } from '../../packages/frontend/src/socket.ts';
 
 const entry = (id: string, conversationId: string, at: number, extra: Partial<QueueCandidate> = {}): QueueCandidate =>
@@ -80,7 +80,7 @@ test('a suspended upload owner loses its lease after takeover and the draft surv
   assert.equal(queue.claim('message', 'tab-c'), true);
 });
 
-test('a materialized sticker enters the outbox ready to send without local bytes', async t => {
+test('direct sticker sends queue before materialization and only send the resulting media id', async t => {
   const sent: Array<{ conversationId: string; body: unknown; clientMsgId: string }> = [];
   let published: OutboxView[] = [];
   const socket = { hasSynced: true, sendMessage(conversationId: string, body: unknown, clientMsgId: string) {
@@ -89,11 +89,21 @@ test('a materialized sticker enters the outbox ready to send without local bytes
   } } as unknown as ChatSocket;
   const queue = createOutbox('sticker-account', items => { published = items; }, () => socket);
   t.after(() => queue.close());
-  await queue.enqueueMedia('sticker-entry', 'chat', {
-    id: 'media-1', kind: 'image', width: 120, height: 90, bytes: 50, mime: 'image/webp',
+  const part = stickerPart({ id: 'private-sticker', kind: 'image', width: 120, height: 90, bytes: 50, mime: 'image/webp' }, 0);
+  await queue.enqueue('sticker-entry', 'chat', { text: '', images: [part] });
+  assert.equal(published[0]?.status, 'uploading');
+  assert.equal(published[0]?.content.inline_media?.[0]?.attachment.presentation, 'sticker');
+  assert.equal(JSON.stringify(published).includes('private-sticker'), false);
+  assert.equal(sent.length, 0);
+  const [pending] = await queue.bytes('sticker-entry');
+  assert.ok(pending?.sticker);
+  assert.equal(new TextDecoder().decode(pending.data), 'private-sticker');
+  await queue.markUploaded('sticker-entry', 0, {
+    id: 'media-1', kind: 'image', presentation: 'sticker', width: 120, height: 90, bytes: 50, mime: 'image/webp',
   });
   assert.equal(published[0]?.status, 'sending');
-  assert.deepEqual(published[0]?.files, [{ name: '表情', size: 50, progress: 1, uploaded: true }]);
+  assert.deepEqual(await queue.bytes('sticker-entry'), []);
+  assert.deepEqual(published[0]?.files, [{ name: '表情', size: part.data.byteLength, progress: 1, uploaded: true }]);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(sent.length, 1);
   assert.equal(sent[0]?.conversationId, 'chat');

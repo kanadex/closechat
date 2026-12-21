@@ -19,11 +19,15 @@ Start-Process ./dev/ui/settings/index.html
 
 [多选规范](../../docs/ui/MESSAGE-SELECTION.md)要求双方的对勾同列，同行留白可切换选择，操作层沿用原输入区。正式夹具另外核对键盘、长按和草稿恢复。
 
-用 `Start-Process ./dev/ui/chat/index.html` 打开聊天页。桌面在历史区与编辑区之间拖动图片，对照高亮、收件人确认、取消和草稿保留。桌面打开浮层，窄屏打开底栏面板。在两个宽度分别切换表情符号和 GIF 后刷新，核对还原上次页签。原型只写入 `closechat.prototype.input-tab.v1`。用原型的 320 和 600 像素按钮检查左侧图形跟随按钮、右侧图片轮廓在 40 像素点击区内居中，检查输入后的图标变化。正式页面另测 548 像素宽度。另用 `Start-Process ./dev/ui/settings/index.html` 核对设置开关。
+用 `Start-Process ./dev/ui/chat/index.html` 打开聊天页。桌面在历史区与编辑区之间拖动图片，对照高亮、收件人确认、取消和草稿保留。桌面打开浮层，窄屏打开底栏面板。在两个宽度分别切换表情符号和 GIF 后刷新，核对还原上次页签。原型只写入 `closechat.prototype.input-tab.v1`。用原型的 320 和 600 像素按钮检查左侧图形跟随按钮、右侧图片轮廓在 40 像素点击区内居中，检查输入后的图标变化。窄屏符号页可用左下角关闭、右下角退格，关闭后核对草稿仍在且没有主动聚焦。正式页面另测 548 像素宽度。另用 `Start-Process ./dev/ui/settings/index.html` 核对设置开关。
+
+在 960 像素下清空正文，点 GIF 页的合成表情，不再点编辑器，直接打字。字符应出现在图片右边。在 320 和 600 像素下从已聚焦的正文打开面板，点符号后面板保持打开，点键盘键后焦点回到正文。关闭途中重开，旧动画不得移走新面板。原型仅演示面板尺寸和焦点归属，文件选择器返回、视觉视口平移和软键盘高度按[正式验收步骤](../../docs/ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md#可见高度与阅读位置)另测。
 
 在[文件页原型](files/index.html)连续滚过两个日期分组。日期条贴着工具栏下沿，卡片左右两侧不会从条内露出。核对下一组日期推走前一组，向上滚动能恢复原位置。
 
-正式版在 [ChatComposer](../../packages/frontend/src/pages/chat-composer.tsx) 保存选区和草稿，[移动输入面板](../../packages/frontend/src/pages/mobile-input.tsx) 跟随真实键盘遮挡，[拖入与发送过渡](../../packages/frontend/src/pages/composer-interactions.tsx) 对齐发件箱和消息列表。原型和正式页面在窄屏均使用真实气泡节点，先将左缘和正文向右收拢，再向上离开输入栏。原型采用合成消息与简化的离散坐标，正式页面测量正文首行、工具区和最终气泡，并在回执到达后保留同一节点。原型没有真实设备会话、IME 或发件箱。账号同步、密文读写、缓存命中与发送坐标由[服务集成夹具](../../packages/api-server/tests/chat.browser-fixture.ts)核对，系统输入法交接需要实体设备。
+正式版在 [ChatComposer](../../packages/frontend/src/pages/chat-composer.tsx) 保存选区和草稿，[移动输入面板](../../packages/frontend/src/pages/mobile-input.tsx) 跟随真实键盘遮挡，[拖入](../../packages/frontend/src/pages/composer-interactions.tsx)与[发送过渡](../../packages/frontend/src/pages/send-motion.ts) 对齐发件箱和消息列表。原型和正式页面在窄屏均使用真实气泡节点，在原行内保持头像旁的右缘，先将左缘和正文向右收拢，再向上离开输入栏。历史滚动到末尾时为胶囊留位，回看时可从胶囊背后通过。打开面板前分别在底部和历史中部停留，核对跟随和保留阅读位置两种结果。原型采用合成消息与简化的离散坐标，正式页面测量正文首行、工具区和最终气泡，并在回执到达后保留同一节点。原型没有真实设备会话、IME 或发件箱。账号同步、密文读写、缓存命中与发送坐标由[服务集成夹具](../../packages/api-server/tests/chat.browser-fixture.ts)核对，系统输入法交接需要实体设备。
+
+无需登录即可在仓库根运行 `pnpm run check:browser`。脚本在独立页面挂载正式输入栏，重放延迟、分步收缩、顶边平移、相册返回旧视口与反向切换。验收看每帧的运动方向和边界。此项与外观原型分开，详见[交接过程](../../docs/ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md#交接过程中不得越过落点)。
 
 ## 消息页全局搜索
 

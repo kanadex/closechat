@@ -1,4 +1,24 @@
 :root { font-synthesis: none; }
+@property --cc-panel-size {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@media (max-width: 767px) {
+  #root:has([data-chat-composer]) { height: 100dvh; overflow: clip; }
+  [data-chat-viewport] {
+    position: relative;
+    overflow: clip;
+    top: clamp(0px, var(--chat-top, 0px), 100% - var(--chat-visible, 100%));
+    height: min(100%, var(--chat-visible, 100%));
+    --chat-span: max(100dvh, var(--chat-full, 0px));
+    --chat-crop: max(0px, var(--chat-span) - min(100dvh, var(--chat-visible, 100dvh)));
+  }
+  @supports (height: 100cqh) {
+    [data-chat-stage] { container-type: size; }
+    [data-chat-viewport] { --chat-crop: max(0px, var(--chat-span) - min(100cqh, var(--chat-visible, 100cqh))); }
+  }
+}
 html, body, #root { height: 100%; margin: 0; }
 /* Only while correcting a measured opaque-frame density mismatch. The page
    scrolls in its normal panes. The extra raster area must not become a pan target. */

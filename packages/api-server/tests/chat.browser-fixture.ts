@@ -118,7 +118,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     projectAvatar: (avatar,device)=>projectAvatar(sealBytes,avatar,device),
     history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
   };
-  const stickerGate: { preview?: Promise<void>; synthetic?: Promise<void> } = {};
+  const stickerGate: { preview?: Promise<void>; synthetic?: Promise<void>; materialize?: Promise<void> } = {};
   const chatHttp = createChatApi({ pool, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
     ensureDevice: (id, deviceId, label) => store.ensureDevice(id, deviceId, label),
     verifyCredentials: async (name, value) => {
@@ -131,6 +131,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     media: (ctx, claims, path) => media.handle(ctx, claims, path),
     stickers: async (ctx, claims, path) => {
       if (path.endsWith('/preview/ticket')) await stickerGate.preview;
+      if (path.endsWith('/materialize')) await stickerGate.materialize;
       if (path.endsWith('/ticket') && stickerGate.synthetic) {
         await stickerGate.synthetic;
         ctx.status = 404;
@@ -1101,6 +1102,11 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   }
   await assertDraftCrop(mobile.getByLabel('待发送图片').getByAltText('phone.png'));
   assert.equal(await mobileInput.locator('img').count(), 0);
+  assert.ok(await mobileUpload.isEnabled() && await mobileUpload.isVisible());
+  await mobile.locator('input[type=file]').setInputFiles({ name: 'append.png', mimeType: 'image/png', buffer: fixture.image });
+  await mobileInput.focus();
+  await mobile.getByRole('button', { name: '移除第 2 张图片' }).click();
+  assert.ok(await mobileInput.evaluate(el => el === document.activeElement), 'removing a photo stole focus');
   await mobileInput.fill('移动端文字在前');
   await mobileSend.click();
   const mobileMixed = desktop.locator('[data-seq]').filter({ has: desktop.getByText('移动端文字在前', { exact: true }) });
@@ -2316,7 +2322,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
 }
 
 async function verifyComposer(page: Page, base: string, conversation: string, mark: (label: string) => void,
-  stickerGate: { preview?: Promise<void> }, landing: (ordinary: number, sticker: number) => Promise<void>) {
+  stickerGate: { preview?: Promise<void>; materialize?: Promise<void> }, landing: (ordinary: number, sticker: number) => Promise<void>) {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const root = page.locator('[data-chat-composer]');
   const editor = root.getByRole('textbox', { name: '输入消息' });
@@ -2406,6 +2412,7 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
       'floating picker geometry ' + JSON.stringify(bounds));
   };
   await verifyTabs(popup);
+  assert.equal(await popup.getByRole('button', { name: '关闭表情符号' }).count(), 0);
   if (process.env.CLOSECHAT_TEST_SCREENSHOTS === 'motion') await popup.screenshot({ path: '.local/picker-desktop.png' });
   let allowPreview!: () => void;
   stickerGate.preview = new Promise<void>(resolve => { allowPreview = resolve; });
@@ -2446,8 +2453,20 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   assert.equal(tickets.filter(path => path.endsWith('/preview/ticket')).length, 1);
   page.off('request', watchSticker);
   await gap.evaluate(node => node.parentNode?.removeChild(node));
-  await button('插入表情').first().click();
-  await editor.locator('[data-draft-image]').waitFor();
+  const insertSticker = async () => {
+    await button('插入表情').first().click();
+    await editor.locator('[data-draft-image]').waitFor();
+    await popup.waitFor({ state: 'hidden' });
+    assert.ok(await editor.evaluate(el => {
+      const selection = window.getSelection();
+      if (document.activeElement !== el || !selection?.rangeCount || !selection.isCollapsed ||
+          !el.contains(selection.anchorNode)) return false;
+      const before = selection.getRangeAt(0).cloneRange();
+      before.setStart(el, 0);
+      return !!before.cloneContents().querySelector('[data-draft-image]');
+    }), 'inserting a sticker must leave the caret after the image');
+  };
+  await insertSticker();
   await button('发送').click();
   const insertedSticker = committed.filter({ hasText: '保留拖入前的文字' }).locator('[data-sticker] [data-gif="playing"]');
   await insertedSticker.waitFor();
@@ -2460,6 +2479,17 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
     return rect.width <= 157 && rect.height <= 157 && getComputedStyle(image).objectFit === 'contain' && image.alt === '动画表情';
   }));
   await verifyInputTab(page, 'gif');
+  mark('inserting the first sticker keeps the empty desktop editor ready for typing');
+  await editor.focus();
+  assert.equal(await editor.textContent(), '');
+  await button('表情').click();
+  await insertSticker();
+  await page.keyboard.type('x');
+  assert.ok(await editor.evaluate(el => el.textContent === 'x' && el.firstChild === el.querySelector('[data-draft-image]')));
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  assert.equal(await editor.locator('[data-draft-image]').count(), 0);
+  assert.equal(await editor.textContent(), '');
   mark('cloud preference invalidates an open library and a narrow settings page');
   const settings = await page.context().newPage();
   try {
@@ -2475,7 +2505,8 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
     await settings.reload();
     await settings.getByRole('switch', { name: '桌面端点击表情直接发送', checked: true }).waitFor();
     await page.bringToFront();
-    const materialized = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/materialize') && r.ok());
+    // 会话内任一标签页都可能领取附件，物化请求不一定来自点击所在页。
+    const materialized = page.context().waitForEvent('response', r => new URL(r.url()).pathname.endsWith('/materialize') && r.ok());
     await button('发送表情').first().click();
     assert.deepEqual(Object.keys((await (await materialized).json()).data), ['ciphertext']);
     await button('关闭表情库').click();
@@ -2561,6 +2592,12 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
     }
   }
   await size(320);
+  for (let index = 0; index < 3; index++) {
+    await editor.fill('不开心');
+    await button('发送').click();
+    await committed.getByText('不开心', { exact: true }).nth(index).waitFor();
+  }
+  await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await root.evaluate(el => {
     const motions = new Set<string>();
     Object.assign(el, { __motions: motions });
@@ -2578,6 +2615,209 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   await panel.getByRole('button', { name: '表情符号', pressed: true }).waitFor();
   await settled();
   await verifyTabs(panel);
+  const corners = await panel.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const close = el.querySelector('[aria-label="关闭表情符号"]')!.getBoundingClientRect();
+    const erase = el.querySelector('[aria-label="退格"]')!.getBoundingClientRect();
+    const tabs = el.querySelector('[aria-label="输入面板"]')!.getBoundingClientRect();
+    return { left: close.left - box.left, right: box.right - erase.right, dy: close.top - erase.top,
+      clear: close.right < tabs.left && tabs.right < erase.left,
+      sizes: [close.width, close.height, erase.width, erase.height] };
+  });
+  assert.ok(corners.clear && Math.abs(corners.left - corners.right) < 1 && Math.abs(corners.dy) < 1 &&
+    corners.sizes.every(size => size >= 40), JSON.stringify(corners));
+  const lastThree = await committed.getByText('不开心', { exact: true }).evaluateAll(rows => {
+    const pill = document.querySelector('[data-input-pill]')!.getBoundingClientRect();
+    const history = document.querySelector('[data-message-history]')!.getBoundingClientRect();
+    const boxes = rows.map(row => row.closest('[data-message-bubble]')!.getBoundingClientRect().toJSON());
+    return { boxes, top: history.top, edge: pill.top, visible: boxes.filter(rect => rect.top >= history.top && rect.bottom <= pill.top).length };
+  });
+  assert.equal(lastThree.visible, 3, 'opening the picker should keep all three short rows visible ' + JSON.stringify(lastThree));
+  mark('mobile visible viewport, independent history and panel scroll, keyboard handoff');
+  const inspectDock = () => list.evaluate(el => {
+    const chat = el.closest('[data-chat-viewport]')!.getBoundingClientRect();
+    const pill = document.querySelector('[data-input-pill]')!.getBoundingClientRect();
+    const picker = document.querySelector('[data-input-panel]')?.getBoundingClientRect();
+    const tabs = document.querySelector('[data-input-panel] [aria-label="输入面板"]')?.getBoundingClientRect();
+    const last = el.querySelector('[data-history-body]')!.getBoundingClientRect();
+    return { chatTop: chat.top, chatHeight: chat.height, pill: pill.bottom, top: pill.top, bottom: el.getBoundingClientRect().bottom,
+      end: last.bottom, gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+      picker: picker?.bottom, tabs: tabs?.bottom, scroll: el.scrollTop };
+  });
+  const frame = () => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  const pin = async () => { await list.evaluate(el => { el.scrollTop = el.scrollHeight; }); await frame(); };
+  await pin();
+  const dock = await inspectDock();
+  assert.ok(dock.picker && dock.tabs && Math.abs(dock.picker - 780) < 1 && Math.abs(dock.tabs - 774) < 1
+    && dock.bottom >= dock.pill && dock.end <= dock.top + 1 && dock.scroll > 60, JSON.stringify(dock));
+  await list.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true, pointerId: 19 });
+  await page.mouse.move(140, dock.top - 42);
+  await page.mouse.wheel(0, -60);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-message-history]')!;
+    return el.scrollHeight - el.clientHeight - el.scrollTop > 55;
+  });
+  await list.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true, pointerId: 19 });
+  await frame();
+  const reading = await inspectDock();
+  assert.ok(!!reading.picker && reading.gap > 55, 'scroll dismissed or repinned the panel ' + JSON.stringify(reading));
+  await panel.getByRole('button', { name: 'GIF', exact: true }).click();
+  await button('关闭表情库').waitFor();
+  assert.equal(await button('关闭表情符号').count(), 0);
+  await button('展开面板').click();
+  await settled();
+  const expanded = await inspectDock();
+  assert.ok(expanded.top < dock.top && Math.abs(expanded.scroll - reading.scroll) < 2, JSON.stringify({ expanded, reading }));
+  await button('收起面板').click();
+  await panel.getByRole('button', { name: '表情符号', exact: true }).click();
+  await settled();
+  await pin();
+  const viewport = async (height: number | null, offsetTop = 0, scale = 1) => {
+    await page.evaluate(values => {
+      const visual = window.visualViewport!;
+      for (const [name, value] of Object.entries(values)) {
+        if (values.height === null) Reflect.deleteProperty(visual, name);
+        else Object.defineProperty(visual, name, { configurable: true, value });
+      }
+      visual.dispatchEvent(new Event('resize'));
+      visual.dispatchEvent(new Event('scroll'));
+    }, { height, offsetTop, scale });
+    await frame();
+    return inspectDock();
+  };
+  const expectDock = (state: Awaited<ReturnType<typeof inspectDock>>, height: number, top = 0) => {
+    assert.ok(Math.abs(state.chatTop - top) < 1 && Math.abs(state.chatHeight - height) < 1 &&
+      Math.abs(state.pill - (top + height - 6)) < 2 && Math.abs(state.gap) < 2, JSON.stringify(state));
+  };
+  const visibility = (hidden: boolean) => page.evaluate(hidden => {
+    if (hidden) Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    else Reflect.deleteProperty(document, 'hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  const focused = () => editor.evaluate(el => el === document.activeElement);
+  try {
+    // 较矮的键盘仅释放差额。中途不能先滚到屏底再被键盘推回来。
+    await button('切换到键盘').click();
+    const first = await viewport(550);
+    assert.ok(first.pill >= dock.pill - 1 && first.pill <= 545, JSON.stringify(first));
+    await panel.waitFor({ state: 'hidden' });
+    expectDock(await inspectDock(), 550);
+    assert.ok(await focused());
+    expectDock(await viewport(470), 470);
+    await button('表情').click();
+    for (const height of [540, 682, 780]) {
+      const state = await viewport(height);
+      assert.ok(state.pill >= 463 && state.pill <= dock.pill + 1 && Math.abs(state.gap) < 2, JSON.stringify(state));
+    }
+    await settled();
+    assert.ok(Math.abs((await inspectDock()).pill - dock.pill) < 2);
+    await button('切换到键盘').click();
+    for (const height of [720, 600]) {
+      const moving = await viewport(height);
+      assert.ok(Math.abs(moving.pill - dock.pill) < 2 && Math.abs(moving.gap) < 2, JSON.stringify(moving));
+    }
+    for (const height of [470, 610, 780]) expectDock(await viewport(height), height);
+    // 视觉视口的平移可以单独上报，顶栏与编辑器必须沿同一个矩形移动。
+    expectDock(await viewport(470, 180), 470, 180);
+    await page.evaluate(() => {
+      const visual = window.visualViewport!;
+      Object.defineProperty(visual, 'offsetTop', { configurable: true, value: 310 });
+      visual.dispatchEvent(new Event('scroll'));
+    });
+    await frame();
+    expectDock(await inspectDock(), 470, 310);
+    expectDock(await viewport(780, 310), 780);
+    expectDock(await viewport(470, 180, 1.5), 780);
+    expectDock(await viewport(160), 160);
+    expectDock(await viewport(0), 780);
+    await viewport(null);
+    await button('表情').click();
+    await settled();
+    await root.evaluate(async el => {
+      const toggle = el.querySelector<HTMLButtonElement>('[aria-label="切换到键盘"]')!;
+      toggle.click();
+      await new Promise<void>(done => requestAnimationFrame(() => done()));
+      const box = el.querySelector('[data-input-panel]')?.parentElement;
+      if (!box?.inert || !box.parentElement?.offsetHeight) throw Error('missing inert panel during handoff');
+      toggle.click();
+    });
+    await settled();
+    await button('切换到键盘').waitFor();
+    assert.ok(Math.abs((await inspectDock()).pill - dock.pill) < 2 && !await focused());
+    await button('切换到键盘').click();
+    await panel.waitFor({ state: 'hidden' });
+    await settled();
+    expectDock(await inspectDock(), 780);
+
+    mark('mobile file selection, cancellation and page visibility keep independent focus intent');
+    const choose = async () => {
+      const chooser = page.waitForEvent('filechooser');
+      await button('选择图片').click();
+      return chooser;
+    };
+    await viewport(470);
+    const chooser = await choose();
+    assert.ok(!await focused(), 'editing session must end before the native picker');
+    await visibility(true);
+    assert.ok(!await focused());
+    await viewport(780);
+    await visibility(false);
+    await chooser.setFiles({ name: 'return.gif', mimeType: 'image/gif', buffer: gif });
+    await root.getByAltText('return.gif').waitFor();
+    await frame();
+    expectDock(await inspectDock(), 780);
+    assert.ok(await focused() && await button('选择图片').isEnabled());
+    await editor.click();
+    expectDock(await viewport(470), 470);
+    await button('移除第 1 张图片').click();
+    assert.ok(await focused());
+
+    const cancel = await choose();
+    await visibility(true);
+    await cancel.element().dispatchEvent('cancel');
+    assert.ok(!await focused());
+    await visibility(false);
+    expectDock(await viewport(780), 780);
+    assert.ok(await focused());
+    assert.equal(await root.locator('[data-shelf-image]').count(), 0);
+
+    await editor.evaluate(el => el.blur());
+    await (await choose()).setFiles({ name: 'unfocused.gif', mimeType: 'image/gif', buffer: gif });
+    await root.getByAltText('unfocused.gif').waitFor();
+    await button('移除第 1 张图片').click();
+    assert.ok(!await focused());
+  } finally {
+    await visibility(false);
+    await viewport(null);
+  }
+  await editor.fill('保留草稿');
+  await editor.evaluate(el => {
+    try {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    } finally {
+      Reflect.deleteProperty(document, 'hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    if (document.activeElement === el) throw Error('background kept the mobile editor focused');
+  });
+  assert.equal(await editor.textContent(), '保留草稿');
+  await button('表情').click();
+  await button('关闭表情符号').click();
+  await panel.waitFor({ state: 'hidden' });
+  await settled();
+  assert.ok(await editor.evaluate(el => document.activeElement !== el && el.textContent === '保留草稿'));
+  await editor.fill('');
+  await page.setViewportSize({ width: 320, height: 470 });
+  await frame();
+  const shrunken = await inspectDock();
+  assert.ok(Math.abs(shrunken.pill - 464) < 2 && Math.abs(shrunken.gap) < 2, JSON.stringify(shrunken));
+  await size(320);
+  await frame();
+  await button('表情').click();
+  await settled();
+  const reopened = await inspectDock();
+  assert.ok(reopened.end <= reopened.top && Math.abs(reopened.gap) < 2 && reopened.bottom >= reopened.pill, JSON.stringify(reopened));
   const keyboard = await root.locator('[data-input-symbol]').boundingBox();
   assert.ok(keyboard && keyboard.width > keyboard.height, 'keycap frame expands from the smile circle');
   await panel.getByRole('button', { name: '😀', exact: true }).click();
@@ -2650,9 +2890,28 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
     assert.deepEqual(Object.keys((await response.json()).data), ['ciphertext']);
   }
   await library.getByText('2/100', { exact: true }).waitFor();
-  const mobileDirect = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/materialize') && r.ok());
-  await button('发送表情').first().click();
-  await mobileDirect;
+  const tile = library.getByRole('button', { name: '发送表情', exact: true }).first();
+  await tile.and(page.locator(':enabled')).waitFor();
+  const beforePress = await tile.boundingBox();
+  assert.ok(beforePress);
+  await page.mouse.move(beforePress.x + beforePress.width / 2, beforePress.y + beforePress.height / 2);
+  let releaseSticker!: () => void;
+  stickerGate.materialize = new Promise<void>(resolve => { releaseSticker = resolve; });
+  let mobileDirect: Promise<import('playwright').Response>;
+  try {
+    await page.mouse.down();
+    const pressed = await tile.boundingBox();
+    await page.mouse.up();
+    assert.ok(pressed && Math.abs(pressed.y - beforePress.y) < 1, 'sticker moved under the pointer ' + JSON.stringify({ beforePress, pressed }));
+    await list.locator('[data-send-state="uploading"] [data-sticker]').last().waitFor({timeout: 5000});
+    assert.ok(await tile.isEnabled() && !await tile.locator('[role="progressbar"]').count(),
+      'sticker tile must not wait for server materialization');
+    mobileDirect = page.context().waitForEvent('response', r => new URL(r.url()).pathname.endsWith('/materialize'));
+  } finally {
+    releaseSticker();
+    delete stickerGate.materialize;
+  }
+  assert.ok((await mobileDirect).ok());
   assert.equal(await editor.textContent(), '');
   await library.getByRole('button', { name: '管理', exact: true }).click();
   await library.getByRole('button', { name: '删除表情' }).first().click();
@@ -2667,7 +2926,8 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   await button('切换到键盘').click();
   await panel.waitFor({ state: 'hidden' });
   mark('live outgoing bubble crosses the editor edge before docking beside the avatar');
-  await editor.fill('你好呀');
+  await settled();
+  await editor.fill('i');
   await settled();
   const origin = await editor.evaluate(el => {
     const range = document.createRange();
@@ -2710,7 +2970,8 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
       const hit = document.elementFromPoint(text.left + 4, text.top + text.height / 2);
       bubble.style.pointerEvents = 'none';
       return { left: rect.left, top: rect.top, right: rect.right, width: rect.width, bottom: rect.bottom,
-        textLeft: text.left, textTop: text.top, painted: bubble.contains(hit), color: getComputedStyle(bubble).backgroundColor };
+        textLeft: text.left, textTop: text.top, painted: bubble.contains(hit), color: getComputedStyle(bubble).backgroundColor,
+        radius: getComputedStyle(bubble).borderRadius, alpha: Number(getComputedStyle(bubble).opacity), inFlow: getComputedStyle(bubble).position !== 'fixed' };
     }, ms));
     if (process.env.CLOSECHAT_TEST_SCREENSHOTS === 'motion') {
       await page.screenshot({ path: '.local/send-frame-' + ms + '.png', clip: { x: 0, y: 520, width: 320, height: 260 } });
@@ -2723,19 +2984,21 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
     }
   });
   await moving.waitFor({ state: 'detached' });
-  const finalText = committed.getByText('你好呀', { exact: true }).last();
+  const finalText = committed.getByText('i', { exact: true }).last();
   await finalText.waitFor();
   const final = await finalText.evaluate(el => {
     const state = (window as unknown as { __flight: Flight }).__flight;
     const rect = state.node.getBoundingClientRect();
-    return { same: state.node.contains(el), style: state.node.style.position, top: rect.top, right: rect.right };
+    return { same: state.node.contains(el), style: state.node.style.position, top: rect.top, right: rect.right, width: rect.width,
+      color: getComputedStyle(state.node).backgroundColor, radius: getComputedStyle(state.node).borderRadius };
   });
   const first = samples[0]!, early = samples[1]!, middle = samples[2]!, end = samples.at(-1)!;
   const trace = JSON.stringify({ origin, samples, final });
   assert.ok(samples.every(s => s.painted), 'bubble clipped by history or covered by editor ' + trace);
   assert.ok(Math.abs(first.textLeft - origin.left) < 2 && Math.abs(first.textTop - origin.top) < 4, trace);
-  assert.ok(Math.abs(early.right - origin.right) < 2 && early.left > first.left && early.width < first.width, trace);
-  assert.ok(early.color !== first.color && early.color !== end.color && middle.top < origin.fieldTop && middle.bottom > origin.fieldTop, trace);
+  assert.ok(samples.every(s => s.inFlow && Math.abs(s.right - final.right) < 1 && s.color === final.color && s.radius === final.radius)
+    && early.left > first.left && early.width < first.width && Math.abs(middle.width - final.width) < 6, trace);
+  assert.ok(early.alpha > first.alpha && early.alpha < end.alpha && middle.top < origin.fieldTop && middle.bottom > origin.fieldTop, trace);
   assert.ok((early.left - first.left) / (end.left - first.left) > .5 && (first.top - early.top) / (first.top - end.top) < .2, trace);
   assert.ok(final.same && !final.style && Math.abs(final.right - end.right) < 1 && Math.abs(final.top - end.top) < 1, trace);
   await page.emulateMedia({ reducedMotion: 'reduce' });

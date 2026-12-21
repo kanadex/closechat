@@ -28,11 +28,10 @@ async function upload(item: OutboxView, signal: AbortSignal): Promise<void> {
   catch { sharedChat.releaseClaim(item.id); return; }
   for (const part of parts) {
     if (signal.aborted) return;
-    const file = new Blob([part.data]);
     try {
       const attachment = part.sticker
         ? await openMediaResult<ImageAttachment>(api.materializeSticker(new TextDecoder().decode(part.data), item.conversationId, signal))
-        : await prepareAndUploadImage(openMediaResult, item.conversationId, file, signal,
+        : await prepareAndUploadImage(openMediaResult, item.conversationId, new Blob([part.data]), signal,
           value => sharedChat.uploadProgress(item.id, part.index, value));
       if (signal.aborted) return;
       await sharedChat.markUploaded(item.id, part.index, attachment);
