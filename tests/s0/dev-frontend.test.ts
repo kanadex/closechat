@@ -1,6 +1,44 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { ensureClient } from '../../scripts/test-local.mjs';
 import { devRequestUrl } from '../../packages/api-server/src/dev-page.ts';
+
+test('local browser gate rejects stale chunks, backdated edits and concurrent saves', t => {
+  const root = mkdtempSync(join(tmpdir(), 'closechat-client-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const path of ['packages/frontend/src', 'packages/shared/src', 'packages/plugin-loader',
+    'packages/frontend/dist/assets', 'scripts/build']) mkdirSync(join(root, path), { recursive: true });
+  for (const file of ['index.html', 'vite.config.ts', 'tsconfig.json', 'package.json'])
+    writeFileSync(join(root, 'packages/frontend', file), file);
+  for (const file of ['package.json', 'pnpm-lock.yaml', 'scripts/build/build-frontend.mjs'])
+    writeFileSync(join(root, file), file);
+  const source = join(root, 'packages/frontend/src/chat.ts');
+  const asset = join(root, 'packages/frontend/dist/assets/chat.js');
+  let builds = 0;
+  const build = () => {
+    builds++;
+    writeFileSync(join(root, 'packages/frontend/dist/index.html'), 'entry');
+    writeFileSync(asset, 'chunk');
+  };
+  writeFileSync(source, 'v1');
+  ensureClient(root, build);
+  ensureClient(root, build);
+  assert.equal(builds, 1);
+  writeFileSync(source, 'v2');
+  utimesSync(source, 1, 1);
+  ensureClient(root, build);
+  assert.equal(builds, 2);
+  writeFileSync(asset, 'stale');
+  ensureClient(root, build);
+  assert.equal(builds, 3);
+  writeFileSync(source, 'v3');
+  assert.throws(() => ensureClient(root, () => { build(); writeFileSync(source, 'v4'); }), /构建期间/);
+  ensureClient(root, build);
+  assert.equal(builds, 5);
+});
 
 test('plugin routes only rewrite HTML documents at their own mount, preserving Vite modules and HMR queries', () => {
   const chat = { entry:'index.html' };

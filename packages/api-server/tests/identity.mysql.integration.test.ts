@@ -84,7 +84,8 @@ test('schema source is replayable and supports registration transactions', async
   const redis = createAdmissionRedis(redisAddress);
   t.after(() => redis.disconnect());
   await redis.connect();
-  const limiter = new AdmissionLimiter(redis, Buffer.alloc(32, 21).toString('base64url'), 'schema-test:' + randomUUID() + ':');
+  const fixtureLimiter = () => new AdmissionLimiter(redis, Buffer.alloc(32, 21).toString('base64url'), 'schema-test:' + randomUUID() + ':');
+  const limiter = fixtureLimiter();
   try {
     const cwd = await mkdtemp(join(tmpdir(), 'closechat-mysql-schema-'));
     t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -371,9 +372,13 @@ test('schema source is replayable and supports registration transactions', async
       await store.saveDeviceKey({ accountId: peer, deviceId: credentials.get(peer)!.deviceId, authKey: downloadKey });
       const deviceKeys = new Map<string, Buffer>([[peer, downloadKey]]);
       const localStore = new LocalMediaStore(join(cwd, 'media-root'));
-      const makeImages = (router: MediaStorage, mode?: 'direct' | 'relay') => new ChatImages(business, store, router, limiter, key, mode);
+      // 本地存储与桶测试是两个独立负载。直传、中继和轮换共享同一个桶场景的限流窗口。
+      const localBudget = fixtureLimiter();
+      const bucketBudget = fixtureLimiter();
+      const makeImages = (router: MediaStorage, mode?: 'direct' | 'relay') =>
+        new ChatImages(business, store, router, bucketBudget, key, mode);
       let router = new MediaStorage(localStore);
-      let active = makeImages(router);
+      let active = new ChatImages(business, store, router, localBudget, key);
       const mediaServer = createChatApi({ pool: business, registrationLimiter: limiter,
         authenticate: async ctx => {
           const claims = sessions.verifyAccess(ctx.get('authorization').slice(7));
@@ -622,6 +627,23 @@ test('schema source is replayable and supports registration transactions', async
         assert.equal((await request(EP.media.download(attachment.id, 'original'), peer)).status, 404);
       }
       await gifRoundTrip('local', 12);
+      await mediaTest.test('upload admission enforces the pair budget independently of the storage scenario', async () => {
+        const isolated = fixtureLimiter();
+        const previous = active;
+        active = new ChatImages(business, store, router, isolated, key);
+        try {
+          for (let index = 0; index < 12; index++) {
+            assert.equal((await request(uploadPath, owner, Buffer.from('<svg/>'))).status, 415);
+          }
+          const denied = await request(uploadPath, owner, Buffer.from('<svg/>'));
+          assert.equal(denied.status, 429);
+          assert.equal((await denied.json() as { code: string }).code, 'rate_limited');
+          assert.ok(Number(denied.headers.get('retry-after')) > 0);
+          assert.equal((await request(uploadPath, peer, Buffer.from('<svg/>'))).status, 415);
+        } finally {
+          active = previous;
+        }
+      });
       const testS3 = process.env.CLOSECHAT_TEST_S3_ENDPOINT;
       if (process.env.CI) assert.equal(testS3, 'http://127.0.0.1:9000');
       if (testS3) {
@@ -1738,11 +1760,7 @@ test('schema source is replayable and supports registration transactions', async
       if (process.env.CLOSECHAT_TEST_BROWSER === '1') {
         // Only the mobile peer opts in. The opposite direction must stay private.
         await business.execute('UPDATE users SET shares_presence=(account_id=UUID_TO_BIN(?)) WHERE account_id IN (UUID_TO_BIN(?), UUID_TO_BIN(?))', [peer, owner, peer]);
-        // The media phase spends the same two accounts' upload budget. Start the browser phase
-        // with an empty window so fixture setup traffic cannot throttle the scenario. The
-        // namespace is random per run, so this never touches counters of another run.
-        const spent = await redis.keys('*{mediaUpload}:*');
-        if (spent.length) await redis.del(...spent);
+        const browserBudget = fixtureLimiter();
         const catalog=catalogBus(redis,'browser:'+randomUUID()+':');
         const formAdmin = new PluginRegistry(business,packageStore,catalog.notify);
         const formAudit = new AuditStore(business, pools[2]!);
@@ -1792,8 +1810,9 @@ test('schema source is replayable and supports registration transactions', async
                 if(!reprompt)return publishHosted(true);
                 await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'configure',
                   policy:'recommended',reason:'',enabled:true,distribution:{automatic:true,defaultEnabled:true,prompt:1}},owner,formAudit);
-              },pool: business, store, sessions, limiter, media: active, conversationId, image: source,
-              stickers: new ChatStickers(business, store, router, limiter, key),
+              },pool: business, store, sessions, limiter: browserBudget, conversationId, image: source,
+              media: new ChatImages(business, store, router, browserBudget, key),
+              stickers: new ChatStickers(business, store, router, browserBudget, key),
               users: [{ name: winner.username, id: owner, deviceId: credentials.get(owner)!.deviceId },
                 { name: 'peer-' + suffix, id: peer, deviceId: credentials.get(peer)!.deviceId }],
             }));

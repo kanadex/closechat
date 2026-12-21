@@ -6,7 +6,8 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { connect } from 'node:net';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -110,30 +111,39 @@ function offlineTests() {
     : []);
 }
 
-function newestSource() {
-  let newest = 0;
-  const walk = dir => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.name==='node_modules' || entry.name==='dist') continue;
-      if (entry.isDirectory()) walk(path);
-      else newest = Math.max(newest, statSync(path).mtimeMs);
-    }
-  };
-  walk(join(root, 'packages', 'frontend', 'src'));
-  walk(join(root, 'packages', 'shared', 'src'));
-  walk(join(root, 'packages', 'plugin-loader'));
-  for (const file of ['index.html', 'vite.config.ts', 'package.json']) {
-    newest = Math.max(newest, statSync(join(root, 'packages', 'frontend', file)).mtimeMs);
+function fingerprint(workspace, paths) {
+  const hash = createHash('sha256');
+  function visit(file) {
+    const data = readFileSync(file);
+    hash.update(JSON.stringify([file, data.length])).update(data);
   }
-  return newest;
+  for (const input of paths) {
+    const base = join(workspace, input);
+    if (!input.endsWith('/')) { visit(base); continue; }
+    const entries = readdirSync(base, { recursive: true, withFileTypes: true });
+    for (const file of entries.filter(item => item.isFile()).map(item => join(item.parentPath, item.name)).sort()) visit(file);
+  }
+  return hash.digest('hex');
 }
 
-function ensureClient() {
-  const index = join(root, 'packages', 'frontend', 'dist', 'index.html');
-  if (existsSync(index) && statSync(index).size > 0 && statSync(index).mtimeMs > newestSource()) { step('前端产物已是最新'); return; }
+export function ensureClient(workspace, build) {
+  // 构建中保存的源码可能早于 index.html 写盘，却没有进入本次分块。
+  const inputs = ['packages/frontend/src/', 'packages/shared/src/', 'packages/plugin-loader/',
+    'packages/frontend/index.html', 'packages/frontend/vite.config.ts', 'packages/frontend/tsconfig.json',
+    'packages/frontend/package.json', 'package.json', 'pnpm-lock.yaml', 'scripts/build/build-frontend.mjs'];
+  const output = ['packages/frontend/dist/'];
+  const stamp = join(workspace, '.local', 'test-client.sha256');
+  const before = fingerprint(workspace, inputs);
+  if (existsSync(stamp) && existsSync(join(workspace, output[0], 'index.html')) &&
+      readFileSync(stamp, 'utf8') === before + ':' + fingerprint(workspace, output)) {
+    step('聊天前端源码与产物摘要一致');
+    return;
+  }
   step('构建聊天前端产物');
-  run(process.execPath, [join(root, 'scripts', 'build', 'build-frontend.mjs'), '--chat']);
+  build();
+  if (before !== fingerprint(workspace, inputs)) throw new Error('构建期间前端输入发生变化，请保存后重新执行测试');
+  mkdirSync(dirname(stamp), { recursive: true });
+  writeFileSync(stamp, before + ':' + fingerprint(workspace, output));
 }
 
 async function main() {
@@ -154,7 +164,7 @@ async function main() {
     for (const [key, value] of Object.entries(fixtureEnv)) if (!process.env[key]) process.env[key] = value;
   } else step('使用已提供的 CLOSECHAT_TEST_* 配置');
 
-  ensureClient();
+  ensureClient(root, () => run(process.execPath, [join(root, 'scripts', 'build', 'build-frontend.mjs'), '--chat']));
   run(process.execPath,['scripts/build/plugins.mjs','--check']);
   if (!flag('--skip-offline')) {
     step('离线套件与类型检查');
@@ -175,7 +185,7 @@ async function main() {
   step('全部通过');
 }
 
-main().catch(error => {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch(error => {
   console.error('[test:local] ' + (error instanceof Error ? error.message : String(error)));
   process.exitCode = 1;
 });
