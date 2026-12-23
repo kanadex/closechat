@@ -87,6 +87,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const self = useStore(sessionStore).profile;
   const status = useStore(socketStore);
   const [replyLink, setReply] = useState<MessageReplyHeader>();
+  const replyFocus = useRef<() => void>(null);
   const [returnTo, setReturnTo] = useState<number>();
   const [blocking, setBlocking] = useState<string | null>(null);
   const [profileName, setProfileName] = useState<string | null>(null);
@@ -211,6 +212,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
 
   const startReply = useCallback((message: TimelineMessage) => {
     setReply({ reply_to_msg_id: message.seq, sender_account_id: message.own ? accountId : conversation.peer_account_id, quote_text: '' });
+    replyFocus.current?.();
   }, [accountId, conversation.peer_account_id]);
 
   const openProfile = useCallback((username: string) => { if (username) setProfileName(username); }, []);
@@ -328,7 +330,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     <BlockingErrorDialog open={blocking !== null} title="无法完成操作" message={blocking ?? ''} onClose={() => setBlocking(null)} />
     <ChatComposer conversationId={conversationId} isFriend={conversation.is_friend} canSend={canSend}
       blockedReason={blockedReason} accountId={accountId} selfName={selfName} peerName={peerName}
-      {...(reply ? { reply } : {})} onClearReply={() => setReply(undefined)}
+      {...(reply ? { reply } : {})} replyFocus={replyFocus} onClearReply={() => setReply(undefined)}
       selection={selecting ? <div className={styles.selectionBar} role="toolbar" aria-label="已选消息操作" data-selection-bar>
       <Text aria-live="polite" className={styles.selectionCount} weight="semibold">已选择 {selectedSeqs.size} 条消息</Text>
       <div className={styles.selectionActions}>

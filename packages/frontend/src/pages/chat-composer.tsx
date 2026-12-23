@@ -3,7 +3,7 @@
  * The editable DOM belongs to the browser so React updates never interrupt IME or move the caret.
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ChevronDownRegular, ChevronUpRegular, DismissRegular, Image28Regular, ImageRegular, SoundWaveCircleRegular } from '@fluentui/react-icons';
 import { imageSelectionError, imageTypes, type ImageAttachment, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
@@ -94,7 +94,7 @@ const useStyles = makeStyles({
   expandSymbol: { transitionProperty: 'transform, opacity', transitionDuration: '170ms' },
   expanded: { transform: 'rotate(180deg)' },
   panel: { position: 'relative', overflow: 'clip', flex: '0 1 auto', minHeight: 0,
-    '--cc-panel-size': 'var(--chat-covered, 0px)',
+    '--cc-panel-size': 'var(--chat-crop, 0px)',
     '&[data-panel-open]': { '--cc-panel-size': 'min(300px, calc(var(--chat-span) * .52))' },
     '&[data-panel-open][data-expanded]': { '--cc-panel-size': 'calc(var(--chat-span) * .7)' },
     height: '0px',
@@ -184,10 +184,11 @@ interface ComposerProps {
   selfName: string;
   peerName: string;
   reply?: MessageReplyHeader;
+  replyFocus?: Ref<() => void>;
   onClearReply: () => void;
 }
 
-export function ChatComposer({ selection, conversationId, isFriend, canSend, blockedReason, accountId, selfName, peerName, reply, onClearReply }: ComposerProps) {
+export function ChatComposer({ selection, conversationId, isFriend, canSend, blockedReason, accountId, selfName, peerName, reply, replyFocus, onClearReply }: ComposerProps) {
   const styles = useStyles();
   const toast = useAppToast();
   const [hasText, setHasText] = useState(false);
@@ -199,10 +200,10 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   const editor = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range>();
-  const focusEditorAtSavedRange = useCallback(() => {
+  const focusEditorAtSavedRange = useCallback((options: FocusOptions = { preventScroll: true }) => {
     const element = editor.current;
     if (!element) return;
-    element.focus({ preventScroll: true });
+    element.focus(options);
     const range = savedRange.current;
     if (!range || !element.contains(range.commonAncestorContainer)) return;
     const selection = window.getSelection();
@@ -283,23 +284,11 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     if (!window.matchMedia(mobileQuery).matches) editor.current?.focus();
   }, []);
 
-  // 引用消息是用户点的「回复」，下一步就是打字：把焦点还给编辑区，光标落在正文末尾。
-  // 与「进入会话」「发送后」的静默聚焦不同，这里是一次明确的操作意图。
-  // 更新引用预览不代表用户重新点了回复，不能抢回焦点或移动正在输入的光标。
-  const replySeq = reply?.reply_to_msg_id;
-  useEffect(() => {
-    if (replySeq === undefined) return;
-    const element = editor.current;
-    if (!element) return;
-    element.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    range.collapse(false);
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    savedRange.current = range.cloneRange();
-  }, [replySeq]);
+  // 在菜单点击的用户激活期间请求键盘。重复引用同一条消息也会再次执行，预览刷新不会。
+  useImperativeHandle(replyFocus, () => () => {
+    if (panel.mobile || matchMedia('(pointer: coarse)').matches) panel.requestKeyboard();
+    else if (document.activeElement !== editor.current) focusEditorAtSavedRange();
+  }, [panel.mobile, panel.requestKeyboard, focusEditorAtSavedRange]);
 
   const replyLatest = useRef(reply);
   replyLatest.current = reply;
@@ -543,7 +532,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
         {panel.mobile ? <Button appearance="subtle" className={styles.toolButton} disabled={!isFriend}
           aria-label={panel.open ? '切换到键盘' : '表情'} aria-expanded={panel.open}
           onPointerDown={event => event.preventDefault()} onClick={() => {
-            if (panel.open) focusEditorAtSavedRange();
+            if (panel.open) panel.requestKeyboard();
             else panel.show();
           }}>
           <span aria-hidden data-input-symbol className={mergeClasses(styles.face, showGif && styles.gifFace, panel.open && styles.keyboard)}>

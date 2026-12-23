@@ -414,7 +414,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             if (!window.matchMedia(touchMenuQuery).matches) return;
             if (event.target instanceof Element && event.target.closest('button, a')) return;
             const selection = window.getSelection();
-            if (selection && !selection.isCollapsed) return;
+            if (selection?.rangeCount && !selection.isCollapsed) {
+              // 选取聊天记录时保留原生操作。编辑器中的草稿选区不占用气泡的点击。
+              const node = selection.getRangeAt(0).commonAncestorContainer;
+              if (!(node instanceof Element ? node : node.parentElement)?.closest('[data-chat-composer] [contenteditable="true"]')) return;
+            }
             event.preventDefault();
             event.stopPropagation();
             openFromBubble(event.currentTarget, event.detail ? { x: event.clientX, y: event.clientY } : undefined);
@@ -518,17 +522,20 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           </> : null}
           {sent && !selecting && (props.onReply || hasMenuActions) ? <span className={mergeClasses(styles.messageActions, 'closechat-message-actions')}>
             {props.onReply ? <Button appearance="subtle" size="small" icon={<ArrowReplyRegular />} aria-label="回复" title="回复"
-              disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(source)} /> : null}
+              disabled={Boolean(!props.canReply)} onPointerDown={event => event.preventDefault()}
+              onClick={() => props.onReply?.(source)} /> : null}
             {hasMenuActions ? <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" data-subtle-menu-trigger="true" size="small" icon={<MoreHorizontalRegular />} aria-label="更多消息操作"
-                onPointerDown={() => setMenuTarget(undefined)} onFocus={() => { if (!menuOpen) setMenuTarget(undefined); }} />
+                onPointerDown={() => setMenuTarget(undefined)}
+                onFocus={() => { if (!menuOpen) setMenuTarget(undefined); }} />
             </MenuTrigger> : null}
           </span> : null}
         </div>
       </div>
     </div>
     <MenuPopover className={styles.menu} data-bubble-menu={menuTarget ? menuTarget instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}><MenuList>
-      {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)} onClick={() => props.onReply?.(source)}>回复</MenuItem> : null}
+      {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)}
+        onClick={() => props.onReply?.(source)}>回复</MenuItem> : null}
       {sent && !props.readOnly ? <MessageMenuSlot message={source} /> : null}
       {sent && !props.readOnly && !message.protected_by ? <ShortcutMessageItems text={message.text} /> : null}
       {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}

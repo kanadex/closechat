@@ -972,14 +972,19 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
 
   mark('引用消息焦点专项');
   const replyRow = desktop.locator('[data-seq]').filter({ has: desktop.getByText('发送专项消息', { exact: true }) });
-  // 先让输入区失焦，后面的聚焦才只能来自「回复」这个动作，而不是残留状态。
+  // 两次都从失焦开始，确认同一条引用也能重新进入编辑。
   await focusEditor.evaluate(editor => (editor as HTMLElement).blur());
   assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), false,
     'editor must lose focus before the reply test');
   await replyRow.hover();
   await replyRow.getByRole('button', { name: '回复', exact: true }).click();
-  await waitForNumber(() => focusEditor.evaluate(editor => document.activeElement === editor ? 1 : 0),
-    value => value === 1, 'quoting a message must return focus to the composer');
+  await desktop.getByRole('button', { name: '取消回复' }).waitFor();
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), true,
+    'desktop reply must focus the editor');
+  await focusEditor.evaluate(editor => (editor as HTMLElement).blur());
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
+  assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), true,
+    'repeating the same reply must focus the editor');
   // 同 QQ：引用着消息时，在最开头退格取消引用，不删正文、焦点不动。
   await focusEditor.press('Backspace');
   await waitForNumber(() => desktop.getByRole('button', { name: '取消回复' }).count(),
@@ -998,21 +1003,22 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await waitForNumber(() => desktop.getByRole('button', { name: '取消回复' }).count(),
     count => count === 0, 'backspace at the start of a non-empty draft must cancel the quote');
   assert.equal((await focusEditor.textContent()) ?? '', '草', 'cancelling the quote must keep the draft text');
-  // 引用后光标落在正文末尾：先到开头，再点回复后直接输入，应该追加在「草」后面。
+  // 在开头连续引用同一条，直接输入应保留原插入点。
   await focusEditor.press('Home');
+  await replyRow.getByRole('button', { name: '回复', exact: true }).click();
   await replyRow.getByRole('button', { name: '回复', exact: true }).click();
   await waitForNumber(() => focusEditor.evaluate(editor => {
     const selection = window.getSelection();
-    if (!selection?.rangeCount || !selection.isCollapsed) return -1;
+    if (document.activeElement !== editor || !selection?.rangeCount || !selection.isCollapsed) return -1;
     const range = selection.getRangeAt(0);
     const beforeCaret = range.cloneRange();
     beforeCaret.selectNodeContents(editor);
     beforeCaret.setEnd(range.endContainer, range.endOffset);
     return beforeCaret.toString().length;
-  }), length => length === 1, 'quoting must place the caret at the end of the draft');
-  await desktop.keyboard.insertText('尾');
-  assert.equal((await focusEditor.textContent()) ?? '', '草尾',
-    'quoting must put the caret at the end so typing appends');
+  }), length => length === 0, 'desktop reply must preserve the insertion point');
+  await desktop.keyboard.insertText('前');
+  assert.equal((await focusEditor.textContent()) ?? '', '前草',
+    'typing after reply must retain the original caret');
   await desktop.getByRole('button', { name: '取消回复' }).click();
   await focusEditor.fill('');
   mark('引用消息焦点通过');
@@ -3246,6 +3252,7 @@ async function verifyMobileLanding(page: Page, conversation: string, seq: number
       await peer.click();
       await page.getByRole('menuitem', { name: '回复', exact: true }).click();
       await root.getByRole('button', { name: '取消回复' }).waitFor();
+      assert.ok(await editor.evaluate(el => el === document.activeElement), 'touch reply must activate the composer');
     }
     if (image) {
       await root.locator('input[type=file]').first().setInputFiles({ name: kind + '.png', mimeType: 'image/png',

@@ -712,7 +712,7 @@ async function openHost(page, path) {
         return <SocketProvider><div style={{display:'flex',position:'fixed',inset:0}}>
           {innerWidth > 760 && <aside style={{width:270}}><ConversationRow conversation={current} accountId="fixture" now={Date.now()}
             active onOpen={()=>{}} onProfile={()=>{}} /></aside>}
-          <div data-chat-stage style={{flex:1,minWidth:0}}><section data-chat-viewport style={{display:'flex',flexDirection:'column',height:'100%'}}>
+          <div data-chat-stage style={{flex:1,minWidth:0}}><section data-chat-viewport style={{display:'flex',flexDirection:'column',height:innerWidth>767?'100%':undefined}}>
             <ChatPane conversation={current} />
           </section></div>
         </div></SocketProvider>;
@@ -1787,6 +1787,257 @@ check('repeated media IDs obtain independent tickets and share only verified cip
   });
   assert(reads===5 && tickets===12,'device scope retained another account’s envelope');
 });
+
+for (const width of [960,320,600]) check('reply always focuses the editor and preserves the draft at '+width, async page => {
+  await openHost(page,'/reading');
+  const rows = [1,2].map(seq=>({seq,at:1700000000000+seq*1000,sender:'peer',
+    ciphertext:sealMessage(Buffer.alloc(256,5),encodePlaintext({salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},
+      Buffer.from(JSON.stringify({text:'回复目标 '+seq}))),'server-to-client').toString('base64')}));
+  await page.evaluate(rows=>{
+    const f=window.readFixture;
+    f.sharedChat.subscribe=()=>()=>{};
+    f.api.history=async()=>({messages:rows,next_before:1,next_after:2,has_more:false,has_newer:false});
+    f.conversationsStore.set({phase:'ready',error:'',conversations:[{conversation_id:'test',peer_account_id:'peer',
+      peer_username:'Peer',peer_nickname:'Peer',peer_avatar:null,is_friend:true,presence:'unknown',unread:0,
+      last_seq:2,last_message_at:rows[1].at,last_message:null}]});
+  }, rows);
+  const field=page.getByRole('textbox',{name:'输入消息'});
+  const row=seq=>page.locator('[data-seq="'+seq+'"]');
+  const reply=page.getByRole('menuitem',{name:'回复',exact:true});
+  const preview=page.getByRole('button',{name:'取消回复'});
+  const focused=()=>field.evaluate(el=>document.activeElement===el);
+  await row(2).waitFor();
+  if(width>767) {
+    const quick=seq=>row(seq).getByRole('button',{name:'回复',exact:true}).click();
+    await field.evaluate(el=>el.blur());
+    await quick(1);
+    await preview.waitFor();
+    assert(await focused(),'desktop reply did not activate the editor');
+    await field.evaluate(el=>el.blur());
+    await quick(1);
+    assert(await focused(),'repeating a reply did not restore focus');
+    await field.evaluate(el=>el.blur());
+    await row(2).getByRole('button',{name:'更多消息操作'}).click();
+    await reply.click();
+    await reply.waitFor({state:'hidden'});
+    assert(await focused(),'desktop menu reply did not activate the editor');
+    await field.fill('一二三');
+    await field.evaluate(el=>getSelection().setBaseAndExtent(el.firstChild,1,el.firstChild,2));
+    for(const seq of [2,2,1]) {
+      await quick(seq);
+      assert(await focused() && await page.evaluate(()=>getSelection().toString()==='二'),'reply changed the selection');
+    }
+    await row(1).getByRole('button',{name:'更多消息操作'}).click();
+    await reply.click();
+    await reply.waitFor({state:'hidden'});
+    assert(await focused(),'menu reply failed to restore the desktop editing session');
+    await page.keyboard.insertText('新');
+    assert(await field.textContent()==='一新三','reply moved the insertion point');
+    await row(1).locator('[data-message-bubble]').press('Enter');
+    await reply.press('Enter');
+    await reply.waitFor({state:'hidden'});
+    assert(await focused(),'keyboard menu reply lost editor focus');
+    await page.keyboard.insertText('字');
+    assert(await field.textContent()==='一新字三','keyboard menu reply moved the insertion point');
+    return;
+  }
+  const meta = page.locator('meta[name=viewport]');
+  assert((await meta.getAttribute('content')).includes('interactive-widget=resizes-content'),'missing native resize policy');
+  // Touch bubbles use user-select:none. A selectable name outside the editor exercises the native selection guard.
+  const selectedText=await row(1).locator('[data-message-bubble]').evaluate(el=>{
+    const range=document.createRange();
+    range.selectNodeContents(document.querySelector('[data-chat-viewport] header'));
+    const selection=getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    el.click();
+    const text=selection.toString();
+    selection.removeAllRanges();
+    return text;
+  });
+  assert(selectedText.includes('Peer'),'selection outside the editor was lost '+JSON.stringify(selectedText));
+  assert(!await reply.count(),'selection outside the editor opened a reply menu');
+  const touchReply = async seq => {
+    await row(seq).locator('[data-message-bubble]').tap();
+    await reply.tap();
+    await preview.waitFor();
+    await reply.waitFor({state:'hidden'});
+    assert(await focused(),'touch reply lost focus after menu exit');
+  };
+  await touchReply(1);
+  await field.fill('保留草稿');
+  await field.evaluate(el=>getSelection().setBaseAndExtent(el.firstChild,0,el.firstChild,2));
+  await touchReply(1);
+  await page.getByRole('button',{name:'表情',exact:true}).tap();
+  await page.locator('[data-input-panel]').waitFor();
+  await touchReply(2);
+  await page.locator('[data-input-panel]').waitFor({state:'detached'});
+  assert(await focused() && await field.textContent()==='保留草稿','panel reply lost editor or draft');
+  const geometry=await page.evaluate(async()=>{
+    const view=visualViewport;
+    const header=document.querySelector('[data-chat-viewport] header');
+    const before=header.getBoundingClientRect().height;
+    const samples=[];
+    for(const [height,offsetTop] of [[618,60],[470,180],[470,374],[844,0]]) {
+      for(const [key,value] of Object.entries({height,offsetTop,scale:.8})) Object.defineProperty(view,key,{configurable:true,value});
+      view.dispatchEvent(new Event('resize'));
+      view.dispatchEvent(new Event('scroll'));
+      await new Promise(done=>requestAnimationFrame(done));
+      const rect=header.getBoundingClientRect();
+      const pill=document.querySelector('[data-input-pill]').getBoundingClientRect();
+      samples.push([rect.top-offsetTop, rect.height-before, pill.bottom-offsetTop-height+6, scrollY]);
+    }
+    for(const key of ['height','offsetTop','scale']) Reflect.deleteProperty(view,key);
+    return samples;
+  });
+  assert(geometry.every(row=>row.every(n=>Math.abs(n)<1)), 'reply moved the header or missed the visible bottom '+JSON.stringify(geometry));
+  await preview.tap();
+  const header=page.locator('[data-chat-viewport] header');
+  const originalHeight=await header.evaluate(el=>el.getBoundingClientRect().height);
+  for (let i=0;i<3;i++) {
+    await field.evaluate(el=>el.blur());
+    await field.tap();
+    await page.setViewportSize({width,height:514});
+    const samples=await header.evaluate(async el=>{
+      const samples=[];
+      for(const [height,offsetTop] of [[184,0],[514,0],[414,100],[514,0]]) {
+        for (const [key,value] of Object.entries({height,offsetTop})) Object.defineProperty(visualViewport,key,{configurable:true,value});
+        visualViewport.dispatchEvent(new Event('resize'));
+        visualViewport.dispatchEvent(new Event('scroll'));
+        await new Promise(done=>requestAnimationFrame(done));
+        const rect=el.getBoundingClientRect();
+        const dock=document.querySelector('[data-input-pill]').getBoundingClientRect();
+        samples.push([rect.top-offsetTop,rect.height,dock.bottom,scrollY]);
+      }
+      for(const key of ['height','offsetTop']) Reflect.deleteProperty(visualViewport,key);
+      return samples;
+    });
+    assert(samples.every(([top,h,bottom,scroll])=>Math.abs(top)<1 && h===originalHeight && Math.abs(bottom-508)<1 && scroll===0),
+      'direct edit moved the document or counted the keyboard twice '+JSON.stringify(samples));
+    await page.setViewportSize({width,height:844});
+  }
+  await page.setViewportSize({width:960,height:844});
+  await page.waitForFunction(()=>document.querySelector('meta[name=viewport]').content==='width=device-width, initial-scale=1');
+  if (await page.evaluate(()=>matchMedia('(pointer: coarse)').matches)) {
+    await field.evaluate(el=>{
+      getSelection().setBaseAndExtent(el.firstChild,0,el.firstChild,2);
+      el.blur();
+    });
+    await touchReply(2);
+  }
+}, width===960?{}:{...phone,viewport:{width,height:844},reducedMotion:width===320?'reduce':'no-preference'});
+
+check('native keyboard resize keeps one bottom edge through opening and closing', async page => {
+  await page.addInitScript(()=>{
+    // A keyboard API may be present without exposing any geometry in native resize mode.
+    window.overlayWrites=[];
+    const keyboard=navigator.virtualKeyboard ?? new EventTarget();
+    if(!navigator.virtualKeyboard) Object.defineProperty(navigator,'virtualKeyboard',{value:keyboard});
+    Object.defineProperty(keyboard,'overlaysContent',{get:()=>false,set:v=>window.overlayWrites.push(v)});
+  });
+  await openHost(page,'/composer');
+  const field=page.getByRole('textbox',{name:'输入消息'});
+  await field.tap();
+  const trace=await page.evaluate(async()=>{
+    const stage=document.querySelector('[data-chat-stage]');
+    const chat=document.querySelector('[data-chat-viewport]');
+    const dock=document.querySelector('[data-input-pill]');
+    const history=document.querySelector('[data-message-history]');
+    const gap=dock.getBoundingClientRect().bottom-history.getBoundingClientRect().bottom;
+    const samples=[];
+    const frame=()=>new Promise(done=>requestAnimationFrame(done));
+    const visual=(height,offsetTop)=>{
+      for(const [key,value] of Object.entries({height,offsetTop})) Object.defineProperty(visualViewport,key,{configurable:true,value});
+      visualViewport.dispatchEvent(new Event('resize'));
+      visualViewport.dispatchEvent(new Event('scroll'));
+    };
+    for(const reversed of [false,true]) {
+      // A real layout contraction, a pan and a lagging visual height can span distinct frames.
+      for(const [layout,height,top] of [[730,730,0],[514,344,30],[514,514,0],[514,344,30],
+        [650,374,0],[844,374,0],[844,514,0],[844,844,0]]) {
+        if(reversed) visual(height,top);
+        stage.style.height=layout+'px';
+        window.dispatchEvent(new Event('resize'));
+        if(!reversed) visual(height,top);
+        await frame();
+        samples.push([layout-6,dock.getBoundingClientRect().bottom,history.getBoundingClientRect().bottom+gap,
+          chat.getBoundingClientRect().top-top,scrollY]);
+      }
+    }
+    // The new visual-only contraction may arrive before the restored layout gets a paint.
+    stage.style.height='514px';
+    window.dispatchEvent(new Event('resize'));
+    visual(514,0);
+    await frame();
+    stage.style.height='844px';
+    window.dispatchEvent(new Event('resize'));
+    visual(374,0);
+    await frame();
+    const visualOnly=dock.getBoundingClientRect().bottom;
+    for(const key of ['height','offsetTop']) Reflect.deleteProperty(visualViewport,key);
+    stage.style.removeProperty('height');
+    window.dispatchEvent(new Event('resize'));
+    await frame();
+    return {samples,visualOnly};
+  });
+  assert(trace.samples.every(([expected,bottom,history,top,y])=>Math.abs(bottom-expected)<1 && Math.abs(history-expected)<1 &&
+    Math.abs(top)<1 && !y),'native resize moved the bottom twice '+JSON.stringify(trace));
+  assert(Math.abs(trace.visualOnly-368)<1,'native resize blocked a subsequent visual-only keyboard');
+  for(let i=0;i<3;i++) {
+    await page.getByRole('button',{name:'表情',exact:true}).tap();
+    await page.waitForFunction(()=>document.querySelector('[data-input-panel]')?.getBoundingClientRect().height>=299);
+    await page.getByRole('button',{name:'切换到键盘'}).tap();
+    const positions=await page.evaluate(async()=>{
+      const stage=document.querySelector('[data-chat-stage]');
+      const dock=document.querySelector('[data-input-pill]');
+      const values=[];
+      for(const height of [740,620,544,514,844]) {
+        stage.style.height=height+'px';
+        window.dispatchEvent(new Event('resize'));
+        await new Promise(done=>requestAnimationFrame(done));
+        values.push(Math.round(dock.getBoundingClientRect().bottom));
+      }
+      stage.style.removeProperty('height');
+      return values;
+    });
+    assert(JSON.stringify(positions)==='[538,538,538,508,838]','panel returned on immediate keyboard close '+positions);
+    assert(!await page.locator('[data-input-panel]').count(),'fully covered panel stayed mounted');
+  }
+  assert(await page.evaluate(()=>window.overlayWrites.length===0),'chat changed native keyboard avoidance');
+},phone);
+
+check('zoomed-out keyboard follows the visible area without moving the document', async page => {
+  await openHost(page,'/composer');
+  const field=page.getByRole('textbox',{name:'输入消息'});
+  await field.tap();
+  const move=async (height,top,scale)=>page.evaluate(async ({height,top,scale})=>{
+    const view=visualViewport;
+    for(const [key,value] of Object.entries({height,offsetTop:top,scale})) Object.defineProperty(view,key,{configurable:true,value});
+    view.dispatchEvent(new Event('resize'));
+    view.dispatchEvent(new Event('scroll'));
+    await new Promise(done=>requestAnimationFrame(done));
+    const chat=document.querySelector('[data-chat-viewport]').getBoundingClientRect();
+    const dock=document.querySelector('[data-input-pill]').getBoundingClientRect();
+    return {top:chat.top-top,bottom:dock.bottom-top,root:document.querySelector('#root').clientHeight,scroll:window.scrollY};
+  },{height,top,scale});
+  for (const scale of [.8,1]) {
+    for(const [height,top] of [[700,40],[514,140],[514,330],[514,0],[844,0]]) {
+      const pos=await move(height,top,scale);
+      assert(Math.abs(pos.top)<1 && Math.abs(pos.bottom-height+6)<1 && pos.root===844 && pos.scroll===0,
+        'visual movement displaced the document or covered the field '+JSON.stringify({scale,height,top,pos}));
+    }
+    await page.getByRole('button',{name:'表情',exact:true}).tap();
+    await page.waitForFunction(()=>document.querySelector('[data-input-panel]')?.getBoundingClientRect().height>=299);
+    await page.getByRole('button',{name:'切换到键盘'}).tap();
+    for (const [height,top] of [[750,50],[640,120],[544,200],[470,285]]) {
+      const pos=await move(height,top,scale);
+      assert(Math.abs(pos.top)<1 && Math.abs(pos.bottom-(Math.min(height,544)-6))<1,
+        'zoomed handoff moved twice '+JSON.stringify({scale,height,top,pos}));
+    }
+    await page.locator('[data-input-panel]').waitFor({state:'detached'});
+    await move(844,0,scale);
+  }
+},phone);
 
 check('composer keeps the dock between the two endpoints throughout a delayed IME transition', async page => {
   await openHost(page, '/composer');

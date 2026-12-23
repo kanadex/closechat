@@ -462,7 +462,7 @@
     // 悬浮操作区
     const actionsHtml = `
       <div class="msg-actions">
-        <button title="回复" onclick="replyToMock('${msg.id}')">
+        <button title="回复" onpointerdown="event.preventDefault()" onclick="replyToMock('${msg.id}')">
           <svg><use href="#icon-reply"/></svg>
         </button>
         <div style="position:relative;">
@@ -593,7 +593,9 @@
     document.getElementById('reply-preview').style.display = 'flex';
     document.getElementById('reply-author').textContent = author + ':';
     document.getElementById('reply-text').textContent = text;
-    document.getElementById('msg-input').focus();
+    const compact = frame.classList.contains('compact');
+    if (compact && pane.querySelector('.picker.open')) togglePicker(false);
+    document.getElementById('msg-input').focus({ preventScroll: !compact });
   }
 
   function cancelReply() {
@@ -1184,7 +1186,7 @@
       pickTab(showLibrary, false);
       if (pinned && frame.classList.contains('compact')) list.scrollTop = list.scrollHeight;
     }
-    else if (focus) document.getElementById('msg-input').focus({preventScroll:true});
+    else if (focus) document.getElementById('msg-input').focus({preventScroll:!frame.classList.contains('compact')});
   }
 
   function sendSample(manual) {

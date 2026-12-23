@@ -5,7 +5,9 @@
   initial-value: 0px;
 }
 @media (max-width: 767px) {
-  #root:has([data-chat-composer]) { height: 100dvh; overflow: clip; }
+  html:has([data-chat-composer]), body:has([data-chat-composer]), #root:has([data-chat-composer]) {
+    overflow: clip;
+  }
   [data-chat-viewport] {
     position: relative;
     overflow: clip;
@@ -16,7 +18,10 @@
   }
   @supports (height: 100cqh) {
     [data-chat-stage] { container-type: size; }
-    [data-chat-viewport] { --chat-crop: max(0px, var(--chat-span) - min(100cqh, var(--chat-visible, 100cqh))); }
+    [data-chat-viewport] {
+      --chat-span: max(100cqh, var(--chat-full, 0px));
+      --chat-crop: max(0px, var(--chat-span) - min(100cqh, var(--chat-visible, 100cqh)));
+    }
   }
 }
 html, body, #root { height: 100%; margin: 0; }

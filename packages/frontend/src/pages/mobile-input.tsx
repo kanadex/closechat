@@ -114,7 +114,7 @@ const stylesFor = makeStyles({
 });
 
 export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefObject<HTMLInputElement>,
-  restoreEditor: () => void, blocked: boolean) {
+  restoreEditor: (options?: FocusOptions) => void, blocked: boolean) {
   const [mobile, setMobile] = useState(() => matchMedia('(max-width: 767px)').matches);
   const { gif, setGif, refresh } = useInputTab();
   const [open, setOpen] = useState(false);
@@ -129,6 +129,17 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
     expand(false);
   }, []);
 
+  // 支持此指令的浏览器直接调整布局视口。仅在窄屏会话内声明，离开时保留原页面的缩放策略。
+  useLayoutEffect(() => {
+    if (!mobile) return;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (!meta || /interactive-widget\s*=/i.test(meta.content)) return;
+    const original = meta.content;
+    const content = original + ', interactive-widget=resizes-content';
+    meta.content = content;
+    return () => { if (meta.content === content) meta.content = original; };
+  }, [mobile]);
+
   useLayoutEffect(() => {
     const field = editor.current;
     const file = fileInput.current;
@@ -137,7 +148,7 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
     if (!field || !file || !chat || !stage || blocked) return;
     const viewport = window.visualViewport;
     const query = matchMedia('(max-width: 767px)');
-    let editingWindow: { width: number; height: number } | undefined;
+    let editingWindow: { width: number; height: number; nativeViewBottom?: number } | undefined;
     let pending: { height: number; timeout: number; events: AbortController } | undefined;
     let frame = 0;
     const reset = () => {
@@ -145,7 +156,6 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
       chat.style.removeProperty('--chat-top');
       chat.style.removeProperty('--chat-visible');
       chat.style.removeProperty('--chat-full');
-      chat.style.removeProperty('--chat-covered');
     };
     const cancelLaunch = () => {
       if (!pending) return;
@@ -163,13 +173,23 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
       reset();
       file.click();
     };
-    const availableHeight = () => Math.min(stage.clientHeight, viewport?.height ?? Infinity);
+    const availableHeight = () => {
+      const height = stage.clientHeight;
+      // 缩小页面后可见视口仍以 CSS 像素报告。放大浏览时保留浏览器的平移空间。
+      if (!viewport || viewport.scale > 1 || viewport.height <= 0) return height;
+      // 原生让位期间底边由布局决定。平移只改变顶边，收起时视觉高度可能晚于布局恢复。
+      if (editingWindow && viewport.scale === 1 && (height < editingWindow.height || editingWindow.nativeViewBottom !== undefined)) {
+        const top = viewport.offsetTop;
+        return top > 0 && top < height ? height - top : height;
+      }
+      return Math.min(height, viewport.height);
+    };
     openPicker.current = () => {
       if (!query.matches) return file.click();
       if (pending) return;
       if (document.activeElement !== field) return launch(false);
       const full = Math.max(stage.clientHeight, editingWindow?.height ?? 0);
-      const contracted = Math.round(availableHeight()) < full && (!viewport || viewport.scale === 1);
+      const contracted = Math.round(availableHeight()) < full;
       field.blur();
       // 原生窗口切走时可能冻结尚未归还的输入法区域。只在已有遮挡且能检查用户激活时等待。
       if (!contracted || !navigator.userActivation?.isActive) return launch(true);
@@ -184,18 +204,23 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
     const layout = () => {
       frame = 0;
       if (pending && Math.round(availableHeight()) >= pending.height) launch(true);
-      if (!query.matches || document.hidden || picking.current !== 'idle' ||
-          (viewport && (viewport.scale !== 1 || viewport.height <= 0))) {
+      if (!query.matches || document.hidden || picking.current !== 'idle') {
         reset();
         return;
       }
       const height = stage.clientHeight;
       if (editingWindow && editingWindow.width !== stage.clientWidth) reset();
-      // 窗口已为键盘缩小时，未平移的视觉视口可能再扣一次相同遮挡。只选一个高度来源。
+      if (editingWindow && viewport) {
+        const bottom = Math.round(viewport.offsetTop + viewport.height);
+        // 布局恢复时只忽略仍在追赶的旧底边。可见区域重新收缩可能与恢复同帧到达。
+        const catchingUp = editingWindow.nativeViewBottom !== undefined && bottom >= editingWindow.nativeViewBottom && bottom < height;
+        if (viewport.scale === 1 && bottom > 0 && (height < editingWindow.height || catchingUp)) {
+          editingWindow.nativeViewBottom = bottom;
+        } else delete editingWindow.nativeViewBottom;
+      }
       const full = Math.max(height, editingWindow?.height ?? 0);
-      const panned = (viewport?.offsetTop ?? 0) > 0;
-      const visible = height < full && !panned ? height : Math.min(height, viewport?.height ?? height);
-      if (editingWindow && full === height && visible === height && document.activeElement !== field) {
+      const visible = availableHeight();
+      if (editingWindow && editingWindow.nativeViewBottom === undefined && full === height && visible === height && document.activeElement !== field) {
         editingWindow = undefined;
         chat.style.removeProperty('--chat-full');
       }
@@ -206,24 +231,27 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
         chat.style.removeProperty('--chat-visible');
         chat.style.removeProperty('--chat-top');
       }
-      if (Math.round(visible) < full) chat.style.setProperty('--chat-covered', full - visible + 'px');
-      else chat.style.removeProperty('--chat-covered');
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(layout);
     };
     const edit = (event: Event) => {
       if (!query.matches || !(event.target instanceof Element)) return;
-      const switching = event.type === 'pointerdown' && event.target.closest('[data-input-pill] button[aria-expanded="true"]');
-      if (!switching && event.target !== field && !event.target.matches('input[type="search"]')) return;
+      if (event.target !== field && !event.target.matches('input[type="search"]')) return;
       // 系统恢复焦点不等于再次请求输入。已有焦点的编辑器也能通过触摸或键入开启下一次编辑。
       if (event.type === 'focusin' && event.target === field && picking.current !== 'idle' &&
           !surface.current?.hasAttribute('data-panel-open')) return;
-      if (editingWindow && picking.current === 'idle') return;
+      if (editingWindow && picking.current === 'idle') {
+        if (editingWindow.nativeViewBottom !== undefined && stage.clientHeight >= editingWindow.height &&
+            (event.type === 'pointerdown' || event.type === 'focusin')) {
+          delete editingWindow.nativeViewBottom;
+        }
+        return;
+      }
       picking.current = 'idle';
       editingWindow ??= { width: stage.clientWidth, height: stage.clientHeight };
       chat.style.setProperty('--chat-full', editingWindow.height + 'px');
-      if (!switching) schedule();
+      schedule();
     };
     const breakpoint = () => {
       cancelLaunch();
@@ -293,8 +321,11 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
       previous = chat.clientHeight;
       window.clearTimeout(timer);
       if (!node.offsetHeight) {
-        setPresent(false);
-        release();
+        // 在绘制前完成卸载，否则紧接着收起键盘会再次露出已完全覆盖的面板。
+        flushSync(() => {
+          setPresent(false);
+          release();
+        });
       } else timer = window.setTimeout(release, 150);
     };
     const observer = new ResizeObserver(resize);
@@ -351,8 +382,13 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
     if (node) hold(parseFloat(getComputedStyle(node).getPropertyValue('--cc-panel-size')) || node.offsetHeight);
     close();
   };
+  const requestKeyboard = useCallback(() => {
+    picking.current = 'idle';
+    // 显式编辑允许浏览器将光标带入视口。选图归来只恢复选区。
+    restoreEditor({ preventScroll: false });
+  }, [restoreEditor]);
   const pickImage = () => openPicker.current?.();
-  return { mobile, open, gif, setGif, refresh, show, close, keyboard, heldSize, expanded, expand, surface, present, pickImage };
+  return { mobile, open, gif, setGif, refresh, show, close, keyboard, requestKeyboard, heldSize, expanded, expand, surface, present, pickImage };
 }
 
 const recentByEditor = new WeakMap<HTMLElement, string[]>();
