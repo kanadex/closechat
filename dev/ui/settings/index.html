@@ -40,8 +40,22 @@
     .nav-link:hover { border-color: var(--brand); }
     .meter { height: 9px; background: var(--side); border-radius: 99px; overflow: hidden; }
     .meter span { display: block; width: 24%; height: 100%; background: var(--brand); border-radius: inherit; }
-    .cache-toolbar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
-    .cache-scope { display: flex; flex-direction: column; gap: 4px; }
+    .usage-card { color: inherit; text-align: left; width: 100%; cursor: pointer; }
+    .usage-card:hover { border-color: var(--brand); }
+    #historyCache { gap: 0; container-type: inline-size; }
+    #historyCache button { background: none; color: inherit; border: none; padding: 8px 4px; text-align: left; }
+    #historyCache button[aria-pressed=true] { color: var(--brand); }
+    .history-head, .history-entry { display: grid; grid-template-columns: minmax(0,1fr) 96px 90px 32px; align-items: center; min-height: 44px; }
+    .history-entry { border-top: 1px solid var(--line); min-height: 60px; }
+    .history-entry label { display: flex; gap: 8px; align-items: center; min-width: 0; cursor: pointer; }
+    .history-entry label > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .history-entry small { display: none; }
+    @container (max-width: 460px) {
+      .history-head { grid-template-columns: 1fr auto auto 32px; }
+      .history-entry { grid-template-columns: minmax(0,1fr) 32px; }
+      .history-entry time, .history-entry > span { display: none; }
+      .history-entry small { display: block; }
+    }
     .cache-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--panel); }
     .message-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--panel); }
     .message-preview { min-width: 0; display: flex; flex-direction: column; gap: 5px; flex: 1; }
@@ -173,16 +187,38 @@
       </section>
 
       <section data-view="data" class="hidden">
-        <div class="card"><strong>加密图片缓存</strong><div class="meter"><span></span></div><div class="row between"><span>已用 61.2 MiB / 256 MiB</span><span class="muted">24 项</span></div><span class="notice">缓存是浏览器本地副本，清理不会删除消息或减少云空间。</span><div class="row"><button class="button primary" data-page="cache" type="button">查看缓存内容</button><button class="button" type="button">刷新</button></div></div>
-        <div class="card"><strong>云空间</strong><span class="notice">已用 86.4 MiB / 5 GiB。本地缓存与云端配额分开计量。</span></div>
+        <button type="button" class="card usage-card" data-page="cache">
+          <strong>加密图片缓存</strong><span class="row between">查看缓存内容 <span>›</span></span>
+          <span class="meter"><span id="imageMeter"></span></span><span class="muted" id="imageTotal">已用 61.2 MiB / 256 MiB</span>
+        </button>
+        <button type="button" class="card usage-card" data-page="history">
+          <strong>聊天记录缓存</strong><span class="row between">按会话管理 <span>›</span></span>
+          <span class="meter"><span id="historyMeter"></span></span><span class="muted" id="historyTotal"></span>
+        </button>
+        <h3>缓存与云空间</h3>
+        <div class="card"><span class="muted">云空间是你的云端配额，保存你发送的图片和之后的其他附件；本地缓存只是这台浏览器里的副本。清理本地缓存不会减少云空间用量，也不会删除已经发送的消息。</span></div>
       </section>
-
+      <section data-view="history" class="hidden">
+        <div id="historyCache" class="card">
+          <strong>会话</strong>
+          <div class="history-head">
+            <label><input id="selectChats" type="checkbox">全选</label>
+            <button data-sort="time">时间</button><button data-sort="size">大小</button>
+            <button aria-label="会话缓存操作" data-action="batch">…</button>
+          </div>
+          <div id="historyRows"></div>
+        </div>
+      </section>
+      <dialog id="cacheConfirm"><p></p>
+        <form method="dialog"><button class="button" value="cancel">取消</button><button class="button primary" value="clear">清理</button></form>
+      </dialog>
       <section data-view="cache" class="hidden">
-        <div class="card"><div class="cache-toolbar"><label class="cache-scope"><span class="muted">清理范围</span><button type="button" class="pick" aria-label="清理范围" data-choices="全部缓存|7 天前未使用的缓存|30 天前未使用的缓存">全部缓存</button></label><button class="button danger-button" type="button" id="clearButton">清理所选缓存</button></div><span class="notice" id="clearNotice">清理前需要确认，消息与云空间不受影响。</span></div>
+        <div class="card"><div class="row between"><strong>加密图片缓存</strong><button class="button" aria-label="图片缓存操作" data-action="images">…</button></div>
+          <span class="notice" id="clearNotice">清理图片副本会保留聊天记录和云端文件。</span></div>
         <div id="cacheRows">
-          <div class="cache-row"><span><span class="pill">预览图</span> 7df3c1a2…</span><span class="muted">12.4 KiB · 上周使用</span></div>
-          <div class="cache-row"><span><span class="pill">原图</span> 2bc8a1d0…</span><span class="muted">48.8 KiB · 30 天前使用</span></div>
-          <div class="cache-row"><span><span class="pill">预览图</span> 4e10b7a9…</span><span class="muted">9.1 KiB · 刚刚使用</span></div>
+          <div class="cache-row" data-age="8"><span><span class="pill">预览图</span> 7df3c1a2…</span><span>12.4 MiB</span><span class="muted">上周使用</span></div>
+          <div class="cache-row" data-age="31"><span><span class="pill">原图</span> 2bc8a1d0…</span><span>39.7 MiB</span><span class="muted">30 天前使用</span></div>
+          <div class="cache-row" data-age="0"><span><span class="pill">预览图</span> 4e10b7a9…</span><span>9.1 MiB</span><span class="muted">刚刚使用</span></div>
         </div>
       </section>
       <section data-view="messages" class="hidden">
@@ -276,14 +312,104 @@
       }
     });
     window.addEventListener('resize', () => dismiss(false));
-    const titles = { home: '设置', profile: '资料与账户', privacy: '隐私与可见范围', security: '安全与密码学指纹', data: '本地缓存', cache: '缓存内容', messages: '消息', trash: '消息回收站', appearance: '个性化', about: '关于 CloseChat' };
+    const titles = { home: '设置', profile: '资料与账户', privacy: '隐私与可见范围', security: '安全与密码学指纹', data: '本地缓存', cache: '缓存内容', history: '聊天记录缓存', messages: '消息', trash: '消息回收站', appearance: '个性化', about: '关于 CloseChat' };
+    const cacheDialog = document.getElementById('cacheConfirm');
+    const checkedChats = new Set();
+    const selectChats = document.getElementById('selectChats');
+    const chats = [{name:'Lin', time:19, size:96}, {name:'Alex', time:23, size:21}, {name:'Mina', time:20, size:48}];
+    let sort = 'size', order = -1;
+    function syncChats() {
+      selectChats.indeterminate = checkedChats.size > 0 && checkedChats.size < chats.length;
+      selectChats.checked = chats.length > 0 && checkedChats.size === chats.length;
+      selectChats.disabled = !chats.length;
+      document.querySelector('[data-action=batch]').disabled = !checkedChats.size;
+    }
+    function drawChats() {
+      const total = chats.reduce((n,c) => n + c.size, 8);
+      document.getElementById('historyTotal').textContent = '已用 ' + total + ' MiB / 320 MiB';
+      document.getElementById('historyMeter').style.width = total / 320 * 100 + '%';
+      for (const button of document.querySelectorAll('[data-sort]')) {
+        const active = button.dataset.sort === sort;
+        button.setAttribute('aria-pressed', String(active));
+        button.textContent = (button.dataset.sort === 'time' ? '时间' : '大小') + (active ? order > 0 ? ' ↑' : ' ↓' : '');
+        button.onclick = () => { order = active ? -order : -1; sort = button.dataset.sort; drawChats(); };
+      }
+      const rows = document.getElementById('historyRows');
+      rows.replaceChildren();
+      if (!chats.length) rows.textContent = '暂无本地聊天记录';
+      for (const c of chats.sort((a,b)=>order*(a[sort]-b[sort]))) {
+        const row = document.createElement('div');
+        row.className = 'history-entry';
+        row.innerHTML = '<label><input type="checkbox"><span class="avatar">'+ c.name[0] +'</span><span>'+ c.name +
+          '<small class="muted">'+ c.size +' MiB</small></span></label><time>12-'+ c.time +'</time><span>'+ c.size +
+          ' MiB</span><button data-action="single" aria-label="'+c.name+' 的缓存操作">…</button>';
+        const input = row.querySelector('input');
+        input.checked = checkedChats.has(c);
+        input.onchange = () => { if (input.checked) checkedChats.add(c); else checkedChats.delete(c); syncChats(); };
+        row.querySelector('button').dataset.name = c.name;
+        rows.append(row);
+      }
+      syncChats();
+    }
+    selectChats.onchange = () => {
+      checkedChats.clear();
+      if (selectChats.checked) chats.forEach(c => checkedChats.add(c));
+      drawChats();
+    };
+    drawChats();
+    document.addEventListener('click', event => {
+      const button = event.target.closest('[data-action]');
+      if (!button) return;
+      if (owner === button) return dismiss(true);
+      dismiss(false);
+      owner = button;
+      button.setAttribute('aria-expanded','true');
+      const images = button.dataset.action === 'images';
+      const selected = button.dataset.action === 'batch' ? [...checkedChats] : chats.filter(c=>c.name===button.dataset.name);
+      choices.replaceChildren(...(images ? [7,30,0] : [0]).map(days => {
+        const action = document.createElement('button');
+        action.setAttribute('role','menuitem');
+        action.textContent = images ? days ? '清理 '+days+' 天未使用的缓存' : '清理全部图片缓存'
+          : button.dataset.action === 'batch' ? '清理所选会话' : '清理此会话';
+        action.onclick = () => {
+          dismiss(true);
+          cacheDialog.returnValue = '';
+          cacheDialog.querySelector('p').textContent = action.textContent+'？仅影响本机副本。';
+          cacheDialog.onclose = () => {
+            if (cacheDialog.returnValue !== 'clear') return;
+            if (images) {
+              let size = 0;
+              for (const row of document.querySelectorAll('#cacheRows .cache-row')) {
+                if (Number(row.dataset.age) >= days) row.remove();
+                else size += parseFloat(row.children[1].textContent);
+              }
+              document.getElementById('imageTotal').textContent = '已用 '+size.toFixed(1)+' MiB / 256 MiB';
+              document.getElementById('imageMeter').style.width = size / 256 * 100 + '%';
+            } else {
+              for (const chat of selected) { chats.splice(chats.indexOf(chat),1); checkedChats.delete(chat); }
+              drawChats();
+            }
+          };
+          cacheDialog.showModal();
+        };
+        return action;
+      }));
+      const rect = button.getBoundingClientRect();
+      choices.hidden = false;
+      choices.style.left = Math.max(6,rect.right-choices.offsetWidth)+'px';
+      choices.style.top = (rect.bottom + choices.offsetHeight + 8 < innerHeight ? rect.bottom+4 : rect.top-choices.offsetHeight-4)+'px';
+      choices.firstChild.focus();
+    });
     const side = document.getElementById('side');
     function show(page) {
       document.querySelectorAll('[data-view]').forEach(node => node.classList.toggle('hidden', node.dataset.view !== page));
-      document.querySelectorAll('.nav button[data-page]').forEach(node => node.setAttribute('aria-current', node.dataset.page === page || (page === 'cache' && node.dataset.page === 'data') || (page === 'trash' && node.dataset.page === 'messages') ? 'page' : 'false'));
+      document.querySelectorAll('.nav button[data-page]').forEach(node => node.setAttribute('aria-current', node.dataset.page === page || (['cache','history'].includes(page) && node.dataset.page === 'data') || (page === 'trash' && node.dataset.page === 'messages') ? 'page' : 'false'));
       document.getElementById('title').textContent = titles[page] || '设置';
       side.classList.toggle('subpage', page !== 'home');
-      document.querySelector('.back').classList.toggle('hidden', page === 'home');
+      const back = document.querySelector('.back');
+      back.classList.toggle('hidden', page === 'home');
+      back.dataset.page = ['cache','history'].includes(page) ? 'data' : 'home';
+      back.textContent = back.dataset.page === 'data' ? '本地缓存' : '返回设置';
     }
     document.addEventListener('click', event => {
       const target = event.target.closest('[data-page]');
@@ -304,10 +430,6 @@
       document.querySelectorAll('.swatch').forEach(other => other.setAttribute('aria-pressed', 'false'));
       item.setAttribute('aria-pressed', 'true');
     }));
-    document.getElementById('clearButton').addEventListener('click', () => {
-      document.getElementById('cacheRows').innerHTML = '<div class="cache-row"><span class="muted">原型中的本地加密缓存已清理。真实页面会先弹出确认对话框。</span></div>';
-      document.getElementById('clearNotice').textContent = '消息与云空间不受影响，下次打开需要重新下载并授权。';
-    });
     document.getElementById('trashRows').addEventListener('click', event => {
       const button = event.target.closest('[data-restore]');
       if (!button) return;

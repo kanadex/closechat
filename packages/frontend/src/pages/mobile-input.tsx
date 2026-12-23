@@ -5,7 +5,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { GlyphBatch, GlyphSheet } from './symbol-worker.ts';
 import { flushSync } from 'react-dom';
-import { Button, Input, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Button, Input, SkeletonItem, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {
   AnimalCatRegular, BackspaceRegular, DismissRegular, EmojiRegular, FlagRegular, FoodAppleRegular, HeartRegular,
   HistoryRegular, LightbulbRegular, SearchRegular, SportSoccerRegular, VehicleCarRegular,
@@ -128,9 +128,6 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
     setOpen(false);
     expand(false);
   }, []);
-  useEffect(() => {
-    if (!blocked && !present && !gif) return prepareFirstRows();
-  }, [mobile, blocked, present, gif]);
 
   useLayoutEffect(() => {
     const field = editor.current;
@@ -391,11 +388,16 @@ const fullLayout = symbolLayout('', []);
 // 图集索引只包含内置字表。最近使用和搜索结果通过字符查找，永不传给绘制线程。
 const symbols = fullLayout.rows.flatMap(row => row.values);
 const batchSize = sheetColumns ** 2;
-const warmLimit = () => matchMedia('(max-width: 767px)').matches ? batchSize : batchSize * 2;
+const sheetFor = new Map(symbols.map((value, i) => [value, Math.floor(i / batchSize)]));
+const readySheets = new Set<number>();
 const glyphs = new Map<string, { url: string; position: string }>();
 const sheets = new Set<HTMLImageElement>();
-const listeners = new Set<() => void>();
-let cursor = 0;
+const listeners = new Map<() => void, Set<number>>();
+function nextSheet() {
+  for (const demand of listeners.values()) {
+    for (const id of demand) if (!readySheets.has(id)) return id;
+  }
+}
 let painter: Worker | undefined;
 let expiry: number | undefined;
 let unsupported = false;
@@ -406,7 +408,7 @@ function releaseSheets() {
   for (const sheet of sheets) URL.revokeObjectURL(sheet.src);
   sheets.clear();
   glyphs.clear();
-  cursor = 0;
+  readySheets.clear();
 }
 
 function scheduleExpiry() {
@@ -415,24 +417,31 @@ function scheduleExpiry() {
 }
 
 function drawSymbols() {
-  if (painter || unsupported || cursor >= symbols.length || (!listeners.size && cursor >= warmLimit())) return;
-  if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function') return;
+  if (painter || unsupported || nextSheet() === undefined) return;
+  if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function') {
+    useNativeSymbols();
+    return;
+  }
   let worker: Worker;
   try {
     worker = new Worker(new URL('./symbol-worker.ts', import.meta.url), { type: 'module' });
-  } catch { unsupported = true; return; }
+  } catch { useNativeSymbols(); return; }
   painter = worker;
   let timeout: number;
+  let active = 0;
   const stop = (failed: boolean) => {
     window.clearTimeout(timeout);
     worker.terminate();
     if (worker !== painter) return;
     painter = undefined;
-    unsupported = failed;
+    if (failed) useNativeSymbols();
     scheduleExpiry();
   };
   const next = () => {
-    if (cursor >= symbols.length || (!listeners.size && cursor >= warmLimit())) { stop(false); return; }
+    const id = nextSheet();
+    if (id === undefined) { stop(false); return; }
+    active = id;
+    const cursor = id * batchSize;
     window.clearTimeout(timeout);
     timeout = window.setTimeout(() => stop(true), 12_000);
     worker.postMessage({ values: symbols.slice(cursor, cursor + batchSize), font: symbolFont,
@@ -461,44 +470,49 @@ function drawSymbols() {
       const x = index % sheetColumns;
       const y = Math.floor(index / sheetColumns);
       const position = (100 * x / (sheetColumns - 1)) + '% ' + (100 * y / (sheetColumns - 1)) + '%';
-      glyphs.set(symbols[cursor + index]!, { url: sheet.src, position });
+      glyphs.set(symbols[active * batchSize + index]!, { url: sheet.src, position });
     }
-    cursor += batchSize;
-    for (const update of listeners) update();
+    readySheets.add(active);
+    for (const [update, demand] of listeners) if (demand.has(active)) update();
     next();
   };
   next();
 }
 
-function prepareFirstRows() {
-  if (cursor >= warmLimit() || painter || unsupported || typeof OffscreenCanvas !== 'function') return;
-  const start = () => { if (!document.hidden) drawSymbols(); };
-  if (typeof window.requestIdleCallback === 'function') {
-    const task = window.requestIdleCallback(start);
-    return () => window.cancelIdleCallback(task);
-  }
-  const timer = window.setTimeout(start, 450);
-  return () => window.clearTimeout(timer);
+function useNativeSymbols() {
+  unsupported = true;
+  for (const update of listeners.keys()) update();
 }
 
-function subscribeSheets(update: () => void) {
+function subscribeSheets(values: string[], update: () => void) {
   window.clearTimeout(expiry);
-  listeners.add(update);
-  drawSymbols();
+  const demand = new Set<number>();
+  for (const value of values) {
+    const id = sheetFor.get(value);
+    if (id !== undefined) demand.add(id);
+  }
+  listeners.set(update, demand);
+  queueMicrotask(drawSymbols);
   return () => { listeners.delete(update); scheduleExpiry(); };
 }
 
 const SymbolRow = memo(function SymbolRow({ top, values, grid, cell, glyph }: {
   top: number; values: string[]; grid: string; cell: string; glyph: string;
 }) {
-  const available = useSyncExternalStore(subscribeSheets, () => values.reduce((mask, key, index) =>
-    glyphs.has(key) ? mask | (1 << index) : mask, 0));
+  const subscribe = useCallback((update: () => void) => subscribeSheets(values, update), [values]);
+  const available = useSyncExternalStore(subscribe, () => values.reduce((mask, key, index) => {
+    const id = sheetFor.get(key);
+    return unsupported || id === undefined || readySheets.has(id) ? mask | (1 << index) : mask;
+  }, 0));
   return <div className={grid} style={{ top }} data-symbol-row={top}>
     {values.map((value, index) => {
       const sprite = available & (1 << index) ? glyphs.get(value) : undefined;
       return <button key={value} type="button" className={cell} aria-label={value}>
         {sprite ? <span aria-hidden className={glyph} data-symbol-glyph
-          style={{ backgroundImage: 'url("' + sprite.url + '")', backgroundPosition: sprite.position }} /> : value}
+          style={{ backgroundImage: 'url("' + sprite.url + '")', backgroundPosition: sprite.position }} />
+          : available & (1 << index) ? value
+          : <SkeletonItem as="span" animation="wave" shape={/^[🇦-🇿🏳🏴]/u.test(value) ? 'rectangle' : 'circle'}
+              data-symbol-placeholder aria-hidden style={{ width: '72%', height: '72%', pointerEvents: 'none' }} />}
       </button>;
     })}
   </div>;

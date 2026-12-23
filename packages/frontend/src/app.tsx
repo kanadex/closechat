@@ -153,7 +153,7 @@ export function App() {
       : section === 'queue' ? <QueuePage />
       : section === 'files' ? (related ? <FilesPage key={related+projectionRevision} related={related} /> : <FilesPage key={'files'+projectionRevision} />)
       : section === 'friends' ? <FriendsPage add={path === '/friends/add'} />
-      : section === 'settings' ? <SettingsPage key={path.startsWith('/settings/data/cache-content') ? projectionRevision : 'settings'} />
+      : section === 'settings' ? <SettingsPage projectionRevision={projectionRevision} />
         : search ? <MessagesPage key={'search'+projectionRevision} search={search} {...(conversationMatch?.id ? { conversationId: conversationMatch.id } : {})} />
         : forwardRecordMatch ? <MessagesPage key={'record'+projectionRevision} conversationId={forwardRecordMatch.id!} forwardGroupId={forwardRecordMatch.groupId!} />
           : conversationMatch ? <MessagesPage conversationId={conversationMatch.id!} /> : <MessagesPage />;

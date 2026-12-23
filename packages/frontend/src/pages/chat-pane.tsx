@@ -21,7 +21,7 @@ import { BlockingErrorDialog, useAppToast } from '../feedback.tsx';
 import { ChatComposer } from './chat-composer.tsx';
 import { AvatarView, ConfirmDialog, PageHeader, PresenceBadge } from '../ui.tsx';
 import { navigate, tabResume, usePath, useRouteKey } from '../router.tsx';
-import { conversationsStore, sessionStore, useStore } from '../stores.ts';
+import { conversationsStore, invalidateStickers, sessionStore, useStore } from '../stores.ts';
 import { AppDialog, AppMenu } from '../surface-motion.tsx';
 import { ConversationPicker } from './conversation-list.tsx';
 import { socketStore } from '../socket.ts';
@@ -214,6 +214,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const collectSticker = useCallback(async (mediaId: string) => {
     try {
       await openMediaResult(api.collectSticker(mediaId));
+      invalidateStickers();
       toast.success('已添加到表情');
     } catch (error) {
       toast.error('添加表情失败', error);

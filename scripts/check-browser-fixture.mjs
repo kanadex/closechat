@@ -528,6 +528,31 @@ check('chat prototype multi-select, forward dialog and nested chat-record viewer
   assert(await page.locator('#group-viewer.open .snapshot-row').count() === 2, 'nested chat-record body did not open');
 });
 
+check('cache prototype separates per-conversation actions from image cleanup', async page => {
+  await page.goto(new URL('../dev/ui/settings/index.html', import.meta.url).href);
+  await page.locator('.nav [data-page=data]').click();
+  assert((await page.locator('[data-view=data]').innerText()).includes('缓存与云空间'),'missing cache explanation in prototype');
+  await page.locator('[data-page=history]').click();
+  const rows = page.locator('#historyRows .history-entry');
+  assert((await rows.first().innerText()).includes('Lin'), 'prototype default order');
+  await page.locator('[data-sort=size]').click();
+  assert((await rows.first().innerText()).includes('Alex'), 'size order');
+  await page.setViewportSize({width:320,height:700});
+  await page.locator('#selectChats').check();
+  await rows.first().locator('input').uncheck();
+  await page.locator('[data-action=batch]').click();
+  await page.getByRole('menuitem',{name:'清理所选会话'}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'清理'}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.history-entry').length===1);
+  await page.locator('.back').click();
+  assert((await page.locator('#historyTotal').innerText()).includes('29 MiB / 320 MiB'), 'lost directory total');
+  await page.locator('[data-page=cache]').click();
+  await page.locator('[data-action=images]').click();
+  await page.getByRole('menuitem',{name:/30 天/}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'清理'}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('#cacheRows .cache-row').length===2);
+});
+
 check('settings prototype message page opens the trash and restores synthetic messages', async page => {
   await page.goto(new URL('../dev/ui/settings/index.html', import.meta.url).href);
   await page.getByRole('button', { name: '消息', exact: true }).click();
@@ -634,23 +659,46 @@ async function openHost(page, path) {
   hostBundle ??= build({
     write: false, bundle: true, format: 'esm', jsx: 'automatic', define: { 'import.meta.env': '{}' },
     external: ['module'], loader: { '.svg':'dataurl', '.jpg':'dataurl', '.png':'dataurl' },
+    // 仅隔离 App 启动时的三个联网入口。保留正式路由树、授权失效监听和设置页挂载边界。
+    plugins: [{name:'offline-workspace', setup(builder) {
+      builder.onResolve({filter:/^\.\/(session\.ts|socket-context\.tsx|plugins\/runtime\.ts)$/}, args => {
+        if (/[\\/]app\.tsx$/.test(args.importer)) return {path:args.path,namespace:'offline-workspace'};
+      });
+      builder.onLoad({filter:/.*/,namespace:'offline-workspace'}, () => ({contents:
+        'export const bootSession=()=>{}, signOut=()=>{}, attachPlugins=()=>{}, SocketProvider=({children})=>children;'}));
+    }}],
     stdin: { loader: 'tsx', resolveDir: fileURLToPath(new URL('../packages/frontend/src/', import.meta.url)), contents: `
       import { StrictMode } from 'react';
       import { createRoot } from 'react-dom/client';
+      import { App } from './app.tsx';
       import { AppThemeProvider } from './theme.tsx';
       import { AppToastProvider } from './feedback.tsx';
       import { PageTransition } from './motion.tsx';
       import { SettingsPage } from './pages/settings.tsx';
       import { ChatComposer } from './pages/chat-composer.tsx';
-      import { mediaCache } from './media-cache.ts';
+      import { StickerPicker } from './pages/sticker-panel.tsx';
+      import { cacheSource, mediaCache } from './media-cache.ts';
       import { prepareAndUploadImage, prepareAndUploadSticker } from './image-upload.ts';
       import { api } from './api.ts';
       import { pluginState } from './plugins/runtime.ts';
-      import { sessionStore } from './stores.ts';
+      import { conversationsStore, sessionStore, invalidateStickers } from './stores.ts';
       import { navigate, usePath } from './router.tsx';
       window.go = navigate;
-      if (location.pathname === '/media-cache') window.fixtureMedia = { api, mediaCache, prepareAndUploadImage, prepareAndUploadSticker };
+      if (location.pathname === '/media-cache') window.fixtureMedia = { api, conversationsStore, cacheSource, mediaCache, prepareAndUploadImage, prepareAndUploadSticker,
+        invalidateStickers, openLibrary: async () => {
+          await mediaCache.activateScope('account:device','generation');
+          sessionStore.set({phase:'authenticated',identity:{account_id:'account',device_id:'device',session_id:'session'},
+            device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}});
+          navigate('/library');
+        } };
       sessionStore.set(s => ({...s,profile:{account_id:'fixture',username:'fixture',nickname:'Fixture'}}));
+      const workspace = location.pathname === '/settings/data';
+      if (workspace) {
+        localStorage.setItem('closechat.onboarded.fixture','1');
+        sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'}}));
+        await mediaCache.activateScope('fixture:device','generation');
+        window.fixtureMedia = {mediaCache};
+      }
       const slots = ['settings.page','appearance.accent'];
       const bundle = {id:'fixture.host',name:'Fixture',version:'1.0.0',permissions:['ui.surface.v1','settings.page.v1'],
         client:{slots,colors:[['blue','Blue','#1166aa']],surfaces:slots.map((slot,i)=>({
@@ -659,15 +707,18 @@ async function openHost(page, path) {
       function Screen() {
         const path = usePath();
         if(path === '/media-cache') return null;
+        if(path === '/library') return <div style={{width:360,height:390}}>
+          <StickerPicker gif canSend conversationId="fixture" onClose={()=>navigate('/media-cache')} renderPanel={panel=>panel} />
+        </div>;
         if(path === '/composer') return <div data-chat-stage style={{position:'fixed',inset:0}}>
           <section data-chat-viewport style={{display:'flex',flexDirection:'column'}}>
             <div data-message-history style={{flex:1}}/>
             <ChatComposer isFriend canSend accountId="fixture" conversationId="fixture" onClearReply={()=>{}}/>
           </section></div>;
-        return <PageTransition path="/settings"><SettingsPage/></PageTransition>;
+        return <PageTransition path="/settings"><SettingsPage projectionRevision={0}/></PageTransition>;
       }
       createRoot(document.querySelector('#root')).render(<StrictMode><AppThemeProvider><AppToastProvider>
-        <Screen/></AppToastProvider></AppThemeProvider></StrictMode>);
+        {workspace ? <App/> : <Screen/>}</AppToastProvider></AppThemeProvider></StrictMode>);
     ` },
   });
   const js = Buffer.from((await hostBundle).outputFiles[0].contents);
@@ -681,6 +732,8 @@ async function openHost(page, path) {
       '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
       '<style>' + css + '</style><div id="root"></div><script type="module" src="/host.js"></script>' });
     if (target === 'https://fixture.test/host.js') return route.fulfill({ contentType:'text/javascript', body:js });
+    if (target === 'https://fixture.test/symbol-worker.ts') return route.fulfill({contentType:'text/javascript',
+      body:stripTypeScriptTypes(readFileSync(new URL('../packages/frontend/src/pages/symbol-worker.ts', import.meta.url), 'utf8'))});
     if (target === 'https://fixture.test/webp-worker.ts') {
       encoderBundle ??= build({bundle:true, write:false,format:'esm',loader:{'.wasm':'dataurl'},
         entryPoints:[fileURLToPath(new URL('../packages/frontend/src/webp-worker.ts',import.meta.url))]});
@@ -691,6 +744,582 @@ async function openHost(page, path) {
   await page.goto(url, {timeout:12000});
   page.setDefaultTimeout(5000);
 }
+
+check('symbol worker follows mounted rows, leaves usable placeholders and skips intermediate sheets', async page => {
+  if (!await page.evaluate(()=>typeof OffscreenCanvas === 'function')) return;
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    window.batches = [];
+    Worker.prototype.postMessage = function(data,...rest) {
+      if (Array.isArray(data.values)) {
+        window.batches.push(data.values);
+        if (window.batches.length === 1) {
+          window.releaseSheet = () => post.call(this,data,...rest);
+          return;
+        }
+      }
+      return post.call(this,data,...rest);
+    };
+  });
+  await openHost(page,'/composer');
+  await page.getByRole('button',{name:'表情',exact:true}).click();
+  const sheet = page.locator('[data-symbol-sheet]');
+  const first = sheet.getByRole('button',{name:'😀',exact:true});
+  await first.locator('[data-symbol-placeholder]').waitFor();
+  await first.click();
+  assert((await page.getByRole('textbox',{name:'输入消息'}).textContent()).includes('😀'), 'pending glyph lost its input');
+  await page.evaluate(()=>window.releaseSheet());
+  await sheet.locator('[data-symbol-glyph]').first().waitFor();
+  await page.locator('[data-symbol-scroll]').evaluate(el=>el.scrollTop=el.scrollHeight);
+  await page.waitForFunction(()=>window.batches.length>1 && !document.querySelector('[data-symbol-placeholder]'));
+  const batches = await page.evaluate(()=>window.batches);
+  assert(batches.flat().length < 512 && batches.every(row=>row.length<=64), 'worker traversed the full inventory on a jump');
+  assert(new Set(batches.map(row=>row.join())).size===batches.length, 'duplicate glyph batch');
+});
+
+check('sticker library paints the cached outline before validation and reuses a verified preview across reloads', async page => {
+  await openHost(page,'/media-cache');
+  const device = Buffer.alloc(256,5);
+  const packet = payload => sealMessage(device,encodePlaintext({salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},
+    Buffer.from(JSON.stringify(payload))),'server-to-client').toString('base64');
+  const revision = 'b'.repeat(64);
+  const stickers = [{id:'item',kind:'image',width:16,height:16,bytes:60,mime:'image/webp',outline:'Q'.repeat(96)}];
+  const objectKey = 'stickers/fixture/preview.enc';
+  const key = Buffer.alloc(32,7).toString('base64');
+  const pixel = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA','base64');
+  const {envelope,sha256} = await encryptImageVariant(key,objectKey,Uint8Array.from(pixel).buffer);
+  const bytes = Buffer.from(await envelope.arrayBuffer());
+  const versions=[];
+  let tickets=0, reads=0, hold, release;
+  const pause = () => { hold = new Promise(resolve=>{release=resolve;}); };
+  await page.route('**/stickers',async route=>{
+    const known=route.request().headers()['x-closechat-stickers'];
+    versions.push(known);
+    await hold;
+    const result=versions.length>2 ? {base:revision,revision:'c'.repeat(64),added:[],order:[]} :
+      known ? {revision,unchanged:true} : {revision,stickers};
+    await route.fulfill({json:{data:{packet:packet(result)}}});
+  });
+  await page.route('**/stickers/item/preview/ticket',async route=>{
+    tickets++;
+    await hold;
+    await route.fulfill({json:{data:{ciphertext:packet({sticker_id:'item',key,object_key:objectKey,
+      variant:'preview',sha256,size:bytes.length,direct_url:'https://fixture.test/sticker-object'})}}});
+  });
+  await page.route('**/sticker-object',route=>{
+    reads++;
+    return route.fulfill({contentType:'application/octet-stream',body:bytes});
+  });
+  const open = async () => {
+    await page.waitForFunction(()=>!!window.fixtureMedia);
+    await page.evaluate(()=>window.fixtureMedia.openLibrary());
+  };
+  const preview = page.locator('[data-library-grid] img');
+  pause();
+  try {
+    await open();
+    await page.getByRole('status',{name:'正在加载表情'}).locator('[role=progressbar]').waitFor();
+    release();
+    await preview.waitFor();
+    await page.evaluate(()=>window.go('/media-cache'));
+    await page.locator('[data-sticker-panel]').waitFor({state:'detached'});
+    await page.evaluate(()=>window.go('/library'));
+    await preview.waitFor();
+    assert(versions.length===1,'a warm open fetched the directory');
+    await page.goto('https://fixture.test/media-cache');
+    pause();
+    await open();
+    await page.locator('[data-sticker-outline=alpha]').waitFor();
+    assert(!await page.getByRole('status',{name:'正在加载表情'}).count(),'lost warm layout while validating');
+    release();
+    await preview.waitFor();
+    assert(versions.length===2 && versions[1]===revision && tickets===2 && reads===1,
+      'unexpected directory, ticket or bucket traffic '+JSON.stringify({versions:versions.length,tickets,reads}));
+    await page.evaluate(()=>window.fixtureMedia.invalidateStickers());
+    await page.getByText('还没有表情').waitFor();
+    assert(await page.evaluate(async()=>!(await window.fixtureMedia.mediaCache.stats()).entries),'deleted object retained');
+  } finally { release(); }
+});
+
+for (const mobile of [false,true]) check('cache route fades in the application shell '+(mobile?'touch':'desktop'), async page => {
+  await openHost(page,'/settings/data');
+  const pictures = page.getByRole('link',{name:/查看缓存内容/});
+  const groups = page.getByRole('link',{name:/按会话管理/});
+  const back = page.getByRole('navigation',{name:'页面层级'}).getByRole('link',{name:'本地缓存'});
+  const press = locator => mobile ? locator.tap() : locator.click();
+  await pictures.waitFor();
+  await page.evaluate(() => {
+    const surface = document.querySelector('[data-settings-body]').closest('[data-route-state]');
+    const sidebar = document.querySelector('[data-settings-split]');
+    const trace = [];
+    const observer = new MutationObserver(() => {
+      const animation = surface.getAnimations()[0];
+      const frames = animation?.effect?.getKeyframes() ?? [];
+      trace.push({
+        state:surface.dataset.routeState, inert:surface.inert, duration:animation?.effect?.getTiming().duration,
+        from:Number(frames[0]?.opacity), to:Number(frames.at(-1)?.opacity), text:surface.textContent,
+      });
+      if (surface.inert && window.backOnFade) {
+        window.backOnFade = false;
+        history.back();
+      }
+    });
+    observer.observe(surface, {attributes:true, attributeFilter:['data-route-state']});
+    window.routeSample = () => ({
+      trace:trace.splice(0), connected:sidebar.isConnected && surface.isConnected &&
+        document.querySelector('[data-settings-body]').closest('[data-route-state]')===surface,
+    });
+  });
+  const settled = () => page.waitForFunction(() => {
+    const surface = document.querySelector('[data-settings-body]')?.closest('[data-route-state]');
+    return surface && !surface.inert && !surface.getAnimations().length && getComputedStyle(surface).opacity==='1';
+  });
+  const transition = async (trigger, target, from, to) => {
+    await press(trigger);
+    await target.waitFor();
+    await settled();
+    const {trace,connected} = await page.evaluate(()=>window.routeSample());
+    const [exit, enter] = trace;
+    assert(connected && trace.length===2 && exit.state==='leaving' && exit.inert && exit.text.includes(from) &&
+      exit.from===1 && exit.to===0 && enter.state==='current' && !enter.inert && enter.text.includes(to) &&
+      enter.from===0 && enter.to===1 &&
+      exit.duration===200 && enter.duration===200, 'lost serial settings fade '+JSON.stringify({from,to,connected,trace}));
+  };
+  await transition(groups, back, '按会话管理','聊天记录缓存');
+  await transition(back, pictures, '聊天记录缓存','本地缓存');
+  await transition(pictures, back, '查看缓存内容','缓存内容');
+  const body = await page.locator('[data-settings-body]').elementHandle();
+  await page.evaluate(()=>window.dispatchEvent(new Event('closechat:invalidate')));
+  await page.waitForFunction(previous=>!previous.isConnected,body);
+  await back.waitFor();
+  const reset = await page.evaluate(()=>window.routeSample());
+  assert(reset.connected && !reset.trace.length,'permission change replaced the settings shell');
+  await transition(back, pictures, '缓存内容','本地缓存');
+  const help = page.locator('[data-settings-group="缓存与云空间"]');
+  assert((await help.innerText()).includes('清理本地缓存不会减少云空间用量，也不会删除已经发送的消息。'),'missing cloud quota explanation');
+  await page.evaluate(()=>{ window.backOnFade = true; });
+  await press(pictures);
+  await page.waitForFunction(()=>!window.backOnFade && location.pathname==='/settings/data');
+  await settled();
+  const interrupted = await page.evaluate(()=>window.routeSample());
+  assert(interrupted.connected && interrupted.trace[0]?.inert && await pictures.isVisible() &&
+    !await back.count(), 'back during exit stranded the cache route');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await press(pictures);
+  await back.waitFor();
+  await page.goBack();
+  await pictures.waitFor();
+  await settled();
+  const reduced = await page.evaluate(()=>window.routeSample());
+  assert(reduced.connected && !reduced.trace.some(row=>row.duration),'reduced motion still animates a cache page');
+}, {reducedMotion:'no-preference', ...(mobile?{hasTouch:true,isMobile:true,viewport:{width:375,height:760}}:{})});
+
+async function checkRecoveredStorage(page) {
+  await page.getByRole('link', {name:/按会话管理/}).waitFor({timeout:5000});
+  const valid = await page.evaluate(async () => {
+    const cache = window.fixtureMedia.mediaCache;
+    await cache.saveCatalog('fixture:device',{revision:'a'.repeat(64),stickers:[]});
+    const input = {source:'fixture',mediaId:'restored',variant:'preview',digest:'1'.repeat(64)};
+    const saved = await cache.write(input, new Blob([new Uint8Array(33).fill(1)]));
+    const image = await cache.read(input);
+    return saved && image?.size === 33 && (await cache.snapshotTotal()).entries === 1 &&
+      (await cache.readCatalog('fixture:device'))?.revision === 'a'.repeat(64);
+  });
+  assert(valid, 'Retry rendered a healthy overview but did not restore encrypted reads and writes');
+}
+
+check('cache recovery after another tab blocks an upgrade', async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  const other = await page.context().newPage();
+  try {
+    await other.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html>'}));
+    await other.goto('https://fixture.test/old');
+    await other.evaluate(() => new Promise((resolve,reject) => {
+      const opening = indexedDB.open('closechat-media-cache',3);
+      opening.onupgradeneeded = () => {
+        const db = opening.result;
+        db.createObjectStore('keys');
+        db.createObjectStore('payloads');
+        const records = db.createObjectStore('records',{keyPath:'key'});
+        records.createIndex('scope','scope');
+        records.createIndex('envelope',['scope','variant','digest']);
+      };
+      opening.onsuccess = () => { window.oldConnection = opening.result; resolve(); };
+      opening.onerror = () => reject(opening.error);
+    }));
+    await page.evaluate(async () => {
+      const open = IDBFactory.prototype.open;
+      window.opens = 0;
+      IDBFactory.prototype.open = function(...args) {
+        if(args[0]==='closechat-media-cache') window.opens++;
+        return open.apply(this,args);
+      };
+      await window.fixtureMedia.mediaCache.activateScope('fixture:device','generation');
+      window.go('/settings/data');
+    });
+    const retry = page.getByRole('button',{name:'重试'});
+    await retry.waitFor({timeout:5000});
+    const message = await page.locator('[data-settings-body]').innerText();
+    await retry.click();
+    await retry.waitFor({timeout:5000});
+    await other.evaluate(()=>window.oldConnection.close());
+    await checkRecoveredStorage(page);
+    assert(message.includes('其他标签') && !message.includes('0 B'), 'missing upgrade guidance '+message);
+    assert(await page.evaluate(()=>window.opens===1),'blocked retries queued more opens');
+  } finally { await other.close(); }
+});
+
+check('cache recovery after site storage becomes available without reloading', async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  await page.evaluate(async () => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function(...args) {
+      if(args[0]==='closechat-media-cache') throw new DOMException('fixture-private-detail','SecurityError');
+      return open.apply(this,args);
+    };
+    window.restoreStorage = () => { IDBFactory.prototype.open = open; };
+    await window.fixtureMedia.mediaCache.activateScope('fixture:device','generation');
+    window.go('/settings/data');
+  });
+  const retry = page.getByRole('button',{name:'重试'});
+  await retry.waitFor({timeout:5000});
+  const message = await page.locator('[data-settings-body]').innerText();
+  await page.evaluate(()=>window.restoreStorage());
+  await retry.click();
+  await checkRecoveredStorage(page);
+  assert(message.includes('站点数据') && !message.includes('fixture-private-detail'),'unsafe or missing permission guidance');
+});
+
+check('cache recovery retries an aborted upgrade and preserves an independently readable card', async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  await page.evaluate(async () => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function(...args) {
+      const req = open.apply(this,args);
+      if (args[0]==='closechat-media-cache') req.addEventListener('upgradeneeded',()=>req.transaction.abort());
+      return req;
+    };
+    window.restoreStorage = () => { IDBFactory.prototype.open = open; };
+    await window.fixtureMedia.mediaCache.activateScope('fixture:device','generation');
+    window.go('/settings/data');
+  });
+  const retry = page.getByRole('button',{name:'重试'});
+  await retry.waitFor({timeout:5000});
+  await page.evaluate(()=>window.restoreStorage());
+  await retry.click();
+  await checkRecoveredStorage(page);
+  await page.evaluate(() => {
+    const start = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function(...args) {
+      if(args[0]==='snapshotUsage') throw new DOMException('private-detail','NotFoundError');
+      return start.apply(this,args);
+    };
+    window.restoreStorage = () => { IDBDatabase.prototype.transaction = start; };
+  });
+  await page.getByRole('button',{name:'本地缓存操作'}).click();
+  await page.getByRole('menuitem',{name:'刷新'}).click();
+  await page.getByText(/缓存结构/).waitFor({timeout:5000});
+  const image = page.locator('[data-settings-group="加密图片缓存"]');
+  const history = page.locator('[data-settings-group="聊天记录缓存"]');
+  assert(await image.getByRole('link').isVisible() && !(await image.innerText()).includes('已用 0 B') &&
+    !/已用|private-detail/.test(await history.innerText()),'failed history suppressed valid images or showed fake stats');
+  await page.evaluate(()=>window.restoreStorage());
+  await retry.click();
+  await history.getByRole('link').waitFor({timeout:5000});
+  assert((await history.innerText()).includes('已用') && !(await history.innerText()).includes('已用 0 B'),'lost catalog after retry');
+});
+
+check('cache recovery releases a stale connection and respects newer databases', async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  await page.evaluate(async () => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function(...args) {
+      const req = open.apply(this,args);
+      req.addEventListener('success',()=>{ window.cacheDb=req.result; });
+      return req;
+    };
+    const cache = window.fixtureMedia.mediaCache;
+    await cache.activateScope('fixture:device','generation');
+    window.cacheDb.close();
+    window.cacheDb.dispatchEvent(new Event('close'));
+    window.go('/settings/data');
+  });
+  await checkRecoveredStorage(page);
+  await page.evaluate(async () => {
+    window.go('/media-cache');
+    await new Promise((resolve,reject) => {
+      const opening = indexedDB.open('closechat-media-cache',window.cacheDb.version+1);
+      opening.onblocked = () => reject(new Error('active connection blocked the next version'));
+      opening.onerror = () => reject(opening.error);
+      opening.onsuccess = () => { opening.result.close(); resolve(); };
+    });
+    window.go('/settings/data');
+  });
+  await page.getByText(/较新版本/).waitFor({timeout:5000});
+  const entries = await page.evaluate(()=>new Promise((resolve,reject)=>{
+    const opening = indexedDB.open('closechat-media-cache');
+    opening.onsuccess = () => {
+      const count = opening.result.transaction('payloads').objectStore('payloads').count();
+      count.onsuccess = () => resolve(count.result);
+      count.onerror = () => reject(count.error);
+      opening.result.close();
+    };
+  }));
+  assert(entries===2,'older client modified newer data');
+});
+
+check('history cache authenticates candidate rows, handles damage and clears a single conversation', async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  const result = await page.evaluate(async () => {
+    const {api, mediaCache:cache} = window.fixtureMedia;
+    const scope = 'fixture:device';
+    await cache.activateScope(scope, 'generation');
+    const row = n => ({seq:n, sender:'sender',at:10+n,ciphertext:'opaque-'+n,cache_tag:String(n).repeat(43)});
+    await cache.saveHistory('alpha','generation',[row(1),row(2)]);
+    await cache.saveHistory('beta','generation',[row(1)]);
+    await cache.saveCatalog(scope,{revision:'a'.repeat(64),stickers:[{id:'catalog-private-id',outline:'private-outline'}]});
+    const catalog = await cache.readCatalog(scope);
+    const total = await cache.snapshotTotal();
+    const image = await cache.write({mediaId:'sticker/item',source:'fixture',variant:'preview',digest:'1'.repeat(64)},
+      new Blob([new Uint8Array(33).fill(1)]));
+    if (!image || (await cache.clearOlderThan(0,'images')) !== 1 || (await cache.snapshotTotal()).bytes !== total.bytes) {
+      throw Error('image-only cleanup failed or removed snapshot data');
+    }
+    const other = await cache.historyCandidates('alpha','different-key',{});
+    const req = task => new Promise((resolve,reject) => {
+      task.onsuccess=()=>resolve(task.result); task.onerror=()=>reject(task.error);
+    });
+    const db = await req(indexedDB.open('closechat-media-cache'));
+    const meta = await req(db.transaction('snapshots').objectStore('snapshots').getAll());
+    const hints = [];
+    window.fetch = async (url,opts) => {
+      const hint = opts.headers.get('x-closechat-history');
+      hints.push(hint);
+      const data = hint.includes(row(2).cache_tag) ? {reuse:[{seq:2,tag:row(2).cache_tag}],messages:[row(3)]}
+        : {messages:[row(2),row(3)]};
+      return Response.json({data});
+    };
+    const read = async () => (await api.history('alpha',{},undefined,'generation')).messages.map(m=>m.ciphertext).join();
+    const first = await read();
+    const candidates = await cache.historyCandidates('alpha','generation',{before_seq:3});
+    const key = candidates.find(r=>r.seq===2).key;
+    await req(db.transaction('payloads','readwrite').objectStore('payloads').delete(key));
+    const recovered = await read();
+    const usage = await cache.snapshotUsage();
+    await cache.clearHistory(candidates[0].group);
+    const left = await cache.snapshotUsage();
+    if ((await cache.historyCandidates('alpha','generation',{})).length ||
+        (await cache.snapshotTotal()).bytes !== left.catalog + left.groups[0].bytes) throw Error('group range mismatch');
+    await cache.revoke('beta',[1]);
+    const revoked = await cache.snapshotUsage();
+    await cache.activateScope('other:device','generation');
+    const switched = await cache.snapshotUsage();
+    db.close();
+    return {catalog,other,meta,first,recovered,hints,usage,left,revoked,switched};
+  });
+  assert(result.catalog.stickers[0].outline==='private-outline' && !result.other.length,'catalog or key scope');
+  assert(!/alpha|beta|opaque|sender|private/.test(JSON.stringify(result.meta)), 'plaintext in snapshot index');
+  assert(result.first==='opaque-2,opaque-3' && result.first===result.recovered && result.hints.length===3 &&
+    result.hints[2]==='v1','history merge, authorization or recovery');
+  assert(result.usage.groups.length===2 && result.usage.groups[0].entries===3 && result.usage.groups[0].bytes>0 &&
+    result.left.groups.length===1 && !result.revoked.groups.length && result.revoked.catalog>0 && !result.switched.catalog,
+    'cache scope and deletion');
+});
+
+check('history cache upgrades v4, retains more than 4096 rows and evicts by encrypted bytes', async page => {
+  await openHost(page, '/media-cache');
+  await page.waitForFunction(() => !!window.fixtureMedia);
+  const data = await page.evaluate(async () => {
+    const {mediaCache: cache, cacheSource} = window.fixtureMedia;
+    const scope = 'fixture:v4', generation = 'generation';
+    const group = await cacheSource('prior', 0);
+    const tag = 'a'.repeat(43), key = JSON.stringify([scope, group, 1]);
+    const secret = await crypto.subtle.generateKey({name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const encode = value => new TextEncoder().encode(JSON.stringify(value));
+    const row = seq => ({seq, cache_tag:tag, ciphertext:'original', at:20, sender:'fixture'});
+    const additionalData = encode(['closechat.snapshot.v1',scope,group,1,generation,tag]);
+    const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData}, secret, encode(row(1)));
+    const bytes = iv.byteLength + ciphertext.byteLength;
+    const req = r => new Promise((resolve, reject) => {
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    const open = indexedDB.open('closechat-media-cache',4);
+    open.onupgradeneeded = () => {
+      const db = open.result;
+      db.createObjectStore('keys').put(secret,scope);
+      db.createObjectStore('payloads').put({iv,ciphertext}, key);
+      const records = db.createObjectStore('records',{keyPath:'key'});
+      records.createIndex('scope','scope');
+      records.createIndex('envelope',['scope','variant','digest']);
+      const snapshots = db.createObjectStore('snapshots',{keyPath:'key'});
+      snapshots.createIndex('scope','scope');
+      snapshots.createIndex('group',['scope','group']);
+      snapshots.put({scope,group,seq:1,generation,tag,used:1,key,bytes});
+      db.createObjectStore('snapshotUsage').put({entries:1,bytes},scope);
+    };
+    (await req(open)).close();
+    await cache.activateScope(scope,generation);
+    const migrated = (await cache.snapshotUsage()).groups[0];
+    const restored = await cache.restoreHistory(await cache.historyCandidates('prior',generation,{}));
+    for (let i=0; i<41; i++) {
+      await cache.saveHistory('large',generation,Array.from({length:100},(_,j)=>row(i*100+j+1)));
+    }
+    const previous = await cache.snapshotTotal();
+    const recent = await cache.historyCandidates('large',generation,{});
+    const older = await cache.historyCandidates('large',generation,{before_seq:401});
+    const newer = await cache.historyCandidates('large',generation,{after_seq:401});
+    const around = await cache.historyCandidates('large',generation,{around_seq:365});
+    await cache.saveHistory('large',generation,[row(401),row(401)]);
+    const unchanged = await cache.snapshotTotal();
+    await cache.revoke('large',[401,401]);
+    const missing = await cache.historyCandidates('large',generation,{around_seq:401});
+    // 只放大旧行的计量，避免 CI 实际分配数百 MiB。其余 4100 行都经过正式加密写入。
+    const db = await req(indexedDB.open('closechat-media-cache'));
+    const total = await cache.snapshotTotal();
+    const limit = 320 * 1024 * 1024;
+    const tx = db.transaction(['snapshots','snapshotUsage'],'readwrite');
+    const inflated = limit - total.bytes + bytes;
+    tx.objectStore('snapshots').put({scope,group,seq:1,generation,tag,used:1,key,bytes:inflated});
+    tx.objectStore('snapshotUsage').put({...migrated,bytes:inflated},[scope,group]);
+    await req(tx.objectStore('snapshotUsage').put({...total, bytes:limit},scope));
+    await cache.saveHistory('large',generation,[row(1)]);
+    const full = await cache.snapshotTotal();
+    await cache.saveHistory('large',generation,[row(4101)]);
+    const after = await cache.snapshotTotal();
+    const groups = (await cache.snapshotUsage()).groups;
+    const orphan = await req(db.transaction('payloads').objectStore('payloads').getKey(key));
+    const aged = db.transaction('snapshots','readwrite').objectStore('snapshots');
+    await req(aged.put({...recent[0], used:1}));
+    const expired = await cache.clearOlderThan(7*86_400_000);
+    const kept = await cache.snapshotTotal();
+    const keptGroups = (await cache.snapshotUsage()).groups;
+    if (expired !== 1 || kept.bytes !== after.bytes - recent[0].bytes || keptGroups[0]?.bytes !== kept.bytes ||
+        await req(db.transaction('payloads').objectStore('payloads').getKey(recent[0].key))) throw Error('age scope accounting');
+    db.close();
+    await cache.clearAll();
+    return {migrated,bytes,restored:restored[0]?.ciphertext,previous,unchanged,full,after,groups,orphan,
+      windows:[recent.length,recent[0]?.seq,older[0]?.seq,newer[0]?.seq,around[0]?.seq,missing.some(r=>r.seq===401)],
+      cleared:await cache.snapshotTotal(),remaining:(await cache.snapshotUsage()).groups.length};
+  });
+  assert(data.migrated?.bytes===data.bytes && data.migrated.lastAccessed===1 && data.restored==='original','v4 upgrade lost ciphertext');
+  assert(data.previous.entries===4101 && data.unchanged.bytes===data.previous.bytes && data.unchanged.entries===4101,
+    'row count or overwrite changed accounting');
+  assert(data.windows.join() === '100,4100,400,402,365,false','wrong history windows '+data.windows);
+  assert(data.full.bytes===320*1024*1024 && data.groups.length===1 && !data.orphan &&
+    data.groups[0].entries===4100 && data.after.entries===4100 && data.after.bytes===data.groups[0].bytes &&
+    data.after.bytes<320*1024*1024 && data.cleared.bytes===0 && !data.remaining, 'byte eviction/clear '+JSON.stringify(data));
+});
+
+check('history selection follows groups across pages, sorting and missing peers', async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  await page.evaluate(async () => {
+    const {conversationsStore,mediaCache} = window.fixtureMedia;
+    const names = ['小满','陈夏','林嘉言','苇岸','六月的晴天','Annie','阿良','星野','山茶花和柠檬树','Kiki','周屿','云帆'];
+    conversationsStore.set({phase:'ready',error:'',conversations:Array.from({length:49},(_,id)=>({
+      conversation_id:'demo'+id, peer_username:names[id]??'示例会话 '+(id+1),peer_avatar:null,
+    }))});
+    await mediaCache.activateScope('fixture:device','generation');
+    for(let i=0;i<50;i++) await mediaCache.saveHistory('demo'+i,'generation',[
+      {seq:1,sender:'fixture',at:10,ciphertext:'x'.repeat(Math.ceil(25500/(1+i*.28))),cache_tag:'a'.repeat(43)}]);
+    await mediaCache.saveCatalog('fixture:device',{revision:'a'.repeat(64),stickers:[]});
+    window.go('/settings/data');
+  });
+  await page.getByRole('link',{name:/按会话管理/}).click();
+  const rows = page.locator('[data-history-usage]');
+  await rows.first().getByRole('checkbox',{name:'选择 小满',exact:true}).waitFor();
+  assert(await rows.count()===48,'history page bound');
+  await page.getByRole('checkbox',{name:'全选会话'}).click();
+  await page.getByRole('button',{name:'下一页'}).click();
+  await page.getByText(/未列出的会话/).waitFor();
+  assert(await rows.count()===2 && await rows.last().getByRole('checkbox').isChecked(),'not all pages selected');
+  await rows.last().getByRole('checkbox').click();
+  await page.getByRole('button',{name:'按大小升序'}).click();
+  await rows.first().getByText(/未列出的会话/).waitFor();
+  assert(!(await rows.first().getByRole('checkbox').isChecked()),'selection drifted after sort');
+  await page.getByRole('button',{name:'会话缓存操作'}).click();
+  await page.getByRole('menuitem',{name:'清理所选会话'}).click();
+  await page.getByRole('dialog').getByText(/选中的 49 个会话/).waitFor();
+  await page.getByRole('dialog').getByRole('button',{name:'清理',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('[data-history-usage]').length===1);
+  const ok = await page.evaluate(async()=>{
+    const {mediaCache} = window.fixtureMedia;
+    const usage = await mediaCache.snapshotUsage();
+    return usage.groups.length===1 && (await mediaCache.historyCandidates('demo49','generation',{})).length===1 &&
+      (await mediaCache.snapshotTotal()).bytes===usage.groups[0].bytes+usage.catalog;
+  });
+  assert(ok,'wrong group or inconsistent total after cross-page cleanup');
+});
+
+for (const mobile of [false,true]) check('history management with avatars, ordering and confirmed selection '+(mobile?'touch':'desktop'), async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  const bytes = await page.evaluate(async () => {
+    const {mediaCache:cache,conversationsStore} = window.fixtureMedia;
+    const scope='fixture:device';
+    await cache.activateScope(scope,'generation');
+    conversationsStore.set({phase:'ready',error:'',conversations:['Alpha','Beta','VeryLongDisplayName'.repeat(5)].map((name,i)=>({
+      conversation_id:'chat'+i, peer_username:name, peer_avatar:null,
+    }))});
+    for (const [i,n] of [240,10,80].entries()) {
+      await cache.saveHistory('chat'+i,'generation',[{seq:1,sender:'fixture',at:10,ciphertext:'x'.repeat(n),cache_tag:'a'.repeat(43)}]);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    await cache.saveCatalog(scope,{stickers:[],revision:'f'.repeat(64)});
+    const total = await cache.snapshotTotal();
+    window.go('/settings/data');
+    return total.bytes;
+  });
+  const press = async locator => mobile ? locator.tap() : locator.click();
+  const home = page.locator('[data-settings-group="聊天记录缓存"]');
+  await home.waitFor();
+  const body = page.locator('[data-settings-body]');
+  const text = await home.innerText();
+  assert(text.includes((bytes<1024?bytes+' B':(bytes/1024).toFixed(1)+' KiB')+' / 320 MiB') &&
+    !/表情目录|·|清理/.test(text) && !(await home.locator('[data-history-usage]').count()), 'wrong cache overview '+text);
+  await press(home.getByRole('link'));
+  const rows = page.locator('[data-history-usage]');
+  const button = name => page.getByRole('button',{name,exact:true});
+  const menu = name => page.getByRole('menuitem',{name,exact:true});
+  const first = async name => rows.first().getByText(name,{exact:true}).waitFor();
+  await first('Alpha');
+  assert(await rows.locator('.fui-Avatar').count()===3 && !await button('清理').count() &&
+    await body.evaluate(el=>el.scrollWidth<=el.clientWidth), 'missing avatars, exposed actions or overflow');
+  await press(button('按大小升序'));
+  await first('Beta');
+  await press(button('按时间降序'));
+  await rows.first().getByText(/VeryLongDisplayName/).waitFor();
+  await press(button('按时间升序'));
+  await first('Alpha');
+  await press(button('Alpha 的缓存操作'));
+  await press(menu('清理此会话'));
+  await press(page.getByRole('dialog').getByRole('button',{name:'取消'}));
+  await page.getByRole('dialog').waitFor({state:'hidden'});
+  assert(await rows.count()===3,'cancel removed data');
+  await press(page.getByRole('checkbox',{name:'全选会话'}));
+  await press(page.getByRole('checkbox',{name:'选择 Beta'}));
+  await press(button('会话缓存操作'));
+  await press(menu('清理所选会话'));
+  await page.getByRole('dialog').getByText(/选中的 2 个会话/).waitFor();
+  await press(page.getByRole('dialog').getByRole('button',{name:'清理',exact:true}));
+  await first('Beta');
+  const result = await page.evaluate(async()=>window.fixtureMedia.mediaCache.snapshotUsage());
+  assert(await rows.count()===1 && result.groups.length===1 && result.catalog>0,'batch clear crossed scope');
+  await press(page.getByRole('navigation',{name:'页面层级'}).getByRole('link',{name:'本地缓存'}));
+  await home.waitFor();
+  await press(button('本地缓存操作'));
+  await press(menu('清理全部本地缓存'));
+  await press(page.getByRole('dialog').getByRole('button',{name:'清理',exact:true}));
+  await home.getByText(/已用 0 B/).waitFor();
+  assert(await page.evaluate(async()=>!(await window.fixtureMedia.mediaCache.snapshotTotal()).entries),'total retained after clear');
+},mobile ? {...phone,viewport:{width:320,height:720}} : {});
 
 check('WebP fallback encrypts decodable variants for untyped photos and animated stickers', async page => {
   await openHost(page, '/media-cache');
@@ -755,10 +1384,10 @@ check('WebP fallback encrypts decodable variants for untyped photos and animated
     'preview/webp/512/256','original/gif/1/1','preview/webp/1/1'].sort().join(), JSON.stringify(results));
 });
 
-check('WebP media cache upgrades version 2 without dropping the original encrypted payload', async page => {
+for (const version of [2,3]) check('WebP media cache upgrades version '+version+' without dropping the original encrypted payload', async page => {
   await openHost(page, '/media-cache');
   await page.waitForFunction(()=>!!window.fixtureMedia);
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async version => {
     const scope = 'fixture:upgrade', variant = 'preview', digest = '1'.repeat(64);
     const mediaId = 'old', key = [scope,mediaId,variant].join(String.fromCharCode(0));
     const secret = await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
@@ -767,13 +1396,14 @@ check('WebP media cache upgrades version 2 without dropping the original encrypt
     const envelope = new Uint8Array(33).fill(1);
     const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},secret,envelope);
     await new Promise((resolve,reject)=>{
-      const opening = indexedDB.open('closechat-media-cache',2);
+      const opening = indexedDB.open('closechat-media-cache',version);
       opening.onupgradeneeded = ()=>{
         const db = opening.result;
         db.createObjectStore('keys').put(secret,scope);
         db.createObjectStore('payloads').put({iv,ciphertext},key);
         const records = db.createObjectStore('records',{keyPath:'key'});
         records.createIndex('scope','scope');
+        if (version === 3) records.createIndex('envelope',['scope','variant','digest']);
         records.put({key,scope,mediaId,variant,digest,source:'prior',bytes:4,storedBytes:61,createdAt:1,lastAccessed:1});
       };
       opening.onsuccess = ()=>{opening.result.close();resolve();};
@@ -782,9 +1412,10 @@ check('WebP media cache upgrades version 2 without dropping the original encrypt
     const {mediaCache} = window.fixtureMedia;
     await mediaCache.activateScope(scope);
     const hit = await mediaCache.read({mediaId:'new',source:'current',variant,digest},undefined,true);
-    return {size:hit?.size,entries:(await mediaCache.stats()).entries};
-  });
-  assert(result.size===33 && result.entries===1,'v2 envelope upgrade '+JSON.stringify(result));
+    await mediaCache.saveCatalog(scope,{revision:'a'.repeat(64),stickers:[]});
+    return {size:hit?.size,entries:(await mediaCache.stats()).entries, catalog:(await mediaCache.snapshotUsage()).catalog};
+  }, version);
+  assert(result.size===33 && result.entries===1 && result.catalog>0,'v'+version+' envelope upgrade '+JSON.stringify(result));
 });
 
 check('repeated media IDs obtain independent tickets and share only verified ciphertext across reloads', async page => {
@@ -1238,7 +1869,8 @@ let contractsRun = 0;
 
 async function runEngine(engine, browser) {
   for (const { name, run, options } of checks) {
-    const page = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
+    const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
+    const page = await context.newPage();
     const label = engine + ' · ' + name;
     try {
       const errors = [];
@@ -1254,7 +1886,7 @@ async function runEngine(engine, browser) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(label + ': ' + message);
       console.log('FAIL ' + label + ': ' + message);
-    } finally { await page.close(); }
+    } finally { await context.close(); }
   }
   await browser.close();
 }

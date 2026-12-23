@@ -3,31 +3,32 @@
  * mobile uses the same routes, showing the settings list first and a titled subpage
  * afterwards. Profile writes, privacy changes and fingerprint resets reuse session code.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { ImageAttachment } from '@closechat/shared/protocol';
 import {
-  Badge, Button, Field, Input, Spinner, Text, makeStyles, mergeClasses, tokens,
+  Badge, Button, Checkbox, Field, Input, MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, Text, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
 import { LoginDevices } from './devices.tsx';
 import { PhoneLaptopRegular, ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
+  ArrowClockwiseRegular, ArrowDownRegular, ArrowUpRegular, DeleteRegular, ImageRegular, MoreHorizontalRegular,
   ShieldCheckmarkRegular, SignOutRegular, WeatherSunnyRegular } from '@fluentui/react-icons';
 import { ApiError, api, type PrivacySettings, type UserProfile } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
 import { forgetFingerprint, rememberedFingerprint, saveProfile, signOut } from '../session.ts';
-import { sessionStore, useStore } from '../stores.ts';
+import { conversationsStore, sessionStore, useStore } from '../stores.ts';
 import { currentDeviceKey, openProfile } from '../secure-projection.ts';
 import { formatBytes, formatDateTime, formatJoined } from '../format.ts';
 import { Link, navigate, tabResume, usePath, useRouteKey, useRouteScroll } from '../router.tsx';
 import { settingsDocument, type SettingsSection } from '../route-path.ts';
 import { AvatarField, BioField, NicknameField, PrivacyFields, draftFrom, type ProfileDraft } from '../profile-fields.tsx';
-import { ChoiceMenu } from '../surface-motion.tsx';
+import { AppMenu, ChoiceMenu } from '../surface-motion.tsx';
 import { SettingsBody, SettingsGroup, SettingRow, AvatarView, ConfirmDialog, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
 import { accountBarHeight, desktopLayout, settingsPaneWidthBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
 import { PuzzlePieceRegular } from '@fluentui/react-icons';
 import { usePluginEntries, useContribution, clientBindings } from '../plugins/runtime.ts';
 import { PluginSurface, PluginSettingsEntry } from '../plugins/surface.tsx';
 import { useThemeMode, type ThemeMode } from '../theme.tsx';
-import { mediaCache } from '../media-cache.ts';
+import { cacheIssue, cacheSource, historyCacheLimitBytes, mediaCache, mediaCacheLimits, type CacheIssue, type MediaCacheEntry } from '../media-cache.ts';
 import { AboutPage } from './about.tsx';
 import { PageTransition } from '../motion.tsx';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
@@ -91,8 +92,27 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground1 },
   cacheThumb: { width: '76px', height: '76px', flexShrink: 0, overflow: 'hidden', borderRadius: tokens.borderRadiusMedium },
   cacheMain: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '150px', flexGrow: 1 },
-  cacheToolbar: { display: 'flex', alignItems: 'flex-end', gap: '8px', flexWrap: 'wrap' },
-  cacheScope: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0, width: 'min(226px, 100%)' },
+  danger: { color: tokens.colorPaletteRedForeground1 },
+  usage: { display: 'flex', flexDirection: 'column', gap: '12px', padding: 'var(--setting-inset)', minWidth: 0,
+    borderRadius: tokens.borderRadiusXLarge, color: 'inherit', textDecoration: 'none',
+    '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
+    ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '2px' } },
+  historyLine: { display: 'grid', alignItems: 'center', columnGap: '6px', minWidth: 0, minHeight: '60px',
+    gridTemplateColumns: 'minmax(0, 1fr) 116px 100px 36px', padding: '0 10px',
+    borderTop: '1px solid ' + tokens.colorNeutralStroke2,
+    '@container setting-group (max-width: 520px)': { gridTemplateColumns: 'minmax(0, 1fr) 36px', padding: '0 6px' } },
+  historyHead: { borderTop: 'none', minHeight: '46px', position: 'sticky', top: 0, zIndex: 1,
+    backgroundColor: tokens.colorNeutralBackground2, borderRadius: tokens.borderRadiusXLarge,
+    '@container setting-group (max-width: 520px)': { gridTemplateColumns: 'minmax(0, 1fr) auto auto 36px', columnGap: '0px' } },
+  sort: { minWidth: 0, paddingInline: '4px', justifyContent: 'flex-start', fontWeight: tokens.fontWeightRegular,
+    '@container setting-group (max-width: 520px)': { fontSize: tokens.fontSizeBase200 } },
+  sorted: { color: tokens.colorBrandForeground1, fontWeight: tokens.fontWeightSemibold },
+  historyName: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, cursor: 'pointer', minHeight: '50px' },
+  historyField: { paddingInlineStart: '4px', fontVariantNumeric: 'tabular-nums',
+    '@container setting-group (max-width: 520px)': { display: 'none' } },
+  compactBytes: { display: 'none', color: tokens.colorNeutralForeground3,
+    '@container setting-group (max-width: 520px)': { display: 'block' } },
+  selected: { backgroundColor: tokens.colorSubtleBackgroundSelected },
   pager: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', padding: '4px 0 8px' },
   cacheMeta: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
   meter: { width: '100%', height: '8px', borderRadius: tokens.borderRadiusCircular, backgroundColor: tokens.colorNeutralBackground3, overflow: 'hidden' },
@@ -125,7 +145,7 @@ function PageBody({ children }: { children: ReactNode }) {
   return <div ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
 }
 
-const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/devices' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'messages/trash'>;
+const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/devices' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'data/history' | 'messages/trash'>;
   label: string; icon: ReactNode }> = [
   { key: 'profile', label: '资料与账户', icon: <PeopleRegular /> },
   { key: 'privacy', label: '隐私与可见范围', icon: <ShieldCheckmarkRegular /> },
@@ -299,8 +319,92 @@ function SecurityPage({ fingerprint, onClear }: { fingerprint: string | null; on
   </>;
 }
 
-type CacheAge = 'all' | 'week' | 'month';
-type CacheView = { page: number; age: CacheAge } & ScrollSnapshot;
+type CacheView = { page: number; order: string[] } & ScrollSnapshot;
+const imagePageSize = 24;
+const imageEntryKey = (entry: MediaCacheEntry) => entry.variant + ':' + entry.mediaId;
+
+// 预览会更新访问时间。恢复标签页时只重排仍存在的本页条目，不复用过期元数据。
+function resumeImageOrder(list: MediaCacheEntry[], view?: CacheView) {
+  if (!view?.order?.length || !list.length) return list;
+  const remaining = new Map(list.map(entry => [imageEntryKey(entry), entry]));
+  const retained: MediaCacheEntry[] = [];
+  for (const key of view.order) {
+    const entry = remaining.get(key);
+    if (entry) retained.push(entry);
+    remaining.delete(key);
+  }
+  const next = [...remaining.values()];
+  const page = Math.min(view.page, Math.floor((list.length - 1) / imagePageSize));
+  next.splice(page * imagePageSize, 0, ...retained);
+  return next;
+}
+
+const cacheAncestors = [{ label: '设置', to: '/settings' }, { label: '本地缓存', to: '/settings/data' }];
+
+function CacheMenu({ label, disabled = false, children }: { label: string; disabled?: boolean; children: ReactNode }) {
+  return <AppMenu positioning={{ position: 'below', align: 'end' }}>
+    <MenuTrigger disableButtonEnhancement>
+      <Button appearance="subtle" data-subtle-menu-trigger="true" aria-label={label} disabled={disabled} icon={<MoreHorizontalRegular />} />
+    </MenuTrigger>
+    <MenuPopover><MenuList>{children}</MenuList></MenuPopover>
+  </AppMenu>;
+}
+
+function CacheOperations({ images = false, empty, refresh }: {
+  images?: boolean; empty: boolean; refresh: () => Promise<void>;
+}) {
+  const styles = useStyles();
+  const toast = useAppToast();
+  const [days, setDays] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const kind = images ? '图片缓存' : '本地缓存';
+  const clear = async () => {
+    if (days === undefined || busy) return;
+    setBusy(true);
+    try {
+      if (!days && !images) await mediaCache.clearAll();
+      else await mediaCache.clearOlderThan(days * 86_400_000, images ? 'images' : 'all');
+      setDays(undefined);
+      await refresh();
+      toast.success(kind + '已清理');
+    } catch (error) { toast.error('清理缓存失败', error); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <CacheMenu label={kind + '操作'} disabled={busy}>
+      <MenuItem icon={<ArrowClockwiseRegular />} onClick={() => void refresh()}>刷新</MenuItem>
+      {[7, 30, 0].map(age => <MenuItem key={age} disabled={empty} icon={<DeleteRegular />}
+        className={age ? undefined : styles.danger} onClick={() => setDays(age)}>
+        {age ? '清理 ' + age + ' 天未使用的缓存' : '清理全部' + kind}
+      </MenuItem>)}
+    </CacheMenu>
+    <ConfirmDialog open={days !== undefined} options={{title: '清理' + kind, danger: true, busy, confirmLabel: '清理',
+      message: (days ? '清理最近 ' + days + ' 天未使用的' : '清理全部') +
+        (images ? '图片副本，包含表情图片。聊天记录缓存会保留。' : '本机副本，包含聊天记录、图片和表情。') +
+        '云端消息、表情库和云空间不受影响。' }}
+      onCancel={() => setDays(undefined)} onConfirm={() => void clear()} />
+  </>;
+}
+
+const cacheMessages: Record<CacheIssue, string> = {
+  blocked: '其他标签页仍在使用旧版缓存。请关闭本站的其他标签页，升级完成后会自动刷新。',
+  permission: '本站的本地存储访问被阻止。请检查站点数据权限，允许后重试。',
+  newer: '本机缓存由较新版本创建。请刷新页面或使用新版客户端，已保留原有数据。',
+  unsupported: '当前环境没有提供 IndexedDB，本机加密缓存暂不可用。',
+  quota: '本地存储空间不足。请释放设备空间后重试。',
+  schema: '本机缓存结构与当前页面不匹配。请刷新页面，已保留原有数据。',
+  closed: '本地缓存连接已中断，请重试。',
+  read: '暂时无法读取本地缓存，请重试。',
+};
+
+function useCacheRefresh(refresh: () => Promise<void>) {
+  useEffect(() => {
+    const run = () => { void refresh(); };
+    const unsubscribe = mediaCache.onUpgradeSettled(run);
+    run();
+    return unsubscribe;
+  }, []);
+}
 
 function CacheContentPage() {
   const styles = useStyles();
@@ -308,44 +412,23 @@ function CacheContentPage() {
   const [saved] = useState(() => tabResume.read<CacheView>(cacheRoute));
   const bodyRef = useRef<HTMLDivElement>(null);
   const restorePending = useRef<CacheView | undefined>(saved);
-  const [entries, setEntries] = useState<Awaited<ReturnType<typeof mediaCache.list>>>([]);
+  const [entries, setEntries] = useState<MediaCacheEntry[]>([]);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof mediaCache.stats>> | null>(null);
   const [loading, setLoading] = useState(true);
-  const [age, setAge] = useState<CacheAge>(saved?.age ?? 'all');
-  const [busy, setBusy] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
   const [page, setPage] = useState(saved?.page ?? 0);
   const [viewer, setViewer] = useState<{ id: string; open: boolean } | undefined>();
-  const toast = useAppToast();
-  const pageSize = 24;
-  const ageLabels = { all: '全部缓存', week: '7 天前未使用的缓存', month: '30 天前未使用的缓存' } as const;
-
-  const refresh = async () => {
+  const refresh = async (view?: CacheView) => {
     setLoading(true);
     try {
-      const [list, current] = await Promise.all([mediaCache.list(), mediaCache.stats()]);
-      setEntries(list); setStats(current);
+      const {entries:list, stats:current} = await mediaCache.inspectImages();
+      setEntries(resumeImageOrder(list, view)); setStats(current);
     } finally { setLoading(false); }
   };
-  useEffect(() => { void refresh(); }, []);
+  useCacheRefresh(() => refresh(saved));
 
-  const clear = async () => {
-    setBusy(true);
-    try {
-      let removed = 0;
-      if (age === 'all') { removed = entries.length; await mediaCache.clearAll(); }
-      else removed = await mediaCache.clearOlderThan((age === 'week' ? 7 : 30) * 24 * 60 * 60 * 1000);
-      await refresh();
-      setPage(0);
-      setConfirmOpen(false);
-      toast.success('本地缓存已清理', removed ? '已清理 ' + removed + ' 项缓存。消息与云空间不受影响。' : '没有符合条件的缓存。');
-    } catch (error) { toast.error('清理缓存失败', error); }
-    finally { setBusy(false); }
-  };
-
-  const pageCount = Math.max(1, Math.ceil(entries.length / pageSize));
+  const pageCount = Math.max(1, Math.ceil(entries.length / imagePageSize));
   const currentPage = Math.min(page, pageCount - 1);
-  const visibleEntries = entries.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  const visibleEntries = entries.slice(currentPage * imagePageSize, (currentPage + 1) * imagePageSize);
 
   // 返回同一页时先重建列表，再把视口放回上次读到的卡片；卡片消失时退回像素位置。
   useLayoutEffect(() => {
@@ -356,48 +439,37 @@ function CacheContentPage() {
     restoreScroll(root, view, '[data-cache-entry]', 'data-cache-entry');
   }, [loading, visibleEntries.length]);
 
-  const latest = useRef({ page: currentPage, age, loaded: !loading });
-  useLayoutEffect(() => { latest.current = { page: currentPage, age, loaded: !loading }; });
+  const latest = useRef({ page: currentPage, loaded: !loading, visibleEntries });
+  useLayoutEffect(() => { latest.current = { page: currentPage, loaded: !loading, visibleEntries }; });
   useLayoutEffect(() => () => {
     const root = bodyRef.current;
     const state = latest.current;
     if (!root || !state.loaded) return;
-    tabResume.save(cacheRoute, { page: state.page, age: state.age,
+    tabResume.save(cacheRoute, { page: state.page, order: state.visibleEntries.map(imageEntryKey),
       ...captureScroll(root, '[data-cache-entry]', 'data-cache-entry') });
   }, [cacheRoute]);
 
   return <>
-    <PageHeader title="缓存内容" ancestors={[{ label: '设置', to: '/settings' }, { label: '本地缓存', to: '/settings/data' }]} />
+    <PageHeader title="缓存内容" ancestors={cacheAncestors}
+      actions={<CacheOperations images empty={!stats?.available || !stats.entries || loading} refresh={refresh} />} />
     <SettingsBody bodyRef={bodyRef}>
-      <SettingsGroup title="缓存管理">
-        <div className={styles.rowBetween}>
-          <div className={styles.quickText}>
-            <Text weight="semibold">加密缓存内容</Text>
-            <Text size={200} className={styles.muted}>预览会重新申请服务器票据，确认当前仍可读取后从本地加密缓存解密；图片 Blob 进入共享内存缓存，切换页面或滚动时不会反复解密。</Text>
-          </div>
-          <Button appearance="secondary" onClick={() => void refresh()}>刷新</Button>
-        </div>
-        <Text size={200} className={styles.muted}>清理本地缓存不会删除聊天消息，也不会减少云空间用量；下次打开会重新从服务器获取并校验。</Text>
-        {stats ? <div className={styles.meter}><div className={styles.meterFill} style={{ width: Math.min(100, stats.bytes / (256 * 1024 * 1024) * 100) + '%' }} /></div> : null}
-        {stats ? <Text size={200} className={styles.muted}>已用 {formatBytes(stats.bytes)} / 256 MiB，共 {stats.entries} 项</Text> : null}
-        <div className={styles.cacheToolbar}>
-          <div className={styles.cacheScope}>
-            <Text size={200} className={styles.muted}>清理范围</Text>
-            <ChoiceMenu<CacheAge> label="清理范围" value={age} onChange={setAge}
-              options={(['all', 'week', 'month'] as const).map(value => ({ value, label: ageLabels[value] }))} />
-          </div>
-          <Button appearance="primary" disabled={!entries.length || busy} onClick={() => setConfirmOpen(true)}>清理所选缓存</Button>
-        </div>
+      <SettingsGroup title="加密图片缓存">
+        {stats?.available && <div className={styles.rowBetween}>
+          <Text>预览图 {formatBytes(stats.preview.bytes)}</Text>
+          <Text>原图 {formatBytes(stats.original.bytes)}</Text>
+        </div>}
+        <Text size={200} className={styles.muted}>含表情图片。预览前会向服务器确认读取权限。清理图片副本会保留聊天记录和云端文件。</Text>
       </SettingsGroup>
-      {loading ? <LoadingState label="正在读取本地缓存" /> : entries.length === 0
-        ? <SettingsGroup title="还没有本地缓存">
+      {loading ? <LoadingState label="正在读取本地缓存" /> : stats && !stats.available
+        ? <ErrorState message={cacheMessages[stats.issue ?? 'read']} onRetry={() => void refresh()} />
+        : entries.length === 0 ? <SettingsGroup title="暂无可预览的聊天图片">
           <Text size={200} className={styles.muted}>在聊天或文件页打开图片后，经过验证的图片副本会加密保存在本机。</Text></SettingsGroup>
         : <div className={styles.cacheList} role="list" aria-label="缓存内容列表">
           {visibleEntries.map(entry => {
             const attachment: ImageAttachment = { id: entry.mediaId, kind: 'image', width: 512, height: 512,
               bytes: entry.bytes, mime: 'image/webp' };
-            return <div className={styles.cacheRow} role="listitem" data-cache-entry={entry.variant + ':' + entry.mediaId}
-              key={entry.variant + entry.mediaId}>
+            return <div className={styles.cacheRow} role="listitem" data-cache-entry={imageEntryKey(entry)}
+              key={imageEntryKey(entry)}>
               <div className={styles.cacheThumb}>
                 <ImageFrame thumbnail attachment={attachment} onOpen={() => setViewer({ id: entry.mediaId, open: true })} />
               </div>
@@ -406,20 +478,20 @@ function CacheContentPage() {
                   <Badge appearance="outline">{entry.variant === 'preview' ? '预览图' : '原图'}</Badge>
                   <Text className={styles.mono}>{entry.mediaId}</Text>
                 </div>
-                <Text size={200} className={styles.muted}>{formatBytes(entry.storedBytes)} · 上次使用 {formatDateTime(entry.lastAccessed)} · 保存于 {formatDateTime(entry.createdAt)}</Text>
+                <div className={mergeClasses(styles.cacheMeta, styles.muted)}>
+                  <Text size={200}>{formatBytes(entry.storedBytes)}</Text>
+                  <Text size={200}>上次使用 {formatDateTime(entry.lastAccessed)}</Text>
+                  <Text size={200}>保存于 {formatDateTime(entry.createdAt)}</Text>
+                </div>
               </div>
             </div>;
           })}
         </div>}
-      {entries.length > pageSize ? <div className={styles.pager}>
+      {entries.length > imagePageSize ? <div className={styles.pager}>
         <Button appearance="secondary" disabled={currentPage === 0} onClick={() => { setPage(currentPage - 1); bodyRef.current?.scrollTo({ top: 0 }); }}>上一页</Button>
         <Text size={200} className={styles.muted}>第 {currentPage + 1} / {pageCount} 页</Text>
         <Button appearance="secondary" disabled={currentPage >= pageCount - 1} onClick={() => { setPage(currentPage + 1); bodyRef.current?.scrollTo({ top: 0 }); }}>下一页</Button>
       </div> : null}
-      <ConfirmDialog open={confirmOpen} options={{ title: '清理本地缓存', danger: true, busy,
-        message: age === 'all' ? '将清理本机全部已加密的图片缓存，共 ' + entries.length + ' 项。聊天消息和云空间不会改变，下次打开图片需要重新下载。'
-          : '将清理' + ageLabels[age] + '。聊天消息和云空间不会改变，下次打开图片需要重新下载。', confirmLabel: '清理' }}
-        onCancel={() => setConfirmOpen(false)} onConfirm={() => void clear()} />
       {viewer && <ImageViewer id={viewer.id} open={viewer.open} onClose={() => setViewer({ ...viewer, open: false })}
         onExited={() => setViewer(undefined)} />}
     </SettingsBody>
@@ -428,31 +500,182 @@ function CacheContentPage() {
 
 function DataPage() {
   const styles = useStyles();
-  const [stats, setStats] = useState<Awaited<ReturnType<typeof mediaCache.stats>> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const refresh = async () => { setLoading(true); try { setStats(await mediaCache.stats()); } finally { setLoading(false); } };
-  useEffect(() => { void refresh(); }, []);
+  const [usage, setUsage] = useState<{
+    images: number | undefined; history: number | undefined; issue: CacheIssue | undefined;
+  }>();
+  const refresh = async () => {
+    const [images, history] = await Promise.allSettled([mediaCache.stats(), mediaCache.snapshotTotal()]);
+    const imageIssue = images.status === 'rejected' ? cacheIssue(images.reason) : images.value.issue;
+    setUsage({
+      images: images.status === 'fulfilled' && images.value.available ? images.value.bytes : undefined,
+      history: history.status === 'fulfilled' ? history.value.bytes : undefined,
+      issue: imageIssue ?? (history.status === 'rejected' ? cacheIssue(history.reason) : undefined),
+    });
+  };
+  useCacheRefresh(refresh);
+  const card = (title: string, path: string, label: string, bytes: number, limit: number, icon: ReactNode) =>
+    <SettingsGroup title={title} rows>
+      <Link to={path} className={styles.usage}>
+        <div className={styles.rowBetween}>
+          <div className={styles.row}>{icon}<Text weight="medium">{label}</Text></div>
+          <ChevronRightRegular aria-hidden="true" />
+        </div>
+        <div className={styles.meter}><div className={styles.meterFill}
+          style={{ width: Math.min(100, bytes / limit * 100) + '%' }} /></div>
+        <Text size={200} className={styles.muted}>已用 {formatBytes(bytes)} / {limit / 1024 / 1024} MiB</Text>
+      </Link>
+    </SettingsGroup>;
   return <>
-    <PageHeader title="本地缓存" ancestors={[{ label: '设置', to: '/settings' }]} />
-    <SettingsBody>
-      <SettingsGroup title="本机存储">
-        <div className={styles.rowBetween}><Text weight="semibold">加密图片缓存</Text><Button appearance="secondary" onClick={() => void refresh()}>刷新</Button></div>
-        {loading ? <LoadingState label="正在统计本地缓存" /> : stats && !stats.available
-          ? <ErrorState message="当前浏览器无法读取本地加密缓存。聊天仍可使用内存缓存，刷新后会重新下载图片。" onRetry={() => void refresh()} />
-          : stats ? <>
-            <div className={styles.meter}><div className={styles.meterFill} style={{ width: Math.min(100, stats.bytes / (256 * 1024 * 1024) * 100) + '%' }} /></div>
-            <div className={styles.rowBetween}><Text>已用 {formatBytes(stats.bytes)} / 256 MiB</Text><Text size={200} className={styles.muted}>{stats.entries} 项</Text></div>
-            <Text size={200} className={styles.muted}>预览图 {stats.preview.entries} 项 · {formatBytes(stats.preview.bytes)}；原图 {stats.original.entries} 项 · {formatBytes(stats.original.bytes)}</Text>
-          </> : null}
-        <Text size={200} className={styles.muted}>缓存以设备与账号作用域隔离，使用不可导出的 AES-GCM 密钥加密后保存。整页刷新后仍可命中；退出登录、切换账号或清除浏览器数据会移除对应缓存。</Text>
-      </SettingsGroup>
-      <SettingsGroup title="缓存管理" rows>
-        <SettingRow to="/settings/data/cache-content" title="查看缓存内容" icon={<FolderRegular />} hint="按时间清理本机保存的预览图和原图" />
-      </SettingsGroup>
+    <PageHeader title="本地缓存" ancestors={[{ label: '设置', to: '/settings' }]}
+      actions={<CacheOperations empty={!usage || !!usage.issue || !usage.images && !usage.history} refresh={refresh} />} />
+    <SettingsBody loading={!usage}>
+      {usage?.images !== undefined &&
+        card('加密图片缓存', '/settings/data/cache-content', '查看缓存内容', usage.images, mediaCacheLimits.maxBytes, <ImageRegular />)}
+      {usage?.history !== undefined &&
+        card('聊天记录缓存', '/settings/data/history', '按会话管理', usage.history, historyCacheLimitBytes, <ChatRegular />)}
+      {usage?.issue && <SettingsGroup title={usage.images !== undefined ? '聊天记录缓存' : usage.history !== undefined ? '加密图片缓存' : '本地存储'}>
+        <ErrorState message={cacheMessages[usage.issue]} onRetry={() => void refresh()} />
+      </SettingsGroup>}
       <SettingsGroup title="缓存与云空间">
         <Text size={200} className={styles.muted}>云空间是你的云端配额，保存你发送的图片和之后的其他附件；本地缓存只是这台浏览器里的副本。清理本地缓存不会减少云空间用量，也不会删除已经发送的消息。</Text>
       </SettingsGroup>
     </SettingsBody>
+  </>;
+}
+
+type HistoryView = { field: 'lastAccessed' | 'bytes'; descending: boolean; page: number };
+type HistoryGroup = Awaited<ReturnType<typeof mediaCache.snapshotUsage>>['groups'][number];
+
+function HistoryCachePage() {
+  const styles = useStyles();
+  const toast = useAppToast();
+  const { conversations } = useStore(conversationsStore);
+  const route = useRouteKey('history-cache');
+  const [view, setView] = useState<HistoryView>(() => tabResume.read<HistoryView>(route)
+    ?? {field: 'bytes', descending: true, page: 0});
+  const [groups, setGroups] = useState<HistoryGroup[]>();
+  const [issue, setIssue] = useState<CacheIssue>();
+  const [selected, setSelected] = useState(new Set<string>());
+  const [target, setTarget] = useState<{ keys: string[]; label: string; bytes: number }>();
+  const [busy, setBusy] = useState(false);
+  const [byGroup, setByGroup] = useState(new Map<string, string>());
+  const scroll = useRouteScroll({anchor: 'data-history-usage', ready: !!groups});
+  const pageSize = 48;
+  const refresh = async () => {
+    try {
+      const {groups: next} = await mediaCache.snapshotUsage();
+      setIssue(undefined);
+      setGroups(next);
+      setSelected(current => new Set(next.filter(row => current.has(row.group)).map(row => row.group)));
+    } catch (error) { setIssue(cacheIssue(error)); }
+  };
+  useCacheRefresh(refresh);
+  useLayoutEffect(() => { tabResume.save(route, view); }, [route, view]);
+  const hashes = useRef(new Map<string, Promise<string>>());
+  useEffect(() => {
+    let live = true;
+    const ids = conversations.map(c => c.conversation_id);
+    const next = new Map(ids.map(id => [id, hashes.current.get(id) ?? cacheSource(id, 0)] as const));
+    hashes.current = next;
+    void Promise.all(ids.map(async id => [await next.get(id)!, id] as const))
+      .then(pairs => { if (live) setByGroup(new Map(pairs)); }, () => { if (live) hashes.current.clear(); });
+    return () => { live = false; };
+  }, [conversations]);
+  const peers = useMemo(() => new Map(conversations.map(c => [c.conversation_id, c])), [conversations]);
+  const sorted = useMemo(() => (groups ?? []).map((row, index) => ({...row, index})).sort((a, b) =>
+    (view.descending ? -1 : 1) * (a[view.field] - b[view.field]) || a.group.localeCompare(b.group)),
+    [groups, view.field, view.descending]);
+  const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const page = Math.min(view.page, pageCount - 1);
+  const move = (next: HistoryView) => {
+    setView(next);
+    scroll.current?.scrollTo({top: 0});
+  };
+  const sortButton = (field: HistoryView['field'], label: string) => {
+    const active = view.field === field;
+    const descending = !active || !view.descending;
+    return <Button appearance="subtle" size="small" iconPosition="after"
+      className={mergeClasses(styles.sort, active && styles.sorted)}
+      aria-label={'按' + label + (descending ? '降序' : '升序')} aria-pressed={active}
+      icon={active ? view.descending ? <ArrowDownRegular /> : <ArrowUpRegular /> : null}
+      onClick={() => move({field, descending, page: 0})}>{label}</Button>;
+  };
+  const toggle = (group: string) => setSelected(current => {
+    const next = new Set(current);
+    if (next.has(group)) next.delete(group);
+    else next.add(group);
+    return next;
+  });
+  const ask = (rows: HistoryGroup[], label: string) => setTarget({
+    keys: rows.map(row => row.group), label, bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+  });
+  const clear = async () => {
+    if (!target || busy) return;
+    setBusy(true);
+    try {
+      await mediaCache.clearHistory(target.keys);
+      setTarget(undefined);
+      await refresh();
+      toast.success('已清理所选会话的本地聊天记录缓存');
+    } catch (error) { toast.error('清理缓存失败', error); }
+    finally { setBusy(false); }
+  };
+  const all = sorted.length > 0 && selected.size === sorted.length;
+  return <>
+    <PageHeader title="聊天记录缓存" ancestors={cacheAncestors} />
+    <SettingsBody bodyRef={scroll} loading={!groups && !issue}>
+      {issue ? <ErrorState message={cacheMessages[issue]} onRetry={() => void refresh()} /> :
+        <SettingsGroup title="会话" rows>
+          <div className={mergeClasses(styles.historyLine, styles.historyHead)}>
+            <Checkbox shape="circular" label={selected.size ? '已选 ' + selected.size : '全选'} aria-label="全选会话"
+              disabled={!sorted.length || busy} checked={all || (selected.size ? 'mixed' : false)}
+              onChange={() => setSelected(new Set(all ? [] : sorted.map(row => row.group)))} />
+            {sortButton('lastAccessed', '时间')}
+            {sortButton('bytes', '大小')}
+            <CacheMenu label="会话缓存操作" disabled={busy}>
+              <MenuItem icon={<ArrowClockwiseRegular />} onClick={() => void refresh()}>刷新</MenuItem>
+              <MenuItem disabled={!selected.size} icon={<DeleteRegular />} className={styles.danger}
+                onClick={() => ask(sorted.filter(row => selected.has(row.group)), '选中的 ' + selected.size + ' 个会话')}>清理所选会话</MenuItem>
+            </CacheMenu>
+          </div>
+          <div role="list" aria-label="会话缓存列表">
+            {sorted.slice(page * pageSize, (page + 1) * pageSize).map(row => {
+              const peer = peers.get(byGroup.get(row.group) ?? '');
+              const name = peer?.peer_nickname || peer?.peer_username || '未列出的会话 ' + (row.index + 1);
+              const time = formatDateTime(row.lastAccessed);
+              const size = formatBytes(row.bytes);
+              const checked = selected.has(row.group);
+              return <div role="listitem" key={row.group} data-history-usage={row.group}
+                className={mergeClasses(styles.historyLine, checked && styles.selected)}>
+                <div className={styles.historyName} onClick={() => { if (!busy) toggle(row.group); }}>
+                  <Checkbox shape="circular" aria-label={'选择 ' + name} checked={checked} disabled={busy}
+                    onClick={event => event.stopPropagation()} onChange={() => toggle(row.group)} />
+                  <AvatarView name={name} src={peer?.peer_avatar ?? null} size={36} />
+                  <div className={styles.quickText}>
+                    <Text weight="medium" className={styles.ellipsis} title={name}>{name}</Text>
+                    <Text size={200} className={styles.compactBytes}>{size}</Text>
+                  </div>
+                </div>
+                <Text className={mergeClasses(styles.historyField, styles.muted)} title={'上次使用 ' + time}>{time.slice(0, 10)}</Text>
+                <Text className={styles.historyField}>{size}</Text>
+                <CacheMenu label={name + ' 的缓存操作'} disabled={busy}>
+                  <MenuItem className={styles.danger} icon={<DeleteRegular />}
+                    onClick={() => ask([row], '“' + name + '”')}>清理此会话</MenuItem>
+                </CacheMenu>
+              </div>;
+            })}
+          </div>
+          {!sorted.length && <SettingRow title="暂无本地聊天记录" />}
+        </SettingsGroup>}
+      {pageCount > 1 && !issue && <div className={styles.pager}>
+        <Button disabled={!page} onClick={() => move({...view, page: page - 1})}>上一页</Button>
+        <Text>{page + 1} / {pageCount}</Text>
+        <Button disabled={page + 1 >= pageCount} onClick={() => move({...view, page: page + 1})}>下一页</Button>
+      </div>}
+    </SettingsBody>
+    <ConfirmDialog open={!!target} options={{ title: '清理聊天记录缓存', danger: true, busy, confirmLabel: '清理',
+      message: target ? '清理' + target.label + '的本机消息副本（' + formatBytes(target.bytes) + '）？图片、表情和云端记录会保留。' : '' }}
+      onCancel={() => setTarget(undefined)} onConfirm={() => void clear()} />
   </>;
 }
 
@@ -567,7 +790,7 @@ function SettingsNavigation({ section, onSignOut }: { section: SettingsSection; 
   </>;
 }
 
-export function SettingsPage() {
+export function SettingsPage({ projectionRevision }: { projectionRevision: number }) {
   const styles = useStyles();
   const path = usePath();
   const section = settingsDocument(path,usePluginEntries());
@@ -612,7 +835,8 @@ export function SettingsPage() {
                   : section === 'security' ? <SecurityPage fingerprint={fingerprint} onClear={() => setClearFingerprintOpen(true)} />
                     : section === 'security/fingerprint' ? <FingerprintDetail fingerprint={fingerprint} onClear={() => setClearFingerprintOpen(true)} />
                       : section === 'data' ? <DataPage />
-                        : section === 'data/cache-content' ? <CacheContentPage />
+                        : section === 'data/history' ? <HistoryCachePage />
+                        : section === 'data/cache-content' ? <CacheContentPage key={projectionRevision} />
                           : section === 'messages' ? <MessageSettingsPage />
                             : section === 'messages/trash' ? <MessageTrashPage />
                               : section.startsWith('plugins/') ? <PluginSettingsEntry key={section} section={section} />

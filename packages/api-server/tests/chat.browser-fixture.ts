@@ -116,7 +116,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     },
     sealForDevice: (deviceId, plaintext) => store.sealForDevice(deviceId, plaintext),
     projectAvatar: (avatar,device)=>projectAvatar(sealBytes,avatar,device),
-    history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
+    history: (messages, deviceId, known) => store.sealHistoryForDevice(messages, deviceId, known),
   };
   const stickerGate: { preview?: Promise<void>; synthetic?: Promise<void>; materialize?: Promise<void> } = {};
   const chatHttp = createChatApi({ pool, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
@@ -130,6 +130,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     profileRead: (ctx, viewer, name) => handleProfileRead(ctx, social, viewer, name),
     media: (ctx, claims, path) => media.handle(ctx, claims, path),
     stickers: async (ctx, claims, path) => {
+      if (path === EP.stickers.list && stickerGate.synthetic) delete ctx.req.headers['x-closechat-stickers'];
       if (path.endsWith('/preview/ticket')) await stickerGate.preview;
       if (path.endsWith('/materialize')) await stickerGate.materialize;
       if (path.endsWith('/ticket') && stickerGate.synthetic) {
@@ -603,6 +604,20 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   assert.equal(latestPage?.data.messages.length, 50);
   assert.ok(anchoredPage?.data.messages.some(message => message.seq === 128));
   assert.ok(await overlapping[2]!.json());
+  const conditionalHistory = async (tags:string[]) => {
+    const response = await fetch(history,{headers:{authorization,'x-closechat-history':['v1',...tags].join(',')}});
+    assert.equal(response.status,200);
+    assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+    return (await response.json() as {data:{messages:{seq:number;cache_tag:string;ciphertext:string}[];
+      reuse?:{seq:number;tag:string}[];next_before:number}}).data;
+  };
+  const fresh = await conditionalHistory([]);
+  assert.equal(fresh.messages.length,50);
+  assert.ok(fresh.messages.every(row=>row.ciphertext && /^[\w-]{43}$/.test(row.cache_tag)));
+  const validated = await conditionalHistory([...fresh.messages.slice(1).map(row=>row.cache_tag),'x'.repeat(43)]);
+  assert.equal(validated.next_before,fresh.next_before);
+  assert.deepEqual(validated.messages.map(row=>row.seq),[fresh.messages[0]!.seq]);
+  assert.deepEqual(validated.reuse,fresh.messages.slice(1).map(row=>({seq:row.seq,tag:row.cache_tag})));
 
   const list = mobile.getByLabel('消息历史');
   // 跳转、翻页和测量都是异步提交的；断言等到稳定，稳定后仍然为空才算缺陷。
@@ -1498,13 +1513,30 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     return node.scrollTop;
   });
   assert.ok(cacheScrollTop > 0, 'cache content overflows the narrow viewport for the scroll-resume assertion');
+  const cacheOrder = () => settingsPage.locator('[data-cache-entry]').evaluateAll(entries =>
+    entries.map(entry => entry.getAttribute('data-cache-entry')));
+  const beforeTabSwitch = await cacheOrder();
   const tabs = settingsPage.getByRole('navigation', { name: '主导航' });
   await tabs.getByRole('link', { name:'好友', exact:true }).click();
   await settingsPage.locator('[data-friends-list]').waitFor();
   await tabs.getByRole('link', { name:'设置', exact:true }).click();
   await settingsPage.locator('[data-cache-entry]').first().waitFor();
   await waitForNumber(async () => settingsBody.evaluate(node => node.scrollTop), value => Math.abs(value - cacheScrollTop) <= 2, 'restore settings cache scroll on tab return');
+  assert.deepEqual((await cacheOrder()).slice(0, beforeTabSwitch.length), beforeTabSwitch,
+    'preview access must not reorder the page during tab resume');
   await settingsPage.getByRole('navigation', { name: '设置分类' }).getByRole('link', { name: '本地缓存', exact: true }).click();
+  const historyCard = settingsPage.locator('[data-settings-group="聊天记录缓存"]');
+  await historyCard.waitFor();
+  assert.match(await historyCard.innerText(), /320 MiB/);
+  assert.doesNotMatch(await historyCard.innerText(), /表情目录|·|清理/);
+  await historyCard.getByRole('link').click();
+  const historyUsage = settingsPage.locator('[data-history-usage]').first();
+  await historyUsage.waitFor();
+  assert.match(await historyUsage.innerText(), /\d (KiB|MiB|B)/);
+  await historyUsage.getByRole('button', {name:/的缓存操作/}).click();
+  await settingsPage.getByRole('menuitem', {name:'清理此会话'}).click();
+  await settingsPage.getByRole('dialog').filter({hasText:'清理聊天记录缓存'}).getByRole('button',{name:'取消'}).click();
+  await settingsPage.getByRole('navigation',{name:'页面层级'}).getByRole('link',{name:'本地缓存'}).click();
   await settingsPage.getByRole('link', { name: /查看缓存内容/ }).click();
   await settingsPage.locator('[data-cache-entry]').first().waitFor();
   assert.equal(await settingsBody.evaluate(node => node.scrollTop), 0, 'fresh cache visit starts at top');
@@ -1756,12 +1788,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const singleTarget = singleForwardDialog.locator('[data-conversation-choice="' + conversationId + '"]');
   await singleTarget.click();
   assert.ok(await singleTarget.locator('input[type="checkbox"]').isChecked());
-  const result = desktop.getByText(/^(已逐条转发|转发失败|转发确认超时)$/).last();
-  await Promise.all([
-    result.waitFor({ timeout: 12_000 }),
+  const result = desktop.getByText(/^(已逐条转发|转发失败|转发确认超时)$/).filter({ visible: true }).last();
+  const [forwardResult] = await Promise.all([
+    result.innerText({ timeout: 12_000 }),
     singleForwardDialog.getByRole('button', { name: '转发', exact: true }).click(),
   ]);
-  assert.equal(await result.innerText(), '已逐条转发');
+  assert.equal(forwardResult, '已逐条转发');
   await singleForwardDialog.waitFor({ state: 'detached' });
   await waitForNumber(async () => await desktop.locator('[data-seq]').count(),
     count => count > messageRowsBeforeSingle, 'single-message forward sends through the default single path');
@@ -2439,8 +2471,17 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   let allowPreview!: () => void;
   stickerGate.preview = new Promise<void>(resolve => { allowPreview = resolve; });
   const grid = page.locator('[data-library-grid]');
+  let allowCatalog!: () => void;
+  const heldCatalog = new Promise<void>(resolve => { allowCatalog = resolve; });
+  const catalogUrl = (url: URL) => url.pathname === EP.stickers.list;
+  await page.route(catalogUrl, async route => { await heldCatalog; await route.continue(); });
   try {
     await popup.getByRole('button', { name: 'GIF', exact: true }).click();
+    const pending = popup.getByRole('status', {name:'正在加载表情'});
+    await pending.waitFor();
+    assert.ok(await pending.locator('[role="progressbar"]').count());
+    assert.equal(await pending.locator('[data-sticker-outline]').count(), 0);
+    allowCatalog();
     const outline = grid.locator('[data-sticker-outline="alpha"]');
     await outline.waitFor({ state: 'attached' });
     assert.ok(await outline.evaluate(el => {
@@ -2450,6 +2491,8 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
         && el.closest('button')!.getAttribute('aria-busy') === 'true';
     }), 'the sealed transparent preview must expose a shaped placeholder before media transfer');
   } finally {
+    allowCatalog();
+    await page.unroute(catalogUrl);
     allowPreview();
     delete stickerGate.preview;
   }
@@ -2504,8 +2547,13 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   mark('inserting the first sticker keeps the empty desktop editor ready for typing');
   await editor.focus();
   assert.equal(await editor.textContent(), '');
+  let repeatLists = 0;
+  const countCatalog = (req: import('playwright').Request) => { if (catalogUrl(new URL(req.url()))) repeatLists++; };
+  page.on('request', countCatalog);
   await button('表情').click();
   await insertSticker();
+  page.off('request', countCatalog);
+  assert.equal(repeatLists,0,'a warm GIF picker must not reread the catalog');
   await page.keyboard.type('x');
   assert.ok(await editor.evaluate(el => el.textContent === 'x' && el.firstChild === el.querySelector('[data-draft-image]')));
   await page.keyboard.press('Backspace');
@@ -2915,6 +2963,18 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   const complete = page.waitForResponse(r => new URL(r.url()).pathname.startsWith(EP.stickers.root + '/uploads/')
     && new URL(r.url()).pathname.endsWith('/complete'));
   await verifyInputTab(page, 'gif');
+  const mirror = await page.context().newPage();
+  await mirror.setViewportSize({width:390,height:844});
+  await mirror.goto(page.url());
+  const mirrorPanel = mirror.locator('[data-sticker-panel]');
+  const mirrorRevisions: string[] = [];
+  mirror.on('request', request => {
+    if (new URL(request.url()).pathname === EP.stickers.list)
+      mirrorRevisions.push(request.headers()['x-closechat-stickers'] ?? '');
+  });
+  await mirror.getByRole('button', {name:'表情',exact:true}).click();
+  await mirrorPanel.getByText('1/100', { exact:true }).waitFor();
+  await page.bringToFront();
   const albumGif = await sharp(gif, { animated: true }).gif({ delay: [90, 160], loop: 0 }).toBuffer();
   await library.locator('input[type=file]').setInputFiles({ name: 'album.gif', mimeType: 'image/gif', buffer: albumGif });
   for (const response of await Promise.all([init, complete])) {
@@ -2922,6 +2982,7 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
     assert.deepEqual(Object.keys((await response.json()).data), ['ciphertext']);
   }
   await library.getByText('2/100', { exact: true }).waitFor();
+  await mirrorPanel.getByText('2/100', { exact:true }).waitFor();
   const tile = library.getByRole('button', { name: '发送表情', exact: true }).first();
   await tile.and(page.locator(':enabled')).waitFor();
   const beforePress = await tile.boundingBox();
@@ -2951,6 +3012,9 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   await remove.getByRole('button', { name: '删除', exact: true }).click();
   await remove.waitFor({ state: 'hidden' });
   await library.getByText('1/100', { exact: true }).waitFor();
+  await mirrorPanel.getByText('1/100', { exact:true }).waitFor();
+  assert.ok(new Set(mirrorRevisions.filter(revision => /^[a-f0-9]{64}$/.test(revision))).size >= 2);
+  await mirror.close();
   await button('切换到键盘').click();
   await panel.waitFor({ state: 'hidden' });
   await button('表情').click();
@@ -3051,7 +3115,8 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
 }
 
 async function verifyFullPicker(page: Page, store: MySqlChatStore, gate: { synthetic?: Promise<void> }) {
-  // 扩充真实设备封包内的目录，隔离服务暂挂票据，不往测试库写虚构对象。
+  // 保留本机已看到的首项，追加固定 ID。替换首项会将被取消的旧票据误计入新目录的并发。
+  const extraIds = Array.from({length:99}, () => randomUUID());
   const seal = store.sealForDevice;
   const ticket = (url: URL) => url.pathname.startsWith(EP.stickers.root + '/') && url.pathname.endsWith('/ticket');
   const requests = { preview: new Set<string>(), original: new Set<string>() };
@@ -3073,7 +3138,7 @@ async function verifyFullPicker(page: Page, store: MySqlChatStore, gate: { synth
       const { stickers } = JSON.parse(bytes.toString()) as import('@closechat/shared/protocol').StickerList;
       assert.ok(stickers[0]?.outline && stickers[0].outline.length === 96);
       bytes = Buffer.from(JSON.stringify({ stickers: Array.from({ length: 100 }, (_, i) =>
-        ({ ...stickers[0], id: randomUUID(), ...(i === 1 ? { outline: undefined, width: 48 } : {}) })) }));
+        ({ ...stickers[0], id: i ? extraIds[i - 1] : stickers[0]!.id, ...(i === 1 ? { outline: undefined, width: 48 } : {}) })) }));
     }
     return seal.call(this, device, bytes);
   };

@@ -3,7 +3,7 @@
  * Previews are decrypted locally through the device-scoped MediaScheduler; direct sends and draft inserts
  * share the outbox's encrypted sticker reference and background upload path.
  */
-import { memo, startTransition, useDeferredValue, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useDeferredValue, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Button, PopoverSurface, PopoverTrigger, SkeletonItem, Spinner, Text, Tooltip, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
@@ -14,10 +14,10 @@ import { useAppToast } from '../feedback.tsx';
 import { prepareAndUploadSticker } from '../image-upload.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
 import { randomUuid } from '../platform-crypto.ts';
-import { openDeviceValue, openMediaResult } from '../secure-projection.ts';
+import { openMediaResult } from '../secure-projection.ts';
 import { useReducedMotion } from './chat-images.tsx';
 import { formatBytes } from '../format.ts';
-import { sessionStore, useStore, useMessagePreferences } from '../stores.ts';
+import { sessionStore, useStore, useMessagePreferences, useStickerLibrary } from '../stores.ts';
 import { AppPopover } from '../surface-motion.tsx';
 import { ConfirmDialog } from '../ui.tsx';
 import { stickerPart } from '../outbox.ts';
@@ -55,7 +55,7 @@ const useStyles = makeStyles({
   manageTile: { ':hover': { border: '1px solid ' + tokens.colorPaletteRedForeground1 } },
   tileImage: { display: 'block', maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto',
     objectFit: 'contain', pointerEvents: 'none' },
-  loading: { paddingBlock: '12px' },
+  loading: { height: '100%', display: 'grid', placeItems: 'center', minHeight: '140px', paddingBottom: '56px', boxSizing: 'border-box' },
   deleteBadge: { position: 'absolute', top: '2px', right: '2px', width: '20px', height: '20px',
     borderRadius: tokens.borderRadiusCircular, display: 'grid', placeItems: 'center',
     backgroundColor: tokens.colorPaletteRedBackground3, color: tokens.colorNeutralForegroundOnBrand, fontSize: '14px' },
@@ -168,7 +168,13 @@ function subscribeDecoded(reads: MediaScheduler, id: string, variant: 'preview' 
   done: (value: { blob: Blob; url: string } | null) => void) {
   let url = '';
   let active = true;
-  const release = reads.subscribe(id, variant, blob => {
+  let release: (() => void) | undefined;
+  // 等本次挂载完成，避免给立即撤销的订阅申请票据或创建图片 URL。
+  queueMicrotask(() => {
+    if (active) release = reads.subscribe(id, variant, decode, visible);
+  });
+  function decode(blob: Blob | null) {
+    if (!active) return;
     if (!blob) { done(null); return; }
     const image = new Image();
     image.decoding = 'async';
@@ -182,10 +188,10 @@ function subscribeDecoded(reads: MediaScheduler, id: string, variant: 'preview' 
         done(null);
       }
     });
-  }, visible);
+  }
   return () => {
     active = false;
-    release();
+    release?.();
     if (url) URL.revokeObjectURL(url);
   };
 }
@@ -253,10 +259,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
   const setting = useMessagePreferences(open && gif && !embedded);
   const direct = embedded || !!setting.value?.desktop_sticker_direct;
   const ready = embedded || !!setting.value;
-  const [stickers, setStickers] = useState<LibraryItem[] | null>(null);
-  const request = useRef(0);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<unknown>(null);
+  const { stickers, loading, loadError, load } = useStickerLibrary(open && gif);
   const [managing, setManaging] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ImageAttachment | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -266,39 +269,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
 
   useEffect(() => () => { uploadAbort.current?.abort(); }, []);
 
-  const load = useCallback(async () => {
-    if (!authKey) return;
-    const current = ++request.current;
-    setLoading(true);
-    try {
-      const { packet } = await api.stickerList();
-      if (current !== request.current) return;
-      const page = await openDeviceValue<StickerList>(authKey, { ciphertext: packet });
-      if (current !== request.current) return;
-      if (!Array.isArray(page?.stickers) || page.stickers.length > MAX_STICKERS_PER_ACCOUNT) throw new Error('invalid_sticker_list');
-      startTransition(() => setStickers(old => {
-        if (!old) return page.stickers;
-        const previous = new Map(old.map(item => [item.id, item]));
-        const items = page.stickers.map(item => {
-          const prior = previous.get(item.id);
-          return prior && prior.outline === item.outline ? prior : item;
-        });
-        return old.length === items.length && items.every((item, i) => old[i] === item) ? old : items;
-      }));
-      setLoadError(null);
-    } catch (error) {
-      if (current === request.current) setLoadError(error);
-    } finally {
-      if (current === request.current) setLoading(false);
-    }
-  }, [authKey]);
-
-  useEffect(() => {
-    if (!open || !gif) return;
-    setManaging(false);
-    void load();
-    return () => { request.current++; };
-  }, [open, gif, load]);
+  useEffect(() => { if (open && gif) setManaging(false); }, [open, gif]);
 
   async function sendSticker(sticker: ImageAttachment) {
     if (!canSend) return;
@@ -317,12 +288,10 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
     uploadAbort.current = controller;
     setUpload({ fraction: 0 });
     try {
-      const sticker = await prepareAndUploadSticker(openMediaResult, file, controller.signal, fraction => {
+      await prepareAndUploadSticker(openMediaResult, file, controller.signal, fraction => {
         setUpload(current => current ? { ...current, fraction } : { fraction });
       });
-      request.current++;
-      setLoading(false);
-      setStickers(previous => previous ? [sticker, ...previous.filter(item => item.id !== sticker.id)] : [sticker]);
+      load();
       toast.success('已添加到表情');
     } catch (error) {
       if (!controller.signal.aborted) toast.error('添加表情失败', error);
@@ -337,9 +306,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
     setDeleting(true);
     try {
       await api.removeSticker(sticker.id);
-      request.current++;
-      setLoading(false);
-      setStickers(previous => previous ? previous.filter(item => item.id !== sticker.id) : previous);
+      load();
       setPendingDelete(null);
       toast.success('已删除表情');
     } catch (error) {
@@ -391,7 +358,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
         {!embedded && setting.failed && <Button appearance="subtle" onClick={setting.retry}>消息设置读取失败，点击重试</Button>}
         <div className={styles.content} data-library-content>
           {!stickers && !loadError ? <div className={styles.loading} role="status" aria-label="正在加载表情">
-              <SkeletonItem animation="wave" size={8} />
+              <Spinner size="medium" />
             </div>
             : loadError && !stickers ? <div className={styles.state}>
               <Text size={200}>表情库加载失败</Text>

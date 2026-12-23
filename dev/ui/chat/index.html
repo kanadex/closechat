@@ -263,6 +263,11 @@
   .picker .keys button { min-width:0; min-height:44px; border-radius:12px }
   .picker .keys button:hover { background:var(--accent-soft) }
   .picker .keys { display:grid; grid-template-columns:repeat(7,1fr); overflow:auto; flex:1; align-content:start }
+  .picker .keys [data-wait] { width:28px; height:28px; margin:auto; display:block; border-radius:50%; background:var(--accent-soft) }
+  .picker .keys [role=status] { grid-column:1/-1; margin:90px auto; width:24px; height:24px; border-radius:50%;
+    border:3px solid var(--accent-soft); border-top-color:currentColor; animation:picker-loading .9s linear infinite }
+  @keyframes picker-loading { to { transform:rotate(1turn) } }
+  @media (prefers-reduced-motion:reduce) { .picker .keys [role=status] { animation:none } }
   .picker button,.compact .mobile-add-btn { color:var(--ink); background:none; border:none; font-size:22px; cursor:pointer; padding:6px }
   .picker footer { position:absolute; bottom:8px; left:50%; transform:translateX(-50%); display:grid; grid-template-columns:96px 64px; padding:4px; border:1px solid var(--line); border-radius:24px; background:color-mix(in srgb,var(--surface) 86%,transparent); backdrop-filter:blur(20px); box-shadow:0 3px 12px #0002 }
   .picker footer::before { content:""; position:absolute; inset:4px auto 4px 4px; width:96px; border-radius:20px; z-index:-1; background:var(--accent-soft) }
@@ -1122,6 +1127,8 @@
 
   const pickerKey = 'closechat.prototype.input-tab.v1';
   let showLibrary = false;
+  let symbolObserver, catalogTimer;
+  let coldLibrary = new URLSearchParams(location.search).has('cold');
   try { showLibrary = localStorage.getItem(pickerKey) === 'gif'; } catch {}
   const watchComposer = new ResizeObserver(entries => {
     for (const { target } of entries) {
@@ -1177,10 +1184,23 @@
       try { localStorage.setItem(pickerKey, gif ? 'gif' : 'symbols'); } catch {}
     }
     const keys = pane.querySelector('.keys');
+    symbolObserver?.disconnect();
+    clearTimeout(catalogTimer);
     keys.replaceChildren();
     keys.scrollTop = 0;
     pane.querySelectorAll('.picker footer button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(gif))));
     keys.style.gridTemplateColumns = gif ? 'repeat(4,1fr)' : '';
+    if (gif && coldLibrary) {
+      keys.innerHTML='<span role="status" aria-label="正在加载表情"></span>';
+      catalogTimer=setTimeout(()=>{ coldLibrary=false; pickTab(true,false); },800);
+      return;
+    }
+    if (!gif) symbolObserver = new IntersectionObserver(entries => {
+      for (const {target,isIntersecting} of entries) if (isIntersecting) {
+        symbolObserver.unobserve(target);
+        target.textContent=target.getAttribute('aria-label');
+      }
+    },{root:keys,rootMargin:'42px'});
     const input = document.getElementById('msg-input');
     for (const symbol of gif ? [1,2,3,4,5,6,7,8] : Array.from('😘😂❤️😊😁👍😌😎😍🥲🥰😢😱🙄🤗😜🙂🤔😉😴🤨🙃😅😆🤭😬🙈😪😝🥳👏🐶🐱🍎⚽🚙💡⭐🔥'.replace('️',''))) {
       const b=document.createElement('button');
@@ -1196,7 +1216,9 @@
           togglePicker(false);
         };
       } else {
-        b.textContent=symbol;
+        b.setAttribute('aria-label',symbol);
+        b.innerHTML='<span data-wait aria-hidden="true"></span>';
+        symbolObserver.observe(b);
         b.onclick=()=>{
           if (frame.classList.contains('compact')) input.append(symbol);
           else { input.focus(); document.execCommand('insertText',false,symbol); }
