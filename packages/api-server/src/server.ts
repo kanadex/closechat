@@ -116,7 +116,7 @@ async function main(): Promise<void> {
       },
       sealForDevice: (deviceId, plaintext) => store.sealForDevice(deviceId, plaintext),
       projectAvatar: (avatar, deviceId) => projectAvatarWire(sealBytes, avatar, deviceId),
-      history: (messages, deviceId) => store.sealHistoryForDevice(messages, deviceId),
+      history: (messages, deviceId, known) => store.sealHistoryForDevice(messages, deviceId, known),
     };
   let mediaReady = false;
   let anchorReady = false;
@@ -135,7 +135,7 @@ async function main(): Promise<void> {
       return Promise.resolve(true);
     },
     stickers: (ctx, claims, path) => {
-      if (mediaReady) return stickers.handle(ctx, claims, path);
+      if (mediaReady) return stickers.handle(ctx, claims, path, stickersChanged);
       ctx.status = 503;
       ctx.body = { code: 'message_upgrade_pending', message: 'Sticker schema upgrade pending', data: null, request_id: ctx.state.requestId };
       return Promise.resolve(true);
@@ -168,6 +168,7 @@ async function main(): Promise<void> {
       pluginScheduler?.stop();
       catalog.close();
       bus.close();
+      stickerBus.close();
       redis.disconnect();
       await devPage.current?.close().catch(() => undefined);
       await gateway.close();

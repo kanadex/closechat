@@ -58,6 +58,7 @@ export class ChatStickers {
   private activeReads = 0;
   private cleanupTimer?: NodeJS.Timeout;
   private cleanupTask?: Promise<void>;
+  private readonly manifests = new Map<string, Set<string>>();
 
   constructor(pool: Pool, chat: Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice'>,
     storage: MediaStorage, admission: Pick<AdmissionLimiter, 'mediaUpload' | 'mediaDownload'>,
@@ -142,22 +143,35 @@ export class ChatStickers {
     }
   }
 
-  async handle(ctx: Context, claims: AccessClaims, path: string): Promise<boolean> {
+  // 完成后的表情不可原地编辑。旧版本只记录 ID 集合，轮廓只为本次新增项解封。
+  private async catalog(account: string, known: string) {
+    const [rows] = await this.pool.execute(
+      'SELECT s.descriptor FROM stickers s JOIN users u ON u.account_id = s.owner_id ' +
+      "WHERE s.owner_id = UUID_TO_BIN(?) AND s.ready = TRUE AND u.status = 'active' " +
+      'ORDER BY s.created_at DESC, s.sticker_id DESC LIMIT ' + MAX_STICKERS_PER_ACCOUNT, [account]);
+    const items = (rows as Array<{ descriptor: Descriptor | string }>).map(row => parseDescriptor(row.descriptor));
+    const order = items.map(item => item.attachment.id);
+    const revision = createHash('sha256').update(JSON.stringify([account, order])).digest('hex');
+    const previous = this.manifests.get(account + '/' + known);
+    const key = account + '/' + revision;
+    this.manifests.delete(key);
+    if (this.manifests.size >= 1024) this.manifests.delete(this.manifests.keys().next().value!);
+    this.manifests.set(key, new Set(order));
+    if (known === revision) return { revision, unchanged: true };
+    if (previous) return { revision, base: known, order,
+      added: items.filter(item => !previous.has(item.attachment.id)).map(item => this.libraryItem(item)) };
+    return { stickers: items.map(item => this.libraryItem(item)), revision };
+  }
+
+  async handle(ctx: Context, claims: AccessClaims, path: string, changed?: (account: string) => Promise<void>): Promise<boolean> {
     ctx.set('Cache-Control', 'no-store');
     const project = (value: unknown) => sealValue((id, data) => this.chat.sealForDevice(id, Buffer.from(data)), claims.deviceId, value);
     try {
       if (path === EP.stickers.list) {
         if (ctx.method !== 'GET') return false;
-        ctx.set('Cache-Control', 'no-store');
-        const [rows] = await this.pool.execute(
-          'SELECT s.descriptor FROM stickers s JOIN users u ON u.account_id = s.owner_id ' +
-          "WHERE s.owner_id = UUID_TO_BIN(?) AND s.ready = TRUE AND u.status = 'active' " +
-          'ORDER BY s.created_at DESC, s.sticker_id DESC LIMIT ' + MAX_STICKERS_PER_ACCOUNT,
-          [claims.sub],
-        );
-        const stickers = (rows as Array<{ descriptor: Descriptor | string }>)
-          .map(row => this.libraryItem(parseDescriptor(row.descriptor)));
-        const packet = await this.chat.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify({ stickers })));
+        const known = ctx.get('x-closechat-stickers');
+        const update = await this.catalog(claims.sub, /^[a-f0-9]{64}$/.test(known) ? known : '');
+        const packet = await this.chat.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(update)));
         ctx.body = { code: 0, message: 'ok', data: { packet } };
         return true;
       }
@@ -167,6 +181,7 @@ export class ChatStickers {
       const [first, second, third] = parts;
       if (ctx.method === 'POST' && first === 'collect' && parts.length === 1) {
         const attachment = await this.collect(ctx, claims);
+        void changed?.(claims.sub).catch(() => log('sticker', '表情同步通知失败'));
         ctx.status = 201;
         ctx.body = { code: 0, message: 'ok', data: await project(attachment) };
         return true;
@@ -179,6 +194,7 @@ export class ChatStickers {
       }
       if (ctx.method === 'POST' && first === 'uploads' && third === 'complete' && parts.length === 3 && uploadPattern.test(second ?? '')) {
         const attachment = await this.complete(ctx, claims, second!);
+        void changed?.(claims.sub).catch(() => log('sticker', '表情同步通知失败'));
         ctx.body = { code: 0, message: 'ok', data: await project(attachment) };
         return true;
       }
@@ -221,6 +237,7 @@ export class ChatStickers {
       }
       if (ctx.method === 'DELETE' && uploadPattern.test(first ?? '') && parts.length === 1) {
         await this.remove(ctx, claims, first!);
+        void changed?.(claims.sub).catch(() => log('sticker', '表情同步通知失败'));
         ctx.body = { code: 0, message: 'ok', data: null };
         return true;
       }

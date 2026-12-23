@@ -285,9 +285,14 @@ export interface ImageDownloadTicket {
 export const MAX_STICKERS_PER_ACCOUNT = 100;
 
 export interface StickerList {
+  revision?: string;
   /** 24×24 的单色透明度掩码，按行高位在前，仅随账号的设备封包返回。 */
   stickers: Array<ImageAttachment & { outline?: string }>;
 }
+
+export type StickerUpdate = StickerList
+  | { revision: string; unchanged: true }
+  | { revision: string; base: string; order: string[]; added: StickerList['stickers'] };
 
 export interface StickerDownloadTicket {
   mime?: ImageAttachment['mime'];

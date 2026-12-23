@@ -651,6 +651,30 @@ test('deleting messages hides them per account, enters trash, and restores only 
   assert.deepEqual(await historyOf('acc-b'), [1, 2, 3], 'forged pair-delete cannot change peer visibility');
 });
 
+test('sticker changes reach each account device in a separate sealed frame and never reach a chat peer', async t => {
+  const h = await harness();
+  t.after(() => h.close());
+  const [peer, first, second] = await Promise.all([Client.open(h.url), Client.open(h.url), Client.open(h.url)]);
+  t.after(() => { peer.close(); first.close(); second.close(); });
+  await Promise.all([peer.auth('token-a','dev-a'), first.auth('token-b','dev-b'), second.auth('token-b','dev-b2')]);
+  const changed = (frame: {type:string}) => frame.type === 'stickers.changed';
+  const verify = async (client:Client, device:string, account:string) => {
+    const frame = await client.next(changed,'sticker invalidation for ' + device);
+    assert.deepEqual(Object.keys(frame).sort(), ['packet','type']);
+    assert.deepEqual(Object.keys(frame.packet), ['ciphertext']);
+    const packet = Buffer.from(frame.packet.ciphertext, 'base64');
+    assert.deepEqual(JSON.parse(h.fixtures.get(device)!.open(packet).toString()), {type:'stickers.changed',account});
+    return packet;
+  };
+  await h.gateway.refreshStickers('acc-b');
+  const packets = await Promise.all([verify(first,'dev-b','acc-b'),verify(second,'dev-b2','acc-b')]);
+  assert.notDeepEqual(packets[0],packets[1]);
+  // A later frame on the peer's own connection provides a delivery barrier.
+  await h.gateway.refreshStickers('acc-a');
+  await verify(peer,'dev-a','acc-a');
+  for (const client of [peer, first, second]) assert.equal(client.frames.filter(changed).length,1);
+});
+
 test('offline sync carries the account deletion snapshot and drops entries after restore', async (t) => {
   const h = await harness();
   t.after(() => h.close());

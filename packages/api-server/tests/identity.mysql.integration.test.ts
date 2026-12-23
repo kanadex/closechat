@@ -695,6 +695,45 @@ test('schema source is replayable and supports registration transactions', async
         });
       }
       await repeatedMedia(localImage, localStore, router);
+      await mediaTest.test('account library survives physical cloud cleanup and rematerializes on send', async () => {
+        stickers = new ChatStickers(business, store, router, fixtureLimiter(), key);
+        const headers = {authorization:'Bearer ' + credentials.get(owner)!.token};
+        const list = async (revision = '') => {
+          const response = await fetch(mediaBase + EP.stickers.list, {headers:{...headers,'x-closechat-stickers':revision}});
+          assert.equal(response.status, 200);
+          const {data} = await response.json() as {data:{packet:string}};
+          assert.deepEqual(Object.keys(data), ['packet']);
+          return JSON.parse(decodePlaintext(openMessage(deviceKeys.get(owner)!, Buffer.from(data.packet,'base64'),
+            'server-to-client')).payload.toString()) as import('@closechat/shared/protocol').StickerUpdate;
+        };
+        try {
+          const initial = await list();
+          assert.ok('stickers' in initial && initial.revision);
+          const source = await upload('#8344b2');
+          await sendMedia(source, 'library-source', '');
+          const before = await cloudFiles(business, owner, {related:source.id});
+          const item = await openUpload<ImageAttachment>(await postJson(EP.stickers.collect, {media_id:source.id}));
+          const added = await list(initial.revision);
+          assert.ok('added' in added && added.base === initial.revision);
+          assert.deepEqual(added.added.map(entry=>entry.id), [item.id]);
+          assert.equal((await cloudFiles(business,owner,{})).used, before.used);
+          const freed = await cloudFiles(business, owner, {remove:source.id,revision:before.items[0]!.revision});
+          assert.equal(before.used - freed.used, source.bytes);
+          await active.cleanExpired();
+          assert.deepEqual(await list(added.revision), {revision:added.revision, unchanged:true});
+          const sent = await openUpload<ImageAttachment>(await postJson(EP.stickers.materialize(item.id), {conversation_id:conversationId}));
+          assert.notEqual(sent.id, source.id);
+          await sendMedia(sent, 'library-restored', '');
+          assert.equal((await cloudFiles(business,owner,{})).used, before.used);
+          assert.equal((await fetch(mediaBase + EP.stickers.remove(item.id), {method:'DELETE',headers})).status, 200);
+          const removed = await list(added.revision);
+          assert.ok('order' in removed && !removed.order.includes(item.id) && !removed.added.length);
+          assert.equal((await request(EP.media.download(sent.id,'original'), peer)).status, 200);
+        } finally {
+          await stickers.close();
+          stickers = undefined;
+        }
+      });
       const testS3 = process.env.CLOSECHAT_TEST_S3_ENDPOINT;
       if (process.env.CI) assert.equal(testS3, 'http://127.0.0.1:9000');
       if (testS3) {
