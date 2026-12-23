@@ -1,5 +1,7 @@
-/* The cache wraps the original server envelope in per-device encryption. Even the
- * local AES key only recovers ciphertext. Opening it requires a fresh download ticket. */
+/* 图片信封、设备历史封包与账号表情目录共享本机作用域和清理队列。
+ * 媒体必须重新取票，历史必须经服务器确认当前投影。目录不保存下载票据。 */
+import type { StickerList } from '@closechat/shared/protocol';
+import type { HistoryMessage } from './api.ts';
 type MediaVariant = 'preview' | 'original';
 
 export interface MediaCacheLimits {
@@ -38,6 +40,9 @@ export interface MediaCacheInput {
 }
 
 export interface MediaCacheStore {
+  database?(): Promise<IDBDatabase>;
+  onUpgradeSettled?: () => void;
+  installKey?(scope: string, key: CryptoKey): Promise<CryptoKey>;
   getKey(scope: string): Promise<CryptoKey | undefined>;
   putKey(scope: string, key: CryptoKey): Promise<void>;
   getRecord(key: string): Promise<MediaCacheMeta | undefined>;
@@ -56,6 +61,7 @@ export interface MediaCacheStore {
 export interface MediaCacheStats {
   scope: string | null;
   available: boolean;
+  issue?: CacheIssue;
   entries: number;
   bytes: number;
   plaintextBytes: number;
@@ -63,9 +69,34 @@ export interface MediaCacheStats {
   original: { entries: number; bytes: number };
 }
 
+export type CacheIssue = 'blocked' | 'permission' | 'newer' | 'unsupported' | 'quota' | 'schema' | 'closed' | 'read';
+
+export function cacheIssue(error: unknown): CacheIssue {
+  switch (error instanceof Error || error instanceof DOMException ? error.name : '') {
+    case 'CacheBlocked': return 'blocked';
+    case 'SecurityError': case 'NotAllowedError': return 'permission';
+    case 'VersionError': return 'newer';
+    case 'NotSupportedError': return 'unsupported';
+    case 'QuotaExceededError': return 'quota';
+    case 'NotFoundError': case 'ConstraintError': return 'schema';
+    case 'InvalidStateError': case 'TransactionInactiveError': return 'closed';
+    default: return 'read';
+  }
+}
+
 export const mediaCacheLimits: MediaCacheLimits = { maxBytes: 256 * 1024 * 1024, maxEntries: 4096 };
 const databaseName = 'closechat-media-cache';
-const databaseVersion = 3;
+const databaseVersion = 5;
+const catalogGroup = 'stickers';
+export const historyCacheLimitBytes = 320 * 1024 * 1024;
+interface SnapshotMeta {
+  key: string; scope: string; group: string; seq: number; tag: string;
+  generation: string; bytes: number; used: number;
+}
+
+function snapshotAad(row: SnapshotMeta) {
+  return new TextEncoder().encode(JSON.stringify(['closechat.snapshot.v1', row.scope, row.group, row.seq, row.generation, row.tag]));
+}
 export async function cacheSource(conversation:string,seq:number) {
   const bytes=new TextEncoder().encode(conversation.toLowerCase()+':'+seq);
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -108,33 +139,201 @@ function committed(transaction: IDBTransaction): Promise<void> {
   });
 }
 
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') { reject(new Error('indexeddb_unavailable')); return; }
-    const opening = indexedDB.open(databaseName, databaseVersion);
-    opening.onupgradeneeded = event => {
-      const database = opening.result;
-      // The old payloads could be opened with the local key alone. Only disposable cache stores live here.
-      if(event.oldVersion===1)for(const name of ['records','keys','payloads'])opening.transaction!.objectStore(name).clear();
-      if (!database.objectStoreNames.contains('keys')) database.createObjectStore('keys');
-      if (!database.objectStoreNames.contains('records')) {
-        database.createObjectStore('records', { keyPath: 'key' }).createIndex('scope', 'scope');
-      }
-      opening.transaction!.objectStore('records').createIndex('envelope', ['scope', 'variant', 'digest']);
-      if (!database.objectStoreNames.contains('payloads')) database.createObjectStore('payloads');
+interface SnapshotSize { entries: number; bytes: number }
+interface GroupSize extends SnapshotSize { group: string; lastAccessed: number }
+
+function groupRange(scope: string) {
+  return IDBKeyRange.bound([scope], [scope, []]);
+}
+
+// 键为 JSON 数组。保留完整字段和逗号，确保批量删除不会匹配同前缀的其他作用域。
+function deleteSnapshotRange(tx: IDBTransaction, scope: string, group?: string) {
+  const prefix = JSON.stringify(group === undefined ? [scope] : [scope, group]).slice(0, -1) + ',';
+  const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+  tx.objectStore('snapshots').delete(range);
+  tx.objectStore('payloads').delete(range);
+}
+
+function visitCursor<C extends IDBCursor>(opening: IDBRequest<C | null>, visit: (cursor: C) => boolean) {
+  return new Promise<void>((resolve, reject) => {
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const cursor = opening.result;
+      if (!cursor || !visit(cursor)) { resolve(); return; }
+      cursor.continue();
     };
-    opening.onsuccess = () => {opening.result.onversionchange=()=>opening.result.close();resolve(opening.result);};
-    opening.onerror = () => reject(opening.error ?? new Error('media_cache_open_failed'));
-    opening.onblocked = () => reject(new Error('media_cache_open_blocked'));
   });
 }
 
-class IndexedDbMediaCacheStore implements MediaCacheStore {
-  private opening: Promise<IDBDatabase> | undefined;
+// 旧库只保存作用域总量。升级事务从原有索引行恢复分组，不打开密文或重新生成密钥。
+function rebuildUsage(snapshots: IDBObjectStore, totals: IDBObjectStore) {
+  const scopes = new Map<string, Map<string, GroupSize>>();
+  totals.clear();
+  const scan = snapshots.getAll();
+  scan.onsuccess = () => {
+    for (const row of scan.result as SnapshotMeta[]) {
+      const groups = scopes.get(row.scope) ?? new Map<string, GroupSize>();
+      const size = groups.get(row.group) ?? {group: row.group, bytes: 0, entries: 0, lastAccessed: 0};
+      size.bytes += row.bytes;
+      size.entries++;
+      size.lastAccessed = Math.max(size.lastAccessed, row.used);
+      groups.set(row.group, size);
+      scopes.set(row.scope, groups);
+    }
+    for (const [scope, groups] of scopes) {
+      const total = {bytes: 0, entries: 0};
+      for (const size of groups.values()) {
+        totals.put(size, [scope, size.group]);
+        total.bytes += size.bytes;
+        total.entries += size.entries;
+      }
+      totals.put(total, scope);
+    }
+  };
+}
 
-  private database(): Promise<IDBDatabase> {
-    this.opening ??= openDatabase();
-    return this.opening;
+// 读写同一页只查这段序号。离散定位不能把中间未请求的整段历史一起读入。
+async function snapshotSlots(store: IDBObjectStore, rows: SnapshotMeta[]) {
+  const first = rows[0]!;
+  let low = first.seq, high = first.seq;
+  for (const row of rows) {
+    low = Math.min(low, row.seq);
+    high = Math.max(high, row.seq);
+  }
+  if (rows.length === 1 || high - low >= 2 * rows.length || !store.indexNames.contains('slot')) {
+    return Promise.all(rows.map(row => request(store.get(row.key)) as Promise<SnapshotMeta | undefined>));
+  }
+  const range = IDBKeyRange.bound([first.scope, first.group, low], [first.scope, first.group, high]);
+  const existing: SnapshotMeta[] = await request(store.index('slot').getAll(range));
+  const byKey = new Map(existing.map(row => [row.key, row]));
+  return rows.map(row => byKey.get(row.key));
+}
+
+type SnapshotRemoval = { groups: readonly string[] } | { group: string; seqs: readonly number[] }
+  | { before: number } | { freeBytes: number };
+
+async function removeSnapshots(tx: IDBTransaction, scope: string, filter: SnapshotRemoval) {
+  const store = tx.objectStore('snapshots');
+  const totals = tx.objectStore('snapshotUsage');
+  const payloads = tx.objectStore('payloads');
+  const removed = new Map<string, SnapshotSize>();
+  let entries = 0, bytes = 0;
+  const drop = (cursor: IDBCursorWithValue) => {
+    const row: SnapshotMeta = cursor.value;
+    const delta = removed.get(row.group) ?? {entries: 0, bytes: 0};
+    delta.bytes += row.bytes;
+    delta.entries++;
+    removed.set(row.group, delta);
+    entries++;
+    bytes += row.bytes;
+    payloads.delete(row.key);
+    cursor.delete();
+    return !('freeBytes' in filter) || bytes < filter.freeBytes;
+  };
+  if ('groups' in filter) {
+    for (const group of new Set(filter.groups)) {
+      const size: GroupSize | undefined = await request(totals.get([scope, group]));
+      if (!size) continue;
+      bytes += size.bytes;
+      entries += size.entries;
+      deleteSnapshotRange(tx, scope, group);
+      totals.delete([scope, group]);
+    }
+  } else if ('seqs' in filter) {
+    for (const seq of new Set(filter.seqs)) {
+      const cursor = await request(store.openCursor(JSON.stringify([scope, filter.group, seq])));
+      if (cursor) drop(cursor);
+    }
+  } else {
+    const upper = 'before' in filter ? [scope, filter.before] : [scope, []];
+    await visitCursor(store.index('recent').openCursor(IDBKeyRange.bound([scope], upper, false, true)), drop);
+  }
+  if (!entries) return 0;
+  const total: SnapshotSize = await request(totals.get(scope));
+  totals.put({entries: total.entries - entries, bytes: total.bytes - bytes}, scope);
+  for (const [group, delta] of removed) {
+    const size: GroupSize = await request(totals.get([scope, group]));
+    if (size.entries === delta.entries) {
+      totals.delete([scope, group]);
+      continue;
+    }
+    const range = IDBKeyRange.bound([scope, group], [scope, group, []]);
+    const newest = await request(store.index('groupRecent').openCursor(range, 'prev'));
+    totals.put({group, entries: size.entries - delta.entries, bytes: size.bytes - delta.bytes,
+      lastAccessed: newest!.value.used}, [scope, group]);
+  }
+  return entries;
+}
+
+function upgradeCache(db: IDBDatabase, tx: IDBTransaction, previous: number) {
+  // v1 的旧载荷只有本机密钥一层保护，沿用既有的废弃策略。
+  if (previous === 1) {
+    for (const name of ['records','keys','payloads']) {
+      if (db.objectStoreNames.contains(name)) tx.objectStore(name).clear();
+    }
+  }
+  for (const name of ['keys', 'payloads', 'snapshotUsage']) {
+    if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+  }
+  function indexedStore(name: string, indexes: Record<string, string | string[]>) {
+    const store = db.objectStoreNames.contains(name) ? tx.objectStore(name) : db.createObjectStore(name, {keyPath:'key'});
+    for (const [index, fields] of Object.entries(indexes)) {
+      if (!store.indexNames.contains(index)) store.createIndex(index, fields);
+    }
+    return store;
+  }
+  indexedStore('records', {scope:'scope', envelope:['scope','variant','digest']});
+  const snapshots = indexedStore('snapshots', {
+    scope:'scope', slot:['scope','group','seq'], sequence:['scope','group','generation','seq'],
+    recent:['scope','used'], groupRecent:['scope','group','used'],
+  });
+  if (snapshots.indexNames.contains('group')) snapshots.deleteIndex('group');
+  if (previous === 4) rebuildUsage(snapshots, tx.objectStore('snapshotUsage'));
+}
+
+class IndexedDbMediaCacheStore implements MediaCacheStore {
+  private connection: IDBDatabase | undefined;
+  private opening: Promise<IDBDatabase> | undefined;
+  onUpgradeSettled?: () => void;
+
+  async database(): Promise<IDBDatabase> {
+    if (this.connection) return this.connection;
+    if (this.opening) return this.opening;
+    if (!globalThis.indexedDB) throw new DOMException('IndexedDB', 'NotSupportedError');
+    const opening = indexedDB.open(databaseName, databaseVersion);
+    let blocked = false;
+    const pending = new Promise<IDBDatabase>((resolve, reject) => {
+      opening.onupgradeneeded = event => upgradeCache(opening.result, opening.transaction!, event.oldVersion);
+      // blocked 只表示排队，原生请求仍会继续。让本次调用退出，但只接管这一次升级结果。
+      opening.onblocked = () => {
+        blocked = true;
+        reject(new DOMException('IndexedDB', 'CacheBlocked'));
+      };
+      opening.onerror = () => {
+        reject(opening.error);
+        if (this.opening !== pending) return;
+        this.opening = undefined;
+        if (blocked) this.onUpgradeSettled?.();
+      };
+      opening.onsuccess = () => {
+        const db = opening.result;
+        if (this.opening !== pending) {
+          db.close();
+          reject(new DOMException('IndexedDB', 'InvalidStateError'));
+          return;
+        }
+        this.opening = undefined;
+        this.connection = db;
+        db.onversionchange = db.onclose = () => {
+          if (this.connection === db) this.connection = undefined;
+          db.close();
+        };
+        resolve(db);
+        if (blocked) this.onUpgradeSettled?.();
+      };
+    });
+    this.opening = pending;
+    return pending;
   }
 
   async getKey(scope: string): Promise<CryptoKey | undefined> {
@@ -148,6 +347,16 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
     const tx = db.transaction('keys', 'readwrite');
     tx.objectStore('keys').put(key, scope);
     await committed(tx);
+  }
+
+  async installKey(scope: string, key: CryptoKey): Promise<CryptoKey> {
+    const db = await this.database();
+    const tx = db.transaction('keys', 'readwrite');
+    const store = tx.objectStore('keys');
+    const winner = await request(store.get(scope)) as CryptoKey | undefined;
+    if (!winner) store.put(key, scope);
+    await committed(tx);
+    return winner ?? key;
   }
 
   async getRecord(key: string): Promise<MediaCacheMeta | undefined> {
@@ -206,11 +415,14 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
 
   async deleteScope(scope: string): Promise<void> {
     const db = await this.database();
-    const records = await this.listRecords(scope);
-    const tx = db.transaction(['records', 'payloads', 'keys'], 'readwrite');
-    for (const record of records) {
-      tx.objectStore('records').delete(record.key);
-      tx.objectStore('payloads').delete(record.key);
+    const tx = db.transaction(['records', 'snapshots', 'snapshotUsage', 'payloads', 'keys'], 'readwrite');
+    tx.objectStore('snapshotUsage').delete(scope);
+    tx.objectStore('snapshotUsage').delete(groupRange(scope));
+    deleteSnapshotRange(tx, scope);
+    const records = tx.objectStore('records');
+    for (const key of await request(records.index('scope').getAllKeys(scope))) {
+      records.delete(key);
+      tx.objectStore('payloads').delete(key);
     }
     tx.objectStore('keys').delete(scope);
     await committed(tx);
@@ -218,24 +430,23 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
 
   async deleteScopesExcept(scope: string): Promise<void> {
     const db = await this.database();
-    const all = await this.listRecords();
-    const keyScopes = await request(db.transaction('keys', 'readonly').objectStore('keys').getAllKeys()) as string[];
-    const scopes = new Set([...all.map(record => record.scope), ...keyScopes]);
+    const tx = db.transaction(['keys','records','snapshots']);
+    const scopes = new Set(await request(tx.objectStore('keys').getAllKeys()) as string[]);
+    for (const name of ['records','snapshots']) {
+      await visitCursor(tx.objectStore(name).index('scope').openKeyCursor(null, 'nextunique'), cursor => {
+        scopes.add(String(cursor.key));
+        return true;
+      });
+    }
     for (const other of scopes) {
       if (other === scope) continue;
-      const tx = db.transaction(['records', 'payloads', 'keys'], 'readwrite');
-      for (const record of all) {
-        if (record.scope !== other) continue;
-        tx.objectStore('records').delete(record.key);
-        tx.objectStore('payloads').delete(record.key);
-      }
-      tx.objectStore('keys').delete(other);
-      await committed(tx);
+      await this.deleteScope(other);
     }
   }
 
   close(): void {
-    void this.opening?.then(database => database.close()).catch(() => undefined);
+    this.connection?.close();
+    this.connection = undefined;
     this.opening = undefined;
   }
 }
@@ -246,18 +457,22 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
  */
 export class EncryptedMediaCache {
   private scope: string | null = null;
+  private generation = '';
   private queue = Promise.resolve();
   private keyPromises = new Map<string, Promise<CryptoKey | null>>();
   private readonly store: MediaCacheStore;
   private readonly limits: MediaCacheLimits;
   private readonly now: () => number;
-  private available = true;
+  private readonly upgradeListeners = new Set<() => void>();
   // If IndexedDB is blocked, retain a bounded set of server envelopes, never the ticket or file key.
   private readonly volatile = new Map<string, { input: MediaCacheInput; envelope: Blob; used: number }>();
 
   constructor(store: MediaCacheStore = new IndexedDbMediaCacheStore(),
     limits: MediaCacheLimits = mediaCacheLimits, now: () => number = Date.now) {
     this.store = store;
+    this.store.onUpgradeSettled = () => {
+      for (const listener of this.upgradeListeners) listener();
+    };
     this.limits = limits;
     this.now = now;
   }
@@ -268,31 +483,40 @@ export class EncryptedMediaCache {
     return next;
   }
 
-  private fail<T>(value: T): T {
-    this.available = false;
-    return value;
+  onUpgradeSettled(listener: () => void) {
+    this.upgradeListeners.add(listener);
+    return () => { this.upgradeListeners.delete(listener); };
   }
 
   private async ensureKey(scope: string): Promise<CryptoKey | null> {
     const cached = this.keyPromises.get(scope);
-    if (cached) return cached;
+    if (cached && !this.store.installKey) return cached;
     const pending = (async () => {
       try {
         const existing = await this.store.getKey(scope);
         if (existing) return existing;
         const created = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        if (this.store.installKey) return this.store.installKey(scope, created);
         await this.store.putKey(scope, created);
         return created;
       } catch { return null; }
     })();
-    this.keyPromises.set(scope, pending);
+    // 其他标签可以清除并重建作用域密钥，持久层必须读取本次的胜出者。
+    if (!this.store.installKey) {
+      this.keyPromises.set(scope, pending);
+      void pending.then(key => {
+        if (!key && this.keyPromises.get(scope) === pending) this.keyPromises.delete(scope);
+      });
+    }
     return pending;
   }
 
-  async activateScope(scope: string): Promise<void> {
+  async activateScope(scope: string, generation = ''): Promise<void> {
     await this.serial(async () => {
+      this.generation = generation;
       if (this.scope === scope) return;
       this.volatile.clear();
+      this.keyPromises.clear();
       this.scope = scope;
       try { await this.store.deleteScopesExcept(scope); }
       catch { /* A blocked IndexedDB must not break authentication. */ }
@@ -303,6 +527,7 @@ export class EncryptedMediaCache {
     await this.serial(async () => {
       const scope = this.scope;
       this.scope = null;
+      this.generation = '';
       this.volatile.clear();
       this.keyPromises.clear();
       if (!scope) return;
@@ -313,6 +538,203 @@ export class EncryptedMediaCache {
 
   private keyFor(input: MediaCacheInput): string {
     return mediaCacheStorageKey(this.scope!, input.mediaId, input.variant);
+  }
+
+  private async dropSnapshots(filter: SnapshotRemoval) {
+    const db = await this.store.database?.();
+    if (!db || !this.scope) return 0;
+    const tx = db.transaction(['snapshots','snapshotUsage','payloads'], 'readwrite');
+    const removed = await removeSnapshots(tx, this.scope, filter);
+    await committed(tx);
+    return removed;
+  }
+
+  private async saveSnapshots(group: string, generation: string,
+    items: Array<{seq:number; tag:string; value:HistoryMessage | StickerList}>) {
+    const scope = this.scope;
+    if (!scope || !items.length || (generation && this.generation !== generation)) return;
+    const db = await this.store.database?.();
+    if (!db) return;
+    const key = await this.ensureKey(scope);
+    if (!key) return;
+    const used = this.now();
+    const distinct = new Map(items.map(item => [item.seq,item]));
+    const encoded = await Promise.all([...distinct.values()].map(async ({seq,tag,value}) => {
+      const meta: SnapshotMeta = {scope, group, seq, tag, generation, used, bytes:0,
+        key: JSON.stringify([scope, group, seq])};
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:snapshotAad(meta)},
+        key,new TextEncoder().encode(JSON.stringify(value)));
+      meta.bytes = iv.byteLength + ciphertext.byteLength;
+      return {meta,iv,ciphertext};
+    }));
+    const tx = db.transaction(['keys','snapshots','payloads','snapshotUsage'], 'readwrite');
+    const store = tx.objectStore('snapshots');
+    const payloads = tx.objectStore('payloads');
+    const totals = tx.objectStore('snapshotUsage');
+    const [active, usage, current, previous] = await Promise.all([
+      request(tx.objectStore('keys').getKey(scope)),
+      request(totals.get(scope)) as Promise<SnapshotSize | undefined>,
+      request(totals.get([scope, group])) as Promise<GroupSize | undefined>,
+      snapshotSlots(store, encoded.map(item => item.meta)),
+    ]);
+    if (!active) return;
+    const amount = usage ?? {entries: 0, bytes: 0};
+    const size = current ?? {group, entries: 0, bytes: 0, lastAccessed: used};
+    size.lastAccessed = Math.max(size.lastAccessed, used);
+    for (const [i,{meta,iv,ciphertext}] of encoded.entries()) {
+      if (!previous[i]) { amount.entries++; size.entries++; }
+      const delta = meta.bytes - (previous[i]?.bytes ?? 0);
+      amount.bytes += delta;
+      size.bytes += delta;
+      store.put(meta);
+      payloads.put({iv,ciphertext},meta.key);
+    }
+    totals.put(amount, scope);
+    totals.put(size, [scope, group]);
+    if (amount.bytes > historyCacheLimitBytes) {
+      await removeSnapshots(tx, scope, {freeBytes: amount.bytes - Math.floor(historyCacheLimitBytes * .9)});
+    }
+    await committed(tx);
+  }
+
+  private async openSnapshots<T>(rows: SnapshotMeta[]): Promise<T[]> {
+    if (!this.scope || !rows.length) return [];
+    const db = await this.store.database?.();
+    if (!db) return [];
+    const key = await this.ensureKey(this.scope);
+    if (!key) return [];
+    const tx = db.transaction(['snapshots','snapshotUsage','payloads'],'readwrite');
+    const now = this.now();
+    const store = tx.objectStore('snapshots');
+    const previous = await snapshotSlots(store, rows);
+    const payloads = await Promise.all(rows.map(async (row, i) => {
+      const live = previous[i];
+      if (!live || live.scope !== this.scope || live.group !== row.group || live.seq !== row.seq ||
+          live.generation !== row.generation || live.tag !== row.tag) return;
+      store.put({...live,used:now});
+      return request(tx.objectStore('payloads').get(row.key));
+    }));
+    const totals = tx.objectStore('snapshotUsage');
+    const groupKey = [this.scope, rows[0]!.group];
+    const size: GroupSize | undefined = await request(totals.get(groupKey));
+    if (size && payloads.some(Boolean)) totals.put({...size, lastAccessed: Math.max(size.lastAccessed, now)}, groupKey);
+    await committed(tx);
+    return Promise.all(rows.map(async (row,i) => {
+      const {iv,ciphertext} = payloads[i];
+      const raw = await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:snapshotAad(row)},key,ciphertext);
+      return JSON.parse(new TextDecoder().decode(raw)) as T;
+    }));
+  }
+
+  readCatalog(scope: string) {
+    return this.serial(async () => {
+      if (this.scope !== scope) return;
+      const db = await this.store.database?.();
+      if (!db) return;
+      const row = await request(db.transaction('snapshots').objectStore('snapshots').get(JSON.stringify([scope,catalogGroup,0])));
+      if (row?.scope === scope && row.group === catalogGroup) return (await this.openSnapshots<StickerList>([row]))[0];
+    }).catch(()=>undefined);
+  }
+
+  saveCatalog(scope: string, value: StickerList) {
+    return this.serial(async () => {
+      if (this.scope !== scope) return;
+      await this.saveSnapshots(catalogGroup,'',[{seq:0,tag:value.revision ?? '',value}]);
+      const ids = new Set(value.stickers.map(item=>'sticker/'+item.id));
+      for (const record of await this.store.listRecords(scope)) {
+        if (record.mediaId.startsWith('sticker/') && !ids.has(record.mediaId)) await this.removeRecord(record.key);
+      }
+    }).catch(()=>undefined);
+  }
+
+  saveHistory(conversation: string, generation: string, rows: HistoryMessage[]) {
+    return this.serial(async () => {
+      if (!generation || !rows.length || this.generation !== generation) return;
+      const group = await cacheSource(conversation,0);
+      await this.saveSnapshots(group,generation,rows.flatMap(value => value.cache_tag &&
+        /^[\w-]{43}$/.test(value.cache_tag) && value.ciphertext ? [{seq:value.seq,tag:value.cache_tag,value}] : []));
+    }).catch(()=>undefined);
+  }
+
+  historyCandidates(conversation: string, generation: string,
+    query: {before_seq?:number; after_seq?:number; around_seq?:number}) {
+    return this.serial(async () => {
+      if (!generation || generation !== this.generation) return [];
+      const group = await cacheSource(conversation, 0);
+      const db = await this.store.database?.();
+      if (!db || !this.scope) return [];
+      const index = db.transaction('snapshots').objectStore('snapshots').index('sequence');
+      const prefix = [this.scope, group, generation];
+      const low = (query.after_seq ?? 0) + 1;
+      const high = (query.before_seq ?? Infinity) - 1;
+      // 服务端条件请求的窗口只决定本次读取量，不参与缓存淘汰。
+      const windowSize = 100;
+      const read = async (start: number, end: number, direction: 'next' | 'prev') => {
+        const rows: SnapshotMeta[] = [];
+        if (start > end) return rows;
+        const range = (a: number, z: number) => IDBKeyRange.bound([...prefix, a], [...prefix, z]);
+        if (direction === 'next') return await request(index.getAll(range(start, end), windowSize)) as SnapshotMeta[];
+
+        // 先定位真实末项，连续历史只需要一次批量读取。稀疏窗口仍以索引向前补足。
+        const last = await request(index.openKeyCursor(range(start, end), 'prev'));
+        if (!last) return rows;
+        const seq = (last.key as number[])[3]!;
+        const bottom = Math.max(start, seq - windowSize + 1);
+        const tail: SnapshotMeta[] = await request(index.getAll(range(bottom, seq), windowSize));
+        rows.push(...tail.reverse());
+        if (rows.length < windowSize && bottom > start) {
+          await visitCursor(index.openCursor(range(start, bottom - 1), 'prev'), cursor => {
+            rows.push(cursor.value);
+            return rows.length < windowSize;
+          });
+        }
+        return rows;
+      };
+      const anchor = query.around_seq;
+      const valid = (row: SnapshotMeta) => /^[\w-]{43}$/.test(row.tag);
+      if (anchor === undefined) return (await read(low, high, query.after_seq !== undefined ? 'next' : 'prev')).filter(valid);
+      const sides = await Promise.all([
+        read(low, Math.min(high, anchor), 'prev'), read(Math.max(low, anchor + 1), high, 'next'),
+      ]);
+      return sides.flat().filter(valid).sort((a,b) => Math.abs(a.seq - anchor) - Math.abs(b.seq - anchor)).slice(0, windowSize);
+    }).catch(()=>[]);
+  }
+
+  restoreHistory(rows: SnapshotMeta[]) {
+    return this.serial(async () => {
+      if (rows.some(row=>row.scope !== this.scope || row.generation !== this.generation)) return [];
+      const messages = await this.openSnapshots<HistoryMessage>(rows);
+      return messages.filter((message,i)=>message.seq===rows[i]!.seq && message.cache_tag===rows[i]!.tag && message.ciphertext);
+    }).catch(()=>[]);
+  }
+
+  snapshotTotal() {
+    return this.serial(async (): Promise<SnapshotSize> => {
+      const db = await this.store.database?.();
+      if (!db || !this.scope) return {entries: 0, bytes: 0};
+      return (await request(db.transaction('snapshotUsage').objectStore('snapshotUsage').get(this.scope)))
+        ?? {entries: 0, bytes: 0};
+    });
+  }
+
+  snapshotUsage() {
+    return this.serial(async () => {
+      const db = await this.store.database?.();
+      if (!db || !this.scope) return {catalog: 0, groups: []};
+      const totals = db.transaction('snapshotUsage').objectStore('snapshotUsage');
+      const groups: GroupSize[] = await request(totals.getAll(groupRange(this.scope)));
+      return {catalog: groups.find(row => row.group === catalogGroup)?.bytes ?? 0,
+        groups: groups.filter(row => row.group !== catalogGroup).sort((a,b) => b.bytes - a.bytes)};
+    });
+  }
+
+  clearHistory(target: string | readonly string[]) {
+    const groups = typeof target === 'string' ? [target] : target;
+    return this.serial(async () => {
+      if (groups.some(group => !/^[a-f0-9]{64}$/.test(group))) throw new Error('invalid_history_group');
+      return this.dropSnapshots({groups});
+    });
   }
 
   private retain(input: MediaCacheInput, blob: Blob) {
@@ -332,7 +754,7 @@ export class EncryptedMediaCache {
 
   async has(mediaId: string, variant: MediaVariant): Promise<boolean> {
     return this.serial(async () => {
-      if (!this.scope || !this.available) return false;
+      if (!this.scope) return false;
       const key = mediaCacheStorageKey(this.scope, mediaId, variant);
       return !!await this.store.getRecord(key).catch(() => undefined);
     });
@@ -349,7 +771,6 @@ export class EncryptedMediaCache {
           return hit.envelope;
         }
       }
-      if (!this.available) return null;
       const scope = this.scope;
       let key = this.keyFor(input);
       try {
@@ -368,7 +789,7 @@ export class EncryptedMediaCache {
         const payload = await this.store.getPayload(key);
         if (!payload) { await this.removeRecord(key); return null; }
         const encryptionKey = await this.ensureKey(scope);
-        if (!encryptionKey) { this.available = false; return null; }
+        if (!encryptionKey) return null;
         const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(payload.iv),
           additionalData: mediaCacheAad(scope, record.mediaId, input.variant, input.digest) }, encryptionKey, payload.ciphertext);
         if (signal?.aborted) return null;
@@ -382,7 +803,6 @@ export class EncryptedMediaCache {
           try { await this.removeRecord(key); } catch { /* Reclaim is best effort. */ }
           return null;
         }
-        this.available = false;
         return null;
       }
     });
@@ -399,9 +819,8 @@ export class EncryptedMediaCache {
         const bytes = new Uint8Array(plain);
         if (!bytes.byteLength || bytes.byteLength > this.limits.maxBytes || !envelope(bytes)) return false;
         needsFallback = true;
-        if (!this.available) return false;
         const encryptionKey = await this.ensureKey(scope);
-        if (!encryptionKey) { this.available = false; return false; }
+        if (!encryptionKey) return false;
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
           additionalData: mediaCacheAad(scope, input.mediaId, input.variant, input.digest) }, encryptionKey, plain);
@@ -415,7 +834,7 @@ export class EncryptedMediaCache {
         } catch (error) {
           const name = (error as { name?: string })?.name;
           try { await this.removeRecord(key); } catch { /* Partial writes are reclaimable by scope cleanup. */ }
-          if (name !== 'QuotaExceededError') { this.available = false; return false; }
+          if (name !== 'QuotaExceededError') return false;
           try {
             await this.trimScope(scope, undefined, Math.floor(this.limits.maxBytes * 0.75));
             await this.store.putRecord(record);
@@ -427,7 +846,6 @@ export class EncryptedMediaCache {
         this.volatile.delete(input.variant + '/' + input.digest);
         return true;
       } catch {
-        this.available = false;
         return false;
       } finally {
         if (needsFallback && !signal?.aborted) this.retain(input, blob);
@@ -454,37 +872,42 @@ export class EncryptedMediaCache {
     }
   }
 
-  async stats(): Promise<MediaCacheStats> {
+  inspectImages(includeList = true) {
     return this.serial(async () => {
       const scope = this.scope;
-      if (!scope) return { scope: null, available: this.available, entries: 0, bytes: 0, plaintextBytes: 0,
-        preview: { entries: 0, bytes: 0 }, original: { entries: 0, bytes: 0 } };
+      const stats: MediaCacheStats = {scope, available:true, entries:0, bytes:0, plaintextBytes:0,
+        preview:{entries:0, bytes:0}, original:{entries:0, bytes:0}};
+      const entries: MediaCacheEntry[] = [];
+      if (!scope) return {stats, entries};
       try {
         const records = await this.store.listRecords(scope);
-        const result: MediaCacheStats = { scope, available: true, entries: records.length, bytes: 0, plaintextBytes: 0,
-          preview: { entries: 0, bytes: 0 }, original: { entries: 0, bytes: 0 } };
-        for (const record of records) {
-          result.bytes += record.storedBytes;
-          result.plaintextBytes += record.bytes;
-          result[record.variant].entries++;
-          result[record.variant].bytes += record.storedBytes;
+        stats.entries = records.length;
+        for (const {mediaId,variant,digest,bytes,storedBytes,createdAt,lastAccessed} of records) {
+          stats.bytes += storedBytes;
+          stats.plaintextBytes += bytes;
+          stats[variant].entries++;
+          stats[variant].bytes += storedBytes;
+          if (includeList && !mediaId.startsWith('sticker/')) {
+            entries.push({mediaId,variant,digest,bytes,storedBytes,createdAt,lastAccessed});
+          }
         }
-        return result;
-      } catch { this.available = false; this.scope = scope; return { scope, available: false, entries: 0, bytes: 0,
-        plaintextBytes: 0, preview: { entries: 0, bytes: 0 }, original: { entries: 0, bytes: 0 } }; }
+        entries.sort((a,b) => b.lastAccessed - a.lastAccessed);
+      } catch (error) {
+        stats.available = false;
+        stats.issue = cacheIssue(error);
+        if (stats.issue === 'closed') this.store.close();
+        entries.length = 0;
+      }
+      return {stats, entries};
     });
   }
 
+  async stats(): Promise<MediaCacheStats> {
+    return (await this.inspectImages(false)).stats;
+  }
+
   async list(): Promise<MediaCacheEntry[]> {
-    return this.serial(async () => {
-      if (!this.scope || !this.available) return [];
-      try {
-        const records = await this.store.listRecords(this.scope);
-        return records.map(({ mediaId, variant, digest, bytes, storedBytes, createdAt, lastAccessed }) =>
-          ({ mediaId, variant, digest, bytes, storedBytes, createdAt, lastAccessed }))
-          .sort((a, b) => b.lastAccessed - a.lastAccessed);
-      } catch { this.available = false; return []; }
-    });
+    return (await this.inspectImages()).entries;
   }
 
   /** Serialize invalidation after any cache writes already in progress. */
@@ -493,11 +916,12 @@ export class EncryptedMediaCache {
       if(!this.scope)return;
       try {
         const sources=new Set(await Promise.all(seqs.map(seq=>cacheSource(conversation,seq))));
+        await this.dropSnapshots({group: await cacheSource(conversation,0), seqs});
         for (const [key, entry] of this.volatile) if (sources.has(entry.input.source)) this.volatile.delete(key);
         for(const record of await this.store.listRecords(this.scope)){
           if(sources.has(record.source))await this.removeRecord(record.key);
         }
-      }catch{this.available=false;}
+      } catch { /* A failed invalidation does not grant access to any object. */ }
     });
   }
   async evict(mediaId:string) {
@@ -507,7 +931,7 @@ export class EncryptedMediaCache {
       try {
         for(const variant of ['preview','original'] as const)
           await this.removeRecord(mediaCacheStorageKey(this.scope,mediaId,variant));
-      }catch{this.available=false;}
+      } catch { /* Object reads still require a fresh ticket. */ }
     });
   }
 
@@ -516,24 +940,21 @@ export class EncryptedMediaCache {
       this.volatile.clear();
       this.keyPromises.clear();
       if (!this.scope) return;
-      try { await this.store.deleteScope(this.scope); }
-      catch { this.available = false; }
+      await this.store.deleteScope(this.scope);
     });
   }
 
-  async clearOlderThan(ageMs: number): Promise<number> {
+  async clearOlderThan(ageMs: number, kind: 'images' | 'all' = 'all'): Promise<number> {
     return this.serial(async () => {
       if (!this.scope) return 0;
-      const cutoff = cacheCutoff(this.now(), ageMs);
+      const cutoff = ageMs === 0 && kind === 'images' ? Infinity : cacheCutoff(this.now(), ageMs);
       for (const [key, entry] of this.volatile) if (entry.used < cutoff) this.volatile.delete(key);
-      try {
-        const records = await this.store.listRecords(this.scope);
-        let removed = 0;
-        for (const record of records) {
-          if (record.lastAccessed < cutoff) { await this.removeRecord(record.key); removed++; }
-        }
-        return removed;
-      } catch { this.available = false; return 0; }
+      const records = await this.store.listRecords(this.scope);
+      let removed = kind === 'images' ? 0 : await this.dropSnapshots({before: cutoff});
+      for (const record of records) {
+        if (record.lastAccessed < cutoff) { await this.removeRecord(record.key); removed++; }
+      }
+      return removed;
     });
   }
 
@@ -541,7 +962,7 @@ export class EncryptedMediaCache {
     await this.serial(async () => {
       if (this.scope === scope) this.volatile.clear();
       this.keyPromises.delete(scope);
-      try { await this.store.deleteScope(scope); } catch { this.available = false; }
+      try { await this.store.deleteScope(scope); } catch { /* Retried at the next login. */ }
     });
   }
 }

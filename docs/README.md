@@ -7,7 +7,7 @@
 | 领域 | 文档 |
 | --- | --- |
 | 架构 | [后端接口](architecture/PROTOCOL.md)、[架构、部署与安全](architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)、[身份入口流程](architecture/IDENTITY-FLOWS.md)、[时间与时区](architecture/TIME-AND-TIME-ZONES.md)、[路线图与阶段闸门](architecture/04-ROADMAP-AND-STAGE-GATES.md) |
-| 聊天 | [云聊全局搜索](chat/GLOBAL-SEARCH.md)、[私聊契约与阶段验收](chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)、[消息时间线](chat/MESSAGE-TIMELINE.md)、[消息卡片、多选与转发](chat/MESSAGE-CARDS-AND-FORWARDING.md)、[时间轴分段与相对时间标签](chat/TIME-LADDER-AND-TIMELINE-SEPARATORS.md)、[发件箱与上传队列](chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)、[浏览器多标签会话与连接](chat/BROWSER-MULTI-TAB-SESSION.md)、[传输保密](chat/MESSAGE-TRANSPORT-SECRECY.md) |
+| 聊天 | [云聊全局搜索](chat/GLOBAL-SEARCH.md)、[私聊契约与阶段验收](chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)、[消息时间线](chat/MESSAGE-TIMELINE.md)、[本地历史与目录缓存](chat/LOCAL-HISTORY.md)、[消息卡片、多选与转发](chat/MESSAGE-CARDS-AND-FORWARDING.md)、[时间轴分段与相对时间标签](chat/TIME-LADDER-AND-TIMELINE-SEPARATORS.md)、[发件箱与上传队列](chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)、[浏览器多标签会话与连接](chat/BROWSER-MULTI-TAB-SESSION.md)、[传输保密](chat/MESSAGE-TRANSPORT-SECRECY.md) |
 | 插件装载器 | [架构与运行边界](plugin-loader/README.md)、[包文件与运行原理](plugin-loader/PACKAGE-RUNTIME.md)、[隔离界面、路由与宿主桥](plugin-loader/UI-SURFACES.md)、[管理接口与策略](plugin-loader/PROTOCOL.md)、[消息锁与保护数据](plugin-loader/PROTECTION.md)、[阶段推进与验收](plugin-loader/plan/README.md) |
 | 插件开发 | [独立工程](plugin-development/README.md)、[动态视图与保护实作](plugin-development/VIEW-AND-PROTECTION.md)、[清单和兼容性](plugin-development/MANIFEST.md)、[宿主接口](plugin-development/HOST-API.md)、[入口与调试](plugin-development/DEBUGGING.md)、[发版与验收](plugin-development/RELEASE.md) |
 | 设置 | [设置、个性化与关于页面](settings/SETTINGS-AND-PERSONALIZATION.md)、[登录设备与重连](settings/LOGIN-DEVICES.md) |

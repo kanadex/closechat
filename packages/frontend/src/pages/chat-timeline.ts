@@ -263,7 +263,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       : direction === 'newer' ? { after_seq: window.last }
         : direction === 'around' && seq !== undefined ? { around_seq: seq } : {};
     try {
-      const page = await api.history(conversationId, opts, controller.signal);
+      const page = await api.history(conversationId, opts, controller.signal, keys.authKeyId);
       const rows = await Promise.all(page.messages.map(decode));
       if (controller.signal.aborted) return;
       const commit=()=>{
@@ -340,7 +340,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       while(refresh.size&&!signal.aborted){
         const seq=refresh.values().next().value!;
         try{
-          const page=await api.history(conversationId,{around_seq:seq},signal);
+          const page=await api.history(conversationId,{around_seq:seq},signal,keys.authKeyId);
           if(signal.aborted)return;
           const affected=page.messages.filter(row=>refresh.has(row.seq));
           const decoded=await Promise.all(affected.map(decode));

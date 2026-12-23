@@ -309,6 +309,18 @@ export class ChatGateway {
   recoverDevices(){
     for(const account of new Set([...this.sessions.values()].map(s=>s.accountId)))void this.refreshDevices(account);
   }
+
+  async refreshStickers(account?: string) {
+    const recipients = [...this.sessions.values()].filter(session => !account || session.accountId === account);
+    await Promise.all(recipients.map(async session => {
+      try {
+        if (!await this.authorizedRecipient(session)) return;
+        const packet = await this.sealValue(session.deviceId, { type:'stickers.changed', account:session.accountId });
+        if (this.byDevice.get(session.deviceId) === session && await this.authorizedRecipient(session))
+          this.send(session.socket, {type:'stickers.changed', packet});
+      } catch { session.socket.close(1013, 'sticker_sync_unavailable'); }
+    }));
+  }
   async deviceStatus(account:string,device:string):Promise<Presence>{
     return this.presence.deviceStatus?.(account,device)??'unknown';
   }
@@ -388,11 +400,12 @@ export class ChatGateway {
     }
   }
 
-  private async seal(message: StoredMessage, deviceId: string): Promise<string | null> {
+  private async seal(message: StoredMessage, deviceId: string) {
     const store = this.options.store;
     const content = store.projectedContent ? await store.projectedContent(message,deviceId) : messageContent(message);
     return this.options.keys
       .sealForDevice(deviceId, Buffer.from(JSON.stringify(content), 'utf8'))
+      .then(ciphertext => ({ciphertext, ...(store.historyTag ? {cache_tag:store.historyTag(message, deviceId, content)} : {})}))
       .catch(() => null);
   }
 
@@ -592,7 +605,7 @@ export class ChatGateway {
           conversation_id: stored.conversation_id, server_msg_id: stored.server_msg_id,
           ...(stored.sender_device_id === deviceId && stored.client_msg_id ? { client_msg_id: stored.client_msg_id } : {}), seq: stored.seq,
           sender_account_id: stored.sender_account_id, sender_device_id: stored.sender_device_id,
-          chat_type: stored.chat_type, created_at: stored.created_at, ciphertext: sealed,
+          chat_type: stored.chat_type, created_at: stored.created_at, ...sealed,
           ...(stored.anchorSeq === undefined ? {} : { anchor_seq: stored.anchorSeq }),
         } });
         const conversation = await this.options.store.conversationFor(accountId, stored.conversation_id);
@@ -633,7 +646,7 @@ export class ChatGateway {
         conversation_id: message.conversation_id, server_msg_id: message.server_msg_id,
         ...(message.sender_device_id === session.deviceId && message.client_msg_id ? { client_msg_id: message.client_msg_id } : {}), seq: message.seq,
         sender_account_id: message.sender_account_id, sender_device_id: message.sender_device_id,
-        chat_type: message.chat_type, created_at: message.created_at, ciphertext: sealed,
+        chat_type: message.chat_type, created_at: message.created_at, ...sealed,
         ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),
       });
     }

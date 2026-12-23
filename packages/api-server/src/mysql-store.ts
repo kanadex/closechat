@@ -4,7 +4,7 @@
  * separate key database and are sealed with the deployment KEK. Conversation summaries
  * are decrypted server side because this service is semi-end-to-end by design.
  */
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { currentDeviceLogin } from './devices.ts';
 import { PluginHost } from './plugins/host.ts';
@@ -987,16 +987,28 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (await this.plugins.project([message],device))[0]!;
   }
 
-  async sealHistoryForDevice(messages: readonly StoredMessage[], deviceId: string) {
+  // 只对当前设备最终可见的投影求版本，不公开正文摘要。锁定、撤回及引用变化都必须换版本。
+  historyTag(message: StoredMessage, device: string, value: ReturnType<typeof messageContent>) {
+    return createHmac('sha256', this.bodyKey).update(JSON.stringify(['closechat.history.v1', device,
+      message.conversation_id, message.seq, message.server_msg_id, message.sender_account_id,
+      message.created_at, message.anchorSeq, value])).digest('base64url');
+  }
+
+  async sealHistoryForDevice(messages: readonly StoredMessage[], deviceId: string, known?: ReadonlySet<string>) {
     if (!messages.length) return [];
     const key = await this.deviceKey(deviceId);
     try {
       const values = await this.plugins.project(messages,deviceId);
-      return messages.map((message,index) => ({
-        seq: message.seq, sender: message.sender_account_id, at: message.created_at,
-        ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),
-        ciphertext: this.sealWithDeviceKey(key, Buffer.from(JSON.stringify(values[index]), 'utf8')),
-      }));
+      return messages.map((message,index) => {
+        const value = values[index]!;
+        const tag = known && this.historyTag(message, deviceId, value);
+        return {
+          seq: message.seq, sender: message.sender_account_id, at: message.created_at,
+          ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),
+          ...(tag ? {cache_tag:tag} : {}),
+          ciphertext: tag && known?.has(tag) ? '' : this.sealWithDeviceKey(key, Buffer.from(JSON.stringify(value), 'utf8')),
+        };
+      });
     } finally { key.fill(0); }
   }
 

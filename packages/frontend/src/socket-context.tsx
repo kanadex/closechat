@@ -5,7 +5,8 @@
  */
 import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 import type { ServerFrame } from '@closechat/shared/protocol';
-import { deliverDevices } from './secure-projection.ts';
+import { deliverDevices, openDeviceValue } from './secure-projection.ts';
+import { invalidateStickers } from './stores.ts';
 import { sessionStore } from './stores.ts';
 import { record } from './plugins/runtime.ts';
 import { sharedChat } from './session-channel.ts';
@@ -34,6 +35,37 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     async function deliver(frame: ServerFrame): Promise<void> {
       const authKey = sessionStore.get().device?.authKey;
       if (!authKey) return;
+      if (frame.type === 'stickers.changed') {
+        const hint = await openDeviceValue<{type:string;account:string}>(authKey,frame.packet);
+        if (hint.type === frame.type && sessionStore.get().identity?.account_id === hint.account &&
+          sessionStore.get().device?.authKey === authKey) invalidateStickers();
+        return;
+      }
+      if (frame.type === 'message.deleted') void mediaCache.revoke(frame.conversation_id,frame.seqs);
+      if (frame.type === 'message.new' || frame.type === 'sync.response') {
+        const generation = sessionStore.get().device!.authKeyId;
+        const incoming = frame.type === 'message.new' ? [frame.message] : frame.messages;
+        const batches = new Map<string,import('./api.ts').HistoryMessage[]>();
+        for (const message of incoming) {
+          if (!message.cache_tag) continue;
+          const batch = batches.get(message.conversation_id) ?? [];
+          batch.push({seq:message.seq,sender:message.sender_account_id,at:message.created_at,
+            ciphertext:message.ciphertext,cache_tag:message.cache_tag,
+            ...(message.anchor_seq===undefined?{}:{anchor_seq:message.anchor_seq})});
+          batches.set(message.conversation_id,batch);
+        }
+        for (const [id,rows] of batches) void mediaCache.saveHistory(id,generation,rows);
+        if (frame.type === 'sync.response') {
+          invalidateStickers();
+          const deleted = new Map<string,number[]>();
+          for (const mark of frame.deleted_messages ?? []) {
+            const seqs = deleted.get(mark.conversation_id) ?? [];
+            seqs.push(mark.seq);
+            deleted.set(mark.conversation_id,seqs);
+          }
+          for (const [id,seqs] of deleted) void mediaCache.revoke(id,seqs);
+        }
+      }
       if(frame.type==='devices.changed'){
         await deliverDevices(frame.packet);
         return;

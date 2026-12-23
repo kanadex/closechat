@@ -94,6 +94,10 @@ async function main(): Promise<void> {
   const sealBytes = (deviceId: string, plaintext: Uint8Array) => store.sealForDevice(deviceId, Buffer.from(plaintext));
   const catalog=catalogBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const bus=deviceBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),account=>gateway.refreshDevices(account));
+  const stickerBus = deviceBus(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), account => gateway.refreshStickers(account), 'stickers.changed');
+  const stickersChanged = async (account: string) => {
+    await Promise.all([gateway.refreshStickers(account), stickerBus.notify(account)]);
+  };
   const deviceChange=async(account:string)=>{await gateway.refreshDevices(account);await bus.notify(account);};
   store.onReplay=deviceChange;
   const social: SocialDeps = {
@@ -231,6 +235,7 @@ async function main(): Promise<void> {
     });
     redisJudged = true;
     if(redis.status==='ready')await bus.start(()=>gateway.recoverDevices());
+    if (redis.status === 'ready') await stickerBus.start(() => { void gateway.refreshStickers(); });
     if (mediaReady) {
       await media.start();
       await stickers.start();

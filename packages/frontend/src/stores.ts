@@ -4,7 +4,9 @@
  * list to build the other.
  */
 import { api } from './api.ts';
-import type { MessageSettings } from '@closechat/shared/protocol';
+import { MAX_STICKERS_PER_ACCOUNT, type MessageSettings, type StickerList, type StickerUpdate } from '@closechat/shared/protocol';
+import { mediaCache } from './media-cache.ts';
+import { openDeviceValue } from './secure-projection.ts';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Conversation } from './api.ts';
 import type { Friend, FriendRequest, UserProfile } from './api.ts';
@@ -79,6 +81,101 @@ export interface SessionState {
 export const sessionStore = createStore<SessionState>({
   identity: null, device: null, profile: null, phase: 'booting', problem: '',
 });
+
+// 每个会话共享一次在途校验。通知只置脏，隐藏面板不拉取，旧会话的异步回调不能发布。
+const library = createStore<{ catalog?: StickerList; error?: unknown; loading: boolean }>({ loading: false });
+let libraryKey: Uint8Array | undefined;
+let pending: AbortController | undefined;
+let dirty = true;
+let readers = 0;
+
+sessionStore.subscribe(() => {
+  const session = sessionStore.get();
+  const key = session.phase === 'authenticated' ? session.device?.authKey : undefined;
+  if (key === libraryKey) return;
+  libraryKey = key;
+  pending?.abort();
+  pending = undefined;
+  dirty = true;
+  library.set({ loading: false });
+});
+
+function validCatalog(page: StickerList) {
+  return Array.isArray(page?.stickers) && page.stickers.length <= MAX_STICKERS_PER_ACCOUNT &&
+    page.stickers.every(item => typeof item?.id === 'string' && !!item.id) &&
+    new Set(page.stickers.map(item => item.id)).size === page.stickers.length &&
+    (page.revision === undefined || /^[a-f0-9]{64}$/.test(page.revision));
+}
+
+function mergeLibrary(previous: StickerList | undefined, update: StickerUpdate): StickerList | undefined {
+  if ('stickers' in update) return validCatalog(update) ? update : undefined;
+  if (!previous?.revision) return;
+  if ('unchanged' in update) return update.revision === previous.revision ? previous : undefined;
+  if (update.base !== previous.revision || !Array.isArray(update.added) ||
+      !Array.isArray(update.order) || update.order.length > MAX_STICKERS_PER_ACCOUNT) return;
+  const items = new Map([...previous.stickers, ...update.added].map(item => [item.id, item]));
+  const page = { revision: update.revision, stickers: update.order.map(id => items.get(id)!) };
+  return validCatalog(page) ? page : undefined;
+}
+
+async function refreshLibrary() {
+  const key = libraryKey;
+  const { identity } = sessionStore.get();
+  if (!key || !identity || !dirty || pending || !readers) return;
+  const scope = identity.account_id + ':' + identity.device_id;
+  const controller = new AbortController();
+  const { signal } = controller;
+  pending = controller;
+  dirty = false;
+  let catalog = library.get().catalog;
+  library.set({ ...(catalog && { catalog }), loading: !catalog });
+  try {
+    if (!catalog) {
+      const saved = await mediaCache.readCatalog(scope);
+      if (signal.aborted) return;
+      if (saved && validCatalog(saved)) {
+        catalog = saved;
+        library.set({ catalog, loading: false });
+      }
+    }
+    const fetchUpdate = async (revision?: string) => {
+      const { packet } = await api.stickerList(revision, signal);
+      return openDeviceValue<StickerUpdate>(key, { ciphertext: packet });
+    };
+    let next = mergeLibrary(catalog, await fetchUpdate(catalog?.revision));
+    if (!next && catalog?.revision && !signal.aborted) next = mergeLibrary(undefined, await fetchUpdate());
+    if (!next) throw new Error('invalid_sticker_list');
+    if (signal.aborted) return;
+    if (next !== catalog) void mediaCache.saveCatalog(scope, next);
+    library.set({ catalog: next, loading: false });
+  } catch (error) {
+    if (!signal.aborted) library.set({ ...(catalog && { catalog }), loading: false, error });
+  } finally {
+    if (controller === pending) {
+      pending = undefined;
+      if (dirty) void refreshLibrary();
+    }
+  }
+}
+
+export function invalidateStickers() {
+  dirty = true;
+  void refreshLibrary();
+}
+
+export function useStickerLibrary(enabled: boolean) {
+  const key = useStore(sessionStore).device?.authKey;
+  const state = useStore(library);
+  useEffect(() => {
+    if (!enabled || !key) return;
+    readers++;
+    if (!pending && (!library.get().catalog?.revision || library.get().error)) dirty = true;
+    void refreshLibrary();
+    return () => { readers--; };
+  }, [enabled, key]);
+  return { stickers: state.catalog?.stickers ?? null, loading: state.loading,
+    loadError: state.error, load: invalidateStickers };
+}
 
 export interface FriendsState {
   phase: LoadPhase;

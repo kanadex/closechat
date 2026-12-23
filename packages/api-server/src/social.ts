@@ -42,7 +42,8 @@ export interface SocialDeps {
   renameLimit?: (accountId: string, consume: boolean) => Promise<{ allowed: boolean; remaining: number }>;
   sealForDevice: (deviceId: string, plaintext: Buffer) => Promise<string>;
   projectAvatar: (avatar: string | null, deviceId: string) => Promise<DeviceCiphertext | null>;
-  history: (messages: StoredMessage[], deviceId: string) => Promise<Array<{ seq: number; ciphertext: string; sender: string; at: number; anchor_seq?: number }>>;
+  history: (messages: StoredMessage[], deviceId: string, known?: ReadonlySet<string>) =>
+    Promise<Array<{ seq: number; ciphertext: string; sender: string; at: number; anchor_seq?: number; cache_tag?: string }>>;
   presence: (accountIds: readonly string[]) => Promise<Record<string, Presence>>;
   events: SocialEvents;
 }
@@ -688,9 +689,16 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     }
     const window = await readHistoryWindow(deps.store, conversationId, { ...resolveHistoryQuery(ctx.query), viewerId: claims.sub }, state.last_seq, anchor);
     if (!window) { write(404, 'not_found', 'Message is unavailable'); return true; }
-    const messages = await deps.history(window.messages, claims.deviceId);
+    const hints: string = ctx.get('x-closechat-history');
+    const known = /^v1(?:,[\w-]{43}){0,100}$/.test(hints) ? new Set(hints.split(',').slice(1)) : undefined;
+    const messages = await deps.history(window.messages, claims.deviceId, known);
+    ctx.set('Cache-Control', 'private, no-store');
+    const reused = messages.filter(row => !row.ciphertext && row.cache_tag && known?.has(row.cache_tag));
+    if (messages.filter(row => !row.ciphertext).length !== reused.length) throw new Error('invalid_history_projection');
     ctx.body = { code: 0, message: 'ok', data: {
-      messages, conversation: await projectSummary(deps, (await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId),
+      messages: reused.length ? messages.filter(row => row.ciphertext) : messages,
+      ...(reused.length ? { reuse: reused.map(row => ({seq:row.seq, tag:row.cache_tag})) } : {}),
+      conversation: await projectSummary(deps, (await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId),
       has_more: window.hasOlder, next_before: messages[0]?.seq ?? null,
       has_newer: window.hasNewer, next_after: messages.at(-1)?.seq ?? null,
     } };

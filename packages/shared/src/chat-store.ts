@@ -193,6 +193,7 @@ export async function readHistoryWindow(
 
 export interface MessageStore {
   projectedContent?(message: StoredMessage, device: string): Promise<MessageContent>;
+  historyTag?(message: StoredMessage, device: string, value: MessageContent): string;
   participants(conversationId: string): Promise<string[]>;
   devicesOf(accountId: string): Promise<string[]>;
   /** shares_presence governs reads of the peer. owner_shares_presence governs broadcasts in the reverse direction. */

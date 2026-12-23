@@ -63,7 +63,7 @@ onOwnerSession(event => {
   if (!storedFingerprint()) {
     try { localStorage.setItem(fingerprintKey, fingerprint); } catch { /* Private mode. */ }
   }
-  void mediaCache.activateScope(identity.account_id + ':' + identity.device_id);
+  void mediaCache.activateScope(identity.account_id + ':' + identity.device_id, device.authKeyId);
   sessionStore.set({ identity: { account_id: identity.account_id, username: identity.username,
     device_id: identity.device_id, session_id: identity.session_id }, device, profile, phase: 'authenticated', problem: '' });
 });

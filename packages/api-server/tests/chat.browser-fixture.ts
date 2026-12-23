@@ -137,7 +137,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
         ctx.status = 404;
         return true;
       }
-      return fixture.stickers.handle(ctx, claims, path);
+      return fixture.stickers.handle(ctx, claims, path, account => gateway.refreshStickers(account));
     },
     webRoot: fileURLToPath(new URL('../../frontend/dist', import.meta.url)),
     devPage: () => undefined,

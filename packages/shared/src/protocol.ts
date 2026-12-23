@@ -362,6 +362,7 @@ export type ServerFrame =
   | { type: 'message.restore.ack'; request_id: string; conversation_id: string; seqs: number[] }
   /** 删除/恢复只属于执行账号自己的可见性变化，仅同步给同账号其他设备，绝不通知会话另一方。 */
   | { type: 'message-settings.changed' }
+  | { type: 'stickers.changed'; packet: DeviceCiphertext }
   | { type:'devices.changed'; packet:DeviceCiphertext }
   | { type: 'plugins.changed'; conversation_id?: string; seqs?: number[]; plugin_id?: string; locked?: boolean }
   | { type: 'message.deleted'; conversation_id: string; seqs: number[] }
@@ -389,6 +390,7 @@ export interface DeletedMessageMark {
 }
 
 export interface DeliveredMessage {
+  cache_tag?: string;
   conversation_id: string;
   server_msg_id: string;
   client_msg_id?: string;

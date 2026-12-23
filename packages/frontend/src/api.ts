@@ -105,6 +105,7 @@ export interface ImageUploadTicket {
 }
 
 export interface HistoryMessage {
+  cache_tag?: string;
   seq: number;
   ciphertext: string;
   sender: string;
@@ -325,7 +326,9 @@ export const api = {
   cloudFiles: (body: { scope?: 'all' | 'sent' | 'received'; conversationId?: string; since?: number; until?: number;
     cursor?: string; remove?: string; revision?: string; related?: string; auto?: boolean }, signal?: AbortSignal) =>
     call<{ packet: string }>(EP.cloudFiles, { method: 'POST', body: JSON.stringify(body), signal: signal ?? null, cache: 'no-store' }),
-  stickerList: () => call<{ packet: string }>(EP.stickers.list, { cache: 'no-store' }),
+  stickerList: (revision?: string, signal?: AbortSignal) => call<{ packet: string }>(EP.stickers.list, {
+    cache:'no-store', signal:signal ?? null, headers:revision ? {'x-closechat-stickers':revision} : {},
+  }),
   collectSticker: (mediaId: string, signal?: AbortSignal) => call<DeviceCiphertext>(EP.stickers.collect, {
     method: 'POST', body: JSON.stringify({ media_id: mediaId }), signal: signal ?? null,
   }),
@@ -430,9 +433,10 @@ export const api = {
   async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>, display?:string,
     cacheOnly = false, sticker = false): Promise<Blob> {
     const endpoint = sticker ? EP.stickers : EP.media;
+    const cacheId = sticker ? 'sticker/' + mediaId : mediaId;
     const { ciphertext } = await imageTicket(authKey,endpoint.download(mediaId, variant),signal,display)
       .catch(error=>{
-        if(!sticker && error instanceof ApiError && error.status===404)void mediaCache.evict(mediaId);
+        if(error instanceof ApiError && error.status===404)void mediaCache.evict(cacheId);
         throw error;
       });
     const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
@@ -444,7 +448,8 @@ export const api = {
       throw new Error('invalid_image_ticket');
     }
     signal.throwIfAborted();
-    const input=!sticker && 'source' in ticket && ticket.source ? {mediaId,variant,digest:ticket.sha256,
+    const input=sticker ? {mediaId:cacheId,variant,digest:ticket.sha256,source:cacheId}
+      : 'source' in ticket && ticket.source ? {mediaId,variant,digest:ticket.sha256,
       source:await cacheSource(ticket.source.conversation,ticket.source.seq)} : undefined;
     const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
     async function decode(response: Response): Promise<VerifiedImage> {
@@ -485,10 +490,10 @@ export const api = {
     }
     const open = async (envelope: Blob) => openEnvelope(new Uint8Array(await envelope.arrayBuffer()));
     const load = async (): Promise<VerifiedImage> => {
-      const cached = input && await mediaCache.read(input, signal, !display);
+      const cached = input && await mediaCache.read(input, signal, !display && !sticker);
       if (cached) {
         try { return { image: await open(cached), envelope: cached }; }
-        catch { signal.throwIfAborted(); await mediaCache.evict(mediaId); }
+        catch { signal.throwIfAborted(); await mediaCache.evict(cacheId); }
       }
       signal.throwIfAborted();
       if (cacheOnly) throw new Error('media_cache_miss');
@@ -509,7 +514,7 @@ export const api = {
     reserve?: (bytes: number) => Promise<void>, display?: string) {
     return api.image(stickerId, variant, authKey, signal, reserve, display, false, true);
   },
-  history: (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string } = {}, signal?: AbortSignal) => {
+  history: async (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string } = {}, signal?: AbortSignal, generation?: string) => {
     const params = new URLSearchParams();
     if (query.before_seq !== undefined) params.set('before_seq', String(query.before_seq));
     if (query.after_seq !== undefined) params.set('after_seq', String(query.after_seq));
@@ -517,10 +522,29 @@ export const api = {
     if (query.limit !== undefined) params.set('limit', String(query.limit));
     if (query.forward_group !== undefined) params.set('forward_group', query.forward_group);
     const suffix = params.toString();
-    return call<{ messages: HistoryMessage[]; conversation: WireConversation; forward_meta?: string;
-      has_more: boolean; next_before: number | null; has_newer: boolean; next_after: number | null }>(
-      EP.conversations.messages(conversationId) + (suffix ? '?' + suffix : ''), signal ? { signal } : {},
-    );
+    const path = EP.conversations.messages(conversationId) + (suffix ? '?' + suffix : '');
+    type Page = { messages: HistoryMessage[]; conversation: WireConversation; forward_meta?: string;
+      has_more: boolean; next_before: number | null; has_newer: boolean; next_after: number | null };
+    if (!generation || query.forward_group) return call<Page>(path,signal ? {signal} : {});
+    const candidates = await mediaCache.historyCandidates(conversationId,generation,query);
+    signal?.throwIfAborted();
+    const fetchPage = (tags: string[]) => call<Page & {reuse?: {seq:number; tag:string}[]}>(path, {
+      signal:signal ?? null,cache:'no-store',headers:{'x-closechat-history':['v1',...tags].join(',')},
+    });
+    let page = await fetchPage(candidates.map(row=>row.tag));
+    let restored: HistoryMessage[] = [];
+    if (page.reuse?.length) {
+      const confirmed = new Map(page.reuse.map(row=>[row.seq,row.tag]));
+      restored = await mediaCache.restoreHistory(candidates.filter(row=>confirmed.get(row.seq)===row.tag));
+      if (restored.length !== page.reuse.length) {
+        restored = [];
+        page = await fetchPage([]);
+        if (page.reuse?.length) throw Error('invalid_history_response');
+      }
+    }
+    signal?.throwIfAborted();
+    void mediaCache.saveHistory(conversationId,generation,page.messages);
+    return {...page,messages:[...page.messages,...restored].sort((a,b)=>a.seq-b.seq)};
   },
   trash: (query: { before?: string; conversationId?: string; since?: number; until?: number } = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
