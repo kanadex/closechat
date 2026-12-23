@@ -154,14 +154,39 @@ export class ChatSocket {
     }).catch(() => this.handle({ type: 'error', request_id: requestId, code: 'internal', message: '消息加密或发送失败' }));
   }
 
+  markVisible(conversationId: string, pivot: number, visible: number[], id = randomUuid()): void {
+    this.sendSealed(id, { action: 'view', conversation_id: conversationId, pivot, visible }, ciphertext => ({
+      type: 'message.view', request_id: id, conversation_id: conversationId, ciphertext,
+    }));
+  }
+
+  acceptSnapshot(requestId: string, token: string): void {
+    if (this.synced) this.emit({ type: 'sync.accept', request_id: requestId, token });
+  }
+
   markRead(conversationId: string, seq: number): void {
     if (!this.wire || this.socket?.readyState !== WebSocket.OPEN) return;
     this.emit({ type: 'message.read', conversation_id: conversationId, seq });
   }
 
-  ackSync(messageIds: string[]): void {
+  private receipts = new Set<string>();
+  private receiptTimer: ReturnType<typeof setTimeout> | undefined;
+
+  ackSync(messageIds: string[], live = false): void {
     if (!messageIds.length || this.socket?.readyState !== WebSocket.OPEN) return;
-    this.emit({ type: 'sync.ack', message_ids: messageIds });
+    for (const id of messageIds) this.receipts.add(id);
+    if (!live || this.receipts.size >= 200) this.flushReceipts();
+    else this.receiptTimer ??= globalThis.setTimeout(() => this.flushReceipts(), 120);
+  }
+
+  private flushReceipts() {
+    globalThis.clearTimeout(this.receiptTimer);
+    this.receiptTimer = undefined;
+    const ids = [...this.receipts];
+    this.receipts.clear();
+    for (let start = 0; start < ids.length; start += 200) {
+      this.emit({ type: 'sync.ack', message_ids: ids.slice(start, start + 200) });
+    }
   }
 
   private emit(frame: ClientFrame): void {
@@ -173,6 +198,9 @@ export class ChatSocket {
   }
 
   private connect(): void {
+    globalThis.clearTimeout(this.receiptTimer);
+    this.receiptTimer = undefined;
+    this.receipts.clear();
     this.synced = false;
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     const path = (import.meta.env.VITE_CLOSECHAT_WS_PATH as string | undefined) ?? '/ws';
@@ -231,7 +259,7 @@ export class ChatSocket {
       this.lastPong = Date.now();
       // Keep the handshake deadline until the first sync response.
       this.setState('ready');
-      this.emit({ type: 'sync.request', request_id: 'sync-' + randomUuid(), cursors: this.options.cursors() });
+      this.emit({ type: 'sync.request', request_id: 'sync-' + randomUuid(), cursors: this.options.cursors(), bounded: true });
       this.options.frame(frame);
       return;
     }

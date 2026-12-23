@@ -4,14 +4,14 @@
  * before it reaches any component. Nothing plaintext is handed to the page without this step.
  */
 import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
-import type { ServerFrame } from '@closechat/shared/protocol';
+import { type ServerFrame } from '@closechat/shared/protocol';
 import { deliverDevices, openDeviceValue } from './secure-projection.ts';
 import { invalidateStickers } from './stores.ts';
 import { sessionStore } from './stores.ts';
 import { record } from './plugins/runtime.ts';
 import { sharedChat } from './session-channel.ts';
 import {
-  applyPresence, conversationsStore, friendsStore, removeFriend, setConversations, upsertConversation, upsertFriend,
+  applyPresence, conversationsStore, friendsStore, mergeConversationPage, removeFriend, setConversations, upsertConversation, upsertFriend,
 } from './stores.ts';
 import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
@@ -32,6 +32,11 @@ export function useSocket(): typeof sharedChat {
 export function SocketProvider({ children }: { children: ReactNode }) {
   const queue = useRef(Promise.resolve());
   useEffect(() => {
+    const removed = new Map<string, Set<number>>();
+    const markDeleted = (id: string, seq: number) => {
+      if (!removed.has(id)) removed.set(id, new Set());
+      removed.get(id)!.add(seq);
+    };
     async function deliver(frame: ServerFrame): Promise<void> {
       const authKey = sessionStore.get().device?.authKey;
       if (!authKey) return;
@@ -41,8 +46,14 @@ export function SocketProvider({ children }: { children: ReactNode }) {
           sessionStore.get().device?.authKey === authKey) invalidateStickers();
         return;
       }
-      if (frame.type === 'message.deleted') void mediaCache.revoke(frame.conversation_id,frame.seqs);
-      if (frame.type === 'message.new' || frame.type === 'sync.response') {
+      if (frame.type === 'message.deleted') {
+        for (const seq of frame.seqs) markDeleted(frame.conversation_id, seq);
+        void mediaCache.revoke(frame.conversation_id,frame.seqs);
+      }
+      if (frame.type === 'message.restored') {
+        for (const seq of frame.seqs) removed.get(frame.conversation_id)?.delete(seq);
+      }
+      if (frame.type === 'message.new' || frame.type === 'message.batch' || frame.type === 'sync.response') {
         const generation = sessionStore.get().device!.authKeyId;
         const incoming = frame.type === 'message.new' ? [frame.message] : frame.messages;
         const batches = new Map<string,import('./api.ts').HistoryMessage[]>();
@@ -57,13 +68,11 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         for (const [id,rows] of batches) void mediaCache.saveHistory(id,generation,rows);
         if (frame.type === 'sync.response') {
           invalidateStickers();
-          const deleted = new Map<string,number[]>();
+          removed.clear();
           for (const mark of frame.deleted_messages ?? []) {
-            const seqs = deleted.get(mark.conversation_id) ?? [];
-            seqs.push(mark.seq);
-            deleted.set(mark.conversation_id,seqs);
+            markDeleted(mark.conversation_id, mark.seq);
           }
-          for (const [id,seqs] of deleted) void mediaCache.revoke(id,seqs);
+          for (const [id,seqs] of removed) void mediaCache.revoke(id,[...seqs]);
         }
       }
       if(frame.type==='devices.changed'){
@@ -92,12 +101,25 @@ export function SocketProvider({ children }: { children: ReactNode }) {
           Promise.all(frame.friends.map(friend => openFriend(authKey, friend))),
           Promise.all(frame.requests.map(request => openFriendRequest(authKey, request))),
         ]);
-        setConversations(conversations);
+        if (sessionStore.get().device?.authKey !== authKey) return;
+        mergeConversationPage(conversations, removed);
         friendsStore.set({ phase: 'ready', friends, requests, error: '' });
         for (const [accountId, presence] of Object.entries(frame.presence)) applyPresence(accountId, presence);
         return;
       }
-      if (frame.type === 'conversation.update') { upsertConversation(await openConversation(authKey, frame.conversation)); return; }
+      if (frame.type === 'sync.slice') {
+        const additions = await openConversations(authKey, frame.conversations);
+        if (sessionStore.get().device?.authKey !== authKey) return;
+        mergeConversationPage(additions, removed);
+        return;
+      }
+      if (frame.type === 'conversation.update') {
+        const deleted = removed.get(frame.conversation.conversation_id);
+        if (deleted?.has(frame.conversation.last_seq)) return;
+        const summary = await openConversation(authKey, frame.conversation);
+        if (sessionStore.get().device?.authKey === authKey) upsertConversation(summary, deleted);
+        return;
+      }
       if (frame.type === 'presence.update') { applyPresence(frame.account_id, frame.status); return; }
       if (frame.type === 'friend.accepted') { upsertFriend(await openFriend(authKey, frame.friend)); removeRequest(frame.friend.account_id); return; }
       if (frame.type === 'friend.request') {
@@ -118,7 +140,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         // The server is the authority; reflect the change instead of retrying silently.
         void api.conversations().then(async result => {
           const key = sessionStore.get().device?.authKey;
-          if (key) setConversations(await openConversations(key, result.conversations));
+          if (key) mergeConversationPage(await openConversations(key, result.conversations), removed);
         }).catch(() => undefined);
       }
     }

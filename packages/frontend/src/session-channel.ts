@@ -1,5 +1,5 @@
 /* Connects a tab to the origin's session owner and exposes the chat transport to React. */
-import type { ImageAttachment, SendMessageBody, ServerFrame } from '@closechat/shared/protocol';
+import { mergeSummaryPage, type ImageAttachment, type SendMessageBody, type ServerFrame } from '@closechat/shared/protocol';
 import type { DraftToSend, OutboxView, PendingUpload } from './outbox.ts';
 import { ApiError } from './api.ts';
 import { randomUuid } from './platform-crypto.ts';
@@ -30,7 +30,14 @@ function receive(event: OwnerEvent) {
   if (event.type === 'outbox-claim') { claimWaiters.get(event.id)?.(event.granted); claimWaiters.delete(event.id); return; }
   if (event.type === 'status') { socketStore.set(event.status); return; }
   if (event.type === 'frame') {
-    if (event.frame.type === 'sync.response') snapshot = { ...event.frame, messages: [] };
+    if (event.frame.type === 'sync.response') {
+      snapshot = { ...event.frame, messages: [] };
+      delete snapshot.checkpoint;
+    } else if (event.frame.type === 'conversation.update' && snapshot) {
+      snapshot.conversations = mergeSummaryPage(snapshot.conversations, [event.frame.conversation]);
+    } else if (event.frame.type === 'sync.slice' && snapshot?.request_id === event.frame.request_id) {
+      snapshot.conversations = mergeSummaryPage(snapshot.conversations, event.frame.conversations);
+    }
     for (const listener of frames) listener(event.frame);
     return;
   }
@@ -171,6 +178,13 @@ export const sharedChat = {
     return requestOwner({ type: 'upload-failed', clientMsgId, lease:leases.get(clientMsgId)??'', code });
   },
   discardOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-discard', clientMsgId }); },
+  markVisible(conversationId: string, pivot: number, visible: number[]) {
+    const id = randomUuid();
+    void requestOwner({ type: 'view', conversationId, pivot, visible }, id).catch(() => receive({
+      type: 'frame', frame: { type: 'error', request_id: id, code: 'internal', message: '未读状态同步失败' },
+    }));
+    return id;
+  },
   markRead(conversationId: string, seq: number) { void requestOwner({ type: 'read', conversationId, seq }).catch(() => undefined); },
   sendMessage(conversationId: string, command: SendMessageBody, clientMsgId = randomUuid()): string {
     sendAction({ type: 'send', conversationId, command, clientMsgId }, clientMsgId);

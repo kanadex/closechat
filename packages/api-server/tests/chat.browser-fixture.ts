@@ -594,9 +594,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const authorization = await initialHistory.request().headerValue('authorization');
   assert.ok(authorization);
   const history = initialHistory.url();
+  const anchorRequest = new URL(history);
+  anchorRequest.searchParams.set('around_seq', '128');
   const conversations = new URL(history);
+  conversations.search = '';
   conversations.pathname = conversations.pathname.replace(/\/[^/]+\/messages$/, '');
-  const overlapping = await Promise.all([history, history + '?around_seq=128', conversations.href]
+  const overlapping = await Promise.all([history, anchorRequest.href, conversations.href]
     .map(url => fetch(url, { headers: { authorization } })));
   assert.deepEqual(overlapping.map(response => response.status), [200, 200, 200]);
   const [latestPage, anchoredPage] = await Promise.all(overlapping.slice(0, 2).map(async response =>
@@ -1266,12 +1269,46 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
 
   mark('footer');
   mark('unread badges');
+  await mobile.bringToFront();
+  await waitForNumber(async () => (await store.conversationFor(receiver.id, conversationId))?.unread ?? -1,
+    n => n === 0, 'following the latest page clears the accumulated account badge');
   await mobile.setViewportSize({ width: 320, height: 780 });
   await mobile.getByRole('button', { name: '返回' }).click();
   // The list is always mounted; wait for the chat panel itself to go away, otherwise a
   // message sent in this window is read by the still-mounted timeline and never counts.
   await mobile.getByRole('textbox', { name: '输入消息' }).waitFor({ state: 'detached' });
   await mobile.getByRole('region', { name: '会话列表' }).waitFor();
+  await mobile.setViewportSize({ width: 960, height: 780 });
+  // The persisted 72 px desktop rail intentionally hides the preview. Verify it in the full list.
+  await mobile.setViewportSize({ width: 390, height: 780 });
+  // Legacy sends enter storage with no live push. The list and the tail must recover through HTTP.
+  for (let index = 1; index <= 39; index++) await append('offline-read-' + index, '离线来信 ' + index);
+  const listRefresh = mobile.waitForResponse(response =>
+    new URL(response.url()).pathname === EP.conversations.list && response.request().method() === 'GET');
+  await mobile.evaluate(() => window.dispatchEvent(new Event('online')));
+  const refreshed = await listRefresh;
+  assert.equal(refreshed.status(), 200);
+  const offlineRow = mobile.locator('[data-conversation="' + conversationId + '"]');
+  await offlineRow.locator('[data-unread="39"]').waitFor();
+  await offlineRow.getByText('离线来信 39', { exact: false }).waitFor();
+  await mobile.locator('[data-unread-total="39"]').waitFor();
+  await offlineRow.click();
+  await list.getByText('离线来信 39', { exact: true }).waitFor();
+  await waitForNumber(async () => (await store.conversationFor(receiver.id, conversationId))?.unread ?? -1,
+    n => n === 0, 'legacy messages are acknowledged by the browser, not the fixture');
+  await offlineRow.locator('[data-unread]').waitFor({state:'detached'});
+  await mobile.locator('[data-unread-total]').waitFor({state:'detached'});
+  const reminder = mobile.locator('[data-unread-above]');
+  await reminder.waitFor();
+  const above = Number(await reminder.getAttribute('data-unread-above'));
+  assert.ok(above > 0 && above < 39, 'the visit excludes rows already on screen');
+  await reminder.click();
+  await waitForNumber(async () => Number(await reminder.count()), n => n === 0, 'locate the first unread message');
+  await mobile.getByRole('button', {name:'回到最新消息'}).click();
+  await mobile.getByRole('button', {name:'回到最新消息'}).waitFor({state:'hidden'});
+  await mobile.setViewportSize({ width: 320, height: 780 });
+  await mobile.getByRole('button', { name: '返回' }).click();
+  await mobile.getByRole('textbox', { name: '输入消息' }).waitFor({state:'detached'});
   await mobile.setViewportSize({ width: 960, height: 780 });
   for (const text of ['未读一', '未读二', '未读三']) {
     await desktop.getByRole('textbox', { name: '输入消息' }).fill(text);

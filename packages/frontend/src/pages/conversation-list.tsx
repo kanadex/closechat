@@ -63,6 +63,8 @@ function ConversationIdentity({ conversation, accountId, now, avatarButton, onPr
         {conversation.is_friend ? null : <Badge size="small" className={styles.compactHidden} appearance="outline" color="warning">非好友</Badge>}
       </span>
       <Text size={200} className={mergeClasses(styles.ellipsis, styles.compactHidden)} style={{ color: tokens.colorNeutralForeground3 }}>
+        {conversation.unread > 0 && Boolean(conversation.last_message?.navigation?.reply)
+          ? <span data-unread-reply="" style={{ color: tokens.colorPaletteRedForeground1, fontWeight: tokens.fontWeightSemibold, marginInlineEnd: 4 }}>[有新回复]</span> : null}
         {summaryOf(conversation, accountId, binding?.bubble?.masked?.placeholder)}
       </Text>
     </span>

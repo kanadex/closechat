@@ -9,7 +9,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { randomUuid } from '../platform-crypto.ts';
 import { base64ToBytes, openMessage, type DeviceSession } from '@closechat/shared/client-crypto';
 import { maskedReply, replyMedia, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame, type VisibilitySnapshot } from '@closechat/shared/protocol';
-import { openDeviceValue } from '../secure-projection.ts';
+import { upsertConversation } from '../stores.ts';
+import { currentDeviceKey, openConversation, openDeviceValue } from '../secure-projection.ts';
 import { mediaCache } from '../media-cache.ts';
 import { api, describeError, type HistoryMessage } from '../api.ts';
 import type { sharedChat } from '../session-channel.ts';
@@ -159,7 +160,193 @@ export async function decodeHistoryMessage(keys: DeviceSession, message: History
     ...(message.anchor_seq === undefined ? {} : { anchor: message.anchor_seq }) };
 }
 
-export function useChatTimeline(conversationId: string, accountId: string, keys: DeviceSession, socket: typeof sharedChat, lastSeq: number, resumeKey: string) {
+type Navigation = import('@closechat/shared/protocol').UnreadNavigation;
+export type ReadingWindow = { first: number; last: number; incoming: number[] };
+
+export function unreadDirections(total: number, nav: Navigation | undefined, view: ReadingWindow | undefined) {
+  if (!nav || !view || !total) return { above: 0, below: 0, reply: 0, target: 0 };
+  const split = nav.pivot === view.first;
+  const above = nav.last < view.first ? total : nav.first >= view.first ? 0 : split ? nav.above : 0;
+  const below = nav.last <= view.last ? 0 : nav.first > view.last ? total : split ? total - above : 0;
+  const reply = nav.reply < view.first ? nav.reply : split ? nav.above_reply : 0;
+  return { above, below, reply, target: reply || (above ? nav.first : 0) };
+}
+
+type ReadingPage = import('@closechat/shared/protocol').ReadingPage;
+type Conversation = import('../api.ts').Conversation;
+
+function localReadingPage(summary: Conversation, rows: TimelineMessage[], accountId: string): ReadingPage | undefined {
+  if (!summary.unread || !rows.length) return;
+  const nav = summary.last_message?.navigation;
+  const available = rows.filter(row => !row.own && !row.system && !row.is_recalled &&
+    (!nav || (row.seq >= nav.first && row.seq <= nav.last))).slice(-summary.unread);
+  const first = nav?.first || available[0]?.seq;
+  const last = nav?.last || available.at(-1)?.seq;
+  if (!first || !last) return;
+  const before = rows[0]!.seq;
+  return { first, last, before, count: first < before ? Math.max(0, summary.unread - available.length) : 0,
+    reply: nav && nav.reply < before ? nav.reply : 0,
+    incoming: available.map(row => row.seq),
+    replies: available.filter(row => !row.protected_by && row.reply_to?.sender_account_id === accountId).map(row => row.seq) };
+}
+
+function extendReadingPage(current: ReadingPage | undefined, page: ReadingPage, direction: Direction): ReadingPage {
+  if (!current || direction === 'latest' || direction === 'around') return page;
+  const join = (a: number[], b: number[]) => [...new Set([...a, ...b])].sort((x, y) => x - y);
+  return { ...(direction === 'older' ? page : current),
+    incoming: join(current.incoming, page.incoming), replies: join(current.replies, page.replies) };
+}
+
+/** A visit survives the account receipt. Only the page's positions and the earlier aggregate are needed. */
+export function visitDirections(page: ReadingPage, view: ReadingWindow, seen: ReadonlySet<number>, known: ReadonlyMap<number, boolean>) {
+  let prefix = page.count;
+  for (const seq of seen) if (seq >= page.first && seq < page.before) prefix--;
+  prefix = Math.max(0, prefix);
+  const local = page.incoming.filter(seq => seq < view.first && !seen.has(seq));
+  const above = prefix + local.length;
+  const reply = page.replies.filter(seq => seq < view.first && !seen.has(seq)).at(-1)
+    || (prefix && !seen.has(page.reply) ? page.reply : 0);
+  let earlier = prefix && !seen.has(page.first) ? page.first : 0;
+  let previousReply = 0;
+  if (prefix && (!earlier || !reply)) {
+    for (const [seq, special] of known) {
+      if (seq >= page.before || seen.has(seq)) continue;
+      if (!earlier || seq < earlier) earlier = seq;
+      if (special && seq > previousReply) previousReply = seq;
+    }
+  }
+  const special = reply || previousReply;
+  return { above, reply: special, target: special || earlier || local[0] || 0 };
+}
+
+function useReadingWindow(conversation: Conversation, socket: typeof sharedChat, synced: boolean, following: boolean) {
+  const { conversation_id: id, last_message: preview, unread } = conversation;
+  const navigation = preview?.navigation;
+  const [view, setView] = useState<ReadingWindow>();
+  const [visit, setVisit] = useState<ReadingPage>();
+  const range = useRef<{ first: number; last: number }>();
+  const seen = useRef(new Set<number>());
+  const known = useRef(new Map<number, boolean>());
+  const acceptPage = useCallback((page: ReadingPage | undefined, direction: Direction) => {
+    if (!page || (!range.current && direction !== 'latest')) return;
+    range.current ??= { first: page.first, last: page.last };
+    const replies = new Set(page.replies);
+    for (const seq of page.incoming) known.current.set(seq, replies.has(seq));
+    setVisit(previous => extendReadingPage(previous, page, direction));
+  }, []);
+  const [revision, update] = useState(0);
+  const discard = useCallback((seqs: readonly number[]) => {
+    if (!range.current) return;
+    let changed = false;
+    for (const seq of seqs) {
+      if (seq < range.current.first || seq > range.current.last || seen.current.has(seq) || !known.current.has(seq)) continue;
+      seen.current.add(seq);
+      changed = true;
+    }
+    if (changed) update(n => n + 1);
+  }, []);
+  useEffect(() => {
+    if (!view || !visit) return;
+    const observe = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) discard(view.incoming);
+    };
+    observe();
+    window.addEventListener('focus', observe);
+    document.addEventListener('visibilitychange', observe);
+    return () => {
+      window.removeEventListener('focus', observe);
+      document.removeEventListener('visibilitychange', observe);
+    };
+  }, [view, visit, discard]);
+  const previous = useMemo(() => visit && view ? visitDirections(visit, view, seen.current, known.current) : undefined,
+    [visit, view, revision]);
+  const pending = useRef(new Set<number>());
+  const submitted = useRef(new Set<number>());
+  const lastSplit = useRef('');
+  const recent = useRef(new Map<string, number[]>());
+  const lastSend = useRef(0);
+  const [batch, nextBatch] = useState(0);
+  const reportWindow = useCallback((next: ReadingWindow) => {
+    setView(previous => previous?.first === next.first && previous.last === next.last &&
+      previous.incoming.join() === next.incoming.join() ? previous : next);
+  }, []);
+
+  useEffect(() => {
+    if (!synced || !unread || following) {
+      pending.current.clear();
+      submitted.current.clear();
+      recent.current.clear();
+      lastSplit.current = '';
+    }
+  }, [synced, unread, following]);
+
+  useEffect(() => socket.subscribe(frame => {
+    if (frame.type !== 'error' || !frame.request_id) return;
+    const failed = recent.current.get(frame.request_id);
+    if (!failed) return;
+    recent.current.delete(frame.request_id);
+    for (const seq of failed) submitted.current.delete(seq);
+    lastSplit.current = '';
+    if (frame.code === 'rate_limited') {
+      lastSend.current = performance.now() + 1000;
+      nextBatch(n => n + 1);
+    }
+  }), [socket]);
+
+  useEffect(() => {
+    if (following || !synced || !unread || !navigation || !view) return;
+    const { first, last, pivot } = navigation;
+    if (pivot === view.first) lastSplit.current = '';
+    const split = first < view.first && last > view.last && pivot !== view.first;
+    const signature = [view.first, first, last, unread, navigation.reply].join('/');
+    const send = () => {
+      if (!socket.hasSynced || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      const ids = [...pending.current].slice(0, 100).sort((a, b) => a - b);
+      if (!ids.length && (!split || lastSplit.current === signature)) return;
+      for (const seq of ids) {
+        pending.current.delete(seq);
+        submitted.current.add(seq);
+      }
+      lastSplit.current = signature;
+      lastSend.current = performance.now();
+      const requestId = socket.markVisible(id, view.first, ids);
+      recent.current.set(requestId, ids);
+      if (recent.current.size > 32) recent.current.delete(recent.current.keys().next().value!);
+      while (submitted.current.size > 2000) submitted.current.delete(submitted.current.values().next().value!);
+      if (pending.current.size) nextBatch(n => n + 1);
+    };
+    let timer: number | undefined;
+    const observe = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      for (const seq of view.incoming) {
+        if (seq >= first && seq <= last && !submitted.current.has(seq)) pending.current.add(seq);
+      }
+      if (pending.current.size || split) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(send, Math.max(0, lastSend.current + 160 - performance.now()));
+      }
+    };
+    observe();
+    window.addEventListener('focus', observe);
+    document.addEventListener('visibilitychange', observe);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', observe);
+      document.removeEventListener('visibilitychange', observe);
+    };
+  }, [id, socket, synced, navigation, unread, view, batch, following]);
+  const live = unreadDirections(unread, navigation, view);
+  const saved = previous && previous.above > 0 ? previous : undefined;
+  const separate = navigation && visit && navigation.first > visit.last;
+  const above = (saved?.above ?? 0) + (!saved || separate ? live.above : 0);
+  const reply = live.reply || saved?.reply || 0;
+  return { reportWindow, range, acceptPage, discard, tracking: Boolean(visit || unread),
+    above, reply, target: reply || saved?.target || live.target, below: live.below };
+
+}
+
+export function useChatTimeline(conversationId: string, accountId: string, keys: DeviceSession, socket: typeof sharedChat, conversation: import('../api.ts').Conversation, resumeKey: string, synced: boolean) {
+  const lastSeq = conversation.last_seq;
   const [resume] = useState(() => {
     const anchor = tabResume.read<ReadingAnchor>(resumeKey);
     const query = new URLSearchParams(currentPath().split('?')[1]);
@@ -195,7 +382,13 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     following.current = value;
     setIsFollowing(value);
   }, []);
+  const reading = useReadingWindow(conversation, socket, synced, isFollowing && !hasNewer);
+  const { range, acceptPage, discard } = reading;
   const reported = useRef(0);
+  const receipt = useRef(false);
+  const [retry, retryReceipt] = useState(0);
+  const currentSummary = useRef(conversation);
+  currentSummary.current = conversation;
   const currentLast = useRef(lastSeq);
   currentLast.current = lastSeq;
   const recallAction = useRef<{ id: string; timer: number }>();
@@ -243,10 +436,11 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
 
   const removeRows = useCallback((seqs: readonly number[]) => {
     if (!seqs.length) return;
+    discard(seqs);
     const removed = new Set(seqs);
     live.current = new Map([...live.current].filter(([seq]) => !removed.has(seq)));
     setRows(previous => previous.some(row => removed.has(row.seq)) ? previous.filter(row => !removed.has(row.seq)) : previous);
-  }, []);
+  }, [discard]);
 
   const load = useCallback(async (direction: Direction, seq?: number) => {
     const window = bounds.current;
@@ -263,13 +457,25 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       : direction === 'newer' ? { after_seq: window.last }
         : direction === 'around' && seq !== undefined ? { around_seq: seq } : {};
     try {
-      const page = await api.history(conversationId, opts, controller.signal, keys.authKeyId);
-      const rows = await Promise.all(page.messages.map(decode));
+      const saved = range.current;
+      const page = await api.history(conversationId, { ...opts, reading: true,
+        ...(saved ? { reading_from: saved.first, reading_to: saved.last } : {}) }, controller.signal, keys.authKeyId);
+      const [rows, summary, markers] = await Promise.all([
+        Promise.all(page.messages.map(decode)),
+        page.conversation ? openConversation(keys.authKey, page.conversation) : undefined,
+        page.reading ? openDeviceValue<ReadingPage>(keys.authKey, page.reading) : undefined,
+      ]);
       if (controller.signal.aborted) return;
       const commit=()=>{
+        if (currentDeviceKey() !== keys.authKey) return;
+        if (summary && summary.conversation_id === conversationId) upsertConversation(summary, deletedSeqs.current);
+        acceptPage(markers ?? (!saved ? localReadingPage(summary ?? currentSummary.current, rows, accountId) : undefined), direction);
         const replace = direction === 'latest' || direction === 'around';
         if (direction === 'around') follow(false);
-        else if (direction === 'latest') follow(true);
+        else if (direction === 'latest') {
+          follow(true);
+          if (window.loaded) setPinTick(tick => tick + 1);
+        }
         const older = direction === 'newer' ? window.older : page.has_more;
         const newer = direction === 'older' ? window.newer : page.has_newer;
         bounds.current = {
@@ -297,7 +503,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         setBusy(undefined);
       }
     }
-  }, [apply, conversationId, decode, flushLive, follow]);
+  }, [apply, conversationId, decode, flushLive, follow, keys, accountId, acceptPage, range]);
 
   useEffect(() => {
     tabResume.drop(resumeKey);
@@ -307,23 +513,54 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   }, [load, resume, resumeKey]);
 
   const reportRead = useCallback(() => {
-    const window = bounds.current;
-    if (!window.loaded || window.newer || !following.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    // Optimistic rows carry Number.MAX_SAFE_INTEGER; it must never reach a read receipt.
-    if (!Number.isSafeInteger(window.last) || window.last >= Number.MAX_SAFE_INTEGER) return;
-    if (window.last <= reported.current || !socket.hasSynced) return;
-    reported.current = window.last;
-    socket.markRead(conversationId, window.last);
-  }, [conversationId, socket]);
+    const page = bounds.current;
+    if (!currentSummary.current.unread || receipt.current || !page.loaded || page.newer || !following.current ||
+        document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    const seq = page.last;
+    if (!Number.isSafeInteger(seq) || seq >= Number.MAX_SAFE_INTEGER || seq <= reported.current) return;
+    receipt.current = true;
+    // HTTP returns an authoritative, sealed receipt even when the worker is offline.
+    void api.markRead(conversationId, seq).then(async result => {
+      const summary = await openConversation(keys.authKey, result.conversation);
+      if (currentDeviceKey() !== keys.authKey || summary.conversation_id !== conversationId) return;
+      reported.current = seq;
+      upsertConversation(summary, deletedSeqs.current);
+    }).catch(() => {
+      if (socket.hasSynced && currentDeviceKey() === keys.authKey) socket.markRead(conversationId, seq);
+    }).finally(() => {
+      receipt.current = false;
+      if (bounds.current.last > seq) retryReceipt(n => n + 1);
+    });
+  }, [conversationId, socket, keys]);
 
   useEffect(() => {
     document.addEventListener('visibilitychange', reportRead);
     window.addEventListener('focus', reportRead);
+    window.addEventListener('online', reportRead);
     return () => {
       document.removeEventListener('visibilitychange', reportRead);
       window.removeEventListener('focus', reportRead);
+      window.removeEventListener('online', reportRead);
     };
   }, [reportRead]);
+
+  // A list refresh can discover a newer head without any message frame. Give
+  // in-flight live delivery a chance to close the gap before replacing the tail.
+  const requestedHead = useRef(0);
+  useEffect(() => {
+    if (busy || phase !== 'ready' || lastSeq <= bounds.current.last || requestedHead.current === lastSeq) return;
+    const timer = window.setTimeout(() => {
+      if (active.current || lastSeq <= bounds.current.last) return;
+      if (following.current) {
+        requestedHead.current = lastSeq;
+        void load('latest');
+      } else {
+        bounds.current.newer = true;
+        setHasNewer(true);
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [lastSeq, busy, phase, load, isFollowing]);
 
   useEffect(() => {
     let disposed = false;
@@ -437,7 +674,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
         if (first && bounds.current.loaded) {
           updating?.abort();
           const before = epoch;
-          restartPage();
+          if (!frame.checkpoint || !following.current) restartPage();
           receiving = receiving.then(async () => {
             if (disposed || syncId !== frame.request_id) return;
             live.current.clear();
@@ -454,38 +691,43 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
               void mediaCache.revoke(conversationId, [...policy.owners.keys()]);
               setRows(policy.mask);
             }
-            for (const row of currentRows.current) if (policy.needsHistory(row)) refresh.add(row.seq);
+            for (const row of currentRows.current) {
+              if (policy.needsHistory(row) || (frame.checkpoint && !following.current)) refresh.add(row.seq);
+            }
             startRefresh();
           });
         }
         if (restored.length) restore(restored);
       }
-      if (frame.type === 'message.new' || frame.type === 'sync.response') {
+      if (frame.type === 'message.new' || frame.type === 'message.batch' || frame.type === 'sync.response') {
         const incoming = (frame.type === 'message.new' ? [frame.message] : frame.messages)
           .filter(message => message.conversation_id === conversationId);
         const before = epoch;
         receiving = receiving.then(async () => {
           if (disposed) return;
-          for (const message of incoming) {
-            try {
-              const row = await decode({ seq: message.seq, sender: message.sender_account_id, at: message.created_at,
-                ciphertext: message.ciphertext, ...(message.anchor_seq === undefined ? {} : { anchor_seq: message.anchor_seq }) });
-              if (disposed || epoch !== before) return;
-              if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
-              if (row.is_recalled) recalled.current.add(row.seq);
-              let committed = row;
-              if (message.client_msg_id) {
-                const pending = pendingById.current.get(message.client_msg_id);
-                if (pending) materialized.current.add(message.client_msg_id);
-                pendingById.current.delete(message.client_msg_id);
-                setPendingRows(previous => previous.filter(item => item.clientMsgId !== message.client_msg_id));
-                // 键必须与 materialize 一致，否则同一条消息会以两个键各显示一次。
-                committed = { ...row, key: pending?.key ?? rowKeys.current.get(message.client_msg_id) ?? row.key,
-                  at: pending?.at ?? row.at, status: 'sent', clientMsgId: message.client_msg_id };
-              }
-              live.current.set(committed.seq, committed);
-              if (live.current.size > maxLiveBuffer) live.current.delete(live.current.keys().next().value!);
-            } catch { if (!disposed) reportProblem('收到了一条无法解密的消息'); }
+          const decoded = await Promise.allSettled(incoming.map(message => decode({
+            seq: message.seq, sender: message.sender_account_id, at: message.created_at, ciphertext: message.ciphertext,
+            ...(message.anchor_seq === undefined ? {} : { anchor_seq: message.anchor_seq }),
+          })));
+          if (disposed || epoch !== before) return;
+          for (const [index, message] of incoming.entries()) {
+            const result = decoded[index]!;
+            if (result.status === 'rejected') { reportProblem('收到了一条无法解密的消息'); continue; }
+            const row = result.value;
+            if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
+            if (row.is_recalled) recalled.current.add(row.seq);
+            let committed = row;
+            if (message.client_msg_id) {
+              const pending = pendingById.current.get(message.client_msg_id);
+              if (pending) materialized.current.add(message.client_msg_id);
+              pendingById.current.delete(message.client_msg_id);
+              setPendingRows(previous => previous.filter(item => item.clientMsgId !== message.client_msg_id));
+              // 键必须与 materialize 一致，否则同一条消息会以两个键各显示一次。
+              committed = { ...row, key: pending?.key ?? rowKeys.current.get(message.client_msg_id) ?? row.key,
+                at: pending?.at ?? row.at, status: 'sent', clientMsgId: message.client_msg_id };
+            }
+            live.current.set(committed.seq, committed);
+            if (live.current.size > maxLiveBuffer) live.current.delete(live.current.keys().next().value!);
           }
           flushLive();
           const current = bounds.current;
@@ -494,6 +736,17 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           if (frame.type === 'sync.response' && frame.more_pending) return;
           const head = frame.type === 'sync.response'
             ? frame.conversations.find(item => item.conversation_id === conversationId)?.last_seq ?? currentLast.current : 0;
+          if (frame.type === 'sync.response' && frame.checkpoint) {
+            if (following.current && !(active.current && (intent.current?.direction === 'around' || intent.current?.direction === 'older'))) {
+              void load('latest');
+              return;
+            }
+            if (head > current.last) {
+              current.newer = true;
+              setHasNewer(true);
+            }
+            return;
+          }
           const hasGap = head > current.last || incoming.some(message => message.seq > current.last);
           if (current.loaded && !current.newer && !active.current && hasGap) {
             current.newer = true;
@@ -559,10 +812,15 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     };
   }, [conversationId, decode, flushLive, keys, load, removeRows, reportProblem, socket]);
 
+  function needsLatest() {
+    const page = bounds.current;
+    return page.newer || currentLast.current > page.last;
+  }
+
   function scroll(element: HTMLElement, movement: number): void {
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
     follow(!bounds.current.newer && remaining < 48);
-    if (!pageError) {
+    if (!pageError && busy !== 'latest') {
       if (movement < 0 && element.scrollTop < 96) void load('older');
       if (movement > 0 && remaining < 96) void load('newer');
     }
@@ -681,10 +939,10 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   // 稳定的数组身份：列表的投影与行布局以它做记忆化，不能每帧都换新数组。
   const messages = useMemo(() => projectLocalReplies(windowRows, hasNewer ? [] : pendingRows),
     [hasNewer, pendingRows, windowRows]);
-  useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead]);
+  useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead, conversation.unread, lastSeq, synced, retry, hasNewer]);
 
-  return { resume, resumeKey, messages, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
-    commitOlder, pageError, busy, hasOlder, hasNewer, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
+  return { resume, resumeKey, messages, reading, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
+    commitOlder, pageError, busy, hasOlder, hasNewer, needsLatest, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
     pinTick, requestRecall, recallPending, requestRecallMany, recallBatchPending,
     requestDelete, deletePending, deleteBatchPending };
 }

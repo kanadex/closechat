@@ -1,10 +1,10 @@
 /* Owns one browser session's handshake, token rotation and physical chat connection. */
 import { base64ToBytes, openMessage, performHandshake, type DeviceSession } from '@closechat/shared/client-crypto';
-import type { SendMessageBody, ServerFrame } from '@closechat/shared/protocol';
+import { mergeSummaryPage, type SendMessageBody, type ServerFrame } from '@closechat/shared/protocol';
 import { ApiError, api, currentAccessToken, setAccessToken, type SessionIdentity, type UserProfile } from './api.ts';
 import { evaluateFingerprint } from './platform-crypto.ts';
 import { ChatSocket, type SocketStatus } from './socket.ts';
-import { openProfile } from './secure-projection.ts';
+import { openConversations, openDeviceValue, openProfile } from './secure-projection.ts';
 import { createOutbox, type DraftToSend, type OutboxView, type PendingUpload } from './outbox.ts';
 import type { ImageAttachment } from '@closechat/shared/protocol';
 
@@ -29,6 +29,7 @@ export type OwnerRequest = { id: string } & (
   | { type: 'restore'; conversationId: string; seqs: number[] }
   | { type: 'forward'; conversationId: string; sourceConversationId: string; seqs: number[]; mode: 'single' | 'group'; includeSource: boolean; clientMsgId: string }
   | { type: 'read'; conversationId: string; seq: number }
+  | { type: 'view'; conversationId: string; pivot: number; visible: number[] }
 );
 export type OwnerEvent =
   | { type: 'session'; session: BrowserSession | null; problem?: string }
@@ -61,12 +62,18 @@ export function createSessionOwner() {
   function remember(frame: ServerFrame) {
     if (frame.type === 'sync.response') {
       bootstrap = structuredClone({ ...frame, messages: [] });
+      delete bootstrap.checkpoint;
       return;
     }
     if (!bootstrap) return;
     switch (frame.type) {
+      case 'sync.slice':
+        if (bootstrap.request_id === frame.request_id) {
+          bootstrap.conversations = mergeSummaryPage(bootstrap.conversations, frame.conversations);
+        }
+        break;
       case 'conversation.update':
-        bootstrap.conversations = [...bootstrap.conversations.filter(item => item.conversation_id !== frame.conversation.conversation_id), frame.conversation];
+        bootstrap.conversations = mergeSummaryPage(bootstrap.conversations, [frame.conversation]);
         break;
       case 'presence.update': bootstrap.presence[frame.account_id] = frame.status; break;
       case 'friend.request':
@@ -187,11 +194,14 @@ export function createSessionOwner() {
       },
       frame(frame) {
         if (socket !== connection) return;
+        if (frame.type === 'sync.slice' && bootstrap?.request_id !== frame.request_id) return;
         remember(frame);
         broadcast({ type: 'frame', frame });
-        outbox?.frame(frame);
-        if (frame.type !== 'message.new' && frame.type !== 'sync.response') return;
-        const messages = frame.type === 'message.new' ? [frame.message] : frame.messages;
+        if (frame.type === 'message.batch') {
+          for (const message of frame.messages) outbox?.frame({ type: 'message.new', message });
+        } else outbox?.frame(frame);
+        if (frame.type !== 'message.new' && frame.type !== 'message.batch' && frame.type !== 'sync.response' && frame.type !== 'sync.slice') return;
+        const messages = frame.type === 'message.new' ? [frame.message] : frame.type === 'sync.slice' ? [] : frame.messages;
         delivery = delivery.then(async () => {
           if (socket !== connection) return;
           const ids = await Promise.all(messages.map(async message => {
@@ -200,7 +210,17 @@ export function createSessionOwner() {
               return message.server_msg_id;
             } catch { return null; }
           }));
-          if (socket === connection) connection.ackSync(ids.filter(id => id !== null));
+          if (socket === connection) connection.ackSync(ids.filter(id => id !== null), frame.type !== 'sync.response');
+          if ((frame.type === 'sync.response' || frame.type === 'sync.slice') && frame.checkpoint && !ids.includes(null)) {
+            const checkpoint = await openDeviceValue<import('@closechat/shared/protocol').SyncCheckpoint>(device.authKey, frame.checkpoint);
+            const covered = new Set(frame.conversations.map(entry => entry.conversation_id));
+            if (frame.request_id !== checkpoint.request_id || checkpoint.heads.some(head => !covered.has(head.conversation_id))) throw Error('checkpoint_invalid');
+            await openConversations(device.authKey, frame.conversations);
+            if (frame.type === 'sync.response' && frame.visibility) await openDeviceValue(device.authKey, frame.visibility);
+            if (socket === connection && bootstrap?.request_id === frame.request_id) connection.acceptSnapshot(frame.request_id, checkpoint.token);
+          }
+        }).catch(() => {
+          if (socket === connection) broadcast({type:'frame', frame:{type:'error',request_id:null,code:'internal',message:'同步快照校验失败'}});
         });
       },
       authFailed(){if(socket===connection)void renew();},
@@ -262,6 +282,10 @@ export function createSessionOwner() {
           case 'renew': await renew();break;
           case 'reconnect': if(Date.now()>=refreshAt)await renew();else socket?.reconnectNow();break;
           case 'read': socket?.markRead(message.conversationId, message.seq); break;
+          case 'view':
+            if (!socket) throw new Error('连接尚未就绪，请重试');
+            socket.markVisible(message.conversationId, message.pivot, message.visible, message.id);
+            break;
           case 'send':
             if (!socket) throw new Error('连接尚未就绪，请重试');
             socket.sendMessage(message.conversationId, message.command, message.clientMsgId);

@@ -65,11 +65,11 @@
 | --- | --- | --- |
 | GET | `/conversations` | 会话列表，摘要与头像按设备封包 |
 | POST | `/conversations` | 按用户名打开或创建会话 |
-| GET | `/conversations/:id/messages` | 历史分页：`before_seq`、`after_seq`、`around_seq`、`limit`；`forward_group=<groupId>` 读取当前账号可见的一层聊天记录快照，嵌套 `groupId` 为 `root:index...`，最多三层可打开 |
+| GET | `/conversations/:id/messages` | 历史分页：`before_seq`、`after_seq`、`around_seq`、`limit`；`forward_group=<groupId>` 读取当前账号可见的一层聊天记录快照，嵌套 `groupId` 为 `root:index...`，最多三层可打开。普通历史的 `reading=1` 可返回[设备封包的阅读索引](../chat/DELIVERY-AND-UNREAD.md#列表历史与已读)，同次访问用 `reading_from` 与 `reading_to` 固定范围 |
 | GET | `/settings/messages` | 当前账号的 `forward_privacy`、`desktop_sticker_direct` 和只读的 `sticker_setting_available` |
 | PUT | `/settings/messages` | 仅接受一个可写布尔字段，回读最新设置并通知同账号设备。缺少桌面偏好列时写该项返回 409 |
 | GET | `/message-trash?before=&limit=` | 当前账号消息回收站；条目正文设备封包，`before` 为 `deleted_at:conversation_id:seq` 稳定游标，`limit` 1-100，默认 50 |
-| POST | `/conversations/:id/read` | 上报已读位，服务端用 `LEAST(seq, conversations.seq)` 夹住 |
+| POST | `/conversations/:id/read` | 前台跟随最新页时上报累计已读，服务端用 `LEAST(seq, conversations.seq)` 夹住，返回当前设备的封包摘要并通知同账号设备 |
 
 无游标时返回最新一页（页内升序）；`around_seq` 用两次有界索引查询，两侧各给一个续页指示。`forward_group` 不再另设独立 HTTP 端点：它返回同一 `messages: HistoryMessage[]` 列表与设备密文包，解包后仍是普通 `MessageContent`（发送者名称快照位于密文内容内），前端复用普通消息解码器与聊天气泡组件。
 
@@ -122,13 +122,15 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | 帧 | 关键字段 | 说明 |
 | --- | --- | --- |
 | `auth` | `token`、`device_id`、`protocol` | 连接后第一条 |
-| `sync.request` | `cursors[]` | 每会话 `after_seq`，最多 200 条 |
+| `sync.request` | `request_id`、`cursors[]`、可选 `bounded: true` | 每会话 `after_seq`，最多 200 个游标。声明支持大缺口快照与批量投递 |
+| `sync.accept` | `request_id`、`token` | 解开快照后原连接确认一次，范围由网关保存 |
 | `message.send` | `client_msg_id`、`conversation_id`、`chat_type`、`ciphertext` | 密文上限 1 MiB |
 | `message.recall` | `conversation_id`、`seq`、`ciphertext` | 只能撤回自己发送的 |
 | `message.forward` | `client_msg_id`、`conversation_id`、`source_conversation_id`、`seqs[]`、`mode`、`include_source`、`ciphertext` | 客户端帧字段与密文动作 `{action:'forward', ...}` 一致；逐条模式 `include_source=false` 表示按普通消息转发且不写来源署名，合并模式固定为 `true`；目标会话须为好友且来源与目标均为成员；批内重试复用同一 `client_msg_id` |
 | `message.delete` | `conversation_id`、`seqs[]`、`ciphertext` | 密文动作 `{action:'delete', conversation_id, seqs}`；只隐藏当前账号自己的消息可见性并进入本人回收站，绝不修改对方列表或回收站；不得携带 `scope`，旧客户端带 `scope` 或替对方删除的动作必须拒绝 |
 | `message.restore` | `conversation_id`、`seqs[]`、`ciphertext` | 密文动作 `{action:'restore', ...}` 一致；只恢复当前账号自己的可见性 |
-| `message.read` | `conversation_id`、`seq` | 只接受真实序号 |
+| `message.view` | `request_id`、`conversation_id`、`ciphertext` | 密文内为 `{action:'view',conversation_id,pivot,visible}`，至多 100 个严格升序的可见序号，空数组仅查询 |
+| `message.read` | `conversation_id`、`seq` | 兼容累计已读，只接受真实序号 |
 | `sync.ack` | `message_ids[]` | 按设备确认投递 |
 | `ping` | `nonce` | 25 秒心跳 |
 
@@ -137,9 +139,11 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | 帧 | 关键字段 | 说明 |
 | --- | --- | --- |
 | `connection.ready` | `session_id`、`device_id`、`server_salt` | 建立连接级盐与序号 |
-| `sync.response` | `messages`、`conversations`、`deleted_messages`、`friends`、`requests`、`presence`、`cursor` | 首轮快照；`deleted_messages` 是当前账号权威删除标记（`conversation_id`、`seq`、`deleted_at`），恢复后该条不再出现 |
+| `sync.response` | `messages`、`conversations`、`deleted_messages`、`friends`、`requests`、`presence`、`cursor`、可选 `visibility`、`more_pending`、`checkpoint` | 首轮快照；`deleted_messages` 是当前账号权威删除标记（`conversation_id`、`seq`、`deleted_at`），恢复后该条不再出现 |
 | `message.ack` | `client_msg_id`、`server_msg_id`、`seq`、`duplicate` | 提交成功才发 |
 | `message.new` | `message` | 逐设备封包 |
+| `sync.slice` | `request_id`、`conversations`、`checkpoint` | 后续会话摘要与独立确认令牌，增量合并，不替换首批列表 |
+| `message.batch` | `messages[]` | 协商后同一次逐条转发可合并成一帧，每条独立封包。见[重连与未读](../chat/DELIVERY-AND-UNREAD.md) |
 | `message.recall.ack` | `request_id` | 撤回事务完成 |
 | `message.forward.ack` | `request_id`、`seqs[]`、`duplicate` | 转发事务提交后返回新建或首次提交的消息序号 |
 | `message.delete.ack` | `request_id`、`conversation_id`、`seqs[]` | 删除事务提交后确认 |

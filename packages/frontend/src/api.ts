@@ -73,6 +73,7 @@ export interface FriendRequest {
 }
 
 export interface ConversationSummary {
+  navigation?: import('@closechat/shared/protocol').UnreadNavigation;
   protected_by?: string;
   seq: number;
   text: string;
@@ -385,7 +386,7 @@ export const api = {
   friends: () => call<{ friends: WireFriend[] }>(EP.friends.list),
   requests: () => call<{ requests: WireFriendRequest[] }>(EP.friends.requests),
   friendAction: (action: 'request' | 'accept' | 'reject' | 'remove', username: string) => send<{ status: string }>(EP.friends[action], { username }),
-  conversations: () => call<{ conversations: WireConversation[] }>(EP.conversations.list),
+  conversations: (signal?: AbortSignal) => call<{ conversations: WireConversation[] }>(EP.conversations.list, { signal: signal ?? null, cache: 'no-store' }),
   openConversation: (username: string) => send<{ conversation_id: string; conversation: WireConversation | null }>(EP.conversations.open, { username }),
   initImage: (conversationId: string, input: { mime?: ImageAttachment['mime']; width: number; height: number; original: { size: number }; preview: { size: number };
     digest?: string; proof?: string; local?: boolean }, signal?: AbortSignal) =>
@@ -514,16 +515,21 @@ export const api = {
     reserve?: (bytes: number) => Promise<void>, display?: string) {
     return api.image(stickerId, variant, authKey, signal, reserve, display, false, true);
   },
-  history: async (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string } = {}, signal?: AbortSignal, generation?: string) => {
+  history: async (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string; reading?: boolean; reading_from?: number; reading_to?: number } = {}, signal?: AbortSignal, generation?: string) => {
     const params = new URLSearchParams();
     if (query.before_seq !== undefined) params.set('before_seq', String(query.before_seq));
     if (query.after_seq !== undefined) params.set('after_seq', String(query.after_seq));
     if (query.around_seq !== undefined) params.set('around_seq', String(query.around_seq));
     if (query.limit !== undefined) params.set('limit', String(query.limit));
     if (query.forward_group !== undefined) params.set('forward_group', query.forward_group);
+    if (query.reading) params.set('reading', '1');
+    if (query.reading_from && query.reading_to) {
+      params.set('reading_from', String(query.reading_from));
+      params.set('reading_to', String(query.reading_to));
+    }
     const suffix = params.toString();
     const path = EP.conversations.messages(conversationId) + (suffix ? '?' + suffix : '');
-    type Page = { messages: HistoryMessage[]; conversation: WireConversation; forward_meta?: string;
+    type Page = { messages: HistoryMessage[]; conversation: WireConversation; reading?: { ciphertext: string }; forward_meta?: string;
       has_more: boolean; next_before: number | null; has_newer: boolean; next_after: number | null };
     if (!generation || query.forward_group) return call<Page>(path,signal ? {signal} : {});
     const candidates = await mediaCache.historyCandidates(conversationId,generation,query);
@@ -555,7 +561,7 @@ export const api = {
     const suffix = params.toString();
     return call<WireTrashPage>(EP.messageTrash + (suffix ? '?' + suffix : ''), { signal: signal ?? null, cache: 'no-store' });
   },
-  markRead: (conversationId: string, seq: number) => send<{ conversation: Conversation }>(EP.conversations.read(conversationId), { seq }),
+  markRead: (conversationId: string, seq: number) => send<{ conversation: WireConversation }>(EP.conversations.read(conversationId), { seq }),
 };
 
 export function describeError(error: unknown, fallback = '操作未能完成，请重试'): string {

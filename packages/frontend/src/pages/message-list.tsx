@@ -15,7 +15,7 @@ import {
 } from '@fluentui/react-components';
 import {
   ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatRegular, CheckmarkRegular, CopyRegular, DeleteRegular,
-  ChevronUpRegular, ImageRegular, MoreHorizontalRegular, StickerAddRegular,
+  ChevronDownRegular, ChevronUpRegular, ImageRegular, MoreHorizontalRegular, StickerAddRegular,
 } from '@fluentui/react-icons';
 import { placedImages, type SearchRange, type ImageAttachment } from '@closechat/shared/protocol';
 import { api, type Conversation } from '../api.ts';
@@ -397,6 +397,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         if (!event.repeat) props.onToggleSelect?.(message.seq);
       } : undefined}
       tabIndex={selectable ? 0 : -1} data-message-at={message.at} data-seq={message.seq} data-row-key={message.key}
+      data-incoming={own ? undefined : ''}
       data-send-state={message.status} data-awaiting-reply={message.awaitingReplyProjection}>
       {selectable ? <span aria-hidden="true" data-selection-check className={mergeClasses(styles.pick, props.selected && styles.checked)}>
         {props.selected ? <CheckmarkRegular /> : null}
@@ -715,8 +716,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   // content effects out of the way while a finger or momentum owns the scroller.
   const touching = useRef(false);
   const lastScrollAt = useRef(0);
+  const pinnedTop = useRef<number>();
   const atBottom = useRef(true);
-  const forcePin = useRef(false);
   const extents = useRef<RowExtent[]>([]);
   const pendingShift = useRef(0);
   const observer = useRef<ResizeObserver>();
@@ -818,6 +819,32 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     return [edge, ...body];
   }, [timeline.hasOlder, timeline.messages]);
   const floating = useTimelineClock(container, rows, now);
+  const reportWindow = timeline.reading.reportWindow;
+  const trackUnread = timeline.reading.tracking;
+  useLayoutEffect(() => {
+    const root = container.current;
+    if (!root || !trackUnread || viewer?.open || timeline.phase !== 'ready') return;
+    const intersecting = new Set<HTMLElement>();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const node = entry.target as HTMLElement;
+        if (entry.isIntersecting && entry.intersectionRect.height > 0) intersecting.add(node);
+        else intersecting.delete(node);
+      }
+      const incoming: number[] = [];
+      let first = Infinity, last = 0;
+      for (const node of intersecting) {
+        const seq = Number(node.dataset.seq);
+        if (!node.isConnected || !Number.isSafeInteger(seq) || seq <= 0 || seq === Number.MAX_SAFE_INTEGER) continue;
+        first = Math.min(first, seq);
+        last = Math.max(last, seq);
+        if (node.hasAttribute('data-incoming')) incoming.push(seq);
+      }
+      if (last) reportWindow({ first, last, incoming });
+    }, { root, rootMargin: '-8px 0px', threshold: [0, 0.01] });
+    for (const node of root.querySelectorAll<HTMLElement>('[data-message-at][data-seq]')) observer.observe(node);
+    return () => observer.disconnect();
+  }, [reportWindow, rows, timeline.phase, trackUnread, viewer?.open]);
   const mediaTarget = useRef<string | undefined>(undefined);
   const jumpTo = useCallback((seq: number, media?: string) => {
     discardShift();
@@ -833,13 +860,15 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       discardShift();
       setTarget(undefined);
       const element = container.current;
-      if (timelineRef.current.hasNewer) {
-        // Wait for the newer page; the pin lands as soon as those rows exist.
-        forcePin.current = true;
+      if (timelineRef.current.needsLatest()) {
+        // The latest page advances pinTick on commit. Never pin the old page while it is in flight.
         void timelineRef.current.load('latest');
-      } else if (element) {
+        return;
+      }
+      if (element) {
         element.scrollTop = element.scrollHeight;
         lastScrollTop.current = element.scrollTop;
+        pinnedTop.current = element.scrollTop;
       }
       // A programmatic move emits no movement of its own, so the follow state is set here.
       atBottom.current = true;
@@ -857,6 +886,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         Math.abs(element.scrollTop-limit) <= 1 && extents.current.length) return;
     if(outside(element))return;
     const movement = element.scrollTop - lastScrollTop.current;
+    if (movement) pinnedTop.current = undefined;
     // 自己写入的滚动位置已同步到 ref。事件到达时可见高度可能已经是下一帧的值。
     if (movement === 0 && element.style.getPropertyValue('--chat-overlap')) return;
     if (movement && !props.selecting && anchorFrame.current !== undefined) {
@@ -914,8 +944,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     pinCount.current = rows.length;
     // A send (or the explicit button) pins regardless of where the reader was; ordinary row
     // growth only pins when the viewport already sat at the bottom and the scroller settled.
-    const requested = forcePin.current || timeline.pinTick !== lastPinTick.current;
-    forcePin.current = false;
+    const requested = timeline.pinTick !== lastPinTick.current;
     lastPinTick.current = timeline.pinTick;
     const anchor = restoring.current;
     if (anchor) {
@@ -934,13 +963,17 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       }
     }
     const settled = performance.now() - lastScrollAt.current > 160;
-    const pin = requested || initial || (grew && settled && !moving.current && !outside(element) && !touching.current && atBottom.current && !timeline.hasNewer);
+    // 贴底写入也会产生 scroll。只有位置仍和上一次写入相等时，连续来信才可沿用该次贴底。
+    const followingPin = pinnedTop.current === element.scrollTop && timeline.following;
+    const pin = requested || initial || (grew && (followingPin || (settled && !moving.current)) &&
+      !outside(element) && !touching.current && atBottom.current && !timeline.hasNewer);
     if (!pin) return;
     discardShift();
     element.scrollTop = element.scrollHeight;
     lastScrollTop.current = element.scrollTop;
+    pinnedTop.current = element.scrollTop;
     atBottom.current = !timeline.hasNewer;
-  }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, target]);
+  }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, timeline.following, target]);
 
   useLayoutEffect(() => {
     if (container.current) playSendMotion(container.current);
@@ -1057,7 +1090,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         correctSelectionAnchor();
         return;
       }
-      if (followResize || !before.length || reflow || !width || locating.current || restoring.current || forcePin.current) return;
+      if (followResize || !before.length || reflow || !width || locating.current || restoring.current) return;
       const bottom = visibleHeight + lastScrollTop.current + pendingShift.current;
       const delta = readingShift(before, next, bottom);
       const pinned = atBottom.current && !timelineRef.current.hasNewer && !touching.current &&
@@ -1199,6 +1232,10 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       {rows.map(row => <div key={row.key} className={styles.measuredRow} data-timeline-row={row.key}>
         {renderRow(row)}
       </div>)}
+      {timeline.hasNewer ? <div className={styles.hanchor}>
+        <Button size="small" appearance="subtle" aria-label="加载更新的消息" disabled={Boolean(timeline.busy)}
+          icon={<ChevronDownRegular />} onClick={() => void timeline.load('newer')} />
+      </div> : null}
       </div>
       {timeline.busy==='newer'?<div style={{position:'sticky',bottom:12,height:0,display:'flex',justifyContent:'center',pointerEvents:'none'}}><Spinner size="small" aria-label="加载更新的消息" style={{transform:'translateY(-100%)'}}/></div>:null}
     </div>

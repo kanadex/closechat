@@ -206,6 +206,10 @@
   .float-tools.show { display:flex; }
   .round-btn { width:40px; height:40px; border-radius:50%; border:1px solid var(--line); background:var(--surface); color:var(--ink); display:none; align-items:center; justify-content:center; cursor:pointer; padding:0; box-shadow:0 1px 2px rgba(0,0,0,0.08); }
   .round-btn.show { display:flex; }
+  #float-bottom:has(.count:not(:empty)) { width:auto; min-width:64px; border-radius:20px; gap:5px; padding:0 12px; font-variant-numeric:tabular-nums; }
+  #float-unread { position:absolute; top:68px; right:12px; z-index:2; border:1px solid var(--line); background:var(--surface); color:var(--ink); border-radius:20px; padding:8px 14px; cursor:pointer; }
+  #float-unread.reply { background:var(--accent); color:white; }
+  #reply-prefix { color:#d85245; margin-inline-end:4px; }
   .round-btn:hover { border-color:var(--accent); color:var(--accent); }
   .round-btn svg { width:18px; height:18px; fill:currentColor; }
 
@@ -496,6 +500,8 @@
       list = mockMessages;
     }
     list.forEach(m => msgStore.set(m.id, m));
+    unseen = new Map(list.filter(m => state.variant === 'long' && m.sender === 'peer')
+      .map(m => [m.id, m.quote?.name === 'ME']));
     const messagesHtml = '<div class="clock" aria-hidden="true"><span hidden class="divider"></span></div>' + list.map((msg,i)=>
       (i % mockMessages.length === 0 ? `<div class="divider" data-clock>${msg.time}</div>` : "") +
       (i===2 ? '<div class="divider" data-notice>你们已成为好友</div>' : "") + messageRow(msg)).join("");
@@ -507,7 +513,7 @@
           <span class="avatar">LI</span>
           <div style="flex:1;min-width:0;">
             <div style="display:flex;gap:6px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">lin-ux</span></div>
-            <div style="color:var(--muted);font-size:12px;">我：晚点把接口文档补上</div>
+            <div style="color:var(--muted);font-size:12px;"><span id="reply-prefix" hidden>[有新回复]</span>[聊天记录]</div>
           </div>
         </div>
       </div>
@@ -519,12 +525,13 @@
       <div class="resizer" id="chat-resizer"></div>
       
       <div class="messages" id="message-container">${messagesHtml}</div>
+      <button id="float-unread" type="button" hidden onclick="scrollToMessage(this.dataset.target)"></button>
       
       <div class="composer ${selectionActive ? 'selection-active' : ''}">
         <div class="selection-bar ${selectionActive ? 'show' : ''}" role="toolbar" aria-label="已选消息操作"><strong>已选择 ${selectedMessageIds.size} 条</strong><div class="selection-actions"><button type="button" onclick="selectionAction('single')">逐条转发</button><button type="button" onclick="selectionAction('group')">合并转发</button><button type="button" onclick="selectionAction('copy')">复制</button><button type="button" class="danger" onclick="selectionAction('delete')">删除</button><button type="button" class="danger" onclick="selectionAction('recall')">撤回</button><button type="button" onclick="exitSelection()">取消</button></div></div>
         <div class="float-tools" id="float-tools" role="toolbar" aria-label="消息列表工具">
           <button class="round-btn" id="float-return" type="button" title="返回引用消息" aria-label="返回引用消息" onclick="returnToQuote()"><svg><use href="#icon-reply"/></svg></button>
-          <button class="round-btn" id="float-bottom" type="button" title="回到最新消息" aria-label="回到最新消息" onclick="scrollToBottom()"><svg><use href="#icon-down"/></svg></button>
+          <button class="round-btn" id="float-bottom" type="button" title="回到最新消息" aria-label="回到最新消息" onclick="scrollToBottom()"><svg><use href="#icon-down"/></svg><span class="count"></span></button>
         </div>
         <div class="composer-toolbar">
           <button title="表情" type="button" onpointerdown="event.preventDefault()" onclick="togglePicker()">☻</button>
@@ -605,6 +612,7 @@
 
   // 定位后记住来源，右下角出现“返回引用消息”；离开底部时出现“回到最新消息”。
   let returnTarget = null;
+  let unseen = new Map();
 
   function syncFloatTools() {
     const container = document.getElementById('message-container');
@@ -612,6 +620,25 @@
     const back = document.getElementById('float-return');
     const bottom = document.getElementById('float-bottom');
     if (!tools || !back || !bottom) return;
+    const view = container.getBoundingClientRect();
+    const up = document.getElementById('float-unread');
+    let first, reply, above = 0, below = 0;
+    for (const [id, special] of unseen) {
+      const rect = document.getElementById('msg-' + id)?.getBoundingClientRect();
+      if (!rect) continue;
+      if (rect.bottom <= view.top + 8) {
+        first ??= id;
+        if (special) reply = id;
+        above++;
+      } else if (rect.top >= view.bottom - 8) below++;
+      else unseen.delete(id);
+    }
+    up.hidden = !above || selectionActive;
+    up.dataset.target = reply || first || '';
+    up.classList.toggle('reply', Boolean(reply));
+    up.textContent = '↑ ' + (reply ? '有新回复' : above + ' 条新消息');
+    document.getElementById('reply-prefix').hidden = ![...unseen.values()].some(Boolean);
+    bottom.querySelector('.count').textContent = below || '';
     const away = Boolean(container) && container.scrollHeight - container.scrollTop - container.clientHeight > 8;
     back.classList.toggle('show', Boolean(returnTarget));
     bottom.classList.toggle('show', away);

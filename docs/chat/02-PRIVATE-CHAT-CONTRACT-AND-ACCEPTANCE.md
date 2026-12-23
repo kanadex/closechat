@@ -21,7 +21,7 @@ HTTP 用版本化路径与 { code, message, data }；code=0 成功。HTTP 状态
 | [云聊搜索](GLOBAL-SEARCH.md) | 最近会话、联系人、聊天记录和添加菜单 | 同一路由分桌面对话框与移动页，点击命中定位消息 | 区分整理历史、无命中、待升级和可重试错误 |
 | 好友 | 好友 HTTP、presence.update、请求入口及待处理数 | 点开资料与聊天入口；菜单删除需确认 | 空态暂无好友，失败列表内重试；断线状态未知；删除失败显示在原操作区 |
 | 添加好友和请求 | 精确用户名、关系标签、待处理请求及时间 | 发送显示已发送；接受后双方可聊；拒绝后待处理项消失 | 空结果与加载分别呈现；重复、自己、已好友有明确内联反馈；无权限不发操作；使用好友事件更新，不轮询 |
-| 私聊 | 返回、对方名称与在线三态（同一行）、双方头像、气泡、时间、日期分隔、多行编辑、发送；窄屏同一个 `/messages/:id` 把聊天面板铺满视口（固定定位覆盖外壳，外壳不重排） | HTTP 默认取最近一页，上滚用 before_seq 继续并保留滚动位置；WS 收发；可见且聚焦时上报最高连续已读位置 | 空态发条消息开始聊天；无更多明确标记；历史错误顶部重试；未 ready 禁发、草稿保留；失败气泡原地重试；非好友可看历史但禁发，可重新添加 |
+| 私聊 | 返回、对方名称与在线三态（同一行）、双方头像、气泡、时间、日期分隔、多行编辑、发送；窄屏同一个 `/messages/:id` 把聊天面板铺满视口（固定定位覆盖外壳，外壳不重排） | HTTP 默认取最近一页，上滚用 before_seq 继续并保留滚动位置；WS 收发；页面可见且聚焦时上报实际进入视口的来信，右上定位回复或更早的未读，右下回到底部并显示下方未读数 | 空态发条消息开始聊天；无更多明确标记；历史错误顶部重试；未 ready 禁发、草稿保留；失败气泡原地重试；非好友可看历史但禁发，可重新添加 |
 | 管理 | 独立 bootstrap / 登录 / 用户 / 邀请 / 授权 / 审计 | 初始化设强口令与 MFA；日常登录独立 session；写前确认、敏感再认证；撤 grant 不动账号 | 未初始化除入口外全部拒绝；登录失败不区分原因；空和加载分区显示；错误内联；无权服务端拒绝且无正文/密钥能力 |
 
 消息列表当前不分页：`GET /api/v1/conversations` 一次返回该账号全部会话，服务端上限 200 条并在内存里排序，逐条补全摘要与未读；消息历史分页（`before_seq`，每页 50）且首屏就是最新一页：没有游标时按倒序读最后 50 条，返回页内第一条作为下一次 `before_seq`。把“无游标”当成正序会取到最旧的 50 条，新消息永远看不到。会话数接近上限前必须先加分页，否则列表会被静默截断。
@@ -49,7 +49,7 @@ idle -> connecting -> authenticating -> connection.ready
    -> 重试耗尽/主动关闭 -> closed（主动退出不自动连）
 ```
 
-连接认证后状态进入 ready，但发送同时受首次同步完成闸门保护；网络恢复只在会话有效时触发重连。connection.ready 给 sessionId、server_salt、deviceId；sync.request 用设备游标，sync.response 给缺失消息、会话（含摘要与未读）、好友、待处理请求、在线状态与同步游标。好友关系变化通过 friend.request / friend.accepted / friend.rejected / friend.removed 实时推给对端，断线后由下一次 sync 快照恢复，不依赖轮询。补偿分页、推送交错时按稳定事件游标合并；没有处理的游标不得确认。用显式 sync.ack 仅删除属于当前设备且已交付的队列范围。客户端状态持久化不能明文落盘；冷启动丢失本地素材则重拉 HTTP 与新快照。队列过期/游标太旧走确定性的全量重建，不能假装补齐。
+连接认证后状态进入 ready，但发送同时受首次同步完成闸门保护；网络恢复只在会话有效时触发重连。connection.ready 给 sessionId、server_salt、deviceId；sync.request 用设备游标，sync.response 给缺失消息、会话（含摘要与未读）、好友、待处理请求、在线状态与同步游标。好友关系变化通过 friend.request / friend.accepted / friend.rejected / friend.removed 实时推给对端，断线后由下一次 sync 快照恢复，不依赖轮询。补偿分页、推送交错时按稳定事件游标合并；没有处理的游标不得确认。逐条投递由 sync.ack 确认。支持 bounded 的设备可在核验摘要后通过 sync.accept 仅确认本网关保存的设备范围。客户端状态持久化不能明文落盘；冷启动丢失本地素材则重拉 HTTP 与新快照。大缺口按[快照与阅读窗口](DELIVERY-AND-UNREAD.md)重建，未取回的正文留在云端历史。
 
 ```text
 message.send -> 验设备密文和会话权限
@@ -60,7 +60,7 @@ message.send -> 验设备密文和会话权限
 
 按会话分配单调 seq；发送幂等键用账号、发送设备、client_msg_id，重试同 ID、重新封包产生新 msg_id；同幂等键对应不同内容则拒绝。持久事件和消息提交同时落库；按设备确认前保留投递记录，进程崩溃与发送成功但客户端未收到都可补偿。发送方其他设备和接收方所有活跃设备都同步；目标密文的 auth_key_id 属于目标设备。新设备历史通过 HTTP 解密重加密，不依赖旧队列。用 server_msg_id 去重，seq 排序并处理缺口；sender ACK 超时标失败，不本地假确认。
 
-message.read 按账号/会话单调推进，不接受未来 seq；可见页面合并后上报，conversation.update 广播摘要、未读、非好友给同账号各设备。presence.update 按账号聚合设备租约，任一设备有效即在线；只有好友、且对方开启共享时才会收到 online/offline，否则为 unknown。好友列表与聊天页顶栏使用同一份三态，断线一律 unknown。friend.request / accepted / rejected / removed 更新关系、请求及会话，持久事件确保断线后可恢复。error 含 code、message、request_id，对应操作区域反馈；无通用弹窗。
+前台跟随最新页时通过 HTTP 累计已读，message.read 保留 WS 累计回执。查看历史时 message.view 按可见行提交，服务端将其限制在真实会话序号内。conversation.update 广播摘要、未读、非好友给同账号各设备。presence.update 按账号聚合设备租约，任一设备有效即在线；只有好友、且对方开启共享时才会收到 online/offline，否则为 unknown。好友列表与聊天页顶栏使用同一份三态，断线一律 unknown。friend.request / accepted / rejected / removed 更新关系、请求及会话，持久事件确保断线后可恢复。error 含 code、message、request_id，对应操作区域反馈；无通用弹窗。
 
 ## 阶段与检查证据
 

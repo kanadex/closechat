@@ -9,8 +9,8 @@ import {
   MenuPopover, MenuTrigger, Spinner, Input, Text, Tooltip, makeStyles, tokens,
 } from '@fluentui/react-components';
 import {
-  ArrowDownRegular, ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatMultipleRegular, ChevronDownRegular, CopyRegular,
-  DeleteRegular, DismissRegular,
+  ArrowDownRegular, ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatMultipleRegular, CopyRegular,
+  ChevronDoubleUpRegular, DeleteRegular, DismissRegular,
 } from '@fluentui/react-icons';
 import { openMediaResult } from '../secure-projection.ts';
 import { MAX_FORWARD_MESSAGES, messageSummary, type MessageReplyHeader } from '@closechat/shared/protocol';
@@ -35,8 +35,13 @@ import { normalizeMessageEnding } from '../format.ts';
 
 const useStyles = makeStyles({
   listArea: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
-  // 悬浮在输入区上方的工具条，自身没有底色，只有圆形按钮。
   floatBar: { position: 'absolute', right: '16px', bottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' },
+  countedBottom: { minWidth: '64px', paddingInline: '12px' },
+  unreadAbove: {
+    position: 'absolute', insetInlineEnd: '12px', top: '12px', zIndex: 2, boxShadow: tokens.shadow4,
+    '@media (max-width: 767px)': { insetInlineEnd: '8px', top: '8px', minHeight: '36px' },
+  },
+  unreadCount: { fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
   notice: {
     display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
     padding: '8px 16px', backgroundColor: tokens.colorNeutralBackground3, borderBottom: '1px solid ' + tokens.colorNeutralStroke2,
@@ -100,7 +105,8 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const canRecall = status.state === 'ready' && status.synced;
   const canDelete = status.state === 'ready' && status.synced;
   const resumeKey = useRouteKey('history');
-  const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation.last_seq, resumeKey);
+  const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation, resumeKey, status.synced);
+  const { above, below, target: unreadTarget, reply: unreadReply } = timeline.reading;
   // Keep only the link in the composer. Never retain text from a temporary display.
   const target = replyLink && timeline.messages.find(row => row.seq === replyLink.reply_to_msg_id);
   const reply = useMemo(() => replyLink && replyPreview(replyLink, target), [replyLink, target]);
@@ -246,8 +252,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     : status.state !== 'ready' ? '连接中，暂不能发送'
       : !status.synced ? '正在同步历史，稍后即可发送' : '';
   const showReturn = returnTo !== undefined;
-  const showNewer = timeline.hasNewer;
-  const showBottom = !timeline.following || timeline.hasNewer;
+  const showBottom = (!timeline.following || timeline.hasNewer) && timeline.busy !== 'latest';
   const selectedMessages = timeline.messages.filter(message => selectedSeqs.has(message.seq));
   const protectedSelection = selectedMessages.some(m => m.protected_by);
   const selectedCopyable = !protectedSelection && selectedMessages.some(message => Boolean(message.text));
@@ -297,21 +302,25 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         onOpenGroup={openGroup}
         onProfile={openProfile} onReply={startReply} onQuoteJump={quoteJump}
         onRetrySend={retryOutbox} onDiscardSend={discardOutbox} />
-      {showReturn || showNewer || showBottom ? <div className={styles.floatBar} role="toolbar" aria-label="消息列表工具">
+      {unreadTarget && !selecting ? <Button shape="circular" className={styles.unreadAbove}
+        appearance={unreadReply ? 'primary' : 'secondary'} icon={<ChevronDoubleUpRegular />}
+        data-unread-above={above} data-unread-target={unreadTarget}
+        onPointerDown={event => event.preventDefault()} onClick={() => listRef.current?.jumpTo(unreadTarget)}>
+        <span className={styles.unreadCount}>{unreadReply ? '有新回复' : above + ' 条新消息'}</span>
+      </Button> : null}
+      {showReturn || showBottom ? <div className={styles.floatBar} role="toolbar" aria-label="消息列表工具">
         {showReturn ? <Tooltip content="返回引用消息" relationship="label">
           <Button shape="circular" appearance="secondary" icon={<ArrowReplyRegular />} aria-label="返回引用消息"
             onPointerDown={event => event.preventDefault()}
             onClick={() => { listRef.current?.jumpTo(returnTo!); setReturnTo(undefined); }} />
         </Tooltip> : null}
-        {showNewer ? <Tooltip content="加载更新的消息" relationship="label">
-          <Button shape="circular" appearance="secondary" icon={<ChevronDownRegular />} aria-label="加载更新的消息"
-            disabled={Boolean(timeline.busy)} onPointerDown={event => event.preventDefault()}
-            onClick={() => void timeline.load('newer')} />
-        </Tooltip> : null}
         {showBottom ? <Tooltip content="回到最新消息" relationship="label">
           <Button shape="circular" appearance="secondary" icon={<ArrowDownRegular />} aria-label="回到最新消息"
+            className={below ? styles.countedBottom : undefined} aria-description={below ? '下方 ' + below + ' 条未读' : undefined}
             onPointerDown={event => event.preventDefault()}
-            onClick={() => listRef.current?.toBottom()} />
+            onClick={() => listRef.current?.toBottom()}>
+            {below ? <span className={styles.unreadCount} data-unread-below={below}>{below}</span> : undefined}
+          </Button>
         </Tooltip> : null}
       </div> : null}
     </div>

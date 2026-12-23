@@ -676,6 +676,12 @@ async function openHost(page, path) {
       import { PageTransition } from './motion.tsx';
       import { SettingsPage } from './pages/settings.tsx';
       import { ChatComposer } from './pages/chat-composer.tsx';
+      import { ChatPane } from './pages/chat-pane.tsx';
+      import { ConversationRow } from './pages/conversation-list.tsx';
+      import { SocketProvider } from './socket-context.tsx';
+      import { sharedChat } from './session-channel.ts';
+      import { socketStore } from './socket.ts';
+      import { useStore } from './stores.ts';
       import { StickerPicker } from './pages/sticker-panel.tsx';
       import { cacheSource, mediaCache } from './media-cache.ts';
       import { prepareAndUploadImage, prepareAndUploadSticker } from './image-upload.ts';
@@ -693,6 +699,24 @@ async function openHost(page, path) {
         } };
       sessionStore.set(s => ({...s,profile:{account_id:'fixture',username:'fixture',nickname:'Fixture'}}));
       const workspace = location.pathname === '/settings/data';
+      if (location.pathname === '/reading') {
+        sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
+          device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}}));
+        socketStore.set({state:'ready',synced:true,attempt:0,problem:''});
+        sharedChat.reconnectNow = () => {};
+        window.readFixture = {api,sharedChat,conversationsStore,socketStore};
+      }
+      function Reading() {
+        const current = useStore(conversationsStore).conversations[0];
+        if (!current) return null;
+        return <SocketProvider><div style={{display:'flex',position:'fixed',inset:0}}>
+          {innerWidth > 760 && <aside style={{width:270}}><ConversationRow conversation={current} accountId="fixture" now={Date.now()}
+            active onOpen={()=>{}} onProfile={()=>{}} /></aside>}
+          <div data-chat-stage style={{flex:1,minWidth:0}}><section data-chat-viewport style={{display:'flex',flexDirection:'column',height:'100%'}}>
+            <ChatPane conversation={current} />
+          </section></div>
+        </div></SocketProvider>;
+      }
       if (workspace) {
         localStorage.setItem('closechat.onboarded.fixture','1');
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'}}));
@@ -706,6 +730,7 @@ async function openHost(page, path) {
       pluginState.set(s => ({...s,pending:false,ready:true,entries:[{bundle,active:true}]}));
       function Screen() {
         const path = usePath();
+        if(path === '/reading') return <Reading/>;
         if(path === '/media-cache') return null;
         if(path === '/library') return <div style={{width:360,height:390}}>
           <StickerPicker gif canSend conversationId="fixture" onClose={()=>navigate('/media-cache')} renderPanel={panel=>panel} />
@@ -744,6 +769,286 @@ async function openHost(page, path) {
   await page.goto(url, {timeout:12000});
   page.setDefaultTimeout(5000);
 }
+
+check('cumulative HTTP read clears 39 legacy messages and refreshes the tail without WebSocket', async page => {
+  await openHost(page, '/reading');
+  await page.bringToFront();
+  const device = Buffer.alloc(256,5);
+  const rows = Array.from({length:40}, (_,i) => ({seq:i+1,sender:'peer',at:1700000000000+i*1000,
+    ciphertext:sealMessage(device,encodePlaintext({salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},
+      Buffer.from(JSON.stringify({text:'历史来信 '+(i+1)}))),'server-to-client').toString('base64')}));
+  await page.evaluate(rows => {
+    const f = window.readFixture;
+    f.socketStore.set({state:'idle',synced:false,attempt:0,problem:''});
+    f.sharedChat.subscribe = () => () => {};
+    f.sharedChat.markRead = f.sharedChat.markVisible = () => { throw Error('no socket available'); };
+    f.reads = [];
+    f.head = 39;
+    const base = {conversation_id:'test',peer_account_id:'peer',peer_username:'Peer',peer_nickname:'Peer',
+      peer_avatar:null,is_friend:true,presence:'unknown',last_seq:1,last_message_at:rows[0].at,unread:1,last_message:null};
+    const wire = (head,unread) => ({...base,last_seq:head,unread,last_message_at:rows[head-1].at,
+      last_message:{...rows[head-1],sender_account_id:'peer'}});
+    f.api.history = async () => ({
+      messages:rows.slice(0,f.head),conversation:wire(f.head,f.head===39?39:1),
+      next_before:1,next_after:f.head,has_more:false,has_newer:false,
+    });
+    f.api.markRead = async (id,seq) => {
+      f.reads.push([id,seq]);
+      return {conversation:wire(seq,0)};
+    };
+    f.discover = () => {
+      f.head = 40;
+      const previous = f.conversationsStore.get();
+      f.conversationsStore.set({...previous,conversations:[{...previous.conversations[0],last_seq:40,unread:1}]});
+    };
+    f.conversationsStore.set({phase:'ready',error:'',conversations:[base]});
+  },rows);
+  const cleared = seq=>page.waitForFunction(seq=>{
+    const row=window.readFixture.conversationsStore.get().conversations[0];
+    return row.unread===0 && row.last_seq===seq && row.last_message.text==='历史来信 '+seq;
+  },seq);
+  await cleared(39);
+  const upper = page.locator('[data-unread-above]');
+  await upper.waitFor();
+  const count=Number(await upper.getAttribute('data-unread-above'));
+  assert(count>0 && count<39,'the visible tail is excluded from the visit count');
+  await page.locator('[data-seq="19"]').evaluate(node=>node.scrollIntoView({block:'center'}));
+  await page.waitForFunction(count=>{
+    const n=Number(document.querySelector('[data-unread-above]')?.getAttribute('data-unread-above'));
+    return n>0 && n<count;
+  },count);
+  await upper.click();
+  await page.locator('[data-seq="1"]').waitFor();
+  await upper.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'回到最新消息',exact:true}).click();
+  await page.getByRole('button',{name:'回到最新消息',exact:true}).waitFor({state:'hidden'});
+  await page.evaluate(()=>window.readFixture.discover());
+  await cleared(40);
+  await page.locator('[data-seq="40"]').waitFor();
+  const receipts = await page.evaluate(()=>window.readFixture.reads);
+  assert(JSON.stringify(receipts)===JSON.stringify([['test',39],['test',40]]),'unexpected reads '+JSON.stringify(receipts));
+});
+
+for (const mobile of [false,true]) check('unread replies follow visible rows and reuse quote jumps '+(mobile?'touch':'desktop'), async page => {
+  await openHost(page,'/reading');
+  await page.bringToFront();
+  const device = Buffer.alloc(256,5);
+  const rows = Array.from({length:103}, (_,index) => {
+    const seq = index + 1;
+    const value = {text:'消息 ' + seq, ...([61,81,101].includes(seq)
+      ? {reply_to:{reply_to_msg_id:1,sender_account_id:'fixture',quote_text:'开头'}} : {})};
+    const ciphertext = sealMessage(device,encodePlaintext({salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},
+      Buffer.from(JSON.stringify(value))),'server-to-client').toString('base64');
+    return {seq, sender:seq===1?'fixture':'peer', at:1700000000000+seq*1000,ciphertext};
+  });
+  const seal = value => ({ciphertext:sealMessage(device,encodePlaintext({
+    salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0,
+  },Buffer.from(JSON.stringify(value))),'server-to-client').toString('base64')});
+  const incoming = [7,16,22,61,72,81,100];
+  const indexes = {};
+  for (let first=1; first<=54; first++) {
+    const previous = incoming.filter(seq=>seq<first);
+    const local = incoming.filter(seq=>seq>=first && seq<first+50);
+    const special = seq=>[61,81].includes(seq);
+    indexes[first]=seal({first:7,last:100,before:first,count:previous.length,
+      reply:previous.filter(special).at(-1)||0,incoming:local,replies:local.filter(special)});
+  }
+  const previews = rows.map(row=>seal({text:'消息 '+row.seq}));
+  await page.evaluate(({rows,indexes,previews}) => {
+    const f = window.readFixture;
+    f.pages = [];
+    f.unread = new Set([7,16,22,61,72,81,100]);
+    const replies = new Set([61,81,101]);
+    let head = 100;
+    const summary = pivot => {
+      const ids = [...f.unread], above = ids.filter(seq=>seq<pivot);
+      const reply = seq => replies.has(seq);
+      const navigation = {pivot,first:ids[0]||0,last:ids.at(-1)||0,reply:ids.filter(reply).at(-1)||0,
+        above:above.length,above_reply:above.filter(reply).at(-1)||0};
+      f.conversationsStore.set({phase:'ready',error:'',conversations:[{conversation_id:'test',peer_account_id:'peer',
+        peer_username:'Peer',peer_nickname:'Peer',peer_avatar:null,is_friend:true,presence:'unknown',
+        last_seq:head,last_message_at:rows[head-1].at,unread:ids.length,
+        last_message:{seq:head,text:'消息 '+head,sender_account_id:'peer',at:rows[head-1].at,navigation}}]});
+    };
+    const listeners = new Set();
+    f.dispatch = frame => { for (const listener of listeners) listener(frame); };
+    f.sharedChat.subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+    f.receipts = [];
+    f.sharedChat.markRead = () => { throw Error('HTTP receipt failed'); };
+    f.api.markRead = async (_id,seq) => {
+      f.receipts.push(seq);
+      if (seq===100) await new Promise(resolve=>{ f.release=resolve; });
+      for (const id of f.unread) if (id<=seq) f.unread.delete(id);
+      const current = f.conversationsStore.get().conversations[0];
+      return {conversation:{...current,unread:f.unread.size,last_message:{seq:head,
+        at:rows[head-1].at,sender_account_id:'peer',...previews[head-1]}}};
+    };
+    f.sharedChat.markVisible = (_id,pivot,visible) => {
+      for (const seq of visible) f.unread.delete(seq);
+      summary(pivot);
+    };
+    f.arrive = () => {
+      head = 101;
+      f.unread.add(head);
+      summary(0);
+      for (const listener of listeners) listener({type:'message.new',message:{
+        conversation_id:'test',seq:head,sender_account_id:'peer',created_at:rows[100].at,ciphertext:rows[100].ciphertext}});
+    };
+    f.forward = () => {
+      head = 103;
+      f.unread.add(102);
+      f.unread.add(103);
+      summary(0);
+      f.dispatch({type:'message.batch',messages:rows.slice(101).map(row => ({
+        conversation_id:'test',seq:row.seq,sender_account_id:'peer',created_at:row.at,ciphertext:row.ciphertext,
+      }))});
+    };
+    f.api.history = async (_id,opts) => {
+      f.pages.push(opts);
+      const first = opts.around_seq ? Math.max(1,opts.around_seq-24) : opts.before_seq ? 1 : head-49;
+      const end = opts.before_seq ? opts.before_seq-1 : Math.min(head,first+49);
+      return {messages:rows.slice(first-1,end),reading:indexes[first],next_before:first,next_after:end,has_more:first>1,has_newer:end<head};
+    };
+    summary(0);
+  },{rows,indexes,previews});
+  await page.locator('[data-unread-target="81"]').waitFor();
+  if (!mobile) {
+    const preview = await page.locator('[data-conversation="test"]').innerText();
+    assert(preview.includes('[有新回复]消息 100'), 'reply prefix must not replace the latest preview: '+preview);
+  }
+  await page.waitForFunction(()=>!!window.readFixture.release);
+  await page.evaluate(()=>window.readFixture.release());
+  await page.waitForFunction(()=>window.readFixture.conversationsStore.get().conversations[0].unread===0);
+  await page.locator('[data-unread-target="81"]').waitFor();
+  const center = seq => page.locator('[data-seq="'+seq+'"]').evaluate(row => row.scrollIntoView({block:'center'}));
+  await center(81);
+  await page.locator('[data-unread-target="61"]').waitFor();
+  const bottomButton = page.getByRole('button',{name:'回到最新消息',exact:true});
+  const appearance = () => bottomButton.evaluate(button => {
+    const style = getComputedStyle(button);
+    return [style.color,style.backgroundColor,style.borderColor,style.borderRadius,style.height,
+      button.querySelector('svg path')?.getAttribute('d')];
+  });
+  const plain = await appearance();
+  await page.evaluate(()=>window.readFixture.arrive());
+  await page.locator('[data-unread-below="1"]').waitFor();
+  if (!mobile) await page.locator('[data-conversation="test"] [data-unread-reply]').waitFor();
+  await page.locator('[data-unread-target="61"]').click();
+  await page.locator('[data-unread-target="7"][data-unread-above="3"]').waitFor();
+  await page.locator('[data-unread-target="7"]').click();
+  await page.waitForFunction(()=>window.readFixture.pages.some(opts=>opts.around_seq===7) && window.readFixture.unread.has(101));
+  await page.locator('[data-seq="7"]').waitFor();
+  await page.waitForFunction(()=>{
+    const row = document.querySelector('[data-seq="7"]').getBoundingClientRect();
+    const list = document.querySelector('[data-message-history]').getBoundingClientRect();
+    return row.top>=list.top && row.bottom<=list.bottom;
+  });
+  await page.locator('[data-unread-below="1"]').waitFor();
+  const controls = await page.getByRole('toolbar',{name:'消息列表工具'}).evaluate(bar => {
+    const button = bar.querySelector('button[aria-label="回到最新消息"]');
+    const icon = button.querySelector('svg').getBoundingClientRect();
+    const label = button.querySelector('[data-unread-below]').getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    const body = document.querySelector('[data-message-history]').getBoundingClientRect();
+    return { buttons:bar.querySelectorAll('button').length,text:button.innerText.trim(),
+      width:box.width,height:box.height,inside:box.right<=body.right && box.bottom<=body.bottom && box.left>=body.left,
+      centered:Math.abs((icon.left + label.right) - (box.left + box.right))<=3 && icon.right<label.left,
+      inherited:getComputedStyle(button).color===getComputedStyle(button.querySelector('[data-unread-below]')).color };
+  });
+  assert(JSON.stringify(await appearance())===JSON.stringify(plain),'the count must retain the original return button and arrow');
+  assert(controls.buttons===1 && controls.text==='1' && controls.inside && controls.centered && controls.inherited
+    && controls.width>=60 && controls.width<=82 && controls.height>=32 && controls.height<=38,
+    'one compact, centered return-to-bottom control '+JSON.stringify(controls));
+  assert(await page.locator('[data-message-history]').getByRole('button',{name:'加载更新的消息'}).count()===1,
+    'next-page control must remain available at the history edge');
+  await page.getByRole('button',{name:'回到最新消息',exact:true}).click();
+  await page.waitForFunction(()=>!window.readFixture.unread.has(101));
+  await page.waitForFunction(()=>window.readFixture.conversationsStore.get().conversations[0].unread===0);
+  await page.locator('[data-unread-below]').waitFor({state:'detached'});
+  assert(!await page.locator('[data-unread-below]').count(), 'reading the newest row leaves no lower badge');
+  if (!mobile) assert(!await page.locator('[data-unread-reply]').count(), 'read replies must clear the prefix');
+  await page.locator('[data-unread-target="16"]').click();
+  await page.locator('[data-seq="16"]').waitFor();
+  await page.locator('[data-unread-target="16"]').waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'回到最新消息',exact:true}).click();
+  await page.getByRole('button',{name:'回到最新消息',exact:true}).waitFor({state:'hidden'});
+  await page.evaluate(()=>window.readFixture.forward());
+  await page.waitForFunction(()=>[102,103].every(seq=>!window.readFixture.unread.has(seq)));
+  await page.locator('[data-seq="103"]').waitFor();
+
+  // The list has advanced by five full pages plus one. Keep both the tail and the read response pending separately.
+  await center(81);
+  await bottomButton.waitFor();
+  const tail = Array.from({length:50},(_,i)=>({seq:305+i,sender:'peer',at:1700100000000+i*1000,
+    ...seal({text:'跨页 '+(305+i)})}));
+  await page.evaluate(tail => {
+    const f = window.readFixture;
+    f.pages=[];
+    f.api.history=async (_id,opts)=>{
+      f.pages.push(opts);
+      await new Promise(resolve=>{f.deliverTail=resolve;});
+      return {messages:tail,next_before:305,next_after:354,has_more:true,has_newer:false};
+    };
+    const current=f.conversationsStore.get().conversations[0];
+    const last=tail.at(-1);
+    f.api.markRead=async (_id,seq)=>{
+      if (seq!==354) throw Error('intermediate receipt '+seq);
+      await new Promise(resolve=>{f.confirmTail=resolve;});
+      return {conversation:{...current,last_seq:354,unread:0,last_message:{...last,sender_account_id:'peer'}}};
+    };
+    f.conversationsStore.set({phase:'ready',error:'',conversations:[{...current,last_seq:354,unread:251,
+      last_message:{...last,sender_account_id:'peer',text:'跨页 354',
+        navigation:{first:104,last:354,reply:0,above:0,above_reply:0,pivot:0}}}]});
+  },tail);
+  await bottomButton.locator('[data-unread-below="251"]').waitFor();
+  const scrollTop = () => page.locator('[data-message-history]').evaluate(list=>list.scrollTop);
+  const origin=await scrollTop();
+  await bottomButton.click();
+  await page.waitForFunction(()=>!!window.readFixture.deliverTail);
+  await bottomButton.waitFor({state:'detached'});
+  assert(Math.abs((await scrollTop())-origin)<2,'waiting for the latest page must not pin the end of an old page');
+  assert(!await page.getByText('加载更新的消息',{exact:true}).count(),'no loading text at the edge');
+  await page.evaluate(()=>window.readFixture.deliverTail());
+  await page.waitForFunction(()=>!!window.readFixture.confirmTail);
+  await page.waitForFunction(()=>{
+    const list=document.querySelector('[data-message-history]');
+    return list.querySelector('[data-seq="354"]') && list.scrollHeight-list.scrollTop-list.clientHeight<2;
+  });
+  const jumps=await page.evaluate(()=>window.readFixture.pages);
+  assert(jumps.length===1 && !Object.keys(jumps[0]).some(k=>k.endsWith('_seq')),
+    'one latest request, no page walk '+JSON.stringify(jumps));
+  assert(!await bottomButton.count(),'return button must disappear before the HTTP receipt completes');
+  await page.evaluate(()=>window.readFixture.confirmTail());
+  await page.waitForFunction(()=>window.readFixture.conversationsStore.get().conversations[0].unread===0);
+
+  const latest = Array.from({length:50},(_,i)=>({seq:99951+i,sender:'peer',at:1700100000000+i*1000,
+    ...seal({text:'补漏 '+(99951+i)})}));
+  await page.evaluate(({latest,preview,checkpoint,visibility})=>{
+    const f=window.readFixture;
+    f.pages=[];
+    f.api.history=async (_id,opts)=>{
+      f.pages.push(opts);
+      return {messages:latest,next_before:99951,next_after:100000,has_more:true,has_newer:false};
+    };
+    const current=f.conversationsStore.get().conversations[0];
+    f.dispatch({type:'sync.response',request_id:'resume',checkpoint,visibility,messages:[],friends:[],requests:[],
+      presence:{},conversations:[{...current,last_seq:100000,unread:0,
+        last_message:{seq:100000,at:latest.at(-1).at,sender_account_id:'peer',...preview}}]});
+  },{latest,preview:seal({text:'补漏 100000'}),visibility:seal({marks:[]}),
+    checkpoint:seal({request_id:'resume',token:'fixture',heads:[{conversation_id:'test',through:100000}]})});
+  await page.locator('[data-seq="100000"]').waitFor();
+  const pages=await page.evaluate(()=>window.readFixture.pages);
+  assert(pages.length===1 && !Object.keys(pages[0]).some(key=>key.endsWith('_seq')),'following a checkpoint fetches only the latest page: '+JSON.stringify(pages));
+  await page.evaluate(preview => {
+    const f = window.readFixture;
+    const current = f.conversationsStore.get().conversations[0];
+    const older = {...current,last_seq:9,last_message_at:1,last_message:{seq:9,at:1,sender_account_id:'peer',...preview}};
+    f.dispatch({type:'sync.slice',request_id:'resume',conversations:[older,{...older,conversation_id:'next-room'}]});
+  },seal({text:'摘要续页'}));
+  await page.waitForFunction(()=>window.readFixture.conversationsStore.get().conversations.length===2);
+  const merged = await page.evaluate(()=>window.readFixture.conversationsStore.get().conversations.map(row=>row.last_message.text));
+  assert(merged.join('/')==='补漏 100000/摘要续页','summary pages preserve the newer live preview');
+},mobile?{viewport:{width:390,height:740},hasTouch:true}:{});
 
 check('symbol worker follows mounted rows, leaves usable placeholders and skips intermediate sheets', async page => {
   if (!await page.evaluate(()=>typeof OffscreenCanvas === 'function')) return;

@@ -80,10 +80,12 @@ export async function openAvatar(authKey: Uint8Array, avatar: DeviceCiphertext |
 export async function openConversation(authKey: Uint8Array, wire: WireConversation): Promise<Conversation> {
   const [avatar, preview] = await Promise.all([
     openAvatar(authKey, wire.peer_avatar),
-    wire.last_message ? openDeviceValue<{ text: string; protected_by?: string }>(authKey, { ciphertext: wire.last_message.ciphertext }) : null,
+    wire.last_message ? openDeviceValue<Pick<import('./api.ts').ConversationSummary, 'text' | 'protected_by' | 'navigation'>>(authKey, wire.last_message) : null,
   ]);
   return { ...wire, peer_avatar: avatar,
-    last_message: wire.last_message && preview ? { ...wire.last_message, text: preview.protected_by ? '' : preview.text, ...(preview.protected_by ? { protected_by: preview.protected_by } : {}) } : null };
+    last_message: wire.last_message && preview ? { ...wire.last_message, text: preview.protected_by ? '' : preview.text,
+      ...(preview.navigation ? { navigation: preview.navigation } : {}),
+      ...(preview.protected_by ? { protected_by: preview.protected_by } : {}) } : null };
 }
 
 export async function openConversations(authKey: Uint8Array, wire: readonly WireConversation[]): Promise<Conversation[]> {

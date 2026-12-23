@@ -231,22 +231,44 @@ export function setRequests(requests: FriendRequest[]): void {
  * conversation summary must never move backwards. Equal sequences are accepted: unread and
  * friendship can change without a new message.
  */
-export function mergeConversationSummary(previous: Conversation | undefined, next: Conversation): Conversation {
-  if (!previous) return next;
-  return next.last_seq < previous.last_seq ? previous : next;
+export function mergeConversationSummary(previous: Conversation | undefined, next: Conversation, removed?: ReadonlySet<number>): Conversation {
+  if (!previous || removed?.has(previous.last_seq)) return next;
+  if (next.last_seq < previous.last_seq) return previous;
+  // Reads only advance at a fixed head. A delayed history, worker or sync snapshot
+  // may still carry the pre-receipt count, even when its profile is up to date.
+  if (next.last_seq === previous.last_seq && next.unread > previous.unread) {
+    const last_message = next.last_message && { ...next.last_message };
+    if (last_message) {
+      delete last_message.navigation;
+      const navigation = previous.last_message?.navigation;
+      if (navigation && !last_message.protected_by) last_message.navigation = navigation;
+    }
+    return { ...next, unread: previous.unread, last_message };
+  }
+  return next;
 }
 
-export function setConversations(next: Conversation[]): void {
+export function setConversations(next: Conversation[], removed?: ReadonlyMap<string, ReadonlySet<number>>): void {
   const stored = new Map(conversationsStore.get().conversations.map(entry => [entry.conversation_id, entry]));
-  const merged = next.map(entry => mergeConversationSummary(stored.get(entry.conversation_id), entry));
+  const merged = next.map(entry => mergeConversationSummary(stored.get(entry.conversation_id), entry, removed?.get(entry.conversation_id)));
   conversationsStore.set({ phase: 'ready', conversations: sortConversations(merged), error: '' });
 }
 
-export function upsertConversation(next: Conversation): void {
+/** HTTP and paged sync can overlap live inserts. Absence from a page isn't a deletion. */
+export function mergeConversationPage(page: Conversation[], removed?: ReadonlyMap<string, ReadonlySet<number>>): void {
+  const rows = new Map(conversationsStore.get().conversations.map(row => [row.conversation_id, row]));
+  for (const row of page) {
+    const id = row.conversation_id;
+    if (!removed?.get(id)?.has(row.last_seq)) rows.set(id, mergeConversationSummary(rows.get(id), row, removed?.get(id)));
+  }
+  conversationsStore.set({ phase: 'ready', conversations: sortConversations([...rows.values()]), error: '' });
+}
+
+export function upsertConversation(next: Conversation, removed?: ReadonlySet<number>): void {
   const state = conversationsStore.get();
   const previous = state.conversations.find(entry => entry.conversation_id === next.conversation_id);
   const others = state.conversations.filter(entry => entry.conversation_id !== next.conversation_id);
-  conversationsStore.set({ phase: 'ready', conversations: sortConversations([...others, mergeConversationSummary(previous, next)]), error: '' });
+  conversationsStore.set({ phase: 'ready', conversations: sortConversations([...others, mergeConversationSummary(previous, next, removed)]), error: '' });
 }
 
 export function sortConversations(list: Conversation[]): Conversation[] {

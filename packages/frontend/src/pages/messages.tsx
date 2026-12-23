@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Button, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { api, describeError, type Conversation } from '../api.ts';
-import { conversationsStore, sessionStore, useStore } from '../stores.ts';
+import { conversationsStore, sessionStore, mergeConversationPage, useStore } from '../stores.ts';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
 import { ProfileDialog } from './profile.tsx';
@@ -92,23 +92,42 @@ export function MessagesPage({ conversationId, forwardGroupId, search }: { searc
   }, [listKey, state.phase]);
 
 
+  const request = useRef<AbortController>();
   const load = useCallback(async () => {
+    const key = currentDeviceKey();
+    if (!key || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
     const current = conversationsStore.get();
-    if (current.phase === 'loading') return;
-    conversationsStore.set({ ...current, phase: 'loading', error: '' });
+    if (current.phase !== 'ready') conversationsStore.set({ ...current, phase: 'loading', error: '' });
     try {
-      const result = await api.conversations();
-      const key = currentDeviceKey();
-      if (conversationsStore.get().phase === 'loading' && key) {
-        conversationsStore.set({ phase: 'ready', conversations: await openConversations(key, result.conversations), error: '' });
-      }
+      const result = await api.conversations(controller.signal);
+      const opened = await openConversations(key, result.conversations);
+      if (!controller.signal.aborted && currentDeviceKey() === key) mergeConversationPage(opened);
     } catch (error) {
+      if (controller.signal.aborted || currentDeviceKey() !== key) return;
       const latest = conversationsStore.get();
       if (latest.phase === 'loading') conversationsStore.set({ ...latest, phase: 'error', error: describeError(error) });
+    } finally {
+      if (request.current === controller) request.current = undefined;
     }
   }, []);
 
-  useEffect(() => { if (state.phase === 'idle') void load(); }, [load, state.phase]);
+  useEffect(() => {
+    void load();
+    const resume = () => { if (document.visibilityState === 'visible') void load(); };
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) resume(); };
+    window.addEventListener('online', resume);
+    window.addEventListener('pageshow', restore);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      request.current?.abort();
+      request.current = undefined;
+      window.removeEventListener('online', resume);
+      window.removeEventListener('pageshow', restore);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [load]);
 
   const active = conversationId ? state.conversations.find(entry => entry.conversation_id === conversationId) ?? null : null;
   const [listProfile, setListProfile] = useState<string | null>(null);
