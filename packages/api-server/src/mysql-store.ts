@@ -85,6 +85,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
   readonly search: CloudSearch;
 
   private extensionReady = true;
+  seenReady = true;
 
   private anchorReady = true;
 
@@ -855,32 +856,78 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (rows as Record<string, any>[]).map((row) => this.mapStored(row));
   }
 
-  async conversationFor(accountId: string, conversationId: string): Promise<StoredConversationState | null> {
+  private readFilters() {
     const deletedFilter = ' AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.account_id = me.account_id AND mv.conversation_id = msg.conversation_id AND mv.seq = msg.seq AND mv.deleted_at IS NOT NULL)';
     const visible = (this.extensionReady ? ' AND (msg.audience_account_id IS NULL OR msg.audience_account_id = me.account_id)' : '') + deletedFilter;
+    const navigation = this.extensionReady && this.seenReady;
+    const reply = navigation ? `msg.reply_seq IS NOT NULL
+      AND EXISTS (SELECT 1 FROM messages src WHERE src.conversation_id=msg.conversation_id
+        AND src.seq=msg.reply_seq AND src.sender_account_id=me.account_id)
+      ${this.plugins.ready ? 'AND NOT EXISTS (SELECT 1 FROM plugin_guards g WHERE g.account_id=me.account_id AND g.conversation_id=msg.conversation_id AND g.seq=msg.seq)' : ''}` : 'FALSE';
+    return { visible, reply };
+  }
+
+  async readingPage(accountId: string, conversationId: string, first: number, last: number, page: number[]) {
+    const before = page[0]!;
+    const { visible, reply } = this.readFilters();
+    // Group the prefix into one row. Only server-selected history positions get individual entries.
+    const [rows] = await this.business.execute(
+      `SELECT IF(msg.seq < ?, 0, msg.seq) AS position_id, COUNT(*) AS total,
+              MAX(IF(${reply}, msg.seq, 0)) AS latest_reply
+         FROM conversation_members me JOIN messages msg ON msg.conversation_id=me.conversation_id
+        WHERE me.account_id=UUID_TO_BIN(?) AND me.conversation_id=UUID_TO_BIN(?)
+          AND msg.seq BETWEEN ? AND ? AND msg.sender_account_id<>me.account_id
+          AND (msg.seq < ? OR msg.seq IN (${page.map(() => '?').join(',')}))
+          ${this.extensionReady ? 'AND msg.system_kind IS NULL AND msg.recalled_at IS NULL' : ''}${visible}
+          ${this.seenReady ? 'AND NOT EXISTS (SELECT 1 FROM message_seen s WHERE s.account_id=me.account_id AND s.conversation_id=msg.conversation_id AND s.seq=msg.seq)' : ''}
+        GROUP BY position_id ORDER BY position_id`,
+      [before, accountId, conversationId, first, last, before, ...page]);
+    const result = { first, last, before, count: 0, reply: 0, incoming: [] as number[], replies: [] as number[] };
+    for (const row of rows as {position_id:number;total:number;latest_reply:number}[]) {
+      const seq = Number(row.position_id);
+      if (!seq) {
+        result.count = Number(row.total);
+        result.reply = Number(row.latest_reply);
+      } else {
+        result.incoming.push(seq);
+        if (Number(row.latest_reply)) result.replies.push(seq);
+      }
+    }
+    return result;
+  }
+
+  async conversationFor(accountId: string, conversationId: string, pivot = 0): Promise<StoredConversationState | null> {
+    const { visible, reply } = this.readFilters();
     const last = (expression: string) => '(SELECT ' + expression + ' FROM messages msg WHERE msg.conversation_id = c.conversation_id' + visible + ' ORDER BY msg.seq DESC LIMIT 1)';
     const currentSeq = this.extensionReady ? 'COALESCE(' + last('msg.seq') + ', 0)' : 'c.seq';
+    const navigation = this.extensionReady && this.seenReady;
+    const stats = navigation ? `JSON_OBJECT('total',COUNT(*),'first',COALESCE(MIN(msg.seq),0),'last',COALESCE(MAX(msg.seq),0),
+      'reply',MAX(IF(${reply},msg.seq,0)), 'above',COUNT(IF(msg.seq < ?,1,NULL)),
+      'above_reply',MAX(IF(msg.seq < ? AND ${reply},msg.seq,0)))` : 'COUNT(*)';
     const [rows] = await this.business.execute(
       `SELECT ${currentSeq} AS seq, BIN_TO_UUID(p.account_id) AS peer_id, p.username, p.nickname, p.avatar_base64, p.shares_presence,
               f.status AS friend_status,
-              (SELECT COUNT(*) FROM messages msg LEFT JOIN conversation_reads r
-                 ON r.conversation_id = msg.conversation_id AND r.account_id = UUID_TO_BIN(?)
-               WHERE msg.conversation_id = c.conversation_id AND msg.sender_account_id <> UUID_TO_BIN(?)
-                 ${this.extensionReady ? 'AND msg.system_kind IS NULL AND msg.recalled_at IS NULL' : ''}${deletedFilter} AND msg.seq > COALESCE(r.last_seq, 0)) AS unread,
+              (SELECT ${stats} FROM messages msg
+               WHERE msg.conversation_id = c.conversation_id AND msg.sender_account_id <> me.account_id
+                 ${this.extensionReady ? 'AND msg.system_kind IS NULL AND msg.recalled_at IS NULL' : ''}${visible}
+                 AND msg.seq > COALESCE(r.last_seq, 0)
+                 ${navigation ? 'AND NOT EXISTS (SELECT 1 FROM message_seen s WHERE s.account_id=me.account_id AND s.conversation_id=msg.conversation_id AND s.seq=msg.seq)' : ''}) AS unread,
               ${last('UNIX_TIMESTAMP(msg.created_at) * 1000')} AS last_at,
               ${last('msg.body_ciphertext')} AS last_body,
               ${this.extensionReady ? `${last('msg.content_format')} AS last_format, ${last('msg.recalled_at')} AS last_recalled,` : ''}
               ${last('BIN_TO_UUID(msg.sender_account_id)')} AS last_sender
          FROM conversations c
          JOIN conversation_members me ON me.conversation_id = c.conversation_id AND me.account_id = UUID_TO_BIN(?)
+         LEFT JOIN conversation_reads r ON r.conversation_id = me.conversation_id AND r.account_id = me.account_id
          JOIN conversation_members pm ON pm.conversation_id = c.conversation_id AND pm.account_id <> UUID_TO_BIN(?)
          JOIN users p ON p.account_id = pm.account_id
          LEFT JOIN friends f ON f.account_id = UUID_TO_BIN(?) AND f.friend_id = p.account_id
         WHERE c.conversation_id = UUID_TO_BIN(?) LIMIT 1`,
-      [accountId, accountId, accountId, accountId, accountId, conversationId],
+      [...(navigation ? [pivot, pivot] : []), accountId, accountId, accountId, conversationId],
     );
     const row = (rows as Record<string, any>[])[0];
     if (!row?.peer_id) return null;
+    const counts = navigation ? (typeof row.unread === 'string' ? JSON.parse(row.unread) : row.unread) : undefined;
     let preview = null as StoredConversationState['last_message'];
     const protectedLast = row.last_recalled ? undefined
       : await this.plugins.guardOwner(this.business,accountId,conversationId,[Number(row.seq)]);
@@ -890,6 +937,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           : protectedLast ? '' : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
         preview = {
           ...(protectedLast ? { protected_by: protectedLast } : {}),
+          ...(counts ? { navigation: { pivot, first: Number(counts.first), last: Number(counts.last),
+            reply: Number(counts.reply), above: Number(counts.above), above_reply: Number(counts.above_reply) } } : {}),
           seq: Number(row.seq), text: text.length > PREVIEW_LIMIT ? text.slice(0, PREVIEW_LIMIT) + '…' : text,
           at: Number(row.last_at ?? 0), sender_account_id: row.last_sender,
         };
@@ -902,15 +951,19 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       peer_username: row.username, peer_nickname: row.nickname || row.username,
       peer_avatar: row.avatar_base64 ?? null,
       last_seq: Number(row.seq), last_message_at: Number(row.last_at ?? 0), last_message: preview,
-      unread: Number(row.unread ?? 0), is_friend: row.friend_status === 'accepted', presence: 'unknown',
+      unread: Number(counts?.total ?? row.unread ?? 0), is_friend: row.friend_status === 'accepted', presence: 'unknown',
     };
   }
 
   async listConversations(accountId: string): Promise<StoredConversationState[]> {
+    const { visible } = this.readFilters();
     const [rows] = await this.business.execute(
-      `SELECT BIN_TO_UUID(m.conversation_id) AS conversation_id FROM conversation_members m
-        JOIN conversations c ON c.conversation_id = m.conversation_id
-       WHERE m.account_id = UUID_TO_BIN(?) ORDER BY c.created_at DESC LIMIT ` + MAX_LISTED_CONVERSATIONS,
+      `SELECT BIN_TO_UUID(me.conversation_id) AS conversation_id
+         FROM conversation_members me JOIN conversations c ON c.conversation_id = me.conversation_id
+        WHERE me.account_id = UUID_TO_BIN(?)
+        ORDER BY COALESCE((SELECT msg.created_at FROM messages msg
+          WHERE msg.conversation_id=me.conversation_id${visible} ORDER BY msg.seq DESC LIMIT 1),
+          c.created_at) DESC, me.conversation_id LIMIT ` + MAX_LISTED_CONVERSATIONS,
       [accountId],
     );
     const out: StoredConversationState[] = [];
@@ -929,6 +982,10 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       'INSERT INTO conversation_reads (account_id, conversation_id, last_seq) SELECT UUID_TO_BIN(?), UUID_TO_BIN(?), LEAST(?, c.seq) FROM conversations c JOIN conversation_members m ON m.conversation_id = c.conversation_id AND m.account_id = UUID_TO_BIN(?) WHERE c.conversation_id = UUID_TO_BIN(?) ON DUPLICATE KEY UPDATE last_seq = GREATEST(last_seq, VALUES(last_seq))',
       [accountId, conversationId, seq, accountId, conversationId],
     );
+    if (this.seenReady) await this.business.execute(
+      'DELETE FROM message_seen WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) AND seq<=?',
+      [accountId, conversationId, seq],
+    );
     const state = await this.conversationFor(accountId, conversationId);
     if (!state) throw new Error('conversation_missing');
     return state;
@@ -940,6 +997,76 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       'UPDATE conversation_reads r JOIN conversations c ON c.conversation_id = r.conversation_id SET r.last_seq = c.seq WHERE r.last_seq > c.seq',
     );
     return (result as { affectedRows?: number }).affectedRows ?? 0;
+  }
+
+  /** Serialize readers on the account cursor. Only a contiguous prefix can replace individual receipts. */
+  async markVisible(accountId: string, conversationId: string, pivot: number, visible: number[]) {
+    if (!this.seenReady || !this.extensionReady) return null;
+    if (!visible.length) return this.conversationFor(accountId, conversationId, pivot);
+    const connection = await this.business.getConnection();
+    const pair = [accountId, conversationId];
+    try {
+      await connection.beginTransaction();
+      const [members] = await connection.execute(
+        'SELECT 1 FROM conversation_members WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) FOR UPDATE', pair);
+      if (!(members as unknown[]).length) { await connection.rollback(); return null; }
+      const [cursors] = await connection.execute(
+        'SELECT last_seq FROM conversation_reads WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) FOR UPDATE', pair);
+      const floor = Number((cursors as {last_seq:number}[])[0]?.last_seq ?? 0);
+      const ids = visible.filter(seq => seq > floor);
+      if (ids.length) {
+        const incoming = `m.conversation_id=UUID_TO_BIN(?) AND m.seq>? AND m.sender_account_id<>UUID_TO_BIN(?)
+          AND m.system_kind IS NULL AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id=UUID_TO_BIN(?))`;
+        const params = [conversationId, floor, accountId, accountId];
+        await connection.execute(`INSERT INTO message_seen(account_id,conversation_id,seq)
+          SELECT UUID_TO_BIN(?),m.conversation_id,m.seq FROM messages m WHERE ${incoming}
+            AND m.seq IN (${ids.map(() => '?').join(',')})
+            AND NOT EXISTS (SELECT 1 FROM message_visibility v WHERE v.account_id=UUID_TO_BIN(?)
+              AND v.conversation_id=m.conversation_id AND v.seq=m.seq AND v.deleted_at IS NOT NULL)
+          ON DUPLICATE KEY UPDATE seq=message_seen.seq`, [accountId, ...params, ...ids, accountId]);
+        const [gaps] = await connection.execute(`SELECT m.seq FROM messages m WHERE ${incoming}
+          AND NOT EXISTS (SELECT 1 FROM message_seen s WHERE s.account_id=UUID_TO_BIN(?) AND s.conversation_id=m.conversation_id AND s.seq=m.seq)
+          ORDER BY m.seq LIMIT 1`, [...params, accountId]);
+        const gap = (gaps as {seq:number}[])[0];
+        const [ends] = await connection.execute(`SELECT MAX(seq) AS last_seq FROM message_seen
+          WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?)${gap ? ' AND seq<?' : ''}`,
+          gap ? [...pair, gap.seq] : pair);
+        const end = Number((ends as {last_seq:number}[])[0]?.last_seq);
+        if (end > floor) {
+          await connection.execute(`INSERT INTO conversation_reads(account_id,conversation_id,last_seq) VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),?)
+            ON DUPLICATE KEY UPDATE last_seq=GREATEST(last_seq,VALUES(last_seq))`, [...pair, end]);
+          await connection.execute('DELETE FROM message_seen WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) AND seq<=?', [...pair, end]);
+        }
+      }
+      await connection.commit();
+    } catch (error) { await connection.rollback(); throw error; }
+    finally { connection.release(); }
+    return this.conversationFor(accountId, conversationId, pivot);
+  }
+
+  async deliveryBacklog(deviceId: string, limit: number, afterConversation?: string) {
+    if (!afterConversation) {
+      const [probe] = await this.business.execute(
+        'SELECT 1 FROM message_deliveries WHERE device_id=UUID_TO_BIN(?) AND delivered_at IS NULL LIMIT 1 OFFSET ?',
+        [deviceId, limit]);
+      if (!(probe as unknown[]).length) return [];
+    }
+    const [rows] = await this.business.execute(`SELECT BIN_TO_UUID(conversation_id) AS conversation_id, MAX(seq) AS bound
+      FROM message_deliveries d WHERE device_id=UUID_TO_BIN(?) AND delivered_at IS NULL
+      ${afterConversation ? 'AND d.conversation_id > UUID_TO_BIN(?)' : ''}
+      GROUP BY d.conversation_id ORDER BY d.conversation_id LIMIT 201`, afterConversation ? [deviceId, afterConversation] : [deviceId]);
+    return (rows as {conversation_id:string; bound:number}[]).map(row => ({conversation_id:row.conversation_id, through:Number(row.bound)}));
+  }
+
+  async acceptBacklog(deviceId: string, heads: { conversation_id: string; through: number }[]) {
+    for (const {conversation_id, through} of heads) {
+      for (;;) {
+        const [result] = await this.business.execute(`DELETE FROM message_deliveries
+          WHERE device_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) AND seq<=? AND delivered_at IS NULL LIMIT 1000`,
+          [deviceId, conversation_id, through]);
+        if ((result as {affectedRows:number}).affectedRows < 1000) break;
+      }
+    }
   }
 
   async confirmDelivery(deviceId: string, messageIds: readonly string[]): Promise<void> {

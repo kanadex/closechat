@@ -14,6 +14,13 @@ import type { TableDefinition } from '../src/schema.ts';
 
 
 
+test('sparse read receipts are an additive business upgrade and never permit other drift', () => {
+  const action = planSchema('mysql', databaseSchema.business, new Map()).actions.find(row => row.table === 'message_seen')!;
+  assert.match(action.sql, /PRIMARY KEY/);
+  assert.doesNotThrow(() => checkStartupSchema('business', {actions:[action], blockers:[]}));
+  assert.throws(() => checkStartupSchema('business', {actions:[{...action,sql:'ALTER TABLE message_seen DROP COLUMN seq'}], blockers:[]}), SchemaReviewRequired);
+});
+
 test('schema ownership stays separate across renderers', () => {
   for (const client of ['mysql', 'postgresql', 'sqlite'] as const) {
     const business = planSchema(client, databaseSchema.business, new Map());

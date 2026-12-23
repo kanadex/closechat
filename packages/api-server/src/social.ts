@@ -518,6 +518,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
   }
 
   if (path === EP.conversations.list && method === 'GET') {
+    ctx.set('Cache-Control', 'private, no-store');
     const conversations = await deps.store.listConversations(claims.sub);
     ctx.body = { code: 0, message: 'ok', data: { conversations: await Promise.all((await decorate(deps, claims.sub, conversations)).map(state => projectSummary(deps, state, claims.deviceId))) } };
     return true;
@@ -689,6 +690,21 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     }
     const window = await readHistoryWindow(deps.store, conversationId, { ...resolveHistoryQuery(ctx.query), viewerId: claims.sub }, state.last_seq, anchor);
     if (!window) { write(404, 'not_found', 'Message is unavailable'); return true; }
+    let reading: { ciphertext: string } | undefined;
+    if (ctx.query.reading === '1' && window.messages.length) {
+      const nav = state.last_message?.navigation;
+      const saved = ctx.query.reading_from !== undefined || ctx.query.reading_to !== undefined;
+      const first = saved ? sequenceArg(ctx.query.reading_from) : nav?.first;
+      const last = saved ? sequenceArg(ctx.query.reading_to) : nav?.last;
+      if (saved && (!first || !last || first > last)) {
+        write(400, 'invalid_request', 'Invalid reading range');
+        return true;
+      }
+      if (first && last) {
+        const index = await deps.store.readingPage(claims.sub, conversationId, first, last, window.messages.map(m => m.seq));
+        reading = await sealValue((id, bytes) => deps.sealForDevice(id, Buffer.from(bytes)), claims.deviceId, index);
+      }
+    }
     const hints: string = ctx.get('x-closechat-history');
     const known = /^v1(?:,[\w-]{43}){0,100}$/.test(hints) ? new Set(hints.split(',').slice(1)) : undefined;
     const messages = await deps.history(window.messages, claims.deviceId, known);
@@ -696,6 +712,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const reused = messages.filter(row => !row.ciphertext && row.cache_tag && known?.has(row.cache_tag));
     if (messages.filter(row => !row.ciphertext).length !== reused.length) throw new Error('invalid_history_projection');
     ctx.body = { code: 0, message: 'ok', data: {
+      ...(reading ? { reading } : {}),
       messages: reused.length ? messages.filter(row => row.ciphertext) : messages,
       ...(reused.length ? { reuse: reused.map(row => ({seq:row.seq, tag:row.cache_tag})) } : {}),
       conversation: await projectSummary(deps, (await decorate(deps, claims.sub, [state]))[0]!, claims.deviceId),

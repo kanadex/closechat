@@ -339,7 +339,9 @@ export type AvatarData = DeviceCiphertext | null;
 
 export type ClientFrame =
   | { type: 'auth'; request_id: string; token: string; device_id: string; protocol: number }
-  | { type: 'sync.request'; request_id: string; cursors: Array<{ conversation_id: string; after_seq: number }> }
+  | { type: 'sync.request'; request_id: string; cursors: Array<{ conversation_id: string; after_seq: number }>; bounded?: true }
+  | { type: 'sync.accept'; request_id: string; token: string }
+  | { type: 'message.view'; request_id: string; conversation_id: string; ciphertext: string }
   | { type: 'message.send'; request_id: string; client_msg_id: string; conversation_id: string; chat_type: ChatType; ciphertext: string }
   | { type: 'message.recall'; request_id: string; conversation_id: string; seq: number; ciphertext: string }
   | { type: 'message.forward'; request_id: string; client_msg_id: string; conversation_id: string;
@@ -353,7 +355,7 @@ export type ClientFrame =
 export type ServerFrame =
   | { type: 'connection.ready'; request_id: string; session_id: string; device_id: string; server_salt: string; protocol: number }
   | { type: 'sync.response'; request_id: string; messages: DeliveredMessage[]; conversations: ConversationState[]; deleted_messages?: DeletedMessageMark[];
-      visibility?: DeviceCiphertext; more_pending?: true;
+      visibility?: DeviceCiphertext; more_pending?: true; checkpoint?: DeviceCiphertext;
       friends: FriendState[]; requests: FriendRequestState[]; presence: Record<string, Presence>; cursor: number }
   | { type: 'message.ack'; request_id: string; client_msg_id: string; server_msg_id: string; seq: number; duplicate?: boolean }
   | { type: 'message.recall.ack'; request_id: string }
@@ -367,7 +369,9 @@ export type ServerFrame =
   | { type: 'plugins.changed'; conversation_id?: string; seqs?: number[]; plugin_id?: string; locked?: boolean }
   | { type: 'message.deleted'; conversation_id: string; seqs: number[] }
   | { type: 'message.restored'; conversation_id: string; seqs: number[] }
+  | { type: 'sync.slice'; request_id: string; conversations: ConversationState[]; checkpoint: DeviceCiphertext }
   | { type: 'message.new'; message: DeliveredMessage }
+  | { type: 'message.batch'; messages: DeliveredMessage[] }
   | { type: 'conversation.update'; conversation: ConversationState }
   | { type: 'presence.update'; account_id: string; status: Presence; devices: number }
   | { type: 'friend.request'; request: FriendRequestState }
@@ -413,6 +417,53 @@ export interface MessagePreview {
   sender_account_id: string;
 }
 
+/** Sealed with the actual latest preview. Zero denotes an absent target. */
+/** Sealed, page-sized index for the current visit. Earlier messages stay aggregated. */
+export interface ReadingPage {
+  first: number;
+  last: number;
+  before: number;
+  count: number;
+  reply: number;
+  incoming: number[];
+  replies: number[];
+}
+
+export interface UnreadNavigation {
+  first: number;
+  last: number;
+  reply: number;
+  pivot: number;
+  above: number;
+  above_reply: number;
+}
+
+export interface SyncCheckpoint {
+  request_id: string;
+  token: string;
+  heads: { conversation_id: string; through: number }[];
+}
+
+/** A later summary page may cross a live message for the same conversation. */
+export function mergeSummaryPage<T extends { conversation_id: string; last_seq: number }>(current: T[], page: T[]): T[] {
+  const indexed = new Map(current.map(item => [item.conversation_id, item]));
+  for (const item of page) {
+    const previous = indexed.get(item.conversation_id);
+    if (!previous || item.last_seq >= previous.last_seq) indexed.set(item.conversation_id, item);
+  }
+  return [...indexed.values()];
+}
+
+export function validView(value: unknown, conversation: string): value is {
+  action: 'view'; conversation_id: string; pivot: number; visible: number[];
+} {
+  const view = value as Record<string, unknown> | null;
+  return view?.action === 'view' && view.conversation_id === conversation
+    && validMessageSequence(view.pivot) && view.pivot !== Number.MAX_SAFE_INTEGER
+    && Array.isArray(view.visible) && view.visible.length <= 100
+    && view.visible.every((seq, i, list) => validMessageSequence(seq) && seq !== Number.MAX_SAFE_INTEGER && (!i || seq > list[i - 1]));
+}
+
 export interface ConversationState {
   conversation_id: string;
   peer_account_id: string;
@@ -453,8 +504,12 @@ export function parseClientFrame(input: unknown): ClientFrame | null {
     case 'auth':
       return limit(frame.request_id, 64) && typeof frame.token === 'string' && frame.token.length <= 4096
         && limit(frame.device_id, 64) && frame.protocol === PROTOCOL_VERSION ? frame as ClientFrame : null;
+    case 'message.view':
+      return limit(frame.request_id, 64) && limit(frame.conversation_id, 64) && limit(frame.ciphertext, 4096) ? frame as ClientFrame : null;
+    case 'sync.accept':
+      return limit(frame.request_id, 64) && limit(frame.token, 64) ? frame as ClientFrame : null;
     case 'sync.request':
-      return limit(frame.request_id, 64) && Array.isArray(frame.cursors) && frame.cursors.length <= 200
+      return (frame.bounded === undefined || frame.bounded === true) && limit(frame.request_id, 64) && Array.isArray(frame.cursors) && frame.cursors.length <= 200
         && frame.cursors.every((item) => item && typeof item === 'object'
           && limit((item as Record<string, unknown>).conversation_id, 64)
           && Number.isSafeInteger((item as Record<string, unknown>).after_seq)

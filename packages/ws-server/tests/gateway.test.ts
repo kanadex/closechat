@@ -355,6 +355,123 @@ test('failed non-friend send emits a private system message without informing th
   assert.equal(b.frames.some(frame => frame.type === 'message.new' && frame.message.conversation_id === 'private'), false);
 });
 
+test('100000 queued messages require one sealed checkpoint, scoped to device, request and captured sequence', async t => {
+  const h = await harness();
+  t.after(() => h.close());
+  const append = (i: number) => h.store.append({ conversationId: 'conv-1', senderAccountId: 'acc-a', senderDeviceId: 'dev-a',
+    clientMsgId: 'pending-' + i, chatType: 'cloud', body: 'body-' + i, now: NOW });
+  for (let i = 1; i <= 100000; i++) await append(i);
+  const drain = h.store.drain.bind(h.store);
+  let drains = 0;
+  h.store.drain = (...args) => { drains++; return drain(...args); };
+  const client = await Client.open(h.url);
+  t.after(() => client.close());
+  await client.auth('token-b', 'dev-b');
+  const request = { type: 'sync.request', bounded: true, cursors: [{conversation_id:'conv-1', after_seq:0}] };
+  const get = async (id: string) => {
+    client.send({ ...request, request_id:id });
+    const frame = await client.next(f => f.type === 'sync.response' && f.request_id === id, id);
+    assert.equal(frame.messages.length, 0);
+    assert.equal(frame.more_pending, undefined);
+    assert.equal(frame.conversations[0].unread, 100000);
+    assert.ok(!JSON.stringify(frame).includes('body-'));
+    const data = JSON.parse(h.fixtures.get('dev-b')!.open(Buffer.from(frame.checkpoint.ciphertext, 'base64')).toString());
+    assert.deepEqual(data.heads, [{conversation_id:'conv-1', through:100000}]);
+    return data.token;
+  };
+  const stale = await get('before');
+  const token = await get('after');
+  assert.equal(drains, 0);
+  client.send({ type:'sync.accept', request_id:'after', token:stale });
+  await client.next(f => f.type === 'error' && f.code === 'invalid_frame', 'reject stale snapshot');
+  assert.equal((await drain('dev-b', 0, 1))[0]?.seq, 1);
+  await append(100001);
+  client.send({ type:'sync.accept', request_id:'after', token });
+  client.send({ type:'ping', nonce:'accepted' });
+  await client.next(f => f.type === 'pong', 'confirmation');
+  assert.deepEqual((await drain('dev-b', 0, 5)).map(m => m.seq), [100001]);
+  assert.equal((await drain('dev-b2', 0, 1))[0]?.seq, 1);
+  assert.equal((await h.store.conversationFor('acc-b', 'conv-1'))?.unread, 100001);
+});
+
+test('summary continuation advances across 201 conversations on one socket, without replaying full snapshots', async t => {
+  const h = await harness();
+  t.after(() => h.close());
+  for (let i = 0; i < 201; i++) {
+    const conversationId = 'room-' + String(i).padStart(3,'0');
+    h.store.addConversation(conversationId, ['acc-a','acc-b']);
+    await h.store.append({conversationId, senderAccountId:'acc-a',senderDeviceId:'dev-a',
+      clientMsgId:conversationId,chatType:'cloud',body:'pending ' + i,now:NOW});
+  }
+  const list = h.store.listConversations.bind(h.store);
+  h.store.listConversations = async account => (await list(account)).slice(0, 2);
+  const b = await Client.open(h.url);
+  t.after(() => b.close());
+  await b.auth('token-b','dev-b');
+  b.send({type:'sync.request', request_id:'rooms', bounded:true, cursors:[]});
+  const accepted = new Set<string>();
+  for (const kind of ['sync.response','sync.slice']) {
+    const frame = await b.next(f => f.type === kind, kind);
+    if (kind === 'sync.slice') {
+      assert.equal(frame.friends, undefined);
+      assert.equal(frame.messages, undefined);
+      assert.equal(frame.conversations.length,1);
+    }
+    const payload = JSON.parse(h.fixtures.get('dev-b')!.open(Buffer.from(frame.checkpoint.ciphertext,'base64')).toString());
+    assert.equal(payload.heads.length, kind === 'sync.slice' ? 1 : 200);
+    for (const head of payload.heads) {
+      assert.equal(accepted.has(head.conversation_id), false);
+      assert.ok(frame.conversations.some((row:{conversation_id:string}) => row.conversation_id === head.conversation_id));
+      accepted.add(head.conversation_id);
+    }
+    b.send({type:'sync.accept', request_id:'rooms',token:payload.token});
+  }
+  b.send({type:'ping',nonce:'done'});
+  await b.next(f => f.type === 'pong', 'done');
+  assert.equal(accepted.size,201);
+  assert.deepEqual(await h.store.drain('dev-b',0,1),[]);
+});
+
+test('view receipts preserve skipped replies, latest preview and account-wide counts', async t => {
+  const h = await harness();
+  t.after(() => h.close());
+  for (let seq = 1; seq <= 8; seq++) {
+    const author = seq === 1 ? 'b' : 'a';
+    await h.store.append({ conversationId:'conv-1', senderAccountId:'acc-' + author, senderDeviceId:'dev-' + author,
+      clientMsgId:'item-' + seq, chatType:'cloud', body:'row-' + seq, now:NOW,
+      ...([3, 6, 8].includes(seq) ? {replySeq:seq === 8 ? 2 : 1} : {}) });
+  }
+  const client = await Client.open(h.url);
+  t.after(() => client.close());
+  await client.auth('token-b','dev-b');
+  const fixture = h.fixtures.get('dev-b')!;
+  const view = async (pivot:number, visible:number[], count:number) => {
+    const body = {action:'view',conversation_id:'conv-1',pivot,visible};
+    client.send({type:'message.view',request_id:'read-' + pivot,conversation_id:'conv-1',
+      ciphertext:client.seal(fixture,Buffer.from(JSON.stringify(body))).toString('base64')});
+    const frame = await client.next(f => f.type === 'conversation.update' && f.conversation.unread === count, 'view ' + pivot);
+    assert.ok(!JSON.stringify(frame).includes('navigation'));
+    const preview = JSON.parse(fixture.open(Buffer.from(frame.conversation.last_message.ciphertext,'base64')).toString());
+    assert.equal(preview.text, 'row-8');
+    return preview.navigation;
+  };
+  assert.deepEqual(await view(7,[7,8],5), {pivot:7,first:2,last:6,reply:6,above:5,above_reply:6});
+  assert.deepEqual(await view(4,[4,5],3), {pivot:4,first:2,last:6,reply:6,above:2,above_reply:3});
+  assert.equal((await view(6,[6],2)).reply,3);
+  assert.equal((await view(3,[3,6,99],1)).reply,0);
+  for (const [i, visible] of [[2,2], [3,2], [0], [Number.MAX_SAFE_INTEGER], Array.from({length:101},(_,i)=>i+1)].entries()) {
+    const request_id = 'invalid-view-' + i;
+    const body = {action:'view',conversation_id:'conv-1',pivot:1,visible};
+    client.send({type:'message.view',request_id,conversation_id:'conv-1',
+      ciphertext:client.seal(fixture,Buffer.from(JSON.stringify(body))).toString('base64')});
+    const error = await client.next(f => f.type === 'error' && f.request_id === request_id, request_id);
+    assert.equal(error.code, 'invalid_frame');
+  }
+  assert.equal((await h.store.conversationFor('acc-b','conv-1'))?.unread,1);
+  assert.equal(await h.store.markVisible('stranger','conv-1',1,[2]),null);
+  assert.equal((await h.store.conversationFor('acc-a','conv-1'))?.unread,1);
+});
+
 test('offline acknowledgements advance batches through a later recall event', async (t) => {
   const h = await harness(2);
   t.after(() => h.close());
@@ -580,6 +697,17 @@ test('single and grouped forwards commit as sealed messages and retry idempotent
   assert.deepEqual(repeatedGroup.seqs, [6]);
   const history = await h.store.history('conv-1', { limit: 20, order: 'descending' });
   assert.equal(history.filter(row => row.seq === 6).length, 1);
+
+  b.send({ type: 'sync.request', bounded: true, request_id: 'subscribe-batch', cursors: [] });
+  await b.next(frame => frame.type === 'sync.response', 'batch negotiation');
+  const bulk = await forward('bulk', [1, 2], 'single');
+  const batch = await b.next(frame => frame.type === 'message.batch', 'batch forward');
+  assert.deepEqual(batch.messages.map((m: {seq:number}) => m.seq), bulk.seqs);
+  for (const message of batch.messages) {
+    const body = JSON.parse(receiver.open(Buffer.from(message.ciphertext, 'base64')).toString('utf8'));
+    assert.equal(body.forward_source.seq, message.seq - 6);
+  }
+  await a.next(frame => frame.type === 'message.new' && frame.message.seq === 8, 'legacy subscriber');
 
   a.send({ type: 'message.forward', request_id: 'bad', client_msg_id: 'bad', conversation_id: 'conv-1',
     source_conversation_id: 'conv-1', seqs: [1, 2], mode: 'group', include_source: true, ciphertext: 'AAAA' });

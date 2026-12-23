@@ -34,6 +34,7 @@ export class MemoryStore implements MessageStore {
   private readonly idempotency = new Map<string, StoredMessage>();
   private readonly queues = new Map<string, StoredMessage[]>();
   private readonly reads = new Map<string, number>();
+  private readonly seen = new Map<string, Set<number>>();
   private readonly friendPairs = new Map<string, Set<string>>();
   private readonly devices = new Map<string, string[]>();
   private readonly conversationFriends = new Set<string>();
@@ -300,7 +301,7 @@ export class MemoryStore implements MessageStore {
     return filtered.slice(0, query.limit).map(row => this.project(row));
   }
 
-  async conversationFor(accountId: string, conversationId: string): Promise<StoredConversationState | null> {
+  async conversationFor(accountId: string, conversationId: string, pivot = 0): Promise<StoredConversationState | null> {
     const conversation = this.conversations.get(conversationId);
     if (!conversation || !conversation.participants.includes(accountId)) return null;
     const peer = conversation.participants.find((id) => id !== accountId) ?? accountId;
@@ -309,16 +310,39 @@ export class MemoryStore implements MessageStore {
       (!row.audienceAccountId || row.audienceAccountId === accountId) && !deleted?.has(row.seq));
     const last = visibleRows.at(-1);
     const read = this.reads.get(accountId + '|' + conversationId) ?? 0;
+    const seen = this.seen.get(accountId + '|' + conversationId);
+    const unread = visibleRows.filter(m => m.seq > read && m.sender_account_id !== accountId && !m.content?.system
+      && !this.recalled.has(m.server_msg_id) && !seen?.has(m.seq));
+    const above = unread.filter(m => m.seq < pivot);
+    const reply = (m: StoredMessage) => m.content?.reply_to?.sender_account_id === accountId;
+    const navigation = { first: unread[0]?.seq ?? 0, last: unread.at(-1)?.seq ?? 0, reply: unread.findLast(reply)?.seq ?? 0,
+      pivot, above: above.length, above_reply: above.findLast(reply)?.seq ?? 0 };
     return {
       conversation_id: conversationId,
       peer_account_id: peer, peer_username: peer, peer_nickname: peer, peer_avatar: null,
       last_seq: last?.seq ?? 0,
       last_message_at: last?.created_at ?? conversation.createdAt,
-      last_message: last ? { seq: last.seq, text: preview(messageSummary(messageContent(this.project(last)))), at: last.created_at, sender_account_id: last.sender_account_id } : null,
-      unread: visibleRows.filter((m) => m.seq > read && m.sender_account_id !== accountId && !m.content?.system && !this.recalled.has(m.server_msg_id)).length,
+      last_message: last ? { seq: last.seq, text: preview(messageSummary(messageContent(this.project(last)))), at: last.created_at, sender_account_id: last.sender_account_id, navigation } : null,
+      unread: unread.length,
       is_friend: await this.isFriend(accountId, conversationId),
       presence: 'unknown',
     };
+  }
+
+  async readingPage(accountId: string, conversationId: string, first: number, last: number, page: number[]) {
+    if (!this.conversations.get(conversationId)?.participants.includes(accountId)) throw Error('not_a_member');
+    const seen = this.seen.get(accountId + '|' + conversationId);
+    const deleted = this.deletedFor(accountId, conversationId);
+    const before = page[0]!;
+    const eligible = (this.messages.get(conversationId) ?? []).filter(m =>
+      m.seq >= first && m.seq <= last && !seen?.has(m.seq) && !deleted?.has(m.seq)
+      && (!m.audienceAccountId || m.audienceAccountId === accountId) && m.sender_account_id !== accountId
+      && !m.content?.system && !this.recalled.has(m.server_msg_id));
+    const earlier = eligible.filter(m => m.seq < before);
+    const local = eligible.filter(m => page.includes(m.seq));
+    const reply = (m: StoredMessage) => m.content?.reply_to?.sender_account_id === accountId && !m.content.protected_by;
+    return { first, last, before, count: earlier.length, reply: earlier.findLast(reply)?.seq ?? 0,
+      incoming: local.map(m => m.seq), replies: local.filter(reply).map(m => m.seq) };
   }
 
   async listConversations(accountId: string): Promise<StoredConversationState[]> {
@@ -341,6 +365,33 @@ export class MemoryStore implements MessageStore {
     const state = await this.conversationFor(accountId, conversationId);
     if (!state) throw new Error('conversation_missing');
     return state;
+  }
+
+  async markVisible(accountId: string, conversationId: string, pivot: number, visible: number[]) {
+    if (!this.conversations.get(conversationId)?.participants.includes(accountId)) return null;
+    const key = accountId + '|' + conversationId;
+    const seen = this.seen.get(key) ?? new Set<number>();
+    const ids = new Set(visible);
+    for (const row of this.messages.get(conversationId) ?? []) {
+      if (ids.has(row.seq) && row.sender_account_id !== accountId && !row.content?.system &&
+          !this.deletedFor(accountId, conversationId)?.has(row.seq)) seen.add(row.seq);
+    }
+    this.seen.set(key, seen);
+    return this.conversationFor(accountId, conversationId, pivot);
+  }
+
+  async deliveryBacklog(deviceId: string, limit: number, afterConversation?: string) {
+    const queue = this.queues.get(deviceId) ?? [];
+    if (queue.length <= limit) return [];
+    const heads = new Map<string, number>();
+    for (const row of queue) heads.set(row.conversation_id, Math.max(heads.get(row.conversation_id) ?? 0, row.seq));
+    return [...heads.keys()].filter(id => !afterConversation || id > afterConversation).sort().slice(0, 201)
+      .map(conversation_id => ({ conversation_id, through: heads.get(conversation_id)! }));
+  }
+
+  async acceptBacklog(deviceId: string, heads: { conversation_id: string; through: number }[]) {
+    const covered = new Map(heads.map(head => [head.conversation_id, head.through]));
+    this.queues.set(deviceId, (this.queues.get(deviceId) ?? []).filter(row => row.seq > (covered.get(row.conversation_id) ?? 0)));
   }
 
   async confirmDelivery(deviceId: string, messageIds: readonly string[]): Promise<void> {

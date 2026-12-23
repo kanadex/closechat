@@ -167,7 +167,12 @@ export function isPendingSearch(action: SchemaAction): boolean {
     || action.sql.startsWith('CREATE INDEX `messages_search_backlog` ON `messages` '));
 }
 
+export function isPendingSeen(action: SchemaAction): boolean {
+  return action.table === 'message_seen' && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
+}
+
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
+  if (isPendingSeen(action)) return true;
   if (isDeferredStickerSetting(action) || isPendingPlugin(action) || isPendingSearch(action) || isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
   if (action.table !== 'messages') return false;

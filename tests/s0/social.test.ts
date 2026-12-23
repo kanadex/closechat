@@ -61,3 +61,49 @@ test('read updates retain presence and seal the summary for each receiving devic
     assert.ok(!JSON.stringify(summary).includes('private preview'));
   }
 });
+
+test('history returns a device-sealed visit index before and after the account receipt', async () => {
+  const navigation = {first:10,last:99999,reply:82000,above:0,above_reply:0,pivot:0};
+  const index = {first:10,last:99999,before:99998,count:60000,reply:82000,incoming:[99999],replies:[]};
+  let reads = 0, acknowledged = false;
+  const deps = {
+    store: {
+      friendsOf: async () => [],
+      conversationFor: async () => ({...state,last_seq:99999,unread:acknowledged?0:60001,
+        last_message:{seq:99999,text:'latest',sender_account_id:'peer',at:1,...(!acknowledged?{navigation}:{})}}),
+      history: async () => [{seq:99998},{seq:99999}],
+      readingPage: async (...args:unknown[]) => {
+        assert.deepEqual(args,['me',state.conversation_id,10,99999,[99998,99999]]);
+        reads++;
+        return index;
+      },
+    },
+    history: async () => [{seq:99998,ciphertext:'first'},{seq:99999,ciphertext:'last'}],
+    presence: async () => ({}),
+    sealForDevice: async (device:string,bytes:Buffer) => {
+      assert.equal(device,'desktop');
+      const payload = JSON.parse(bytes.toString());
+      if (payload.incoming) {
+        assert.deepEqual(payload,index);
+        return 'visit-packet';
+      }
+      return 'summary-packet';
+    },
+  } as unknown as SocialDeps;
+  const fetchPage = async (query: Record<string,string>) => {
+    const ctx:any = {method:'GET',path:EP.conversations.messages(state.conversation_id),request:{},
+      query,state:{requestId:'fixture'},set() {},get:()=>''};
+    assert.ok(await handleSocial(ctx,deps,{sub:'me',deviceId:'desktop'}));
+    return ctx;
+  };
+  assert.equal((await fetchPage({})).body.data.reading,undefined);
+  const first = (await fetchPage({reading:'1'})).body.data;
+  assert.deepEqual(first.reading,{ciphertext:'visit-packet'});
+  assert.ok(!JSON.stringify(first).includes('82000'));
+  acknowledged = true;
+  const older = (await fetchPage({reading:'1',reading_from:'10',reading_to:'99999'})).body.data;
+  assert.equal(older.conversation.unread,0);
+  assert.deepEqual(older.reading,first.reading);
+  assert.equal((await fetchPage({reading:'1',reading_from:'11',reading_to:'10'})).status,400);
+  assert.equal(reads,2);
+});

@@ -823,12 +823,38 @@ test('schema source is replayable and supports registration transactions', async
 
       const quote = await store.append({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
         clientMsgId: 'reply', chatType: 'cloud', body: 'Received', replySeq: localMessage.stored.seq, now: Date.now() });
+      const afterReply = await store.append({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
+        clientMsgId: 'after-reply', chatType: 'cloud', body: 'Newest', now: Date.now() });
+      const reader = credentials.get(owner)!.deviceId;
+      const queued = await store.deliveryBacklog(reader, 1);
+      assert.ok(queued.some(head => head.conversation_id === conversationId && head.through === afterReply.stored.seq));
+      const remainder = await store.deliveryBacklog(reader, 0, conversationId);
+      assert.deepEqual(remainder, queued.filter(head => head.conversation_id > conversationId));
+      const markers = await store.readingPage(owner, conversationId, quote.stored.seq, afterReply.stored.seq,
+        [quote.stored.seq, afterReply.stored.seq]);
+      assert.deepEqual(markers.incoming, [quote.stored.seq, afterReply.stored.seq]);
+      assert.deepEqual(markers.replies, [quote.stored.seq]);
+      const earlier = await store.readingPage(owner, conversationId, quote.stored.seq, afterReply.stored.seq, [afterReply.stored.seq]);
+      assert.equal(earlier.count, 1);
+      assert.equal(earlier.reply, quote.stored.seq);
+      const newest = await store.markVisible(owner, conversationId, afterReply.stored.seq, [afterReply.stored.seq]);
+      assert.equal(newest?.last_message?.text, 'Newest');
+      assert.equal(newest?.last_message?.navigation?.above_reply, quote.stored.seq);
+      const duplicateReceipt = await store.markVisible(owner, conversationId, afterReply.stored.seq, [afterReply.stored.seq]);
+      assert.equal(duplicateReceipt?.unread, newest?.unread);
+      const seen = await store.markVisible(owner, conversationId, quote.stored.seq, [quote.stored.seq]);
+      assert.equal(seen?.unread, newest!.unread - 1);
+      assert.notEqual(seen?.last_message?.navigation?.reply, quote.stored.seq);
       await assert.rejects(store.recall({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
         seq: localMessage.stored.seq, now: Date.now() }), /recall_forbidden/);
       const recall = { conversationId, senderAccountId: owner, senderDeviceId: credentials.get(owner)!.deviceId,
         seq: localMessage.stored.seq, now: Date.now() };
       const recalled = await Promise.all([store.recall(recall), store.recall(recall)]);
       assert.equal(recalled.filter(Boolean).length, 1);
+      await store.acceptBacklog(reader, queued.filter(head => head.conversation_id === conversationId));
+      const pending = await store.drain(reader, 0, 200);
+      assert.ok(pending.some(row => row.conversation_id === conversationId && row.seq === recalled.find(Boolean)!.seq));
+      assert.ok(!pending.some(row => row.conversation_id === conversationId && row.seq <= afterReply.stored.seq));
       assert.equal((await request(preview, peer)).status, 404);
       assert.equal((await request(original, peer)).status, 404);
       assert.equal((await request(EP.media.download(localImage.id, 'preview'), peer)).status, 404);

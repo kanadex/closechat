@@ -25,7 +25,10 @@ export async function projectConversation(
   let lastMessage: MessagePreview | null = null;
   if (preview) {
     lastMessage = { seq: preview.seq, at: preview.at, sender_account_id: preview.sender_account_id,
-      ciphertext: (await sealValue(seal, deviceId, preview.protected_by ? { text: '', protected_by: preview.protected_by } : { text: preview.text })).ciphertext };
+      ciphertext: (await sealValue(seal, deviceId, {
+        ...(preview.protected_by ? { text: '', protected_by: preview.protected_by } : { text: preview.text }),
+        ...(preview.navigation ? { navigation: preview.navigation } : {}),
+      })).ciphertext };
   }
   return { ...state, presence,
     peer_avatar: await projectAvatar(seal, state.peer_avatar, deviceId),

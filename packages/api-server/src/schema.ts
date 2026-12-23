@@ -246,6 +246,15 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       "KEY message_deliveries_pending (device_id, delivered_at)",
       "CONSTRAINT message_deliveries_conversation_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)",
     ] },
+    { name: 'message_seen', columns: {
+      account_id: 'BINARY(16) NOT NULL',
+      conversation_id: 'BINARY(16) NOT NULL',
+      seq: 'BIGINT UNSIGNED NOT NULL',
+    }, constraints: [
+      'PRIMARY KEY (account_id, conversation_id, seq)',
+      'CONSTRAINT message_seen_member_fk FOREIGN KEY (conversation_id, account_id) REFERENCES conversation_members (conversation_id, account_id)',
+      'CONSTRAINT message_seen_message_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)',
+    ] },
     { name: 'conversation_reads', columns: {
       account_id: "BINARY(16) NOT NULL",
       conversation_id: "BINARY(16) NOT NULL",

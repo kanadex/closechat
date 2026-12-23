@@ -8,7 +8,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import {
-  parseClientFrame, parseSendMessageBody, PROTOCOL_VERSION,
+  parseClientFrame, parseSendMessageBody, PROTOCOL_VERSION, validView, type SyncCheckpoint,
   type ClientFrame, type ConversationState, type DeliveredMessage, type DeviceCiphertext, type ErrorCode, type FriendState,
   type Presence, type ServerFrame,
 } from '@closechat/shared/protocol';
@@ -54,6 +54,9 @@ interface Session {
   lastMsgId: bigint;
   lastSeq: number;
   syncBatch?: { requestId: string; remaining: Set<string> };
+  checkpoint?: { value: SyncCheckpoint; after?: string };
+  syncEpoch?: symbol;
+  bounded?: boolean;
 }
 
 const AUTH_TIMEOUT_MS = 10_000;
@@ -197,6 +200,50 @@ export class ChatGateway {
       case 'sync.request':
         await this.onSync(session, frame);
         return;
+      case 'sync.accept': {
+        const checkpoint = session.checkpoint;
+        if (!checkpoint || checkpoint.value.request_id !== frame.request_id || checkpoint.value.token !== frame.token) {
+          this.fail(socket, 'invalid_frame', frame.request_id, 'Unknown checkpoint');
+          return;
+        }
+        delete session.checkpoint;
+        // Cleanup is idempotent and may span many short transactions. Keep the live socket responsive.
+        const epoch = session.syncEpoch;
+        void this.options.store.acceptBacklog(session.deviceId, checkpoint.value.heads).then(async () => {
+          if (!checkpoint.after || session.syncEpoch !== epoch || !await this.authorizedRecipient(session)) return;
+          const heads = await this.options.store.deliveryBacklog(session.deviceId, 0, checkpoint.after);
+          if (!heads.length || session.syncEpoch !== epoch) return;
+          const states = new Map<string, StoredConversationState>();
+          await this.includeSummaries(session, heads.slice(0, 200), states);
+          const conversations = await Promise.all([...states.values()].map(state =>
+            this.projectConversation(session.accountId, state, session.deviceId)));
+          if (!await this.authorizedRecipient(session) || session.syncEpoch !== epoch) return;
+          const packet = await this.createCheckpoint(session, frame.request_id, heads, states);
+          if (session.syncEpoch === epoch) this.send(socket, {
+            type: 'sync.slice', request_id: frame.request_id, conversations, checkpoint: packet,
+          });
+        }).catch(() => this.fail(socket, 'internal', frame.request_id, 'Checkpoint processing failed'));
+        return;
+      }
+      case 'message.view': {
+        const view = await this.openAction(session, frame.ciphertext);
+        if (!validView(view, frame.conversation_id)) {
+          this.fail(socket, 'invalid_frame', frame.request_id, 'Invalid reading window');
+          return;
+        }
+        const state = await this.options.store.markVisible(session.accountId, view.conversation_id, view.pivot, view.visible);
+        if (!state) {
+          this.fail(socket, 'not_a_member', frame.request_id, 'Reading window unavailable');
+          return;
+        }
+        const recipients = view.visible.length ? this.socketsOf(session.accountId) : [session];
+        for (const device of recipients) {
+          if (await this.authorizedRecipient(device)) this.send(device.socket, {
+            type: 'conversation.update', conversation: await this.projectConversation(session.accountId, state, device.deviceId),
+          });
+        }
+        return;
+      }
       case 'sync.ack': {
         const ids = [...new Set(frame.message_ids)].filter(id => session.offered.has(id));
         if (!ids.length) return;
@@ -531,7 +578,7 @@ export class ChatGateway {
       seqs: forwarded.messages.map(message => message.seq), duplicate: forwarded.duplicate,
     });
     if (!forwarded.duplicate) {
-      for (const message of forwarded.messages) await this.publishCommitted(message);
+      await this.publishBatch(forwarded.messages);
     }
   }
 
@@ -563,6 +610,7 @@ export class ChatGateway {
       conversation_id: frame.conversation_id, seqs: frame.seqs,
     });
     this.emit(session.accountId, { type: 'message.deleted', conversation_id: frame.conversation_id, seqs: frame.seqs });
+    await this.refreshSummary(session.accountId, frame.conversation_id);
   }
 
   private async onRestore(session: Session, frame: Extract<ClientFrame, { type: 'message.restore' }>): Promise<void> {
@@ -590,28 +638,65 @@ export class ChatGateway {
       conversation_id: frame.conversation_id, seqs: frame.seqs,
     });
     this.emit(session.accountId, { type: 'message.restored', conversation_id: frame.conversation_id, seqs: frame.seqs });
+    await this.refreshSummary(session.accountId, frame.conversation_id);
+  }
+
+  private async refreshSummary(accountId: string, conversationId: string) {
+    const state = await this.options.store.conversationFor(accountId, conversationId);
+    if (state) await this.emitForDevices(accountId, async deviceId => ({
+      type: 'conversation.update', conversation: await this.projectConversation(accountId, state, deviceId),
+    }));
   }
 
   async publishCommitted(stored: StoredMessage, participants?: string[]): Promise<void> {
-    participants ??= await this.options.store.participants(stored.conversation_id);
-    for (const accountId of participants) {
-      if (stored.audienceAccountId && stored.audienceAccountId !== accountId) continue;
+    await this.publishBatch([stored], participants);
+  }
+
+  private async publishBatch(batch: readonly StoredMessage[], participants?: string[]) {
+    if (!batch.length) return;
+    const conversationId = batch[0]!.conversation_id;
+    if (batch.some(row => row.conversation_id !== conversationId)) throw Error('mixed_conversations');
+    for (const accountId of participants ?? await this.options.store.participants(conversationId)) {
+      const visible = batch.filter(row => !row.audienceAccountId || row.audienceAccountId === accountId);
+      if (!visible.length) continue;
+      let state;
       for (const deviceId of await this.options.store.devicesOf(accountId)) {
         const live = this.byDevice.get(deviceId);
         if (!live || !await this.authorizedRecipient(live)) continue;
-        const sealed = await this.seal(stored, deviceId);
-        if (!sealed || !this.offer(live, stored.server_msg_id)) continue;
-        this.send(live.socket, { type: 'message.new', message: {
-          conversation_id: stored.conversation_id, server_msg_id: stored.server_msg_id,
-          ...(stored.sender_device_id === deviceId && stored.client_msg_id ? { client_msg_id: stored.client_msg_id } : {}), seq: stored.seq,
-          sender_account_id: stored.sender_account_id, sender_device_id: stored.sender_device_id,
-          chat_type: stored.chat_type, created_at: stored.created_at, ...sealed,
-          ...(stored.anchorSeq === undefined ? {} : { anchor_seq: stored.anchorSeq }),
-        } });
-        const conversation = await this.options.store.conversationFor(accountId, stored.conversation_id);
-        if (conversation) this.send(live.socket, { type: 'conversation.update', conversation: await this.projectConversation(accountId, conversation, deviceId) });
+        const messages = await this.prepareBatch(live, visible, null);
+        if (!messages) continue;
+        if (live.bounded && messages.length > 1) this.send(live.socket, { type: 'message.batch', messages });
+        else for (const message of messages) this.send(live.socket, { type: 'message.new', message });
+        state ??= await this.options.store.conversationFor(accountId, conversationId);
+        if (state) this.send(live.socket, { type: 'conversation.update', conversation: await this.projectConversation(accountId, state, deviceId) });
       }
     }
+  }
+
+  private async prepareBatch(session: Session, batch: readonly StoredMessage[], requestId: string | null) {
+    const messages: DeliveredMessage[] = [];
+    const store = this.options.store;
+    const sealedRows = store.sealHistoryForDevice
+      ? await store.sealHistoryForDevice(batch, session.deviceId, new Set())
+      : await Promise.all(batch.map(message => this.seal(message, session.deviceId)));
+    if (sealedRows.length !== batch.length || sealedRows.some(row => !row?.ciphertext)) {
+      this.fail(session.socket, 'internal', requestId, 'Delivery projection failed');
+      session.socket.close(1013, 'sync_failed');
+      return;
+    }
+    for (const [index, message] of batch.entries()) {
+      const sealed = sealedRows[index]!;
+      if (!this.offer(session, message.server_msg_id)) return;
+      messages.push({
+        conversation_id: message.conversation_id, server_msg_id: message.server_msg_id,
+        ...(message.sender_device_id === session.deviceId && message.client_msg_id ? { client_msg_id: message.client_msg_id } : {}), seq: message.seq,
+        sender_account_id: message.sender_account_id, sender_device_id: message.sender_device_id,
+        chat_type: message.chat_type, created_at: message.created_at, ciphertext: sealed.ciphertext,
+        ...(sealed.cache_tag ? { cache_tag: sealed.cache_tag } : {}),
+        ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),
+      });
+    }
+    return messages;
   }
 
   private offer(session: Session, messageId: string): boolean {
@@ -623,33 +708,50 @@ export class ChatGateway {
     return true;
   }
 
+  private async includeSummaries(session: Session, rows: readonly {conversation_id: string}[], indexed: Map<string, StoredConversationState>) {
+    const missing = [...new Set(rows.map(row => row.conversation_id))].filter(id => !indexed.has(id));
+    for (let i = 0; i < missing.length; i += 4) {
+      const states = await Promise.all(missing.slice(i, i + 4).map(id => this.options.store.conversationFor(session.accountId, id)));
+      for (const state of states) if (state) indexed.set(state.conversation_id, state);
+    }
+  }
+
+  private createCheckpoint(session: Session, request_id: string, heads: SyncCheckpoint['heads'], indexed: Map<string, StoredConversationState>) {
+    const value = { request_id, token: randomBytes(24).toString('hex'),
+      heads: heads.slice(0, 200).filter(head => indexed.has(head.conversation_id)) };
+    session.checkpoint = { value, ...(heads.length > 200 ? { after: heads[199]!.conversation_id } : {}) };
+    return this.sealValue(session.deviceId, value);
+  }
+
   private async onSync(session: Session, frame: Extract<ClientFrame, { type: 'sync.request' }>, continuation = false): Promise<void> {
     const pageSize = Math.min(this.options.historyPageSize ?? 200, 200);
     const collected = new Map<string, StoredMessage>();
-    const queued = await this.options.store.drain(session.deviceId, 0, pageSize + 1);
+    const store = this.options.store;
+    delete session.checkpoint;
+    session.syncEpoch = Symbol();
+    if (!continuation) session.bounded = frame.bounded === true;
+    const heads = frame.bounded ? await store.deliveryBacklog(session.deviceId, pageSize) : [];
+    const queued = heads.length ? [] : await store.drain(session.deviceId, 0, pageSize + 1);
+    const summaries = await store.listConversations(session.accountId);
+    const indexed = new Map(summaries.map(entry => [entry.conversation_id, entry]));
+    await this.includeSummaries(session, heads.length ? heads.slice(0, 200) : queued.slice(0, pageSize), indexed);
+    let rebuild = heads.length > 0;
     for (const message of queued.slice(0, pageSize)) collected.set(message.server_msg_id, message);
     for (const cursor of frame.cursors) {
-      if (collected.size >= pageSize) break;
-      const conversation = await this.options.store.conversationFor(session.accountId, cursor.conversation_id);
+      if (rebuild) break;
+      const conversation = indexed.get(cursor.conversation_id) ?? await store.conversationFor(session.accountId, cursor.conversation_id);
       if (!conversation) continue;
+      if (frame.bounded && conversation.last_seq - cursor.after_seq > pageSize) { rebuild = true; break; }
+      if (collected.size >= pageSize) break;
+      if (conversation.last_seq <= cursor.after_seq) continue;
       for (const message of await this.options.store.history(cursor.conversation_id, {
-        afterSeq: cursor.after_seq, limit: pageSize, order: 'ascending', viewerId: session.accountId,
+        afterSeq: cursor.after_seq, limit: pageSize - collected.size, order: 'ascending', viewerId: session.accountId,
       })) {
         collected.set(message.server_msg_id, message);
       }
     }
-    const messages: DeliveredMessage[] = [];
-    for (const message of [...collected.values()].slice(0, pageSize)) {
-      const sealed = await this.seal(message, session.deviceId);
-      if (!sealed || !this.offer(session, message.server_msg_id)) continue;
-      messages.push({
-        conversation_id: message.conversation_id, server_msg_id: message.server_msg_id,
-        ...(message.sender_device_id === session.deviceId && message.client_msg_id ? { client_msg_id: message.client_msg_id } : {}), seq: message.seq,
-        sender_account_id: message.sender_account_id, sender_device_id: message.sender_device_id,
-        chat_type: message.chat_type, created_at: message.created_at, ...sealed,
-        ...(message.anchorSeq === undefined ? {} : { anchor_seq: message.anchorSeq }),
-      });
-    }
+    const messages = await this.prepareBatch(session, [...collected.values()].slice(0, pageSize), frame.request_id);
+    if (!messages) return;
     if (queued.length > pageSize && messages.length) {
       session.syncBatch = { requestId: frame.request_id, remaining: new Set(messages.map(message => message.server_msg_id)) };
     } else delete session.syncBatch;
@@ -667,14 +769,16 @@ export class ChatGateway {
       avatar: await projectAvatar(this.sealBytes, friend.avatar, session.deviceId),
       presence: statuses[friend.account_id]!,
     })));
-    const conversations = await Promise.all((await this.options.store.listConversations(session.accountId))
+    const conversations = await Promise.all([...indexed.values()]
       .map(conversation => projectWire(conversation, conversation.is_friend ? statuses[conversation.peer_account_id] ?? 'unknown' : 'unknown',
         session.deviceId, this.sealBytes)));
     const deletedMessages = await this.options.store.deletedVisibility(session.accountId);
     const snapshot = continuation ? null : await this.options.store.protectedVisibility?.(session.accountId);
     const visibility = snapshot ? await this.sealValue(session.deviceId, snapshot) : undefined;
+    const checkpoint = rebuild ? await this.createCheckpoint(session, frame.request_id, heads, indexed) : undefined;
     this.send(session.socket, {
       type: 'sync.response', request_id: frame.request_id, messages, deleted_messages: deletedMessages,
+      ...(checkpoint ? { checkpoint } : {}),
       ...(visibility ? { visibility } : {}),
       ...(session.syncBatch ? { more_pending: true as const } : {}),
       conversations, friends: friendStates, requests: await Promise.all(requests.map(async request => ({
