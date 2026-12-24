@@ -80,6 +80,8 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 
 [设置原型](settings/index.html) 是离线静态页，覆盖桌面左栏与移动列表两种布局、资料概要、隐私、安全、本地缓存、缓存内容、个性化与关于。点击设置导航或卡片切换页面；窄屏进入子页后左栏隐藏，标题栏出现返回设置的入口。缓存页可以模拟清理本地缓存，个性化页可切换主题卡片和强调色，关于页的标志可拖动或用方向键旋转。正式设置缓存页还会用 `tabResume` 保存页号和滚动锚点，原型只演示视觉。
 
+本地缓存页头“清理缓存”覆盖所有本机副本。进入“查看缓存内容”，在图片卡展开“清理范围”，取消应保留三项，确认清理 30 天未使用的图片应剩两项，返回后聊天记录用量不变。原型以 12 月 24 日为模拟日期，刷新即复原。[正式页面](../../packages/frontend/src/pages/settings.tsx)按实际最近使用时间操作[本地加密缓存](../../docs/media/ENCRYPTED-MEDIA-CACHE.md#设置页入口)。
+
 设置原型的“消息”项目包含转发来源隐私、合并卡片预览和消息回收站入口；回收站合成数据允许逐条恢复。恢复仅演示当前账号的消息可见性变化，不操作媒体或云空间。正式目标路由为 `/settings/messages` 与 `/settings/messages/trash`，实现状态以[设置设计](../../docs/settings/SETTINGS-AND-PERSONALIZATION.md)和[消息卡片设计](../../docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)为准。
 
 | 原型里的东西 | 正式实现 |

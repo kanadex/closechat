@@ -10,6 +10,7 @@ export interface MediaCacheLimits {
 }
 
 export interface MediaCacheMeta {
+  gifTag?: string;
   source: string;
   key: string;
   scope: string;
@@ -33,6 +34,7 @@ export interface MediaCacheEntry {
 }
 
 export interface MediaCacheInput {
+  gifTag?: string;
   source: string;
   mediaId: string;
   variant: MediaVariant;
@@ -47,6 +49,7 @@ export interface MediaCacheStore {
   putKey(scope: string, key: CryptoKey): Promise<void>;
   getRecord(key: string): Promise<MediaCacheMeta | undefined>;
   findEnvelope(scope: string, variant: MediaVariant, digest: string): Promise<MediaCacheMeta | undefined>;
+  listOriginals?(scope: string): Promise<MediaCacheMeta[]>;
   putRecord(record: MediaCacheMeta): Promise<void>;
   deleteRecord(key: string): Promise<void>;
   listRecords(scope?: string): Promise<MediaCacheMeta[]>;
@@ -371,6 +374,12 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
     return request(records.index('envelope').get([scope, variant, digest]));
   }
 
+  async listOriginals(scope: string): Promise<MediaCacheMeta[]> {
+    const db = await this.database();
+    const index = db.transaction('records').objectStore('records').index('envelope');
+    return request(index.getAll(IDBKeyRange.bound([scope, 'original'], [scope, 'original', []])));
+  }
+
   async putRecord(record: MediaCacheMeta): Promise<void> {
     const db = await this.database();
     const tx = db.transaction('records', 'readwrite');
@@ -464,6 +473,8 @@ export class EncryptedMediaCache {
   private readonly limits: MediaCacheLimits;
   private readonly now: () => number;
   private readonly upgradeListeners = new Set<() => void>();
+  private readonly clearListeners = new Set<(cutoff: number) => void>();
+  private clearChannel: BroadcastChannel | undefined;
   // If IndexedDB is blocked, retain a bounded set of server envelopes, never the ticket or file key.
   private readonly volatile = new Map<string, { input: MediaCacheInput; envelope: Blob; used: number }>();
 
@@ -486,6 +497,34 @@ export class EncryptedMediaCache {
   onUpgradeSettled(listener: () => void) {
     this.upgradeListeners.add(listener);
     return () => { this.upgradeListeners.delete(listener); };
+  }
+
+  onImagesCleared(listener: (cutoff: number) => void) {
+    this.clearListeners.add(listener);
+    return () => { this.clearListeners.delete(listener); };
+  }
+
+  // 其他标签只失效当前作用域的内存。持久层由确认清理的页面操作一次。
+  private clearImageMemory(cutoff: number, broadcast: boolean) {
+    for (const [key, entry] of this.volatile) if (entry.used < cutoff) this.volatile.delete(key);
+    for (const listener of this.clearListeners) listener(cutoff);
+    if (broadcast) this.clearChannel?.postMessage(cutoff);
+  }
+
+  private followClears(scope: string | null) {
+    this.clearChannel?.close();
+    this.clearChannel = undefined;
+    if (!scope || typeof window === 'undefined' || typeof BroadcastChannel !== 'function') return;
+    try {
+      const channel = new BroadcastChannel('closechat-media-clear-v1:' + scope);
+      this.clearChannel = channel;
+      channel.onmessage = ({data}) => {
+        if (data !== Infinity && (!Number.isSafeInteger(data) || data < 0)) return;
+        void this.serial(async () => {
+          if (channel === this.clearChannel) this.clearImageMemory(data, false);
+        });
+      };
+    } catch { /* 站点策略禁用跨页通知时仍清理当前页面。 */ }
   }
 
   private async ensureKey(scope: string): Promise<CryptoKey | null> {
@@ -515,9 +554,11 @@ export class EncryptedMediaCache {
     await this.serial(async () => {
       this.generation = generation;
       if (this.scope === scope) return;
+      if (this.scope) this.originalListeners.clear();
       this.volatile.clear();
       this.keyPromises.clear();
       this.scope = scope;
+      this.followClears(scope);
       try { await this.store.deleteScopesExcept(scope); }
       catch { /* A blocked IndexedDB must not break authentication. */ }
     });
@@ -527,6 +568,8 @@ export class EncryptedMediaCache {
     await this.serial(async () => {
       const scope = this.scope;
       this.scope = null;
+      this.followClears(null);
+      this.originalListeners.clear();
       this.generation = '';
       this.volatile.clear();
       this.keyPromises.clear();
@@ -752,12 +795,31 @@ export class EncryptedMediaCache {
     }
   }
 
-  async has(mediaId: string, variant: MediaVariant): Promise<boolean> {
-    return this.serial(async () => {
-      if (!this.scope) return false;
-      const key = mediaCacheStorageKey(this.scope, mediaId, variant);
-      return !!await this.store.getRecord(key).catch(() => undefined);
+  private readonly originalListeners = new Set<(bytes: number) => void>();
+  private originalScan: Promise<Array<MediaCacheInput & { bytes: number }>> | undefined;
+
+  // 同批可见行共用一次原图索引读取。长度只筛选候选，播放前仍需票据和密文校验。
+  async originalCandidates(bytes: number) {
+    if (!this.originalScan) {
+      this.originalScan = this.serial(async () => {
+        const scope = this.scope;
+        if (!scope) return [];
+        const records = await (this.store.listOriginals?.(scope) ?? this.store.listRecords(scope)).catch(() => []);
+        const memory = Array.from(this.volatile.values(), ({input, envelope}) =>
+          ({...input, bytes: envelope.size - 29}));
+        return [...memory, ...records.filter(row => row.scope === scope)];
+      }).finally(() => { this.originalScan = undefined; });
+    }
+    return (await this.originalScan).filter(row => row.variant === 'original' && row.bytes === bytes);
+  }
+
+  watchOriginal(bytes: number, ready: () => void) {
+    const listener = (size: number) => { if (size === bytes) ready(); };
+    this.originalListeners.add(listener);
+    void this.originalCandidates(bytes).then(rows => {
+      if (rows.length && this.originalListeners.has(listener)) ready();
     });
+    return () => { this.originalListeners.delete(listener); };
   }
 
   async read(input: MediaCacheInput, signal?: AbortSignal, allowEquivalent = false): Promise<Blob | null> {
@@ -813,12 +875,12 @@ export class EncryptedMediaCache {
       if (!this.scope || signal?.aborted) return false;
       const scope = this.scope;
       const key = this.keyFor(input);
-      let needsFallback = false;
+      let state: 'invalid' | 'fallback' | 'stored' = 'invalid';
       try {
         const plain = await blob.arrayBuffer();
         const bytes = new Uint8Array(plain);
         if (!bytes.byteLength || bytes.byteLength > this.limits.maxBytes || !envelope(bytes)) return false;
-        needsFallback = true;
+        state = 'fallback';
         const encryptionKey = await this.ensureKey(scope);
         if (!encryptionKey) return false;
         const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -826,6 +888,7 @@ export class EncryptedMediaCache {
           additionalData: mediaCacheAad(scope, input.mediaId, input.variant, input.digest) }, encryptionKey, plain);
         const stamp = this.now();
         const record: MediaCacheMeta = { key, scope, mediaId: input.mediaId, variant: input.variant,
+          ...(input.gifTag ? { gifTag: input.gifTag } : {}),
           source:input.source,digest: input.digest, bytes: bytes.byteLength-29, storedBytes: ciphertext.byteLength + iv.byteLength,
           createdAt: stamp, lastAccessed: stamp };
         try {
@@ -842,13 +905,17 @@ export class EncryptedMediaCache {
           } catch { try { await this.removeRecord(key); } catch { /* Best effort cleanup. */ } return false; }
         }
         try { await this.trimScope(scope, key); } catch { /* The next write or scope cleanup retries reclamation. */ }
-        needsFallback = false;
+        state = 'stored';
         this.volatile.delete(input.variant + '/' + input.digest);
         return true;
       } catch {
         return false;
       } finally {
-        if (needsFallback && !signal?.aborted) this.retain(input, blob);
+        if (state === 'fallback' && !signal?.aborted) this.retain(input, blob);
+        if (input.variant === 'original' && !signal?.aborted &&
+            (state === 'stored' || (state === 'fallback' && this.volatile.has('original/' + input.digest)))) {
+          for (const listener of this.originalListeners) listener(blob.size - 29);
+        }
       }
     });
   }
@@ -937,10 +1004,9 @@ export class EncryptedMediaCache {
 
   async clearAll(): Promise<void> {
     await this.serial(async () => {
-      this.volatile.clear();
       this.keyPromises.clear();
-      if (!this.scope) return;
-      await this.store.deleteScope(this.scope);
+      if (this.scope) await this.store.deleteScope(this.scope);
+      this.clearImageMemory(Infinity, true);
     });
   }
 
@@ -948,12 +1014,12 @@ export class EncryptedMediaCache {
     return this.serial(async () => {
       if (!this.scope) return 0;
       const cutoff = ageMs === 0 && kind === 'images' ? Infinity : cacheCutoff(this.now(), ageMs);
-      for (const [key, entry] of this.volatile) if (entry.used < cutoff) this.volatile.delete(key);
       const records = await this.store.listRecords(this.scope);
       let removed = kind === 'images' ? 0 : await this.dropSnapshots({before: cutoff});
       for (const record of records) {
         if (record.lastAccessed < cutoff) { await this.removeRecord(record.key); removed++; }
       }
+      this.clearImageMemory(cutoff, true);
       return removed;
     });
   }

@@ -27,6 +27,7 @@
     .danger { margin-top: auto; color: var(--danger) !important; }
     .content { padding: 26px; min-width: 0; }
     .content-head { display: flex; align-items: center; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+    .content-head [data-action] { margin-left: auto; cursor: pointer; }
     .back { border: 0; background: transparent; color: var(--brand); padding: 0; display: none; }
     h2 { margin: 0; font-size: 22px; }
     .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
@@ -152,7 +153,9 @@
       </nav>
     </aside>
     <main class="content">
-      <div class="content-head"><button class="back" type="button" data-page="home">返回设置</button><h2 id="title">设置</h2></div>
+      <div class="content-head"><button class="back" type="button" data-page="home">返回设置</button><h2 id="title">设置</h2>
+        <button class="button hidden" type="button" data-action="all" aria-haspopup="menu">清理缓存 ⌄</button>
+      </div>
 
       <section data-view="home">
         <div class="card"><div class="row"><span class="avatar">K</span><div><strong>Kanadex</strong><br><span class="muted">kanadex</span></div></div><span class="notice">桌面端左侧常驻设置导航，移动端先显示这一页列表。</span></div>
@@ -214,6 +217,9 @@
       </dialog>
       <section data-view="cache" class="hidden">
         <div class="card"><div class="row between"><strong>加密图片缓存</strong><button class="button" aria-label="图片缓存操作" data-action="images">…</button></div>
+          <div class="row between"><span id="imageCount">已用 61.2 MiB，共 3 项</span>
+            <button type="button" class="button" data-action="images" aria-haspopup="menu">清理范围 ⌄</button>
+          </div>
           <span class="notice" id="clearNotice">清理图片副本会保留聊天记录和云端文件。</span></div>
         <div id="cacheRows">
           <div class="cache-row" data-age="8"><span><span class="pill">预览图</span> 7df3c1a2…</span><span>12.4 MiB</span><span class="muted">上周使用</span></div>
@@ -317,6 +323,7 @@
     const checkedChats = new Set();
     const selectChats = document.getElementById('selectChats');
     const chats = [{name:'Lin', time:19, size:96}, {name:'Alex', time:23, size:21}, {name:'Mina', time:20, size:48}];
+    let catalogSize = 8;
     let sort = 'size', order = -1;
     function syncChats() {
       selectChats.indeterminate = checkedChats.size > 0 && checkedChats.size < chats.length;
@@ -325,8 +332,9 @@
       document.querySelector('[data-action=batch]').disabled = !checkedChats.size;
     }
     function drawChats() {
-      const total = chats.reduce((n,c) => n + c.size, 8);
+      const total = chats.reduce((n,c) => n + c.size, catalogSize);
       document.getElementById('historyTotal').textContent = '已用 ' + total + ' MiB / 320 MiB';
+      document.querySelector('[data-action=all]').disabled = !total && !document.querySelector('#cacheRows .cache-row');
       document.getElementById('historyMeter').style.width = total / 320 * 100 + '%';
       for (const button of document.querySelectorAll('[data-sort]')) {
         const active = button.dataset.sort === sort;
@@ -364,17 +372,19 @@
       dismiss(false);
       owner = button;
       button.setAttribute('aria-expanded','true');
-      const images = button.dataset.action === 'images';
+      const all = button.dataset.action === 'all';
+      const images = all || button.dataset.action === 'images';
       const selected = button.dataset.action === 'batch' ? [...checkedChats] : chats.filter(c=>c.name===button.dataset.name);
       choices.replaceChildren(...(images ? [7,30,0] : [0]).map(days => {
         const action = document.createElement('button');
         action.setAttribute('role','menuitem');
-        action.textContent = images ? days ? '清理 '+days+' 天未使用的缓存' : '清理全部图片缓存'
+        action.textContent = images ? days ? '清理 '+days+' 天未使用的缓存' : all ? '清理全部本地缓存' : '清理全部图片缓存'
           : button.dataset.action === 'batch' ? '清理所选会话' : '清理此会话';
         action.onclick = () => {
           dismiss(true);
           cacheDialog.returnValue = '';
-          cacheDialog.querySelector('p').textContent = action.textContent+'？仅影响本机副本。';
+          cacheDialog.querySelector('p').textContent = action.textContent+'？'+(all ? '包含本机聊天记录、图片和表情副本。'
+            : images ? '聊天记录缓存会保留。' : '图片和表情目录会保留。')+'云端数据不受影响。';
           cacheDialog.onclose = () => {
             if (cacheDialog.returnValue !== 'clear') return;
             if (images) {
@@ -385,10 +395,14 @@
               }
               document.getElementById('imageTotal').textContent = '已用 '+size.toFixed(1)+' MiB / 256 MiB';
               document.getElementById('imageMeter').style.width = size / 256 * 100 + '%';
-            } else {
-              for (const chat of selected) { chats.splice(chats.indexOf(chat),1); checkedChats.delete(chat); }
-              drawChats();
+              const count = document.querySelectorAll('#cacheRows .cache-row').length;
+              document.getElementById('imageCount').textContent = '已用 '+size.toFixed(1)+' MiB，共 '+count+' 项';
+              for (const trigger of document.querySelectorAll('[data-action=images]')) trigger.disabled = !count;
             }
+            if (all && !days) catalogSize = 0;
+            const targets = all ? chats.filter(c => 24 - c.time >= days) : selected;
+            for (const chat of targets) { chats.splice(chats.indexOf(chat),1); checkedChats.delete(chat); }
+            drawChats();
           };
           cacheDialog.showModal();
         };
@@ -405,6 +419,7 @@
       document.querySelectorAll('[data-view]').forEach(node => node.classList.toggle('hidden', node.dataset.view !== page));
       document.querySelectorAll('.nav button[data-page]').forEach(node => node.setAttribute('aria-current', node.dataset.page === page || (['cache','history'].includes(page) && node.dataset.page === 'data') || (page === 'trash' && node.dataset.page === 'messages') ? 'page' : 'false'));
       document.getElementById('title').textContent = titles[page] || '设置';
+      document.querySelector('[data-action=all]').classList.toggle('hidden', page !== 'data');
       side.classList.toggle('subpage', page !== 'home');
       const back = document.querySelector('.back');
       back.classList.toggle('hidden', page === 'home');

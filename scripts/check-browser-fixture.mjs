@@ -15,6 +15,8 @@ import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 import { encodePlaintext, sealMessage } from '../packages/shared/src/crypto.ts';
 import { encryptImageVariant } from '../packages/frontend/src/image-upload.ts';
+import { randomBytes } from 'node:crypto';
+import sharp from '../packages/api-server/node_modules/sharp/lib/index.js';
 
 const page_html = `<!doctype html><meta charset="utf-8">
 <style>
@@ -547,10 +549,20 @@ check('cache prototype separates per-conversation actions from image cleanup', a
   await page.locator('.back').click();
   assert((await page.locator('#historyTotal').innerText()).includes('29 MiB / 320 MiB'), 'lost directory total');
   await page.locator('[data-page=cache]').click();
-  await page.locator('[data-action=images]').click();
+  await page.getByRole('button',{name:'图片缓存操作'}).click();
+  await page.getByRole('menuitem',{name:/30 天/}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'取消'}).click();
+  await page.locator('#imageCount').filter({hasText:/共 3 项/}).waitFor();
+  await page.getByRole('button',{name:/清理范围/}).click();
   await page.getByRole('menuitem',{name:/30 天/}).click();
   await page.getByRole('dialog').getByRole('button',{name:'清理'}).click();
   await page.waitForFunction(()=>document.querySelectorAll('#cacheRows .cache-row').length===2);
+  await page.locator('.back').click();
+  assert((await page.locator('#historyTotal').innerText()).includes('29 MiB / 320 MiB'), 'image cleanup lost history');
+  await page.getByRole('button',{name:/清理缓存/}).click();
+  await page.getByRole('menuitem',{name:'清理全部本地缓存'}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'清理'}).click();
+  await page.waitForFunction(()=>!document.querySelector('#cacheRows .cache-row') && !document.querySelector('.history-entry'));
 });
 
 check('settings prototype message page opens the trash and restores synthetic messages', async page => {
@@ -683,6 +695,7 @@ async function openHost(page, path) {
       import { socketStore } from './socket.ts';
       import { useStore } from './stores.ts';
       import { StickerPicker } from './pages/sticker-panel.tsx';
+      import { ImageFrame } from './pages/chat-images.tsx';
       import { cacheSource, mediaCache } from './media-cache.ts';
       import { prepareAndUploadImage, prepareAndUploadSticker } from './image-upload.ts';
       import { api } from './api.ts';
@@ -694,6 +707,7 @@ async function openHost(page, path) {
         invalidateStickers, openLibrary: async () => {
           await mediaCache.activateScope('account:device','generation');
           sessionStore.set({phase:'authenticated',identity:{account_id:'account',device_id:'device',session_id:'session'},
+            profile:{account_id:'account',nickname:'Fixture',username:'fixture'},
             device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}});
           navigate('/library');
         } };
@@ -733,6 +747,8 @@ async function openHost(page, path) {
         if(path === '/reading') return <Reading/>;
         if(path === '/media-cache') return null;
         if(path === '/library') return <div style={{width:360,height:390}}>
+          {window.fixtureMedia?.frames?.map(attachment =>
+            <ImageFrame key={attachment.id} attachment={attachment} onOpen={()=>{}} />)}
           <StickerPicker gif canSend conversationId="fixture" onClose={()=>navigate('/media-cache')} renderPanel={panel=>panel} />
         </div>;
         if(path === '/composer') return <div data-chat-stage style={{position:'fixed',inset:0}}>
@@ -1563,6 +1579,69 @@ check('history selection follows groups across pages, sorting and missing peers'
   assert(ok,'wrong group or inconsistent total after cross-page cleanup');
 });
 
+for (const mobile of [false,true]) check('visible cache cleanup preserves history and respects age '+(mobile?'touch':'desktop'), async page => {
+  await openHost(page,'/media-cache');
+  await page.waitForFunction(()=>!!window.fixtureMedia);
+  const before = await page.evaluate(async () => {
+    const {mediaCache:cache} = window.fixtureMedia;
+    const scope = 'fixture:device';
+    await cache.activateScope(scope,'generation');
+    await cache.saveHistory('private','generation',[{seq:1,sender:'fixture',at:10,ciphertext:'opaque',cache_tag:'x'.repeat(43)}]);
+    await cache.saveCatalog(scope,{stickers:[],revision:'e'.repeat(64)});
+    for (const [index,days] of [35,9,0].entries()) {
+      const saved = await cache.write({mediaId:'sticker/age'+days,source:'fixture',
+        variant:index===1?'preview':'original',digest:String(index).repeat(64)}, new Blob([new Uint8Array(33).fill(1)]));
+      if (!saved) throw Error('missing image fixture');
+    }
+    const request = indexedDB.open('closechat-media-cache');
+    const db = await new Promise((resolve,reject)=>{
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
+    const tx = db.transaction('records','readwrite');
+    const cursor = tx.objectStore('records').openCursor();
+    cursor.onsuccess = () => {
+      const row = cursor.result;
+      if (!row) return;
+      const days = Number(row.value.mediaId.slice('sticker/age'.length));
+      row.update({...row.value,lastAccessed:Date.now()-days*86400000});
+      row.continue();
+    };
+    await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+    db.close();
+    const snapshots = await cache.snapshotTotal();
+    window.go('/settings/data');
+    return snapshots;
+  });
+  const press = locator => mobile ? locator.tap() : locator.click();
+  const global = page.getByRole('button',{name:'本地缓存操作',exact:true});
+  await global.filter({hasText:'清理缓存'}).waitFor();
+  await press(page.getByRole('link',{name:/查看缓存内容/}));
+  const card = page.locator('[data-settings-group="加密图片缓存"]');
+  const ranges = card.getByRole('button',{name:'清理范围',exact:true});
+  await card.getByText(/共 3 项/).waitFor();
+  assert((await ranges.innerText()).includes('清理范围') &&
+    await card.evaluate(el=>el.scrollWidth<=el.clientWidth), 'missing range control or horizontal overflow');
+  const dialog = page.getByRole('dialog');
+  for (const [days,action,left] of [[0,'取消',3],[30,'清理',2],[7,'清理',1],[0,'清理',0]]) {
+    if (mobile) await ranges.tap();
+    else await ranges.press('Enter');
+    const name = days ? '清理 '+days+' 天未使用的缓存' : '清理全部图片缓存';
+    await press(page.getByRole('menuitem',{name,exact:true}));
+    await dialog.getByText(/聊天记录缓存会保留/).waitFor();
+    await press(dialog.getByRole('button',{name:action,exact:true}));
+    await dialog.waitFor({state:'hidden'});
+    await card.getByText(new RegExp('共 '+left+' 项')).waitFor();
+    const after = await page.evaluate(async () => {
+      const cache=window.fixtureMedia.mediaCache;
+      return {images:(await cache.stats()).entries,snapshots:await cache.snapshotTotal()};
+    });
+    assert(after.images===left && JSON.stringify(after.snapshots)===JSON.stringify(before),
+      'cleanup changed the wrong records '+JSON.stringify(after));
+  }
+  assert(await ranges.isDisabled(),'empty image cleanup still enabled');
+},mobile ? {...phone,viewport:{width:320,height:720}} : {});
+
 for (const mobile of [false,true]) check('history management with avatars, ordering and confirmed selection '+(mobile?'touch':'desktop'), async page => {
   await openHost(page,'/media-cache');
   await page.waitForFunction(()=>!!window.fixtureMedia);
@@ -1722,6 +1801,231 @@ for (const version of [2,3]) check('WebP media cache upgrades version '+version+
   }, version);
   assert(result.size===33 && result.entries===1 && result.catalog>0,'v'+version+' envelope upgrade '+JSON.stringify(result));
 });
+
+for (const large of [true,false]) check(large
+  ? 'one large GIF download unlocks visible aliases and separately sealed library art'
+  : 'small GIF library first shares encrypted originals and downloads again only after cleanup', async page => {
+  await openHost(page, '/media-cache');
+  const packet = data => sealMessage(Buffer.alloc(256,5), encodePlaintext(
+    {salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0}, Buffer.from(JSON.stringify(data))), 'server-to-client').toString('base64');
+  const width = large ? 960 : 96;
+  const gif = await sharp(randomBytes(width*width*6), {raw:{width,height:width*2,pageHeight:width,channels:3}})
+    .gif({delay:[100,140],loop:0,effort:1,dither:0}).toBuffer();
+  assert((gif.length>1572864)===large,'unexpected multi-frame GIF size');
+  const item = {kind:'image',mime:'image/gif',bytes:gif.length,width,height:width};
+  const pixel = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA','base64');
+  const objects = new Map();
+  for (const name of ['preview','message','library','different']) {
+    const key = randomBytes(32).toString('base64');
+    const object_key = name + '.enc';
+    const data = name==='preview' ? pixel : Buffer.from(gif);
+    if (name==='different') data[13] ^= 1;
+    const {envelope,sha256} = await encryptImageVariant(key,object_key,Uint8Array.from(data).buffer);
+    objects.set(name,{key,object_key,sha256,size:envelope.size,body:Buffer.from(await envelope.arrayBuffer())});
+  }
+  const tickets = [], downloads = [];
+  let denySource = false;
+  await page.route('**/stickers',route=>route.fulfill({json:{data:{packet:packet({
+    revision:'c'.repeat(64),stickers:[{...item,id:'library'},{...item,id:'different'}]})}}}));
+  await page.route(/\/(media|stickers)\/[^/]+\/(original|preview)\/ticket$/,async route=>{
+    const [kind,id,variant] = new URL(route.request().url()).pathname.split('/').slice(-4);
+    const original = variant==='original';
+    if (original) tickets.push(id);
+    if (original && (id==='denied' || (denySource && kind==='media'))) {
+      return route.fulfill({status:404,json:{code:'not_found',message:'unavailable'}});
+    }
+    const name = !original ? 'preview' : kind==='media' ? 'message' : id;
+    const {body,...object} = objects.get(name);
+    const ticket = { ...object, variant, mime:original?'image/gif':'image/webp',
+      ...(original?{gif_tag:(id==='different'?'b':'a').repeat(64)}:{}),
+      ...(kind==='media'?{media_id:id,source:{conversation:'fixture',seq:id==='first'?1:2}}:{sticker_id:id}),
+      direct_url:'https://fixture.test/gif-bucket/'+name };
+    await route.fulfill({json:{data:{ciphertext:packet(ticket)}}});
+  });
+  await page.route('**/gif-bucket/*',route=>{
+    const name = route.request().url().split('/').at(-1);
+    if (name!=='preview') downloads.push(name);
+    return route.fulfill({contentType:'application/octet-stream',body:objects.get(name).body});
+  });
+  await page.route(/\/(media|stickers)\/[^/]+\/original$/,route=>{
+    downloads.push('relay');
+    return route.fulfill({status:404});
+  });
+  const mount = async ids => {
+    await page.waitForFunction(()=>!!window.fixtureMedia);
+    await page.evaluate(({ids,item})=>{
+      window.fixtureMedia.frames=ids.map(id=>({...item,id,...(id==='first'?{}:{presentation:'sticker'})}));
+      return window.fixtureMedia.openLibrary();
+    },{ids,item});
+  };
+  const frame = id => page.locator('[data-media-preview="'+id+'"]');
+  const tile = page.locator('[data-library-grid] img');
+  const playing = async id => frame(id).locator('[data-gif="playing"]').waitFor({timeout:6000});
+  const libraryPlaying = async () => {
+    await page.waitForFunction(({width,large})=>{
+      const [first,other]=document.querySelectorAll('[data-library-grid] img');
+      return first?.naturalWidth===width && other?.naturalWidth===(large ? 1 : width);
+    },{width,large},{timeout:6000});
+    const types = await tile.evaluateAll(images=>Promise.all(images.map(async img=>(await (await fetch(img.src)).blob()).type)));
+    assert(types.join()===(large?'image/gif,image/webp':'image/gif,image/gif'),'wrong library variants '+types);
+  };
+  if (!large) {
+    await mount([]);
+    await libraryPlaying();
+    const reopen = async clear => {
+      await page.evaluate(()=>window.go('/media-cache'));
+      await tile.first().waitFor({state:'detached'});
+      if (clear) {
+        const count = await page.evaluate(async()=>{
+          const cache=window.fixtureMedia.mediaCache;
+          await cache.clearOlderThan(0,'images');
+          return (await cache.stats()).entries;
+        });
+        assert(count===0,'images remained after cleanup');
+      }
+      await page.evaluate(item=>{
+        window.fixtureMedia.frames=[{...item,id:'fresh'}];
+        window.go('/library');
+      },item);
+      await playing('fresh');
+      await libraryPlaying();
+      return page.evaluate(async bytes=>(await window.fixtureMedia.mediaCache.originalCandidates(bytes)).map(row=>row.mediaId),item.bytes);
+    };
+    const warm=await reopen(false);
+    assert(warm.length===2 && warm.includes('sticker/library') && warm.includes('sticker/different') &&
+      downloads.length===2 && !downloads.includes('message'),'library original duplicated '+JSON.stringify({warm,downloads}));
+    const cold=await reopen(true);
+    assert(cold.length===2 && downloads.length===4 && downloads.filter(name=>name==='different').length===2,
+      'wrong number of originals after clearing and reopening '+JSON.stringify({cold,downloads}));
+    return;
+  }
+  await mount(['first','repeat','denied']);
+  await tile.nth(1).waitFor();
+  await frame('repeat').locator('[data-gif="poster"]').waitFor();
+  assert(!tickets.length && !downloads.length,'cold posters fetched originals');
+  await frame('first').getByRole('button',{name:/加载动图/}).click();
+  await playing('first');
+  await playing('repeat');
+  await libraryPlaying();
+  assert(tickets.includes('repeat') && tickets.includes('library') && tickets.includes('denied'),'missing independent authorization');
+  assert(await frame('denied').locator('[data-gif="poster"]').count()===1,'denied ID played');
+  assert(downloads.join()==='message','unexpected network read '+downloads);
+  const temporary = await page.evaluate(async () => {
+    const {api,mediaCache} = window.fixtureMedia;
+    const probe = api.image('temporary','original',new Uint8Array(256).fill(5),
+      new AbortController().signal,undefined,'only-this-message',true);
+    const miss = await probe.then(()=>false,error=>error.message==='media_cache_miss');
+    const originals = (await mediaCache.stats()).original;
+    // 模拟升级前保存的原图，仅保留密文摘要和旧的来源字段。
+    const db = await new Promise((resolve,reject)=>{
+      const open = indexedDB.open('closechat-media-cache');
+      open.onsuccess = ()=>resolve(open.result);
+      open.onerror = ()=>reject(open.error);
+    });
+    await new Promise((resolve,reject)=>{
+      const tx = db.transaction('records','readwrite');
+      const records = tx.objectStore('records');
+      const all = records.getAll();
+      all.onsuccess = ()=>{
+        for (const row of all.result) {
+          if (row.variant==='original') { delete row.gifTag; records.put(row); }
+        }
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = ()=>reject(tx.error);
+    });
+    db.close();
+    return {miss,originals};
+  });
+  assert(temporary.miss && temporary.originals.entries===1,'temporary access or duplicate cached originals '+JSON.stringify(temporary));
+  const reload = async () => {
+    await page.evaluate(()=>history.replaceState(null,'','/media-cache'));
+    await page.reload();
+  };
+  await reload();
+  await mount(['fresh']);
+  await playing('fresh');
+  await libraryPlaying();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await frame('fresh').locator('[data-gif="poster"]').waitFor();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await playing('fresh');
+  const assertCleared = async () => {
+    await frame('fresh').locator('[data-gif="poster"]').waitFor();
+    await page.waitForFunction(()=>document.querySelector('[data-library-grid] img')?.naturalWidth===1);
+    assert(await tile.first().evaluate(async img=>(await (await fetch(img.src)).blob()).type)==='image/webp','library did not release GIF');
+    assert(await page.evaluate(async()=>!(await window.fixtureMedia.mediaCache.stats()).original.entries),'retained encrypted GIF');
+  };
+  const settings = await page.context().newPage();
+  try {
+    await openHost(settings,'/media-cache');
+    await settings.waitForFunction(()=>!!window.fixtureMedia);
+    await settings.evaluate(async()=>{
+      await window.fixtureMedia.mediaCache.activateScope('account:device','generation');
+      window.go('/settings/data');
+    });
+    await settings.getByRole('button',{name:'本地缓存操作'}).click();
+    await settings.getByRole('menuitem',{name:'清理全部本地缓存'}).click();
+    await settings.getByRole('dialog').getByRole('button',{name:'清理',exact:true}).click();
+    await assertCleared();
+  } finally { await settings.close(); }
+  assert(downloads.join()==='message','cache clear downloaded an object '+downloads);
+  await frame('fresh').getByRole('button',{name:/加载动图/}).click();
+  await playing('fresh');
+  await libraryPlaying();
+  await page.evaluate(()=>window.go('/settings/data/cache-content'));
+  await page.getByRole('button',{name:'清理范围',exact:true}).click();
+  await page.getByRole('menuitem',{name:'清理全部图片缓存'}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'清理',exact:true}).click();
+  await page.getByText(/共 0 项/).waitFor();
+  await page.evaluate(()=>window.go('/library'));
+  await assertCleared();
+  assert(downloads.join()==='message,message','old memory cache survived or cleanup fetched an original '+downloads);
+  await frame('fresh').getByRole('button',{name:/加载动图/}).click();
+  await playing('fresh');
+  await libraryPlaying();
+  await reload();
+  denySource = true;
+  await mount([]);
+  await tile.first().waitFor();
+  const removed = await page.evaluate(async()=>{
+    const end = performance.now()+6000;
+    do {
+      if (!(await window.fixtureMedia.mediaCache.stats()).original.entries) return true;
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    } while(performance.now()<end);
+    return false;
+  });
+  assert(removed,'rejected source was not evicted');
+  assert(await tile.first().evaluate(async img=>(await (await fetch(img.src)).blob()).type)==='image/webp','revoked source reused');
+  assert(downloads.join()==='message,message,message','cache probe downloaded an object '+downloads);
+  denySource = false;
+  await page.evaluate(()=>window.go('/media-cache'));
+  await tile.first().waitFor({state:'detached'});
+  const encrypted = await page.evaluate(async () => {
+    const {api,mediaCache} = window.fixtureMedia;
+    const device = new Uint8Array(256).fill(5);
+    const {signal} = new AbortController();
+    const [library,chat] = await Promise.all([
+      api.sticker('library','original',device,signal),
+      api.image('concurrent','original',device,signal),
+    ]);
+    const request = r => new Promise((resolve,reject)=>{
+      r.onsuccess=()=>resolve(r.result);
+      r.onerror=()=>reject(r.error);
+    });
+    const db = await request(indexedDB.open('closechat-media-cache'));
+    const rows = await request(db.transaction('records').objectStore('records').getAll());
+    const originals = rows.filter(row=>row.variant==='original');
+    const payload = await request(db.transaction('payloads').objectStore('payloads').get(originals[0].key));
+    db.close();
+    return {count:originals.length,owner:originals[0].mediaId,iv:payload.iv.length,stored:payload.ciphertext.byteLength,
+      bytes:library.size,chat:chat.size,total:(await mediaCache.stats()).original.entries};
+  });
+  assert(downloads.length===4 && encrypted.count===1 && encrypted.total===1 && encrypted.bytes===gif.length &&
+    encrypted.chat===gif.length && encrypted.iv===12 && encrypted.stored===gif.length+29+16,
+    'concurrent original not shared in the encrypted store '+JSON.stringify({encrypted,downloads}));
+}, {reducedMotion:'no-preference',viewport:{width:960,height:1250}});
 
 check('repeated media IDs obtain independent tickets and share only verified ciphertext across reloads', async page => {
   await openHost(page, '/media-cache');

@@ -39,6 +39,14 @@ export function fingerprint(bytes: Buffer) {
     proof: createHash('sha256').update('closechat/media/proof/v1:').update(bytes).digest('hex'),
   };
 }
+
+// 物化后的 GIF 有独立的文件密钥。只有两张有效设备票据才能确认跨对象的原图相同。
+export function gifCacheTag(deviceId: string, variant: Variant, descriptor: Descriptor) {
+  if (variant !== 'original' || descriptor.attachment.mime !== 'image/gif' ||
+      !descriptor.digest || !/^[a-f0-9]{64}$/.test(descriptor.digest)) return {};
+  const tag = createHash('sha256').update('closechat.gif.v1\0').update(deviceId).update('\0').update(descriptor.digest).digest('hex');
+  return { gif_tag: tag };
+}
 interface Location {
   conversation?: string;
   seq?: number;
@@ -551,6 +559,7 @@ export class ChatImages {
     const key = openVariant(this.key, 'media-key/' + mediaId, Buffer.from(row.descriptor.key!, 'base64'));
     try {
       const ticket: ImageDownloadTicket = { media_id: mediaId, variant,
+        ...gifCacheTag(claims.deviceId, variant, row.descriptor),
         ...(row.conversation && row.seq ? {source:{conversation:row.conversation,seq:Number(row.seq)}} : {}), key: key.toString('base64'),
         mime: variant === 'original' ? row.descriptor.attachment.mime : 'image/webp',
         object_key: objectKey, size: info.size, sha256: info.sha256, direct_url: directUrl };

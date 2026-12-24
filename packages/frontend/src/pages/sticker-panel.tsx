@@ -13,9 +13,10 @@ import { api, mediaReadDelay } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
 import { prepareAndUploadSticker } from '../image-upload.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
+import { mediaCache } from '../media-cache.ts';
 import { randomUuid } from '../platform-crypto.ts';
 import { openMediaResult } from '../secure-projection.ts';
-import { useReducedMotion } from './chat-images.tsx';
+import { subscribeCachedGif, useReducedMotion } from './chat-images.tsx';
 import { formatBytes } from '../format.ts';
 import { sessionStore, useStore, useMessagePreferences, useStickerLibrary } from '../stores.ts';
 import { AppPopover } from '../surface-motion.tsx';
@@ -69,11 +70,15 @@ const useStyles = makeStyles({
 });
 
 const stickerReads = new WeakMap<Uint8Array, MediaScheduler>();
+mediaCache.onImagesCleared(cutoff => {
+  const key = sessionStore.get().device?.authKey;
+  if (key) stickerReads.get(key)?.clearBefore(cutoff);
+});
 function readsFor(authKey: Uint8Array): MediaScheduler {
   let reads = stickerReads.get(authKey);
   if (!reads) {
-    reads = new MediaScheduler((stickerId, variant, signal, reserve, display) =>
-      api.sticker(stickerId, variant, authKey, signal, reserve, display), mediaReadDelay);
+    reads = new MediaScheduler((stickerId, variant, signal, reserve, display, cacheOnly) =>
+      api.sticker(stickerId, variant, authKey, signal, reserve, display, cacheOnly), mediaReadDelay);
     stickerReads.set(authKey, reads);
   }
   return reads;
@@ -165,13 +170,14 @@ function StickerRow({ items, ...props }: GridProps & { items: LibraryItem[] }) {
 }
 
 function subscribeDecoded(reads: MediaScheduler, id: string, variant: 'preview' | 'original', visible: () => boolean,
-  done: (value: { blob: Blob; url: string } | null) => void) {
+  done: (value: { blob: Blob; url: string } | null) => void, cachedGifBytes?: number) {
   let url = '';
   let active = true;
   let release: (() => void) | undefined;
   // 等本次挂载完成，避免给立即撤销的订阅申请票据或创建图片 URL。
   queueMicrotask(() => {
-    if (active) release = reads.subscribe(id, variant, decode, visible);
+    if (active) release = cachedGifBytes === undefined ? reads.subscribe(id, variant, decode, visible)
+      : subscribeCachedGif(reads, id, cachedGifBytes, decode);
   });
   function decode(blob: Blob | null) {
     if (!active) return;
@@ -204,7 +210,8 @@ const StickerTile = memo(function StickerTile({ sticker, managing, disabled, cho
   const [motion, setMotion] = useState('');
   const [attempt, setAttempt] = useState(0);
   const priority = useRef(visible);
-  const animate = !reduced && sticker.mime === 'image/gif' && sticker.bytes <= MAX_GIF_AUTO_BYTES;
+  const animate = !reduced && sticker.mime === 'image/gif';
+  const cachedGifBytes = sticker.bytes > MAX_GIF_AUTO_BYTES ? sticker.bytes : undefined;
   useLayoutEffect(() => {
     const promoted = visible && !priority.current;
     priority.current = visible;
@@ -216,10 +223,17 @@ const StickerTile = memo(function StickerTile({ sticker, managing, disabled, cho
   }, [attempt, authKey, sticker.id]);
   useEffect(() => {
     if (!visible || !animate || !authKey) return;
-    const stop = subscribeDecoded(readsFor(authKey), sticker.id, 'original', () => true,
-      image => setMotion(image?.url ?? ''));
-    return () => { stop(); setMotion(''); };
-  }, [visible, animate, authKey, sticker.id]);
+    const subscribe = () => subscribeDecoded(readsFor(authKey), sticker.id, 'original', () => true,
+      image => setMotion(image?.url ?? ''), cachedGifBytes);
+    let stop = subscribe();
+    const detach = cachedGifBytes && mediaCache.onImagesCleared(cutoff => {
+      if (cutoff !== Infinity) return;
+      stop();
+      setMotion('');
+      stop = subscribe();
+    });
+    return () => { if (detach) detach(); stop(); setMotion(''); };
+  }, [visible, animate, authKey, sticker.id, cachedGifBytes]);
   const url = (visible && animate && motion) || preview?.url;
   const failed = preview === null;
   return <button type="button" className={mergeClasses(styles.tile, managing && styles.manageTile)} draggable={false}
@@ -233,7 +247,8 @@ const StickerTile = memo(function StickerTile({ sticker, managing, disabled, cho
     }}>
     {failed ? <span>重试</span> : url ? <img className={styles.tileImage} src={url} decoding="async" alt="表情" draggable={false} />
       : <StickerSkeleton item={sticker} />}
-    {sticker.mime === 'image/gif' && !animate && <span className={styles.gif}>GIF · {formatBytes(sticker.bytes)}</span>}
+    {sticker.mime === 'image/gif' && (!animate || (cachedGifBytes && !motion)) &&
+      <span className={styles.gif}>GIF {formatBytes(sticker.bytes)}</span>}
     {managing && <span className={styles.deleteBadge}><DeleteRegular /></span>}
   </button>;
 });

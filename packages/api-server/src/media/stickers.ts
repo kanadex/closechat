@@ -21,7 +21,7 @@ import { log } from '../log.ts';
 import { checkCapacity } from './cloud.ts';
 import { sameMediaVariants, type MediaStorage, type UploadTarget } from './storage.ts';
 import {
-  UploadError, verifyImageVariant, openUploadVariant, fingerprint, imageId, keyFor, maxPixels, openVariant, readJson, readUpload,
+  UploadError, verifyImageVariant, openUploadVariant, fingerprint, gifCacheTag, imageId, keyFor, maxPixels, openVariant, readJson, readUpload,
   sealVariant, stagedLifetimeMs, uploadPattern, variants, type Descriptor, type Variant,
 } from './images.ts';
 
@@ -279,6 +279,7 @@ export class ChatStickers {
     try {
       const ticket: StickerDownloadTicket = {
         sticker_id: stickerId, variant, key: key.toString('base64'), object_key: objectKey,
+        ...gifCacheTag(claims.deviceId, variant, row.descriptor),
         mime: variant === 'original' ? row.descriptor.attachment.mime : 'image/webp',
         size: info.size, sha256: info.sha256, direct_url: directUrl,
       };

@@ -179,29 +179,30 @@ export function mediaReadDelay(): number { return mediaResumeAt - Date.now(); }
 // Let the first ticket establish the device's admission state before a grid fans out.
 // Once accepted, all remaining previews retain the scheduler's normal concurrency.
 const firstTicket=new WeakMap<Uint8Array,Promise<void>>();
-type VerifiedImage = { image: Blob; envelope: Blob };
-const pendingImages = new WeakMap<Uint8Array, Map<string, Promise<VerifiedImage>>>();
+type VerifiedImage = { image: Blob; envelope: Blob | null };
+type PendingImage = { identity: string; task: Promise<VerifiedImage> };
+const pendingImages = new WeakMap<Uint8Array, Map<string, PendingImage>>();
 
 // Each subscriber has its own authorized ticket. Only the encrypted response can cross media IDs.
 async function sharedImage(device: Uint8Array, identity: string, signal: AbortSignal,
-  load: () => Promise<VerifiedImage>, open: (envelope: Blob) => Promise<Blob>): Promise<Blob> {
+  load: () => Promise<VerifiedImage>, open: (envelope: Blob) => Promise<Blob>, group = identity): Promise<Blob> {
   let pending = pendingImages.get(device);
   if (!pending) pendingImages.set(device, pending = new Map());
   for (;;) {
     signal.throwIfAborted();
-    const current = pending.get(identity);
+    const current = pending.get(group);
     if (!current) {
       const task = load();
-      pending.set(identity, task);
+      pending.set(group, {identity, task});
       try { return (await task).image; }
-      finally { pending.delete(identity); }
+      finally { pending.delete(group); }
     }
     let result: VerifiedImage;
     try {
       result = await new Promise<VerifiedImage>((resolve, reject) => {
         const cancel = () => reject(signal.reason);
         signal.addEventListener('abort', cancel, { once:true });
-        current.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+        current.task.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
       });
     } catch {
       // The first message may have been withdrawn or left the viewport. Retry under this ticket.
@@ -209,7 +210,8 @@ async function sharedImage(device: Uint8Array, identity: string, signal: AbortSi
       continue;
     }
     signal.throwIfAborted();
-    return open(result.envelope);
+    // A different envelope can only be reused by checking the new cache entry under both tickets.
+    if (current.identity === identity && result.envelope) return open(result.envelope);
   }
 }
 function mediaRequest(signal:AbortSignal,display?:string):RequestInit {
@@ -310,6 +312,71 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 const send = <T>(path: string, body: unknown, method = 'POST') => call<T>(path, { method, body: JSON.stringify(body) });
 
 let refreshInFlight: Promise<SessionIdentity> | null = null;
+
+async function authorizeImage(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array,
+  signal: AbortSignal, sticker: boolean, display?: string) {
+  const endpoint = sticker ? EP.stickers : EP.media;
+  const cacheId = sticker ? 'sticker/' + mediaId : mediaId;
+  const { ciphertext } = await imageTicket(authKey,endpoint.download(mediaId, variant),signal,display)
+    .catch(error=>{
+      if(error instanceof ApiError && error.status===404)void mediaCache.evict(cacheId);
+      throw error;
+    });
+  const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
+  const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket | StickerDownloadTicket;
+  const mime = ticket.mime ?? 'image/webp';
+  if ((sticker ? ('sticker_id' in ticket && ticket.sticker_id) : ('media_id' in ticket && ticket.media_id)) !== mediaId
+      || (mime !== 'image/webp' && (mime !== 'image/gif' || variant !== 'original')) || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
+      || ticket.size <= 29 || ticket.size > MAX_IMAGE_UPLOAD_BYTES + 29 || !/^[a-f0-9]{64}$/.test(ticket.sha256)) {
+    throw new Error('invalid_image_ticket');
+  }
+  signal.throwIfAborted();
+  const source = sticker ? cacheId : 'source' in ticket && ticket.source
+    ? await cacheSource(ticket.source.conversation, ticket.source.seq) : undefined;
+  const input = source ? { mediaId: cacheId, variant, digest: ticket.sha256, source,
+    ...(ticket.gif_tag ? { gifTag: ticket.gif_tag } : {}) } : undefined;
+  const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
+  async function openEnvelope(bytes:Uint8Array<ArrayBuffer>) {
+    if (bytes.length !== ticket.size || bytes[0] !== 1) throw new Error('invalid_image_envelope');
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+    if (hash !== ticket.sha256) throw new Error('invalid_image_digest');
+    const sealed = new Uint8Array(bytes.length - 13);
+    sealed.set(bytes.subarray(29));
+    sealed.set(bytes.subarray(13, 29), bytes.length - 29);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(1, 13),
+      additionalData: new Uint8Array([1, ...new TextEncoder().encode(ticket.object_key)]) }, key, sealed);
+    signal.throwIfAborted();
+    return new Blob([plain], { type: mime });
+  }
+  const open = async (envelope: Blob) => openEnvelope(new Uint8Array(await envelope.arrayBuffer()));
+  return { ticket, cacheId, endpoint, input, open, openEnvelope };
+}
+
+// The sticker library and the message can hold different envelopes for the same GIF.
+// Authorize both references and open only the existing owner's encrypted payload.
+async function cachedGifCopy(target: ImageDownloadTicket | StickerDownloadTicket, cacheId: string,
+  authKey: Uint8Array, signal: AbortSignal): Promise<Blob | undefined> {
+  if (!target.gif_tag || !/^[a-f0-9]{64}$/.test(target.gif_tag)) return;
+  const candidates = await mediaCache.originalCandidates(target.size - 29);
+  for (const candidate of candidates) {
+    if (candidate.mediaId === cacheId || candidate.digest === target.sha256 ||
+        (candidate.gifTag && candidate.gifTag !== target.gif_tag)) continue;
+    signal.throwIfAborted();
+    const sticker = candidate.mediaId.startsWith('sticker/');
+    const id = sticker ? candidate.mediaId.slice('sticker/'.length) : candidate.mediaId;
+    try {
+      const source = await authorizeImage(id, 'original', authKey, signal, sticker);
+      if (!source.input || source.ticket.mime !== 'image/gif' || source.ticket.size !== target.size ||
+          source.ticket.gif_tag !== target.gif_tag || source.ticket.sha256 !== candidate.digest ||
+          source.input.source !== candidate.source) continue;
+      const envelope = await mediaCache.read(source.input, signal, true);
+      if (envelope) return await source.open(envelope);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof ApiError && error.status === 429) throw error;
+    }
+  }
+}
 
 export const api = {
   plugins: async (resource?:import('@closechat/shared/plugins').PluginResource) => {
@@ -433,26 +500,8 @@ export const api = {
     call<DeviceCiphertext>(EP.media.uploadComplete(mediaId), { method: 'POST', body: JSON.stringify({ sha256 }), signal: signal ?? null }),
   async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>, display?:string,
     cacheOnly = false, sticker = false): Promise<Blob> {
-    const endpoint = sticker ? EP.stickers : EP.media;
-    const cacheId = sticker ? 'sticker/' + mediaId : mediaId;
-    const { ciphertext } = await imageTicket(authKey,endpoint.download(mediaId, variant),signal,display)
-      .catch(error=>{
-        if(error instanceof ApiError && error.status===404)void mediaCache.evict(cacheId);
-        throw error;
-      });
-    const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
-    const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket | StickerDownloadTicket;
-    const mime = ticket.mime ?? 'image/webp';
-    if ((sticker ? ('sticker_id' in ticket && ticket.sticker_id) : ('media_id' in ticket && ticket.media_id)) !== mediaId
-        || (mime !== 'image/webp' && (mime !== 'image/gif' || variant !== 'original')) || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
-        || ticket.size <= 29 || ticket.size > MAX_IMAGE_UPLOAD_BYTES + 29 || !/^[a-f0-9]{64}$/.test(ticket.sha256)) {
-      throw new Error('invalid_image_ticket');
-    }
-    signal.throwIfAborted();
-    const input=sticker ? {mediaId:cacheId,variant,digest:ticket.sha256,source:cacheId}
-      : 'source' in ticket && ticket.source ? {mediaId,variant,digest:ticket.sha256,
-      source:await cacheSource(ticket.source.conversation,ticket.source.seq)} : undefined;
-    const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
+    const { ticket, cacheId, endpoint, input, open, openEnvelope } =
+      await authorizeImage(mediaId, variant, authKey, signal, sticker, display);
     async function decode(response: Response): Promise<VerifiedImage> {
       if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream' || !response.body) {
         throw new ApiError('media_unavailable', response.status, '图片暂时无法加载', {}, response.headers.get('retry-after'));
@@ -477,26 +526,18 @@ export const api = {
       signal.throwIfAborted();
       return { image, envelope };
     }
-    async function openEnvelope(bytes:Uint8Array<ArrayBuffer>) {
-      if (bytes.length !== ticket.size || bytes[0] !== 1) throw new Error('invalid_image_envelope');
-      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
-      if (hash !== ticket.sha256) throw new Error('invalid_image_digest');
-      const sealed = new Uint8Array(bytes.length - 13);
-      sealed.set(bytes.subarray(29));
-      sealed.set(bytes.subarray(13, 29), bytes.length - 29);
-      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(1, 13),
-        additionalData: new Uint8Array([1, ...new TextEncoder().encode(ticket.object_key)]) }, key, sealed);
-      signal.throwIfAborted();
-      return new Blob([plain], { type: mime });
-    }
-    const open = async (envelope: Blob) => openEnvelope(new Uint8Array(await envelope.arrayBuffer()));
     const load = async (): Promise<VerifiedImage> => {
-      const cached = input && await mediaCache.read(input, signal, !display && !sticker);
+      const cached = input && await mediaCache.read(input, signal, !display && (!sticker || ticket.mime === 'image/gif'));
       if (cached) {
         try { return { image: await open(cached), envelope: cached }; }
         catch { signal.throwIfAborted(); await mediaCache.evict(cacheId); }
       }
       signal.throwIfAborted();
+      if (input && !display && variant === 'original' && ticket.mime === 'image/gif') {
+        const image = await cachedGifCopy(ticket, cacheId, authKey, signal);
+        if (image) return { image, envelope: null };
+        signal.throwIfAborted();
+      }
       if (cacheOnly) throw new Error('media_cache_miss');
       await reserve?.(ticket.size);
       signal.throwIfAborted();
@@ -509,11 +550,13 @@ export const api = {
       return decode(await request(endpoint.object(mediaId, variant), mediaRequest(signal,display)));
     };
     if (!input || display || cacheOnly) return (await load()).image;
-    return sharedImage(authKey, JSON.stringify([variant, ticket.object_key, ticket.sha256, ticket.size]), signal, load, open);
+    const identity = JSON.stringify([variant, ticket.object_key, ticket.sha256, ticket.size]);
+    const group = input.gifTag ? JSON.stringify(['gif', input.gifTag, ticket.size]) : identity;
+    return sharedImage(authKey, identity, signal, load, open, group);
   },
   sticker(stickerId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal,
-    reserve?: (bytes: number) => Promise<void>, display?: string) {
-    return api.image(stickerId, variant, authKey, signal, reserve, display, false, true);
+    reserve?: (bytes: number) => Promise<void>, display?: string, cacheOnly = false) {
+    return api.image(stickerId, variant, authKey, signal, reserve, display, cacheOnly, true);
   },
   history: async (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string; reading?: boolean; reading_from?: number; reading_to?: number } = {}, signal?: AbortSignal, generation?: string) => {
     const params = new URLSearchParams();

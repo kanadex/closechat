@@ -57,7 +57,7 @@ import { encodePlaintext, sealMessage } from '../../packages/shared/src/crypto.t
 import { encryptImageVariant, prepareInOrder, uploadImageVariants } from '../../packages/frontend/src/image-upload.ts';
 import { api, ApiError } from '../../packages/frontend/src/api.ts';
 import { imageSelectionError, MAX_GIF_AUTO_BYTES, normalizeGif } from '../../packages/shared/src/protocol.ts';
-import { verifyImageVariant } from '../../packages/api-server/src/media/images.ts';
+import { gifCacheTag, verifyImageVariant } from '../../packages/api-server/src/media/images.ts';
 import { EP } from '../../packages/shared/src/endpoints.ts';
 
 const key = 'media/2026-12/42/019adbbe-5100-7000-8000-000000000042/original.enc';
@@ -121,6 +121,23 @@ test('GIF parser refuses truncated blocks, excess frames, impossible rectangles 
   assert.ok(imageSelectionError([file, file], 1));
   assert.ok(imageSelectionError([new Blob([], { type: 'image/gif' })], 1));
   assert.equal(MAX_GIF_AUTO_BYTES, 1572864);
+});
+
+test('GIF originals carry a device-scoped match independently of the download threshold', () => {
+  const attachment = {kind:'image',id:'first',mime:'image/gif',width:960,height:960,bytes:MAX_GIF_AUTO_BYTES+1} as const;
+  const variant = {size:attachment.bytes+29,sha256:'a'.repeat(64)};
+  const descriptor = {attachment,variants:{original:variant,preview:variant},digest};
+  const tag = gifCacheTag('one','original',descriptor);
+  assert.match(tag.gif_tag!,/^[a-f0-9]{64}$/);
+  assert.notEqual(tag.gif_tag,digest);
+  assert.deepEqual(gifCacheTag('one','original',{...descriptor,attachment:{...attachment,id:'second',presentation:'sticker'},
+    variants:{...descriptor.variants,original:{...variant,sha256:'b'.repeat(64)}}}),tag);
+  assert.notDeepEqual(gifCacheTag('two','original',descriptor),tag);
+  assert.notDeepEqual(gifCacheTag('one','original',{...descriptor,digest:'0'.repeat(64)}),tag);
+  assert.deepEqual(gifCacheTag('one','preview',descriptor),{});
+  assert.deepEqual(gifCacheTag('one','original',{...descriptor,attachment:{...attachment,bytes:MAX_GIF_AUTO_BYTES}}),tag);
+  assert.deepEqual(gifCacheTag('one','original',{...descriptor,attachment:{...attachment,mime:'image/webp'}}),{});
+  assert.deepEqual(gifCacheTag('one','original',{attachment,variants:descriptor.variants}),{});
 });
 
 test('GIF cache probe never fetches an object on miss and explicit download yields a GIF Blob', async t => {
@@ -637,6 +654,32 @@ test('temporary media shares the scheduler but never reads or populates its ordi
   assert.equal(await read(),'ordinary');
   assert.deepEqual(calls,[undefined,'a','a','b']);
   scheduler.dispose();
+});
+
+test('manual image cleanup expires idle blobs and prevents a late download from repopulating the cache',async t=>{
+  let time = 100;
+  t.mock.method(Date,'now',()=>time);
+  let complete!:(blob:Blob)=>void;
+  const scheduler = new MediaScheduler(async id => {
+    if (id === 'pending') return new Promise<Blob>(resolve=>{complete=resolve;});
+    return new Blob([id]);
+  },()=>0);
+  t.after(()=>scheduler.dispose());
+  const load = (id:string) => new Promise<Blob|null>(resolve=>scheduler.subscribe(id,'original',resolve,()=>true));
+  await load('idle');
+  await load('recent');
+  time = 200;
+  await load('recent');
+  scheduler.clearBefore(150);
+  assert.equal(scheduler.has('idle','original'), false);
+  assert.equal(scheduler.has('recent','original'), true);
+  const pending = load('pending');
+  scheduler.clearBefore(Infinity);
+  complete(new Blob(['late']));
+  assert.equal(await pending,null);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(scheduler.has('pending','original'), false);
+  assert.equal(scheduler.has('recent','original'), false);
 });
 
 test('media invalidation cancels downloads, ignores late results and drops memory cache',async()=>{

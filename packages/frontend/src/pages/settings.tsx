@@ -10,7 +10,7 @@ import {
 } from '@fluentui/react-components';
 import { LoginDevices } from './devices.tsx';
 import { PhoneLaptopRegular, ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
-  ArrowClockwiseRegular, ArrowDownRegular, ArrowUpRegular, DeleteRegular, ImageRegular, MoreHorizontalRegular,
+  ArrowClockwiseRegular, ArrowDownRegular, ArrowUpRegular, ChevronDownRegular, DeleteRegular, ImageRegular, MoreHorizontalRegular,
   ShieldCheckmarkRegular, SignOutRegular, WeatherSunnyRegular } from '@fluentui/react-icons';
 import { ApiError, api, type PrivacySettings, type UserProfile } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
@@ -341,16 +341,20 @@ function resumeImageOrder(list: MediaCacheEntry[], view?: CacheView) {
 
 const cacheAncestors = [{ label: '设置', to: '/settings' }, { label: '本地缓存', to: '/settings/data' }];
 
-function CacheMenu({ label, disabled = false, children }: { label: string; disabled?: boolean; children: ReactNode }) {
+function CacheMenu({ label, caption, disabled = false, children }: {
+  label: string; caption?: string; disabled?: boolean; children: ReactNode;
+}) {
   return <AppMenu positioning={{ position: 'below', align: 'end' }}>
     <MenuTrigger disableButtonEnhancement>
-      <Button appearance="subtle" data-subtle-menu-trigger="true" aria-label={label} disabled={disabled} icon={<MoreHorizontalRegular />} />
+      <Button appearance={caption ? 'secondary' : 'subtle'} data-subtle-menu-trigger="true" aria-label={label}
+        disabled={disabled} iconPosition={caption ? 'after' : 'before'}
+        icon={caption ? <ChevronDownRegular /> : <MoreHorizontalRegular />}>{caption}</Button>
     </MenuTrigger>
     <MenuPopover><MenuList>{children}</MenuList></MenuPopover>
   </AppMenu>;
 }
 
-function CacheOperations({ images = false, empty, refresh }: {
+function useCacheOperations({ images = false, empty, refresh }: {
   images?: boolean; empty: boolean; refresh: () => Promise<void>;
 }) {
   const styles = useStyles();
@@ -362,28 +366,31 @@ function CacheOperations({ images = false, empty, refresh }: {
     if (days === undefined || busy) return;
     setBusy(true);
     try {
-      if (!days && !images) await mediaCache.clearAll();
-      else await mediaCache.clearOlderThan(days * 86_400_000, images ? 'images' : 'all');
+      const removed = !days && !images ? await mediaCache.clearAll()
+        : await mediaCache.clearOlderThan(days * 86_400_000, images ? 'images' : 'all');
       setDays(undefined);
       await refresh();
-      toast.success(kind + '已清理');
+      toast.success(removed === 0 ? '没有符合条件的缓存' : kind + '已清理',
+        removed ? '已清理 ' + removed + ' 项缓存。' : undefined);
     } catch (error) { toast.error('清理缓存失败', error); }
     finally { setBusy(false); }
   };
-  return <>
-    <CacheMenu label={kind + '操作'} disabled={busy}>
+  const ranges = [7, 30, 0].map(age => <MenuItem key={age} disabled={empty} icon={<DeleteRegular />}
+    className={age ? undefined : styles.danger} onClick={() => setDays(age)}>
+    {age ? '清理 ' + age + ' 天未使用的缓存' : '清理全部' + kind}
+  </MenuItem>);
+  return {
+    actions: <CacheMenu label={kind + '操作'} {...(!images && { caption: '清理缓存' })} disabled={busy}>
       <MenuItem icon={<ArrowClockwiseRegular />} onClick={() => void refresh()}>刷新</MenuItem>
-      {[7, 30, 0].map(age => <MenuItem key={age} disabled={empty} icon={<DeleteRegular />}
-        className={age ? undefined : styles.danger} onClick={() => setDays(age)}>
-        {age ? '清理 ' + age + ' 天未使用的缓存' : '清理全部' + kind}
-      </MenuItem>)}
-    </CacheMenu>
-    <ConfirmDialog open={days !== undefined} options={{title: '清理' + kind, danger: true, busy, confirmLabel: '清理',
+      {ranges}
+    </CacheMenu>,
+    imageRanges: images && <CacheMenu label="清理范围" caption="清理范围" disabled={busy || empty}>{ranges}</CacheMenu>,
+    dialog: <ConfirmDialog open={days !== undefined} options={{title: '清理' + kind, danger: true, busy, confirmLabel: '清理',
       message: (days ? '清理最近 ' + days + ' 天未使用的' : '清理全部') +
         (images ? '图片副本，包含表情图片。聊天记录缓存会保留。' : '本机副本，包含聊天记录、图片和表情。') +
         '云端消息、表情库和云空间不受影响。' }}
-      onCancel={() => setDays(undefined)} onConfirm={() => void clear()} />
-  </>;
+      onCancel={() => setDays(undefined)} onConfirm={() => void clear()} />,
+  };
 }
 
 const cacheMessages: Record<CacheIssue, string> = {
@@ -425,6 +432,7 @@ function CacheContentPage() {
     } finally { setLoading(false); }
   };
   useCacheRefresh(() => refresh(saved));
+  const cleanup = useCacheOperations({ images: true, empty: !stats?.available || !stats.entries || loading, refresh });
 
   const pageCount = Math.max(1, Math.ceil(entries.length / imagePageSize));
   const currentPage = Math.min(page, pageCount - 1);
@@ -450,10 +458,14 @@ function CacheContentPage() {
   }, [cacheRoute]);
 
   return <>
-    <PageHeader title="缓存内容" ancestors={cacheAncestors}
-      actions={<CacheOperations images empty={!stats?.available || !stats.entries || loading} refresh={refresh} />} />
+    <PageHeader title="缓存内容" ancestors={cacheAncestors} actions={cleanup.actions} />
+    {cleanup.dialog}
     <SettingsBody bodyRef={bodyRef}>
       <SettingsGroup title="加密图片缓存">
+        <div className={styles.rowBetween}>
+          <Text weight="medium">{stats?.available ? '已用 ' + formatBytes(stats.bytes) + '，共 ' + stats.entries + ' 项' : '图片缓存'}</Text>
+          {cleanup.imageRanges}
+        </div>
         {stats?.available && <div className={styles.rowBetween}>
           <Text>预览图 {formatBytes(stats.preview.bytes)}</Text>
           <Text>原图 {formatBytes(stats.original.bytes)}</Text>
@@ -513,6 +525,7 @@ function DataPage() {
     });
   };
   useCacheRefresh(refresh);
+  const cleanup = useCacheOperations({ empty: !usage || !!usage.issue || (!usage.images && !usage.history), refresh });
   const card = (title: string, path: string, label: string, bytes: number, limit: number, icon: ReactNode) =>
     <SettingsGroup title={title} rows>
       <Link to={path} className={styles.usage}>
@@ -526,8 +539,8 @@ function DataPage() {
       </Link>
     </SettingsGroup>;
   return <>
-    <PageHeader title="本地缓存" ancestors={[{ label: '设置', to: '/settings' }]}
-      actions={<CacheOperations empty={!usage || !!usage.issue || !usage.images && !usage.history} refresh={refresh} />} />
+    <PageHeader title="本地缓存" ancestors={[{ label: '设置', to: '/settings' }]} actions={cleanup.actions} />
+    {cleanup.dialog}
     <SettingsBody loading={!usage}>
       {usage?.images !== undefined &&
         card('加密图片缓存', '/settings/data/cache-content', '查看缓存内容', usage.images, mediaCacheLimits.maxBytes, <ImageRegular />)}

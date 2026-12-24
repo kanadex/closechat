@@ -271,6 +271,7 @@ export interface MessageSettings {
 }
 
 export interface ImageDownloadTicket {
+  gif_tag?: string;
   mime?: ImageAttachment['mime'];
   source?: {conversation:string;seq:number};
   media_id: string;
@@ -295,6 +296,7 @@ export type StickerUpdate = StickerList
   | { revision: string; base: string; order: string[]; added: StickerList['stickers'] };
 
 export interface StickerDownloadTicket {
+  gif_tag?: string;
   mime?: ImageAttachment['mime'];
   sticker_id: string;
   variant: 'preview' | 'original';

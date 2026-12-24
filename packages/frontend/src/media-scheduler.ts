@@ -11,7 +11,7 @@ const PREVIEW_CACHE_BYTES = 64 * MiB;
 const ORIGINAL_CACHE_ENTRIES = 16;
 const ORIGINAL_CACHE_BYTES = 64 * MiB;
 interface CacheBucket {
-  entries: Map<string, { blob: Blob; bytes: number }>;
+  entries: Map<string, { blob: Blob; bytes: number; used: number }>;
   bytes: number;
   maxEntries: number;
   maxBytes: number;
@@ -45,6 +45,7 @@ export class MediaScheduler {
     const bucket = this.caches[variant];
     const cached = !display && bucket.entries.get(id);
     if (cached) {
+      cached.used = Date.now();
       bucket.entries.delete(id);
       bucket.entries.set(id, cached);
       listener(cached.blob);
@@ -66,6 +67,22 @@ export class MediaScheduler {
       current.reject?.();
       this.pump();
     };
+  }
+
+  clearBefore(cutoff: number) {
+    if (cutoff === Infinity) {
+      const pending = Array.from(this.tasks.values()).flatMap(task => Array.from(task.listeners.keys()));
+      this.dispose();
+      for (const notify of pending) notify(null);
+      return;
+    }
+    for (const bucket of Object.values(this.caches)) {
+      for (const [id, entry] of bucket.entries) {
+        if (entry.used >= cutoff) continue;
+        bucket.entries.delete(id);
+        bucket.bytes -= entry.bytes;
+      }
+    }
   }
 
   dispose() {
@@ -143,7 +160,7 @@ export class MediaScheduler {
     if (blob.size > bucket.maxBytes) return;
     const previous = bucket.entries.get(id);
     if (previous) { bucket.entries.delete(id); bucket.bytes -= previous.bytes; }
-    bucket.entries.set(id, { blob, bytes: blob.size });
+    bucket.entries.set(id, { blob, bytes: blob.size, used: Date.now() });
     bucket.bytes += blob.size;
     while (bucket.entries.size > bucket.maxEntries || bucket.bytes > bucket.maxBytes) {
       const oldest = bucket.entries.entries().next().value;

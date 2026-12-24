@@ -87,6 +87,33 @@ test('a ticket for another attachment can reuse only the matching ciphertext wit
   assert.equal(store.payloads.size, 0);
 });
 
+test('original observers share the index, ignore previews, and detach on unmount and device changes', async () => {
+  const store = new MemoryStore();
+  const cache = new EncryptedMediaCache(store);
+  await cache.activateScope('one');
+  const bytes = envelopeBytes();
+  const size = bytes.length - 29;
+  const payload = new Blob([bytes]);
+  await cache.write(input('thumbnail'), payload);
+  const seen: string[] = [];
+  const stop = cache.watchOriginal(size, () => seen.push('first'));
+  cache.watchOriginal(size, () => seen.push('second'));
+  cache.watchOriginal(size+1, () => seen.push('other'));
+  assert.deepEqual(await cache.originalCandidates(size), []);
+  stop();
+  await cache.write(input('bad','original'),new Blob([new Uint8Array(bytes.length)]));
+  assert.deepEqual(seen, []);
+  await cache.write(input('legacy','original'),payload);
+  assert.deepEqual(seen, ['second']);
+  const reload = new EncryptedMediaCache(store);
+  await reload.activateScope('one');
+  assert.deepEqual((await reload.originalCandidates(size)).map(row=>row.mediaId), ['legacy']);
+  await cache.activateScope('two');
+  assert.deepEqual(await cache.originalCandidates(size), []);
+  await cache.write(input('fresh','original'),payload);
+  assert.deepEqual(seen, ['second']);
+});
+
 test('digest changes and tampered ciphertext never return a stale cache entry', async () => {
   const store = new MemoryStore();
   const cache = new EncryptedMediaCache(store, mediaCacheLimits, () => 2000);
@@ -167,9 +194,14 @@ test('unavailable storage fails soft and rejects unwrapped payloads', async () =
   assert.equal(await cache.read(input('m')), null);
   assert.ok(await cache.read(input('alias'), undefined, true));
   assert.equal(await cache.read(input('alias', 'original'), undefined, true), null);
+  const fallback = new Blob([envelopeBytes()]);
+  assert.equal(await cache.write(input('unpersisted','original'), fallback), false);
+  assert.deepEqual((await cache.originalCandidates(fallback.size-29)).map(row=>row.mediaId),['unpersisted']);
+  assert.ok(await cache.read(input('repeat','original'),undefined,true));
   await cache.leaveScope();
   await cache.activateScope('account:other-device');
   assert.equal(await cache.read(input('alias'), undefined, true), null);
+  assert.deepEqual(await cache.originalCandidates(fallback.size-29),[]);
   assert.equal((await cache.stats()).available, false);
   const store = new MemoryStore();
   const good = new EncryptedMediaCache(store, mediaCacheLimits, () => 1);

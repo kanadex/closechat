@@ -2659,6 +2659,38 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   assert.ok(requests.includes(EP.media.download(id, 'original')));
   assert.equal(requests.filter(route => route.includes(id) && !route.endsWith('/ticket')).length, 0);
   page.off('request', watch);
+  mark('cached large GIF plays in the library and a newly materialized sticker without another original');
+  await cached.click();
+  const added = page.waitForResponse(response => new URL(response.url()).pathname === EP.stickers.collect);
+  await button('添加到表情').click();
+  assert.ok((await added).ok());
+  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
+  const originalReads: string[] = [];
+  const countOriginal = (request: import('playwright').Request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET' && /\/original(?:\.enc)?$/.test(path)) originalReads.push(path);
+  };
+  page.on('request', countOriginal);
+  try {
+    await button('表情').click();
+    await grid.getByRole('button', { name: '插入表情' }).first().waitFor();
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('[data-library-grid] img')?.naturalWidth === 960);
+    assert.equal(await thumb.evaluate(async node => (await (await fetch((node as HTMLImageElement).src)).blob()).type), 'image/gif');
+    await insertSticker();
+    await button('发送').click();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll<HTMLImageElement>(
+      '[data-send-state="sent"] [data-sticker] [data-gif="playing"] img')).some(img => img.naturalWidth === 960));
+    assert.deepEqual(originalReads, []);
+    await button('表情').click();
+    await popup.getByRole('button', { name: '管理', exact: true }).click();
+    await grid.getByRole('button', { name: '删除表情' }).first().click();
+    const confirmation = page.getByRole('dialog').filter({ hasText: '删除表情' });
+    await confirmation.getByRole('button', { name: '删除', exact: true }).click();
+    await confirmation.waitFor({ state: 'hidden' });
+    if (!await popup.isVisible()) await button('表情').click();
+    await popup.getByText('1/100', { exact: true }).waitFor();
+    await button('关闭表情库').click();
+  } finally { page.off('request', countOriginal); }
   mark('mobile symbol geometry, grapheme backspace, direct library send and input-to-bubble transition');
   const settled = () => root.evaluate(async el => {
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));

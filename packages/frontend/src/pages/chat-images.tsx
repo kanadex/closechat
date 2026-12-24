@@ -1,5 +1,5 @@
 /* Chat image frames reserve space before loading. The full-screen viewer fetches and scales the uncropped image. */
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Button, DialogSurface, Spinner, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { AddRegular, ArrowDownloadRegular, DismissRegular, StickerAddRegular, SubtractRegular } from '@fluentui/react-icons';
 import { formatBytes } from '../format.ts';
@@ -54,6 +54,10 @@ function stickerSize({ width, height }: ImageAttachment) {
 type Variant = 'preview' | 'original';
 export const MediaAccess=createContext<string|undefined>(undefined);
 const imageReads = new WeakMap<Uint8Array, MediaScheduler>();
+mediaCache.onImagesCleared(cutoff => {
+  const key = sessionStore.get().device?.authKey;
+  if (key) imageReads.get(key)?.clearBefore(cutoff);
+});
 
 // Reopen encrypted cache entries through a fresh server ticket after visibility changes.
 export function invalidateImageReads() {
@@ -65,7 +69,31 @@ export function invalidateImageReads() {
   }
 }
 
-function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => void, visible = true, enabled = true, cacheOnly = false) {
+// A visible poster keeps listening after a miss. A second message can finish the
+// download while this row is still mounted, including during the initial probe.
+export function subscribeCachedGif(reads: MediaScheduler, id: string, bytes: number, done: (blob: Blob) => void) {
+  let pending = false;
+  let changed = false;
+  let release: (() => void) | undefined;
+  let stop: (() => void) | undefined;
+  function probe() {
+    if (pending) { changed = true; return; }
+    pending = true;
+    changed = false;
+    release = reads.subscribe(id, 'original', blob => {
+      pending = false;
+      if (blob) {
+        stop?.();
+        done(blob);
+      } else if (changed) probe();
+    }, () => true, undefined, true);
+  }
+  if (reads.has(id, 'original')) probe();
+  else stop = mediaCache.watchOriginal(bytes, probe);
+  return () => { stop?.(); release?.(); };
+}
+
+function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => void, visible = true, enabled = true, cachedGifBytes?: number) {
   const display=useContext(MediaAccess);
   const authKey = useStore(sessionStore).device?.authKey;
   const [url, setUrl] = useState('');
@@ -87,25 +115,22 @@ function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => vo
         api.image(mediaId, kind, authKey, signal, reserve, access, only), mediaReadDelay);
       imageReads.set(authKey, reads);
     }
-    let disposed = false;
-    let release: (() => void) | undefined;
-    const subscribe = () => {
-      if (disposed) return;
-      release = reads.subscribe(id, variant, image => {
-        if (!image) { setFailed(true); return; }
-        objectUrl = URL.createObjectURL(image);
-        onSize?.(image.size);
-        setUrl(objectUrl);
-      }, () => priority.current, display, cacheOnly);
+    const show = (image: Blob | null) => {
+      if (!image) { setFailed(true); return; }
+      objectUrl = URL.createObjectURL(image);
+      onSize?.(image.size);
+      setUrl(objectUrl);
     };
-    if (!cacheOnly || reads.has(id, variant)) subscribe();
-    else if (!display) void mediaCache.has(id, variant).then(hit => { if (hit) subscribe(); });
-    const clear=()=>{disposed=true;release?.(); if(objectUrl) URL.revokeObjectURL(objectUrl);objectUrl='';};
+    const release = cachedGifBytes === undefined || (display && reads.has(id, variant))
+      ? reads.subscribe(id, variant, show, () => priority.current, display, cachedGifBytes !== undefined)
+      : display ? undefined : subscribeCachedGif(reads, id, cachedGifBytes, show);
+    const clear=()=>{release?.(); if(objectUrl) URL.revokeObjectURL(objectUrl);objectUrl='';};
     const invalidate=()=>{clear();setUrl('');setAttempt(value=>value+1);};
     window.addEventListener('closechat:media-reset',invalidate);
     return () => { window.removeEventListener('closechat:media-reset',invalidate);clear(); };
-  }, [attempt, authKey, id, variant, onSize, display, enabled, cacheOnly]);
-  return { url, failed, retry: () => setAttempt(value => value + 1) };
+  }, [attempt, authKey, id, variant, onSize, display, enabled, cachedGifBytes]);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  return { url, failed, retry };
 }
 
 // Only mounted frames own URLs. Eviction unmounts the preview and revokes its URL.
@@ -183,10 +208,18 @@ function PreviewImage({ attachment, onOpen, thumbnail, onSize, visible }: { atta
   const [requested, request] = useState(false);
   const manual = !requested && (reduced || bytes > MAX_GIF_AUTO_BYTES);
   const image = useImageUrl(id, 'preview', onSize, visible);
-  const animation = useImageUrl(id, 'original', undefined, visible, gif && visible && (!manual || !reduced), manual);
+  const animation = useImageUrl(id, 'original', undefined, visible, gif && visible && (requested || !reduced), manual ? bytes : undefined);
   const playing = gif && visible && !!animation.url && (!manual || !reduced);
   const action = gif && !playing && (manual || animation.failed);
   useEffect(() => { if (!visible) request(false); }, [visible]);
+  useEffect(() => {
+    if (!gif || bytes <= MAX_GIF_AUTO_BYTES) return;
+    return mediaCache.onImagesCleared(cutoff => {
+      if (cutoff !== Infinity) return;
+      request(false);
+      animation.retry();
+    });
+  }, [gif, bytes, animation.retry]);
   if (!image.url && thumbnail) return <div className={styles.thumbnailState}>
     {image.failed ? <Button size="small" appearance="secondary" style={{ minWidth: 0, paddingInline: 6 }} onClick={image.retry}>重新加载</Button>
       : <Spinner size="tiny" aria-label={sticker ? '正在加载动画表情' : '正在加载图片'} />}
