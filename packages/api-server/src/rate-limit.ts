@@ -8,6 +8,7 @@
  */
 import { createHmac } from 'node:crypto';
 import { Redis } from 'ioredis';
+import { currentMediaPolicy, mediaPolicy } from './env-command.ts';
 import ipaddr from 'ipaddr.js';
 
 export type RateLimitDecision = { allowed: true } | { allowed: false; retryAfterSeconds: number };
@@ -33,7 +34,8 @@ const consumeScript = [
   'return 0',
 ].join('\n');
 
-export const mediaDownloadBudget = { global: 6000, source: 600, pair: 360 } as const;
+const defaults = mediaPolicy({});
+export const mediaDownloadBudget = { global: 6000, source: defaults.source, pair: defaults.pair } as const;
 
 const budgets = {
   registration: { global: 120, source: 12, pair: 5 },
@@ -199,7 +201,8 @@ export class AdmissionLimiter implements AdmissionBudget {
   }
 
   private async consume(scope: AdmissionScope, remoteAddress: string, subjectValue: string): Promise<RateLimitDecision> {
-    const budget: Budget = budgets[scope];
+    const policy = scope === 'mediaRelay' || scope === 'mediaDownload' ? currentMediaPolicy() : undefined;
+    const budget: Budget = policy ? { global: mediaDownloadBudget.global, source: policy.source, pair: policy.pair } : budgets[scope];
     if (this.mode === 'memory') return this.consumeLocal(scope, remoteAddress, subjectValue, budget);
     const address = ipaddr.process(remoteAddress);
     const network = address.kind() === 'ipv6' ? address.toByteArray().slice(0, 8).join('.') : address.toString();

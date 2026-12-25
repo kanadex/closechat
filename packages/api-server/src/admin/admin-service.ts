@@ -6,8 +6,10 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   adminPasswordIssues, can, invitationLimits, reauthNeedsPassword, strongestRole, userStatuses,
-  type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
+  type ConfigTest, type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
 } from '@closechat/shared/admin';
+import { AdmissionLimiter } from '../rate-limit.ts';
+import { deploymentPermissions, downloadPreference, EnvironmentCommand, EnvironmentError, runWithMediaPolicy, useMultipart } from '../env-command.ts';
 import { normalizeUsername, parseAvatarDataUrl } from '@closechat/shared/profile';
 import { changeSchema, type PluginSchemaStatus } from '@closechat/shared/plugins';
 import type { PluginRegistry } from '../plugins/loader.ts';
@@ -47,7 +49,32 @@ export interface LoginLimiter {
   adminLogin(remoteAddress: string, username: string): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
 }
 
+/** Only the existing pools are tested. A draft cannot redirect these requests. */
+export function serviceChecks(probes:Record<string,()=>Promise<boolean>>,timeout=2500) {
+  type Result = NonNullable<ConfigTest['services']>;
+  let recent:Promise<Result>|undefined;
+  let expires=0;
+  const running=new Map<string,Promise<boolean>>();
+  return function check() {
+    if (recent && Date.now()<expires) return recent;
+    expires=Date.now()+3000;
+    recent=Promise.all(Object.entries(probes).map(async ([label,probe])=>{
+      const start=performance.now();
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try {
+        if (!running.has(label)) running.set(label,Promise.resolve().then(probe).catch(()=>false).finally(()=>running.delete(label)));
+        const ok=await Promise.race([running.get(label)!,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),timeout);})]);
+        return {label,status:ok===null?'timeout' as const:ok?'pass' as const:'error' as const,
+          latency:Math.ceil(performance.now()-start),at:Date.now()};
+      } finally { clearTimeout(timer); }
+    }));
+    return recent;
+  };
+}
+
 export interface AdminServiceDeps {
+  checkServices?: ReturnType<typeof serviceChecks>;
+  environment?: EnvironmentCommand;
   devices?:{
     list:(account:string)=>Promise<import('@closechat/shared/protocol').LoginDevice[]>;
     revoke:(account:string,id:string)=>Promise<boolean>;
@@ -84,6 +111,7 @@ const sensitivePermission: Record<SensitiveAction, AdminPermission> = {
   'grant.revoke': 'grants.write',
   'plugin.schema.apply': 'plugins.write',
   'root.transfer': 'root.transfer',
+  'configuration.apply': 'configuration.write',
 };
 
 export class AdminService {
@@ -282,6 +310,9 @@ export class AdminService {
     if (!action) throw new AdminError('invalid_action', 400, '未知的敏感操作');
     const targetId = typeof input.target_id === 'string' && input.target_id.length > 0 ? input.target_id : null;
     this.requirePermission(actor, sensitivePermission[action]);
+    if (action === 'configuration.apply'
+        && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetId ?? ''))
+      throw new AdminError('invalid_target', 400, '请重新选择目标或预览变更');
     if(action==='plugin.schema.apply' && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(targetId??''))
       throw new AdminError('plugin_stale',409,'请重新打开插件的数据结构计划');
     if (action === 'root.transfer' && !actor.is_root) throw new AdminError('forbidden', 403, '只有根管理员可以转移根身份');
@@ -424,6 +455,99 @@ export class AdminService {
         throw new AdminError('plugin_schema_permission',403,'管理服务缺少执行本次变更的数据库权限，请联系部署者核对授权');
       throw new AdminError('plugin_schema_failed',409,'结构同步未完成，已完成的步骤会保留，请重新查看差异');
     }
+  }
+
+  private withEnvironment<T>(run: (command: EnvironmentCommand) => T): T {
+    try {
+      if (this.deps.environment) return run(this.deps.environment);
+    } catch (error) {
+      if (error instanceof EnvironmentError) {
+        const messages: Record<string, string> = {
+          configuration_stale: '配置已变更，请重新读取并核对差异',
+          configuration_locked: '配置由部署端管理或正在写入，请检查后重试',
+          configuration_empty: '没有需要应用的改动',
+          configuration_format: '文件格式或版本标记异常，请在服务器检查重复键、多行值和文件类型',
+          configuration_invalid: '配置校验未通过',
+        };
+        throw new AdminError(error.message, ['configuration_stale','configuration_locked'].includes(error.message) ? 409 : 400,
+          messages[error.message] ?? '配置操作失败', error.fields);
+      }
+    }
+    throw new AdminError('configuration_unavailable', 503, '配置不可用，请在服务器检查文件权限与存储空间');
+  }
+
+  environment(actor: AdminActor) {
+    this.requirePermission(actor, 'configuration.read');
+    return this.withEnvironment(command => command.snapshot(actor.is_root));
+  }
+
+  private requireConfiguration(actor:AdminActor, draft:unknown) {
+    this.requirePermission(actor, 'configuration.write');
+    const access = deploymentPermissions(draft);
+    if (access.credentials) this.requirePermission(actor, 'configuration.credentials');
+    if (access.restart) this.requirePermission(actor, 'configuration.restart');
+  }
+
+  environmentDocument(actor:AdminActor,draft:unknown) {
+    this.requireConfiguration(actor,draft);
+    return this.withEnvironment(command => command.document(draft,actor.is_root));
+  }
+
+  async testEnvironment(actor:AdminActor,draft:unknown,trial?:unknown):Promise<ConfigTest> {
+    this.requireConfiguration(actor,draft);
+    const sample = trial as { bytes?:unknown; requests?:unknown } | undefined;
+    const bytes = sample?.bytes ?? 12*1024*1024;
+    const requests = sample?.requests ?? 3;
+    if (typeof bytes!=='number' || !Number.isSafeInteger(bytes) || bytes<1 || bytes>64*1024*1024
+      || typeof requests!=='number' || !Number.isSafeInteger(requests) || requests<1 || requests>100)
+      throw new AdminError('configuration_invalid',400,'样本大小或请求次数超出范围');
+    const {report,policy} = this.withEnvironment(command=>command.trial(draft,actor.is_root));
+    if (!policy) return report;
+    const result = await runWithMediaPolicy(policy,async()=>{
+      const limiter = new AdmissionLimiter(null,randomBytes(32).toString('base64url'),'trial:',true);
+      let accepted = 0;
+      for (let index=0;index<requests;index++) {
+        const decision = await limiter.mediaDownload('127.0.0.1','trial',false);
+        if (!decision.allowed) break;
+        accepted++;
+      }
+      return {accepted,requests,bytes,multipart:useMultipart(bytes,true),mode:downloadPreference('direct'),
+        pair:policy.pair,source:policy.source};
+    });
+    const services = this.deps.checkServices ? await this.deps.checkServices() : [];
+    return {...report,trial:result,services};
+  }
+
+  previewEnvironment(actor: AdminActor, draft: unknown) {
+    this.requireConfiguration(actor,draft);
+    return this.withEnvironment(command => command.preview(draft,actor.is_root));
+  }
+
+  async applyEnvironment(actor: AdminActor, body: Record<string, unknown>, requestId: string) {
+    const event = { actorId: actor.account_id, requestId, targetType: 'configuration' };
+    let targetId: string | null = null;
+    let version;
+    try {
+      const plan = this.previewEnvironment(actor, body.draft);
+      targetId = plan.target;
+      if (targetId !== body.target) throw new AdminError('configuration_stale', 409, '请重新预览变更');
+      await this.requireActionToken(actor, 'configuration.apply', targetId, String(body.action_token ?? ''));
+      const hot = plan.changes.filter(change=>!plan.restart.includes(change.key));
+      const metadata = { keys: [...plan.replaced,...plan.changes.map(change => change.key)].join(','),
+        from: hot.map(change => change.before).join(','), to: hot.map(change => change.after).join(','),
+        count: String(plan.added.length) };
+      await this.audit.append({ ...event, action: 'configuration.prepare', targetId, outcome: 'success', metadata, occurredAt: this.now() });
+      version = this.withEnvironment(command => command.apply(body.draft, plan.target, actor.account_id, actor.is_root));
+    } catch (error) {
+      await this.record({ ...event, action: 'configuration.apply', targetId, outcome: error instanceof AdminError ? 'denied' : 'failure',
+        metadata: { reason: error instanceof AdminError ? error.code : 'configuration_failed' } });
+      throw error;
+    }
+    try {
+      await this.audit.append({ ...event, action: 'configuration.apply', targetId, outcome: 'success',
+        metadata: { version: version.id }, occurredAt: this.now() });
+    } catch { return { version, auditRecorded: false }; }
+    return { version, auditRecorded: true };
   }
 
   async listUsers(actor: AdminActor, input: { query: string; limit: number; offset: number }) {

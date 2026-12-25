@@ -18,6 +18,10 @@ export const ADMIN_EP = {
   me: ADMIN_API_BASE + '/me',
   mfaEnroll: ADMIN_API_BASE + '/mfa/enroll',
   reauth: ADMIN_API_BASE + '/reauth',
+  environment: ADMIN_API_BASE + '/environment',
+  environmentDocument: ADMIN_API_BASE + '/environment/document',
+  testEnvironment: ADMIN_API_BASE + '/environment/test',
+  previewEnvironment: ADMIN_API_BASE + '/environment/preview',
   users: ADMIN_API_BASE + '/users',
   userDevices:(id:string)=>ADMIN_API_BASE+'/users/'+encodeURIComponent(id)+'/devices',
   userStatus: (accountId: string) => ADMIN_API_BASE + '/users/' + encodeURIComponent(accountId) + '/status',
@@ -40,6 +44,7 @@ export const adminRoles: readonly AdminRole[] = ['viewer', 'moderator', 'admin',
 const roleRank: Record<AdminRole, number> = { viewer: 1, moderator: 2, admin: 3, superadmin: 4 };
 
 export type AdminPermission =
+  | 'configuration.read' | 'configuration.write' | 'configuration.restart' | 'configuration.credentials'
   | 'users.read' | 'users.status' | 'users.devices'
   | 'invitations.read' | 'invitations.write'
   | 'audit.read' | 'plugins.write'
@@ -48,6 +53,10 @@ export type AdminPermission =
 
 /** Default-deny matrix. A permission is granted only when the actor's role appears here. */
 export const permissionRoles: Record<AdminPermission, readonly AdminRole[]> = {
+  'configuration.read': ['admin', 'superadmin'],
+  'configuration.write': ['superadmin'],
+  'configuration.restart': [],
+  'configuration.credentials': [],
   'users.read': ['viewer', 'moderator', 'admin', 'superadmin'],
   'users.devices':['admin','superadmin'],
   'users.status': ['moderator', 'admin', 'superadmin'],
@@ -89,12 +98,14 @@ export interface AdminActor {
 
 /** Sensitive writes require a fresh, single-use action token bound to action and target. */
 export const sensitiveActions = [
+  'configuration.apply',
   'user.device.revoke', 'user.status.change', 'user.profile.update', 'invitation.create', 'invitation.revoke',
   'plugin.schema.apply', 'grant.create', 'grant.revoke', 'root.transfer',
 ] as const;
 export type SensitiveAction = (typeof sensitiveActions)[number];
 
 const sensitiveActionLabels: Record<SensitiveAction, string> = {
+  'configuration.apply': '应用环境配置',
   'user.device.revoke':'退出聊天设备', 'user.status.change': '变更账号状态', 'user.profile.update': '修改账号资料',
   'invitation.create': '创建邀请码', 'invitation.revoke': '撤销邀请码',
   'plugin.schema.apply': '同步插件数据结构',
@@ -117,6 +128,7 @@ export function reauthNeedsPassword(action: SensitiveAction): boolean {
 }
 
 export const adminAuditActions = [
+  'configuration.prepare', 'configuration.apply',
   'plugin.change', 'plugin.schema', 'plugin.access', 'root.bootstrap', 'admin.login', 'admin.login.denied', 'admin.logout', 'admin.mfa.enroll', 'admin.mfa.reset',
   'admin.reauth', 'admin.reauth.denied', 'user.devices.view', 'user.device.revoke', 'user.status.change', 'invitation.create', 'invitation.revoke',
   'user.profile.update', 'grant.create', 'grant.revoke', 'root.transfer', 'audit.export', 'admin.session.revoked',
@@ -124,6 +136,8 @@ export const adminAuditActions = [
 export type AdminAuditAction = (typeof adminAuditActions)[number];
 
 const auditLabels: Record<AdminAuditAction, string> = {
+  'configuration.prepare': '核准配置变更',
+  'configuration.apply': '应用环境配置',
   'plugin.change': '变更插件',
   'plugin.schema': '同步插件数据结构',
   'plugin.access': '访问受保护消息',
@@ -158,6 +172,7 @@ export type AuditOutcome = 'success' | 'denied' | 'failure';
 
 /** Audit metadata is a closed vocabulary so a caller cannot smuggle message text into the audit store. */
 export const auditMetadataFields = [
+  'keys', 'version',
   'plugin','operation','revision','from','to','policy','enabled','device','count','digest','applied','tables','columns',
   'username', 'role', 'previous_role', 'status', 'previous_status', 'grant_id', 'invitation_id',
   'target_account_id', 'max_uses', 'expires_at', 'used_count', 'reason', 'ticket_action', 'client', 'nickname', 'avatar_changed',
@@ -218,4 +233,108 @@ export function hasPasswordUsernameOverlap(password: string, username: string): 
     if (value.includes(identity.slice(i, i + length))) return true;
   }
   return false;
+}
+
+export interface MediaObservation {
+  version: string | null;
+  state: 'idle' | 'file' | 'override' | 'retained';
+}
+
+export type FieldControl =
+  | { kind: 'select'; options: { value: string; label: string }[] }
+  | { kind: 'switch' }
+  | { kind: 'integer'; min: number; max: number }
+  | { kind: 'text'; format: 'address' | 'path' | 'url' | 'list' | 'directory' | 'plain'; max: number }
+  | { kind: 'password' }
+  | { kind: 'readonly' };
+
+export interface ConfigField {
+  key: string;
+  title: string;
+  group: string;
+  description: string;
+  policy: 'runtime' | 'bootstrap' | 'secret';
+  control: FieldControl;
+  state: 'present' | 'commented' | 'missing' | 'empty';
+  source: 'file' | 'default' | 'external';
+  value: string | null;
+  fallback: string | null;
+  module: string;
+  line: number | null;
+  editable: boolean;
+}
+
+export interface ConfigChange { key: string; before: string; after: string; module: string }
+
+export interface ConfigVersion {
+  lines:number;
+  id: string;
+  at: number;
+  author: string;
+  changes: ConfigChange[];
+  added: string[];
+  replaced: string[];
+  restart: string[];
+}
+
+export interface ConfigSnapshot {
+  revision: string;
+  fields: ConfigField[];
+  document: string;
+  history: ConfigVersion[];
+  incompleteHistory: boolean;
+  canFill: boolean;
+}
+
+export interface ConfigDraft {
+  revision: string;
+  changes: Record<string,string>;
+  replacements?: Record<string,string>;
+  document?: string;
+  fill: boolean;
+}
+export interface ConfigTrial { bytes:number; requests:number }
+export interface ConfigTest {
+  trial?: ConfigTrial & {accepted:number; mode:string; multipart:boolean; pair:number; source:number};
+  services?: {label:string;status:'pass'|'error'|'timeout';latency:number;at:number}[];
+  checks: { label:string; keys:string[]; status:'pass'|'warning'|'error'; info:string }[];
+  fields: Record<string,string>;
+  valid:boolean;
+}
+export interface ConfigLine { kind:'add'|'remove'; line:number; text:string }
+export interface ConfigDocument {
+  document:string;
+  changes:Record<string,string>;
+  added:string[];
+  commentsUpdated:boolean;
+  diff:ConfigLine[];
+  report:ConfigTest;
+}
+export interface ConfigPlan extends Pick<ConfigVersion, 'changes'|'added'|'replaced'|'restart'> {
+  target:string;
+  diff:ConfigLine[];
+  commentsUpdated:boolean;
+}
+
+export function controlIssue(control: FieldControl, value: unknown): string | undefined {
+  if (typeof value !== 'string' || /[\r\n\0]/.test(value)) return '请检查配置值';
+  switch (control.kind) {
+    case 'select': return control.options.some(option => option.value === value) ? undefined : '请选择列出的选项';
+    case 'switch': return value === '1' || value === '0' ? undefined : '开关只允许 1 或 0';
+    case 'integer': return /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value))
+      && Number(value) >= control.min && Number(value) <= control.max ? undefined : '请输入 ' + control.min + ' 至 ' + control.max + ' 的整数';
+    case 'password': return value.trim() && value.length <= 4096 ? undefined : '请输入新的凭据，最多 4096 个字符';
+    case 'text':
+      if (value.length > control.max || value.trim() !== value || /[\x00-\x1f\x7f]/.test(value))
+        return '最多 '+control.max+' 个字符，不能含控制符或首尾空格';
+      if (control.format === 'path' && !/^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+$/.test(value)) return '请输入以 / 开头的路径';
+      if (control.format === 'url' && value) {
+        try {
+          const parsed = new URL(value);
+          if (!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw Error();
+        } catch { return '请填写不含凭据、查询参数和片段的 HTTP 或 HTTPS 地址'; }
+      }
+      return undefined;
+    case 'readonly': return '请由部署者在服务器上维护';
+  }
 }

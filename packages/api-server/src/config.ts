@@ -38,7 +38,7 @@ export function bootstrapEnvironment(root = workspaceRoot, inherited: NodeJS.Pro
   if (bootstrapped === 'created') {
     log('env', '.env 不存在，已按开发默认值创建', { path: '.env' });
   }
-  const reconciled = reconcileEnvFile(root);
+  const reconciled = reconcileEnvFile(root, false, true);
   if (reconciled.added.length) {
     log('env', '.env → 补齐缺失项', { count: reconciled.added.length, keys: reconciled.added.join(',') });
   }

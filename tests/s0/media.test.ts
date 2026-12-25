@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mediaRuntime } from '../../packages/api-server/src/env-command.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -339,7 +340,7 @@ test('image and sticker reuse coalesce cold checks, expire without sliding and i
   await storage.close();
 });
 
-test('only capable clients get multipart tickets and an incomplete plan aborts its sessions', async () => {
+test('only capable clients get multipart tickets and an incomplete plan aborts its sessions', async (t) => {
   const bucket = remote('fixture-s3').store;
   const calls: string[] = [];
   let failPreview = false;
@@ -355,6 +356,15 @@ test('only capable clients get multipart tickets and an incomplete plan aborts i
   bucket.abortMultipart = async (objectKey, uploadId) => { calls.push('abort:' + objectKey + ':' + uploadId); };
   const storage = new MediaStorage(new LocalMediaStore(tmpdir()), bucket);
   const threshold = 8 * 1024 * 1024;
+  const dir = await mkdtemp(join(tmpdir(),'closechat-multipart-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const run = mediaRuntime(dir,{}, {},()=>assert.fail('invalid policy'));
+  await writeFile(join(dir,'.env'),'CLOSECHAT_MEDIA_MULTIPART=0');
+  await run(()=>storage.planUpload([key],[threshold+1],true));
+  assert.deepEqual(calls.splice(0),['put:'+key]);
+  await writeFile(join(dir,'.env'),'CLOSECHAT_MEDIA_MULTIPART=1\n');
+  await run(()=>storage.planUpload([key],[threshold+1],true));
+  assert.deepEqual(calls.splice(0),['start:'+key]);
   await storage.planUpload([key], [threshold + 1]);
   await storage.planUpload([key], [threshold], true);
   failPreview = true;

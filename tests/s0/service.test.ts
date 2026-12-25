@@ -1,8 +1,12 @@
 import {deviceLabel,canonicalIp,locateIp,loginAddress,loginProxies} from '../../packages/api-server/src/devices.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { randomBytes } from 'node:crypto';
-import { AdminService, AdminError } from '../../packages/api-server/src/admin/admin-service.ts';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EnvironmentCommand } from '../../packages/api-server/src/env-command.ts';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { AdminService, AdminError, serviceChecks } from '../../packages/api-server/src/admin/admin-service.ts';
 import { generateTotpSecret, sealMfaCredential, totpCode, totpStep, openMfaCredential } from '../../packages/api-server/src/admin/mfa.ts';
 import { hashPassword } from '../../packages/api-server/src/password.ts';
 import { FakeAdminStore, FakeAuditStore } from './admin-fixtures.ts';
@@ -323,4 +327,86 @@ test('single-hop ingress takes only the rightmost XFF from explicitly named peer
     assert.equal(loginAddress('127.0.0.1',{...headers,'x-forwarded-for':invalid},trust),'');
   assert.throws(()=>loginProxies('127.0.0.1','','::ffff:127.0.0.1'));
   assert.throws(()=>loginProxies('','::1','::1'));
+});
+
+test('configuration permissions, token binding, outbox pressure and audit errors protect publication', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'closechat-config-service-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file = join(dir,'.env');
+  const original = 'CLOSECHAT_MEDIA_DOWNLOAD_MODE=direct\nCLOSECHAT_DB_MYSQL_PASSWORD=omit-this-value\n';
+  writeFileSync(file, original);
+  const {store,audit,secret,accountId} = await setup();
+  const make = () => new AdminService({store,audit,kek,adminSecret,now:()=>fixedNow,environment:new EnvironmentCommand(dir,{})});
+  const service = make();
+  const reader = await service.actorFor(accountId);
+  const viewer = {...reader,role:'viewer' as const};
+  const actor = {...reader,role:'superadmin' as const};
+  assert.throws(()=>service.environment(viewer),/权限/);
+  const snapshot = service.environment(reader);
+  assert.doesNotMatch(JSON.stringify(snapshot),/omit-this-value/);
+  const draft = {revision:snapshot.revision,fill:false,changes:{CLOSECHAT_MEDIA_DOWNLOAD_MODE:'relay'}};
+  assert.throws(()=>service.previewEnvironment(reader,draft),/权限/);
+  const credential = {...draft,replacements:{CLOSECHAT_DB_MYSQL_PASSWORD:'replacement-only'}};
+  const restart = {...draft,fill:true,changes:{CLOSECHAT_HTTP_PORT:'18087'}};
+  for (const input of [credential,restart]) {
+    await expectFailure(service.testEnvironment(actor,input),403);
+    assert.throws(()=>service.previewEnvironment(actor,input),/权限/);
+  }
+  const owner = {...actor,is_root:true};
+  assert.ok((await service.testEnvironment(owner,credential)).valid);
+  const trialDraft={...draft,fill:true,changes:{...draft.changes,CLOSECHAT_MEDIA_DOWNLOAD_PAIR:'2'}};
+  const trial=await service.testEnvironment(actor,trialDraft,{bytes:12582912,requests:4});
+  assert.deepEqual(trial.trial,{accepted:2,requests:4,bytes:12582912,multipart:true,mode:'relay',pair:2,source:600});
+  const again=await service.testEnvironment(actor,trialDraft,{bytes:1024,requests:4});
+  assert.equal(again.trial?.accepted,2);
+  assert.equal(again.trial?.multipart,false);
+  await expectFailure(service.testEnvironment(actor,draft,{requests:101}),400);
+  await expectFailure(service.testEnvironment(reader,draft,{}),403);
+  assert.equal(readFileSync(file,'utf8'),original);
+  const replacementPlan = service.previewEnvironment(owner,credential);
+  assert.doesNotMatch(JSON.stringify(replacementPlan),/replacement-only|omit-this-value/);
+  assert.notEqual(replacementPlan.target,service.previewEnvironment(owner,{...credential,
+    replacements:{CLOSECHAT_DB_MYSQL_PASSWORD:'another-value'}}).target);
+  assert.ok(service.previewEnvironment(owner,restart).restart.length);
+  const {target} = service.previewEnvironment(actor,draft);
+  const auth = {action:'configuration.apply',target_id:target,password,totp:codeFor(secret)};
+  await expectFailure(service.reauth(reader,auth),403);
+  await expectFailure(service.reauth(actor,{...auth,password:''}),401);
+  const proof = await service.reauth(actor,auth);
+  const body = {draft,target,action_token:proof.token};
+  const request = randomUUID();
+  await expectFailure(service.applyEnvironment(actor,{...body,target:randomUUID()},request),409);
+  await expectFailure(service.applyEnvironment(actor,{...body,action_token:''},request),428);
+  audit.backlog=501;
+  await expectFailure(service.applyEnvironment(actor,body,request),503);
+  audit.backlog=0;
+  assert.equal(readFileSync(file,'utf8'),original);
+  const published = await service.applyEnvironment(actor,body,request);
+  assert.ok(published.auditRecorded);
+  assert.equal(audit.events.at(-2)?.action,'configuration.prepare');
+  assert.equal(audit.events.at(-1)?.metadata.version,published.version.id);
+  assert.equal(audit.events.at(-1)?.requestId,request);
+  await expectFailure(service.applyEnvironment(actor,body,request),409);
+  assert.doesNotMatch(JSON.stringify(audit.events),/omit-this-value/);
+  const back = { ...draft,revision:service.environment(reader).revision,changes:{CLOSECHAT_MEDIA_DOWNLOAD_MODE:'direct'} };
+  const undo = service.previewEnvironment(actor,back);
+  const next = await service.reauth(actor,{...auth,target_id:undo.target,totp:codeFor(secret,1)});
+  audit.append = async () => { throw Error('outbox unavailable'); };
+  await assert.rejects(service.applyEnvironment(actor,{draft:back,target:undo.target,action_token:next.token},randomUUID()),/outbox unavailable/);
+  assert.equal(service.environment(reader).history.length,1);
+  assert.match(readFileSync(file,'utf8'),/MODE=relay/);
+});
+
+test('live dependency results are bounded, shared and contain no native error details',async()=>{
+  let count=0;
+  const probe=serviceChecks({
+    db:async()=>{count++;return true;},
+    audit:async()=>{throw Error('omit-this-diagnostic');},
+    redis:()=>new Promise<boolean>(()=>{}),
+  },20);
+  const [first,second]=await Promise.all([probe(),probe()]);
+  assert.equal(count,1);
+  assert.deepEqual(first,second);
+  assert.deepEqual(first.map(row=>row.status),['pass','error','timeout']);
+  assert.doesNotMatch(JSON.stringify(first),/omit-this-diagnostic/);
 });

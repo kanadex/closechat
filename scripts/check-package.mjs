@@ -59,6 +59,21 @@ try {
   script('env:init');
   const template=read('.env.example');
   assert.equal(read('.env'),template);
+  const inspected = JSON.parse(execFileSync(process.execPath,[join(root,'scripts/init-env.mjs'),'--inspect'],{env,cwd:root,encoding:'utf8'}));
+  assert.ok(inspected.fields.some(field => field.policy==='runtime'));
+  assert.ok(inspected.fields.filter(field=>field.policy==='secret').every(field=>field.value===null));
+  const config = (action,body) => JSON.parse(execFileSync(process.execPath,[join(root,'scripts/init-env.mjs'),action],
+    {env,cwd:root,encoding:'utf8',input:JSON.stringify(body),timeout:30000}));
+  const draft = {revision:inspected.revision,changes:{CLOSECHAT_MEDIA_MULTIPART:'0'},fill:false};
+  const editor = config('--document',{draft});
+  assert.ok(editor.document.includes('CLOSECHAT_MEDIA_MULTIPART=0'));
+  assert.equal(config('--test',{draft}).valid,true);
+  const preview = config('--preview',{draft});
+  assert.equal(preview.changes.length,1);
+  assert.equal(read('.env'),template);
+  const published = config('--apply',{draft,target:preview.target});
+  assert.equal(published.changes[0].after,'0');
+  assert.ok(read('.env').includes('CLOSECHAT_MEDIA_MULTIPART=0'));
   const custom='CLOSECHAT_HTTP_PORT=43210\n# keep this line\n';
   writeFileSync(join(root,'.env'),custom);
   script('env:init',true,api);

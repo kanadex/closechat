@@ -5,6 +5,7 @@
 import { sealValue } from '@closechat/shared/projection';
 import { readableBy } from '../plugins/loader.ts';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import { downloadPreference } from '../env-command.ts';
 import type { Context } from 'koa';
 import type { Pool, ResultSetHeader } from 'mysql2/promise';
 import sharp from 'sharp';
@@ -554,7 +555,7 @@ export class ChatImages {
   private async downloadTicket(claims: AccessClaims, mediaId: string, variant: Variant, row: Location, display:string): Promise<string> {
     const objectKey = keyFor(row.key_prefix, variant);
     const info = row.descriptor.variants[variant];
-    const directUrl = this.downloadMode === 'direct'
+    const directUrl = downloadPreference(this.downloadMode) === 'direct'
       ? await this.storage.signDownload(row.backend_id, objectKey).catch(() => null) : null;
     const key = openVariant(this.key, 'media-key/' + mediaId, Buffer.from(row.descriptor.key!, 'base64'));
     try {

@@ -7,6 +7,7 @@
 import { chromium, webkit } from '../packages/api-server/node_modules/playwright/index.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { parseEnv } from 'node:util';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,10 @@ import { build } from 'esbuild';
 import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 import { encodePlaintext, sealMessage } from '../packages/shared/src/crypto.ts';
+import { AdminService, serviceChecks } from '../packages/api-server/src/admin/admin-service.ts';
+import { FakeAdminStore, FakeAuditStore } from '../tests/s0/admin-fixtures.ts';
+import { EnvironmentCommand } from '../packages/api-server/src/env-command.ts';
+import { renderEnvExample } from '../packages/api-server/src/config-schema.ts';
 import { encryptImageVariant } from '../packages/frontend/src/image-upload.ts';
 import { randomBytes } from 'node:crypto';
 import sharp from '../packages/api-server/node_modules/sharp/lib/index.js';
@@ -661,7 +666,7 @@ check('symbol worker fits wide emoji or keeps native keys usable without Offscre
 }, phone);
 
 let hostBundle, encoderBundle;
-async function openHost(page, path) {
+async function openHost(page, path, adminRoute) {
   const sdk = readFileSync(new URL('../plugins/sdk/plugin-ui.js', import.meta.url), 'utf8').replace(/<\/script/gi, '<\\/script');
   const html = '<!doctype html><html><head><script data-closechat-runtime>' + sdk + '</script></head>' +
     '<body><button id="action">waiting</button><script>closechat.ready.then(({surface})=>{closechat.resize(128);' +
@@ -683,6 +688,7 @@ async function openHost(page, path) {
       import { StrictMode } from 'react';
       import { createRoot } from 'react-dom/client';
       import { App } from './app.tsx';
+      import { AdminApp } from './admin/admin-app.tsx';
       import { AppThemeProvider } from './theme.tsx';
       import { AppToastProvider } from './feedback.tsx';
       import { PageTransition } from './motion.tsx';
@@ -759,7 +765,7 @@ async function openHost(page, path) {
         return <PageTransition path="/settings"><SettingsPage projectionRevision={0}/></PageTransition>;
       }
       createRoot(document.querySelector('#root')).render(<StrictMode><AppThemeProvider><AppToastProvider>
-        {workspace ? <App/> : <Screen/>}</AppToastProvider></AppThemeProvider></StrictMode>);
+        {location.pathname.startsWith('/admin/') ? <AdminApp/> : workspace ? <App/> : <Screen/>}</AppToastProvider></AppThemeProvider></StrictMode>);
     ` },
   });
   const js = Buffer.from((await hostBundle).outputFiles[0].contents);
@@ -767,6 +773,7 @@ async function openHost(page, path) {
   const url = 'https://fixture.test' + path;
   await page.route('**/*', route => {
     const target = route.request().url();
+    if (adminRoute && target.startsWith('https://fixture.test/admin/api/v1/')) return adminRoute(route);
     // WebKit 也会把页面自产的 blob: 交给路由。让浏览器解析，不能按外部网络请求拦截。
     if (target.startsWith('blob:https://fixture.test/')) return route.continue();
     if (target === url) return route.fulfill({ contentType:'text/html', body:
@@ -785,6 +792,118 @@ async function openHost(page, path) {
   await page.goto(url, {timeout:12000});
   page.setDefaultTimeout(5000);
 }
+
+check('admin console tests, previews and saves configuration drafts', async page => {
+  const dir = mkdtempSync(join(tmpdir(),'closechat-console-'));
+  try {
+    const file = join(dir,'.env');
+    writeFileSync(file,renderEnvExample().replace('CLOSECHAT_DB_MYSQL_PASSWORD=','CLOSECHAT_DB_MYSQL_PASSWORD=never-display')
+      .replace('CLOSECHAT_MEDIA_DOWNLOAD_PAIR=360',''));
+    const command = new EnvironmentCommand(dir,{});
+    const service = new AdminService({environment:command,store:new FakeAdminStore(),audit:new FakeAuditStore(),
+      adminSecret:randomBytes(32),kek:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
+    const actor = {account_id:'12345678-1234-1234-1234-123456789012',username:'operator',role:'superadmin',is_root:true,mfa_enrolled:true};
+    let approved;
+    const unexpected = [];
+    await openHost(page,'/admin/environment',async route=>{
+      const request = route.request();
+      const url = new URL(request.url());
+      const path = url.pathname.slice('/admin/api/v1'.length);
+      const body = request.postDataJSON() ?? {};
+      let data;
+      if (path === '/me') data = {actor};
+      else if (path === '/environment/document') {
+        try { data = command.document(body.draft,true); }
+        catch (error) {return route.fulfill({status:400,json:{code:error.message,message:'配置校验失败',data:{fields:error.fields}}});}
+      }
+      else if (path === '/environment/test') data = await service.testEnvironment(actor,body.draft,body.trial);
+      else if (path === '/environment/preview') data = command.preview(body.draft,true);
+      else if (path === '/environment' && request.method()==='GET') data = command.snapshot(true);
+      else if (path === '/environment' && approved?.action==='configuration.apply' && approved.target_id===body.target)
+        data = {version:command.apply(body.draft,body.target,actor.account_id,true),auditRecorded:true};
+      else if (path === '/reauth') { approved=body; data={token:'synthetic'}; }
+      else { unexpected.push(path); return route.abort(); }
+      return route.fulfill({json:{code:0,data}});
+    });
+    const link = name => page.getByRole('link',{name,exact:true});
+    const button = name => page.getByRole('button',{name,exact:true});
+    const responsive = async width => {
+      await page.setViewportSize({width,height:820});
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+      const overflow = await page.locator('html,main,[data-settings-body],[data-settings-group], [role="dialog"]').evaluateAll(
+        nodes=>nodes.filter(node=>node.scrollWidth>node.clientWidth+2).map(node=>[node.tagName,node.getAttribute('aria-label'),node.clientWidth,node.scrollWidth]));
+      assert(!overflow.length,'admin overflow at '+width+' '+JSON.stringify(overflow));
+    };
+    const confirm = async () => {
+      const dialog = page.getByRole('dialog').filter({hasText:'再认证'});
+      await dialog.getByLabel(/^口令/).filter({visible:true}).fill('fixture-password');
+      await dialog.getByLabel(/^验证器动态码/).fill('111111');
+      await dialog.getByRole('button',{name:'确认',exact:true}).click();
+      await dialog.waitFor({state:'hidden'});
+    };
+    await button('预览补齐').click();
+    await page.getByLabel('文件行差异').getByText(/CLOSECHAT_MEDIA_DOWNLOAD_PAIR=360/).waitFor();
+    assert(!readFileSync(file,'utf8').includes('CLOSECHAT_MEDIA_DOWNLOAD_PAIR=360'),'repair preview wrote file');
+    await button('加入草稿').click();
+    await button('编辑配置文件').click();
+    const editor = page.getByLabel('配置文件内容');
+    const source = await editor.inputValue();
+    assert(!source.includes('never-display') && source.includes('CLOSECHAT_ADMIN_PORT='),'wrong file projection');
+    await editor.fill('CLOSECHAT_DB_MYSQL_PASSWORD=forbidden');
+    await button('应用到表单').click();
+    await page.getByText(/只允许列表中的可编辑键/).waitFor();
+    await button('还原文本').click();
+    assert(await editor.inputValue()===source,'editor restore failed');
+    await editor.fill(source.replace('CLOSECHAT_MEDIA_DOWNLOAD_MODE=direct','export CLOSECHAT_MEDIA_DOWNLOAD_MODE = "relay"  # transfer'));
+    await button('应用到表单').click();
+    await button('放弃草稿（1）').waitFor();
+    const tab = name=>page.getByRole('navigation',{name:'配置分类'}).getByRole('button',{name});
+    await tab(/管理端/).click();
+    const port = page.getByLabel('管理端口',{exact:true});
+    await port.fill('17880');
+    await button('测试配置').click();
+    await page.getByText('请修正配置',{exact:true}).waitFor();
+    await button('返回配置').click();
+    await port.fill('18087');
+    await tab(/MySQL/).click();
+    const credential = page.getByLabel('数据库口令',{exact:true});
+    assert((await credential.inputValue())==='', 'old credential echoed');
+    await credential.fill('changed #example');
+    await responsive(320);
+    await responsive(600);
+    await responsive(960);
+    await responsive(1366);
+    await button('测试配置').click();
+    await page.getByText('配置测试通过',{exact:true}).waitFor();
+    await page.getByText(/独立内存窗口放行 3 \/ 3/).waitFor();
+    await page.getByLabel(/同账号请求/).fill('5');
+    await button('重新测试').click();
+    await page.getByText(/独立内存窗口放行 5 \/ 5/).waitFor();
+    await responsive(320);
+    await responsive(1366);
+    await button('返回配置').click();
+    await button('全部保存').click();
+    await page.getByText('direct → relay').waitFor();
+    await page.getByText('17883 → 18087').waitFor();
+    assert(!(await page.getByRole('dialog').innerText()).includes('changed #example'),'secret in preview');
+    assert(!command.snapshot().history.length,'preview wrote the file');
+    await button('确认并再认证').click();
+    await confirm();
+    await page.locator('.fui-ToastTitle').filter({hasText:'已保存配置'}).waitFor();
+    assert(command.snapshot().history.length===1,'unexpected publication count');
+    assert(readFileSync(file,'utf8').includes('export CLOSECHAT_MEDIA_DOWNLOAD_MODE = "relay"  # transfer'),'file formatting lost');
+    const saved = parseEnv(readFileSync(file,'utf8'));
+    assert(saved.CLOSECHAT_MEDIA_DOWNLOAD_PAIR==='360','upgrade was not applied');
+    assert(saved.CLOSECHAT_DB_MYSQL_PASSWORD==='changed #example' && saved.CLOSECHAT_ADMIN_PORT==='18087'
+      && saved.CLOSECHAT_MEDIA_DOWNLOAD_MODE==='relay','global save was not applied');
+    await button('版本历史').click();
+    await button('撤销此次变更').click();
+    await button('放弃草稿（2）').waitFor();
+    await responsive(320);
+    assert(!(await page.locator('body').innerText()).includes('never-display'),'secret visible');
+    assert(!unexpected.length,JSON.stringify(unexpected));
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
 
 check('cumulative HTTP read clears 39 legacy messages and refreshes the tail without WebSocket', async page => {
   await openHost(page, '/reading');
@@ -2729,6 +2848,7 @@ let contractsRun = 0;
 
 async function runEngine(engine, browser) {
   for (const { name, run, options } of checks) {
+    if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;
     const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
     const page = await context.newPage();
     const label = engine + ' · ' + name;

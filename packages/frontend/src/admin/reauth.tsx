@@ -14,22 +14,24 @@ import { CredentialInput } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
 
 export interface ActionTokenControl {
-  ask: (action: SensitiveAction, targetId: string | null) => Promise<string>;
+  ask: (action: SensitiveAction, targetId: string | null, detail?: string) => Promise<string>;
   dialog: ReactNode;
 }
 
 /** Opens the reauthentication dialog and resolves with the single-use action token. */
 export function useActionToken(): ActionTokenControl {
-  const [request, setRequest] = useState<{ action: SensitiveAction; targetId: string | null; resolve: (token: string) => void } | null>(null);
-  const { content: action, onExited } = useDialogContent(request?.action ?? null);
+  const [request, setRequest] = useState<{ action: SensitiveAction; targetId: string | null; detail: string; resolve: (token: string) => void } | null>(null);
+  const { content, onExited } = useDialogContent(request);
+  const action = content?.action;
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
   const [busy, setBusy] = useState(false);
   const toast = useAppToast();
 
-  const ask = (action: SensitiveAction, targetId: string | null) => new Promise<string>((resolve) => {
+  const ask = (action: SensitiveAction, targetId: string | null, detail = '') => new Promise<string>((resolve) => {
     setPassword(''); setTotp('');
-    setRequest({ action, targetId, resolve });
+    request?.resolve('');
+    setRequest({ action, targetId, detail, resolve });
   });
 
   const close = (token: string) => {
@@ -39,14 +41,14 @@ export function useActionToken(): ActionTokenControl {
   };
 
   const dialog = (
-    <AppDialog onExited={onExited} open={request !== null} onOpenChange={(_, data) => { if (!data.open && request) close(''); }}>
+    <AppDialog onExited={onExited} open={request !== null} onOpenChange={(_, data) => { if (!data.open && request && !busy) close(''); }}>
       <DialogSurface ref={(node: HTMLDivElement | null)=>{if(node)node.inert=!request;}}>
         <DialogBody>
           <DialogTitle>再认证：{action ? sensitiveActionLabel(action) : ''}</DialogTitle>
           <DialogContent>
             <form onSubmit={(event) => {
               event.preventDefault();
-              if (!request) return;
+              if (!request || busy) return;
               setBusy(true);
               void adminApi.reauth({ password: reauthNeedsPassword(request.action) ? password : '', totp, action: request.action, target_id: request.targetId })
                 .then(result => close(result.token))
@@ -57,6 +59,7 @@ export function useActionToken(): ActionTokenControl {
                 });
             }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {content?.detail && <Text style={{overflowWrap:'anywhere'}}>{content.detail}</Text>}
                 {action && reauthNeedsPassword(action) ? (
                   <Field label="口令" required>
                     <CredentialInput value={password} autoComplete="current-password" onChange={(_, data) => setPassword(data.value)} />

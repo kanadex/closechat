@@ -6,6 +6,7 @@ import { statSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { EnvironmentError, runtimeValues } from '../packages/api-server/src/env-command.ts';
 import { validateIngressPaths } from '../packages/shared/src/endpoints.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -102,9 +103,10 @@ export function validateEnvironment(env: Record<string, string>, local = false):
   }
   // Behaviour toggles are values, not booleans: an omitted or empty entry must fail here
   // instead of silently falling back to a default nobody documented.
-  const downloadMode = read('MEDIA_DOWNLOAD_MODE');
-  if (downloadMode !== 'direct' && downloadMode !== 'relay') {
-    errors.push('CLOSECHAT_MEDIA_DOWNLOAD_MODE must be direct or relay');
+  try { runtimeValues({ ...env, CLOSECHAT_MEDIA_DOWNLOAD_MODE: read('MEDIA_DOWNLOAD_MODE') }); }
+  catch (error) {
+    if (!(error instanceof EnvironmentError)) throw error;
+    for (const [key, issue] of Object.entries(error.fields)) errors.push(key + ' ' + issue);
   }
   const s3PathStyle = read('S3_FORCE_PATH_STYLE');
   if (s3PathStyle && s3PathStyle !== '0' && s3PathStyle !== '1') errors.push('CLOSECHAT_S3_FORCE_PATH_STYLE must be 0 or 1');

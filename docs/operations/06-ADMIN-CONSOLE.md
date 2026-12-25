@@ -1,6 +1,6 @@
 # 06 管理面板
 
-管理端是独立应用：独立进程、独立端口、独立前端产物、独立会话，只访问业务库中的身份/授权/邀请码元数据与审计表。它没有任何消息正文、设备密钥或解密路径。
+管理端是独立应用，使用独立进程、端口、前端产物与会话。业务访问限定为身份、设备、授权、邀请码、插件目录及审计所需的元数据。部署配置经[文件发布命令](CONSOLE-CONFIGURATION.md)处理。管理端没有消息正文、设备密钥或消息解密路径。
 
 ## 指定账号的登录设备
 
@@ -15,13 +15,13 @@
 | 项 | 值 |
 | --- | --- |
 | 后端入口 | `packages/api-server/src/admin/admin-server.ts` |
-| 后端源码 | `packages/api-server/src/admin/`（只依赖 shared 契约、数据库解析、Argon2、Koa） |
+| 后端源码 | `packages/api-server/src/admin/`，依赖共享契约、限权仓储、管理事件、部署命令和管理认证 |
 | 前端入口 | `packages/frontend/admin.html` → `dist-admin/`，构建命令 `pnpm --filter @closechat/frontend build:admin` |
 | 监听 | `CLOSECHAT_ADMIN_HOST`:`CLOSECHAT_DEV_ADMIN_PORT` / `CLOSECHAT_ADMIN_PORT`（可绑任意网卡；默认建议回环，公网必须经独立 TLS 入口） |
 | 路径 | 页面挂在 `CLOSECHAT_ADMIN_PATH`（默认 /admin），API 固定为 `/admin/api/v1` |
 | 静态根 | `CLOSECHAT_ADMIN_WEB_ROOT=packages/frontend/dist-admin` |
 
-聊天进程不加载管理路由，对 `CLOSECHAT_ADMIN_PATH` 一律 404；管理进程不加载消息、握手或 WS 模块。
+聊天进程不加载管理路由，对 `CLOSECHAT_ADMIN_PATH` 一律 404；管理进程只提供管理事件连接，不装载聊天消息、设备握手和聊天 WS 入口。
 
 ## 初始化与登录
 
@@ -29,7 +29,7 @@
    明文打印到控制台并写入 `.local/admin-bootstrap.txt`（0600），60 分钟内有效。
 2. 开发环境打开 `http://127.0.0.1:17883/admin/`，生产环境使用与 `CLOSECHAT_ADMIN_URL` 一致的受限 HTTPS 入口和配置的管理路径。页面进入初始化：令牌 + 根用户名 + 强口令（≥16 位、四类字符中至少三类）+ 验证器密钥与动态码。
 3. 初始化成功后根身份写入 `admin_root_state.account_id`，令牌立即作废；再次提交返回 `bootstrap_already_initialized`。
-4. 日常登录：口令（Argon2id）+ 验证器动态码，独立 cookie `closechat_admin_session`，HttpOnly、SameSite=Strict、生产 Secure，绝对 30 分钟、闲置 10 分钟。
+4. 日常登录：口令（Argon2id）+ 验证器动态码，独立 cookie `closechat_admin_session`，HttpOnly、SameSite=Strict、生产 Secure，会话与闲置期限均为 14 天，随有效请求同步续期。
 5. 新授权账号首次登录先进入 MFA 登记（10 分钟一次性票据），绑定后才签发会话。
 6. 登录失败对"账号不存在 / 无授权 / 口令错误"给同一响应；失败与成功都进审计。
 
@@ -45,8 +45,11 @@
 | 查看授权 |  |  | ✓ | ✓ | ✓ |
 | 授予/撤销角色 |  |  |  | ✓ | ✓ |
 | 转移根身份 |  |  |  |  | ✓ |
+| 读取配置与版本 |  |  | ✓ | ✓ | ✓ |
+| 测试、预览、补齐与媒体策略发布 |  |  |  | ✓ | ✓ |
+| 启动参数、凭据替换和文件布局 |  |  |  |  | ✓ |
 
-敏感写（改状态、建/撤邀请码、授/撤权、根转移）必须先调 `POST /admin/api/v1/reauth`，用口令 + 动态码换一张绑定 action 与 target 的一次性票据，5 分钟内单次消费；缺少、过期、复用或对象不匹配一律 401。
+敏感写先调用 `POST /admin/api/v1/reauth` 换取绑定动作和目标的一次性票据，5 分钟内单次消费。创建邀请码和插件结构同步只要求动态码。授权、根转移和配置发布同时要求口令与动态码。缺票据返回 428，过期、复用或目标不符返回 401。
 
 ## 接口
 
@@ -59,6 +62,11 @@
 | POST | /logout | 撤销当前管理会话并清 cookie |
 | GET | /me | 当前 actor 与到期时间 |
 | POST | /reauth | 换一次性动作票据 |
+| GET | /environment | 字段、文件版本、受保护文本和历史 |
+| POST | /environment/document | 生成候选文件，预览补齐或解析文本，返回行差异 |
+| POST | /environment/test | 校验草稿、执行媒体策略样本、检查当前连接 |
+| POST | /environment/preview | 生成差异和再认证目标 |
+| POST | /environment | 重新核对目标、消费票据并发布 |
 | GET | /users?query=&limit=&offset= | 用户列表（前缀搜索） |
 | POST | /users/:id/status | 停用/恢复，需动作票据 |
 | GET/POST | /invitations | 列表；创建返回一次明文邀请码 |
@@ -73,7 +81,8 @@
 
 ## 审计
 
-- 业务写与审计写入同一事务的 `audit_outbox`（固定字段：action、actor、target、outcome、request_id、occurred_at、metadata 白名单）。
+- 配置文件写入与数据库不能共用事务。`configuration.prepare` 先记录目标和变更范围，`configuration.apply` 记录结果。成功响应中的 `auditRecorded=false` 表示文件已发布，须核对审计记录，避免重复写入。
+- 数据库内的业务写与审计写入同一事务的 `audit_outbox`（固定字段：action、actor、target、outcome、request_id、occurred_at、metadata 白名单）。
 - 管理进程每 5 秒投递到独立审计库 `admin_audit_events`，(request_id, action) 唯一，重放幂等。
 - 待投递积压 > 500 时，敏感写直接 503 `audit_backlog`，不静默丢弃。
 - 审计查询与导出只读审计库；导出字段与页面完全一致，不含正文、密钥、令牌或口令。

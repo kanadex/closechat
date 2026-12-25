@@ -115,6 +115,17 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     return { actor, expires_in_ms: Math.max(0, session!.expiresAt - Date.now()) };
   }));
 
+  route('GET', ADMIN_EP.environment, wrap(async ({ session }) =>
+    service.environment(await service.actorFor(session!.accountId))));
+  route('POST', ADMIN_EP.environmentDocument, wrap(async ({ session, body }) =>
+    service.environmentDocument(await service.actorFor(session!.accountId), body.draft)));
+  route('POST', ADMIN_EP.testEnvironment, wrap(async ({ session, body }) =>
+    service.testEnvironment(await service.actorFor(session!.accountId), body.draft, body.trial)));
+  route('POST', ADMIN_EP.previewEnvironment, wrap(async ({ session, body }) =>
+    service.previewEnvironment(await service.actorFor(session!.accountId), body.draft)));
+  route('POST', ADMIN_EP.environment, wrap(async ({ session, body, ctx }) =>
+    service.applyEnvironment(await service.actorFor(session!.accountId), body, ctx.state.requestId)));
+
   route('POST', ADMIN_EP.reauth, wrap(async ({ session, body }) => {
     const actor = await service.actorFor(session!.accountId);
     return service.reauth(actor, { password: body.password, totp: body.totp, action: body.action, target_id: body.target_id });
@@ -269,6 +280,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     }
   });
 
+  const parseConfig = bodyParser({ enableTypes:['json'], jsonLimit:'2304kb', jsonStrict:true, encoding:'utf-8' });
   const parsePlugin = bodyParser({ enableTypes:['json'], jsonLimit:'2mb', jsonStrict:true, encoding:'utf-8' });
   const parseJson = bodyParser({ enableTypes: ['json'], jsonLimit: '32kb', jsonStrict: true, encoding: 'utf-8' });
 
@@ -300,7 +312,8 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
           ctx.body = { code: 'unsupported_media_type', message: '需要 application/json', data: null, request_id: ctx.state.requestId };
           return;
         }
-        await (ctx.path===ADMIN_EP.plugins ? parsePlugin : parseJson)(ctx, async () => {});
+        const config = [ADMIN_EP.environment, ADMIN_EP.environmentDocument, ADMIN_EP.testEnvironment, ADMIN_EP.previewEnvironment].some(path=>ctx.path === path);
+        await (ctx.path === ADMIN_EP.plugins ? parsePlugin : config ? parseConfig : parseJson)(ctx, async () => {});
       }
       const match = routes.find(entry => entry.method === ctx.method && entry.pattern.test(ctx.path));
       if (!match) {

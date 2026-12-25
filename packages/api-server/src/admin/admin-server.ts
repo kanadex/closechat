@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { bootstrapFile, secretsFile } from '../local-paths.ts';
 import { createServer } from 'node:http';
 import { mysqlPool, resolveDatabaseTargets } from '../database.ts';
+import { EnvironmentCommand } from '../env-command.ts';
 import { loadEnvironment, workspaceRoot } from '../config.ts';
 import { databaseSchema } from '../schema.ts';
 import { PluginRegistry, catalogBus } from '../plugins/loader.ts';
@@ -22,7 +23,7 @@ import { checkStartupSchema, planSchema, readMySqlSchema, SchemaReviewRequired }
 import { createAdmissionRedis, AdmissionLimiter } from '../rate-limit.ts';
 import { AdminStore } from './admin-store.ts';
 import { AuditStore } from './audit-store.ts';
-import { AdminService } from './admin-service.ts';
+import { AdminService, serviceChecks } from './admin-service.ts';
 import { createAdminApp } from './admin-app.ts';
 import { readOriginList } from '../listener.ts';
 import { startDevPage } from '../dev-page.ts';
@@ -31,6 +32,7 @@ import { log } from '../log.ts';
 import { hostForUrl, readListenerConfig, readRequiredEnv } from '../listener.ts';
 
 async function main(): Promise<void> {
+  const inherited = {...process.env};
   loadEnvironment();
   // The console may be bound to any interface; keeping it off the public internet is a
   // deployment decision (separate port, firewall, TLS proxy), not a hard rule in code.
@@ -109,7 +111,12 @@ async function main(): Promise<void> {
       revoke:(account,id)=>terminateDevice(business,account,id),
       async changed(account){await events.notify(account);await bus.notify(account);},
     },
-    plugins, store, audit: auditStore, adminSecret, kek,
+    plugins, store, audit: auditStore, adminSecret, kek, environment:new EnvironmentCommand(workspaceRoot,inherited,adminSecret),
+    checkServices:serviceChecks({
+      '业务库':async()=>{await business.query({sql:'SELECT 1',timeout:2000});return true;},
+      '审计库':async()=>{await audit.query({sql:'SELECT 1',timeout:2000});return true;},
+      'Redis':async()=>redis.status==='ready' && (await redis.ping())==='PONG',
+    }),
     limiter: { adminLogin: (address, username) => limiter.adminLogin(address, username) },
     auditBacklogLimit: 500,
   });

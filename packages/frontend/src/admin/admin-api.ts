@@ -2,7 +2,7 @@
  * HTTP client for the administration API. The session is an HttpOnly cookie; every
  * write carries the admin request marker the server requires for same-origin checks.
  */
-import { ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, type AdminActor } from '@closechat/shared/admin';
+import { ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, type AdminActor, type ConfigDraft, type ConfigDocument, type ConfigTrial, type ConfigTest, type ConfigPlan, type ConfigSnapshot, type ConfigVersion } from '@closechat/shared/admin';
 
 export interface AdminUserRow {
   account_id: string;
@@ -95,6 +95,12 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
 export const adminApi = {
+  environment: () => call<ConfigSnapshot>(ADMIN_EP.environment, { cache: 'no-store' }),
+  environmentDocument: (draft:ConfigDraft) => post<ConfigDocument>(ADMIN_EP.environmentDocument,{draft}),
+  testEnvironment: (draft: ConfigDraft,trial:ConfigTrial) => post<ConfigTest>(ADMIN_EP.testEnvironment, { draft,trial }),
+  previewEnvironment: (draft: ConfigDraft) => post<ConfigPlan>(ADMIN_EP.previewEnvironment, { draft }),
+  applyEnvironment: (draft: ConfigDraft, target: string, action_token: string) =>
+    post<{ version: ConfigVersion; auditRecorded: boolean }>(ADMIN_EP.environment, { draft, target, action_token }),
   plugins: () => call<import('@closechat/shared/plugins').Registry & {ready:boolean}>(ADMIN_EP.plugins,{cache:'no-store'}),
   pluginSchema: (id:string) => call<import('@closechat/shared/plugins').PluginSchemaStatus>(ADMIN_EP.pluginSchema+'?plugin_id='+encodeURIComponent(id),{cache:'no-store'}),
   applyPluginSchema: (plugin_id:string,digest:string,action_token:string) =>

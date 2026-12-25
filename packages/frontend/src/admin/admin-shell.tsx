@@ -22,7 +22,7 @@ export const SIDEBAR_WIDTH = 260;
 export const SIDEBAR_COLLAPSED_WIDTH = 68;
 const COLLAPSE_KEY = 'closechat-admin-nav-collapsed';
 const DESKTOP_QUERY = '(min-width: 960px)';
-const TAB_SEGMENTS = ['users', 'invitations', 'grants', 'audit', 'plugins', 'logs'] as const;
+const TAB_SEGMENTS = ['environment', 'users', 'invitations', 'grants', 'audit', 'plugins', 'logs'] as const;
 
 export type AdminTab = (typeof TAB_SEGMENTS)[number];
 

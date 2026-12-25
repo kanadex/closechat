@@ -4,7 +4,7 @@
 
 ## 1 真源在哪
 
-`packages/api-server/src/config-schema.ts` 是唯一真源。每个键在所属区段里声明为 `{ key, value, comments }`，`value` 就是开发默认值，`comments` 就是写进文件的注释行。
+`packages/api-server/src/config-schema.ts` 是唯一真源。每个键在所属区段里声明为 `{ key, value, comments, title }`，并按用途声明 `control`、`secret` 或 `runtime`。`value` 就是开发默认值，`comments` 就是写进文件的注释行。
 
 - **`.env.example` 是产物**，由 `scripts/build-env-example.mjs` 从 schema 渲染，仍然入库、仍然给人看。
 - **启动补齐**（`env-reconcile.ts`）也从 schema 取键、默认值与注释，不再解析模板文本。
@@ -28,6 +28,8 @@ pnpm run check                               # 门禁已包含 check:env
 模板文件开头有两行生成声明，写明它由 schema 产出、不要手改。`.env.example` 仍然入库：部署者在运行任何命令之前就需要看到全部键与注释，它属于“分发输入”，和 `pnpm-lock.yaml` 同类。防止它过期的不是人工纪律，而是 `check:env` 这条硬闸门。
 
 `--check` 是这条链唯一的防漂移闸门：谁绕过生成器手改模板，CI 直接红。
+
+`env:init` 不带参数继续执行初始化或补齐。需要先预览时使用 `pnpm run env:init -- --inspect` 获取版本，再将 JSON 草稿送入 `--document`。`--test`、`--preview`、`--apply` 共用 [文件发布协议](CONSOLE-CONFIGURATION.md)。只有显式应用才会改写已有赋值。
 
 ## 3 注释写在哪
 
@@ -72,7 +74,7 @@ CLOSECHAT_ADMIN_ORIGINS=self
 
 1. 只追加本地 `.env` 从未出现过的键；被注释掉的键也算“已出现”，不会被追加第二次。
 2. 既有键值不重写、不重排、不删除。受管注释按下一节规则刷新。
-3. 追加内容带区段标题与键注释。启动时先补齐再读取，已运行的进程需要重启才会重新加载。
+3. 追加内容带区段标题与键注释。启动时先补齐再读取。`explicit: true` 的升级项由 `env:init` 或面板显式补齐，旧文件缺失时使用声明的默认策略。仅[媒体策略](CONSOLE-CONFIGURATION.md)支持请求级更新，其他项需要重启。
 4. `.env.example` 不再是补齐的前提：即便本地没有模板文件，补齐仍按 schema 执行。
 
 
@@ -99,7 +101,7 @@ CLOSECHAT_PUBLIC_ORIGINS=self
 
 旧文件没有哨兵时，首次同步只把**与 schema 声明完全一致**的注释行收进区块；对不上的行留在区块之外。因此手写备注不会丢，只是不再受生成器管理。
 
-同步发生在 `env:init` 与进程启动时；两者都会打印一行说明。它是唯一会改写既有 `.env` 行的操作，且改写范围被哨兵限制。
+同步发生在 `env:init` 与进程启动时；两者都会打印一行说明。它是自动升级中唯一会改写既有 `.env` 行的操作，且改写范围被哨兵限制。
 
 ## 8 校验分层
 
@@ -112,7 +114,7 @@ CLOSECHAT_PUBLIC_ORIGINS=self
 
 ## 9 新增一个键的步骤
 
-1. 在 schema 对应区段加一条 `{ key, value, comments }`；
+1. 在 schema 对应区段声明键、默认值、说明、标题、控件、敏感性与生效阶段，验证未声明控件默认只读；
 2. 在读取点使用 `readRequiredEnv` 或显式默认值；
 3. 如果它是行为开关，在 `validateEnvironment` 或对应解析函数里加取值校验；
 4. 重新生成模板，跑 `pnpm run check`；

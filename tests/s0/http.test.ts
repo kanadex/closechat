@@ -1,24 +1,30 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseEnv } from 'node:util';
+import { renderEnvExample } from '../../packages/api-server/src/config-schema.ts';
+import { EnvironmentCommand } from '../../packages/api-server/src/env-command.ts';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { randomBytes } from 'node:crypto';
 import { ADMIN_REQUEST_HEADER, ADMIN_SESSION_COOKIE } from '../../packages/shared/src/admin.ts';
 import { createAdminApp } from '../../packages/api-server/src/admin/admin-app.ts';
-import { AdminService } from '../../packages/api-server/src/admin/admin-service.ts';
+import { AdminService, serviceChecks } from '../../packages/api-server/src/admin/admin-service.ts';
 import { generateTotpSecret, sealMfaCredential, totpCode, totpStep } from '../../packages/api-server/src/admin/mfa.ts';
 import { hashPassword } from '../../packages/api-server/src/password.ts';
 import { FakeAdminStore, FakeAuditStore } from './admin-fixtures.ts';
 
 const password = 'correct horse battery staple';
 
-async function serve(t: any) {
+async function serve(t: any, extra: Partial<import('../../packages/api-server/src/admin/admin-service.ts').AdminServiceDeps> = {}) {
   const store = new FakeAdminStore();
   const audit = new FakeAuditStore();
   const kek = randomBytes(32);
   const secret = generateTotpSecret();
   const accountId = store.addAccount({ username: 'alice', passwordHash: await hashPassword(password), mfaCiphertext: sealMfaCredential(kek, secret, 0) });
   store.grants.set('grant-1', { accountId, role: 'admin', grantedBy: accountId, grantedAt: 0, expiresAt: null });
-  const service = new AdminService({ store, audit, adminSecret: randomBytes(32), kek });
+  const service = new AdminService({ store, audit, adminSecret: randomBytes(32), kek, ...extra });
   const app = createAdminApp({ service, adminPath: '/admin', isProduction: false });
   const server = app.listen(0, '127.0.0.1');
   t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
@@ -27,7 +33,7 @@ async function serve(t: any) {
   assert.ok(address && typeof address === 'object');
   const base = 'http://127.0.0.1:' + address.port + '/admin/api/v1';
   return {
-    secret,
+    secret, store, accountId, audit,
     async request(path: string, init: { method?: string; body?: unknown; cookie?: string; marker?: boolean } = {}) {
       const headers: Record<string, string> = {};
       if (init.body !== undefined) headers['content-type'] = 'application/json';
@@ -40,7 +46,7 @@ async function serve(t: any) {
       });
       const payload = await response.json().catch(() => null) as any;
       const setCookie = response.headers.getSetCookie().find(value => value.startsWith(ADMIN_SESSION_COOKIE + '='));
-      return { status: response.status, payload, cookie: setCookie?.split(';')[0] ?? null, rawCookie: setCookie };
+      return { status: response.status, payload, cache:response.headers.get('cache-control'), cookie: setCookie?.split(';')[0] ?? null, rawCookie: setCookie };
     },
   };
 }
@@ -132,4 +138,68 @@ test('an uninitialised deployment refuses login until bootstrap completes', asyn
     body: JSON.stringify({ username: 'alice', password }),
   });
   assert.equal(response.status, 401);
+});
+
+test('configuration reads require a session and changes require permission', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'closechat-admin-http-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  writeFileSync(join(dir,'.env'),'CLOSECHAT_DB_MYSQL_PASSWORD=redacted-example');
+  const api = await serve(t,{
+    environment:new EnvironmentCommand(dir,{}),
+  });
+  for (const path of ['/environment']) assert.equal((await api.request(path)).status,401);
+  const login = await api.request('/login',{method:'POST',body:{username:'alice',password,totp:totpCode(api.secret,totpStep(Date.now()))}});
+  const cookie = login.cookie!;
+  const config = await api.request('/environment',{cookie});
+  assert.equal(config.status,200);
+  assert.doesNotMatch(JSON.stringify(config.payload),/redacted-example/);
+  for (const path of ['/environment/document','/environment/test','/environment/preview','/environment']) {
+    assert.equal((await api.request(path,{cookie,method:'POST',body:{}})).status,403);
+    assert.equal((await api.request(path,{cookie,method:'POST',marker:false,body:{}})).status,403);
+  }
+});
+
+test('root configuration HTTP flow covers document, dry run, real policy, action proof, commit and audit',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'closechat-http-editor-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'.env');
+  const original=renderEnvExample().replace('CLOSECHAT_MEDIA_MULTIPART=1','')
+    .replace('CLOSECHAT_DB_MYSQL_PASSWORD=','CLOSECHAT_DB_MYSQL_PASSWORD=old-private');
+  writeFileSync(file,original);
+  let now=1_800_000_000_000;
+  const api=await serve(t,{environment:new EnvironmentCommand(dir,{}),now:()=>now,
+    checkServices:serviceChecks({database:async()=>true,redis:async()=>false})});
+  api.store.root={...api.store.root,initialized:true,rootAccountId:api.accountId};
+  const code=()=>totpCode(api.secret,totpStep(now));
+  const login=await api.request('/login',{method:'POST',body:{username:'alice',password,totp:code()}});
+  const cookie=login.cookie!;
+  const post=(path:string,body:unknown)=>api.request(path,{cookie,method:'POST',body});
+  const current=await api.request('/environment',{cookie});
+  assert.equal(current.cache,'no-store');
+  const base={revision:current.payload.data.revision,changes:{},fill:true};
+  const repair=await post('/environment/document',{draft:base});
+  assert.equal(repair.status,200);
+  const document=repair.payload.data.document.replace('CLOSECHAT_MEDIA_MULTIPART=1','CLOSECHAT_MEDIA_MULTIPART=0 # sample')
+    .replace('CLOSECHAT_MEDIA_DOWNLOAD_PAIR=360','CLOSECHAT_MEDIA_DOWNLOAD_PAIR=2');
+  const draft={...base,document,replacements:{CLOSECHAT_DB_MYSQL_PASSWORD:'new-private #2'}};
+  const test=await post('/environment/test',{draft,trial:{requests:5}});
+  assert.equal(test.status,200);
+  assert.equal(test.payload.data.trial.multipart,false);
+  assert.equal(test.payload.data.trial.accepted,2);
+  assert.deepEqual(test.payload.data.services.map(row=>row.status),['pass','error']);
+  const preview=await post('/environment/preview',{draft});
+  assert.equal(preview.status,200);
+  const target=preview.payload.data.target;
+  assert.equal(readFileSync(file,'utf8'),original);
+  now+=30000;
+  const proof=await post('/reauth',{action:'configuration.apply',target_id:target,password,totp:code()});
+  assert.equal(proof.status,200);
+  const published=await post('/environment',{draft,target,action_token:proof.payload.data.token});
+  assert.equal(published.status,200);
+  assert.equal(published.payload.data.auditRecorded,true);
+  assert.equal(parseEnv(readFileSync(file,'utf8')).CLOSECHAT_DB_MYSQL_PASSWORD,'new-private #2');
+  assert.match(readFileSync(file,'utf8'),/CLOSECHAT_MEDIA_MULTIPART=0 # sample/);
+  const next=await api.request('/environment',{cookie});
+  assert.equal(next.payload.data.history.length,1);
+  assert.doesNotMatch(JSON.stringify([current,repair,test,preview,published,next,api.audit.events]),/old-private|new-private/);
 });

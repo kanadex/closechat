@@ -4,20 +4,60 @@
  * reordered or duplicated, so a working local configuration survives an upgrade untouched.
  * Values written here are read by the next start, not by the process that wrote them.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { envSections, renderEnvExample } from './config-schema.ts';
 import { syncManagedComments } from './env-comments.ts';
 
-const activeKeyLine = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/;
-const commentedKeyLine = /^\s*#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+const activeKeyLine = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+const commentedKeyLine = /^\s*#\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+
+// Concurrent starts can compute the same repair. Compare again under the writer lock.
+export function replaceEnvFile(path: string, before: string, next: string, prepare?: () => void) {
+  const lock = path + '.lock';
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  let fd: number;
+  for (let attempt = 0; ; attempt++) {
+    try { fd = openSync(lock, 'wx', 0o600); break; }
+    catch (error) {
+      if (prepare || (error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 20) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1) throw Error('env_not_regular');
+    const current = readFileSync(path, 'utf8');
+    if (current === next && !prepare) return;
+    if (current !== before) throw Error('env_conflict');
+    if (!(stat.mode & 0o200)) throw Error('env_read_only');
+    const file = openSync(temporary, 'wx', 0o600);
+    try {
+      if (process.platform !== 'win32') {
+        const created = fstatSync(file);
+        if (created.uid !== stat.uid || created.gid !== stat.gid) fchownSync(file, stat.uid, stat.gid);
+        fchmodSync(file, stat.mode & 0o777);
+      }
+      writeFileSync(file, next, 'utf8');
+      fsyncSync(file);
+    } finally { closeSync(file); }
+    prepare?.();
+    if (readFileSync(path, 'utf8') !== before) throw Error('env_conflict');
+    renameSync(temporary, path);
+  } finally {
+    closeSync(fd);
+    unlinkSync(lock);
+    if (existsSync(temporary)) unlinkSync(temporary);
+  }
+}
 
 /**
  * A commented key still counts as present: the operator wrote it on purpose and the appender
  * must not add a second line. It is reported separately because a commented key is not a
  * working setting.
  */
-function presentKeys(content: string): { active: Set<string>; commented: Set<string> } {
+export function presentKeys(content: string): { active: Set<string>; commented: Set<string> } {
   const active = new Set<string>();
   const commented = new Set<string>();
   for (const line of content.split(/\r?\n/)) {
@@ -39,12 +79,18 @@ export interface EnvReconcileResult {
   commentsUpdated?: boolean;
 }
 
-export function reconcileEnvFile(workspaceRoot: string, dryRun = false): EnvReconcileResult {
+export function reconcileEnvFile(workspaceRoot: string, dryRun = false, startup = false): EnvReconcileResult {
   if (process.env.CLOSECHAT_ENV_RECONCILE === '0') return { envPath: null, added: [], commented: [] };
   const envPath = resolve(workspaceRoot, '.env');
   if (!existsSync(envPath)) return { envPath: null, added: [], commented: [] };
 
   const existing = readFileSync(envPath, 'utf8');
+  const { content, ...result } = reconcileContent(existing, startup);
+  if (!dryRun && content !== existing) replaceEnvFile(envPath, existing, content);
+  return { envPath, ...result };
+}
+
+export function reconcileContent(existing: string, startup = false) {
   const normalized = existing.replace(/\r\n/g, '\n');
   const { active, commented } = presentKeys(existing);
   // A commented line still blocks the appender: adding a second line for the same key would
@@ -54,7 +100,7 @@ export function reconcileEnvFile(workspaceRoot: string, dryRun = false): EnvReco
   const blocks: string[] = [];
   const added: string[] = [];
   for (const section of envSections) {
-    const missing = section.entries.filter(entry => !known.has(entry.key));
+    const missing = section.entries.filter(entry => !known.has(entry.key) && !(startup && entry.explicit));
     if (!missing.length) continue;
     const block: string[] = [];
     if (section.header && !normalized.includes(section.header)) block.push(section.header);
@@ -72,9 +118,13 @@ export function reconcileEnvFile(workspaceRoot: string, dryRun = false): EnvReco
   const appended = blocks.length ? existing + header + blocks.join('\n\n') + '\n' : existing;
   // 注释区块可以就地更新；键值行与哨兵之外的任何内容都不动。
   const synced = syncManagedComments(appended.replace(/\r\n/g, '\n'), envSections.flatMap(section => section.entries));
-  if (!added.length && !synced.changed) return { envPath, added: [], commented: offOnly, commentsUpdated: false };
-  if (!dryRun) writeFileSync(envPath, synced.content, 'utf8');
-  return { envPath, added, commented: offOnly, commentsUpdated: synced.changed };
+  if (synced.changed) {
+    const assignments = (text: string) => text.split(/\r?\n/).filter(line => line.trim() && !/^\s*#/.test(line));
+    if (JSON.stringify(assignments(appended)) !== JSON.stringify(assignments(synced.content))) throw Error('env_comment_conflict');
+  }
+  const content = !added.length && !synced.changed ? existing
+    : existing.includes('\r\n') ? synced.content.replace(/\n/g, '\r\n') : synced.content;
+  return { content, added, commented: offOnly, commentsUpdated: synced.changed };
 }
 
 /**
@@ -86,6 +136,10 @@ export function ensureEnvFile(workspaceRoot: string, env: NodeJS.ProcessEnv = pr
   const envPath = resolve(workspaceRoot, '.env');
   if (existsSync(envPath)) return 'existing';
   if (env.NODE_ENV === 'production') return 'refused';
-  writeFileSync(envPath, renderEnvExample(), { encoding: 'utf8', mode: 0o600 });
+  try { writeFileSync(envPath, renderEnvExample(), { encoding: 'utf8', mode: 0o600, flag: 'wx' }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'existing';
+    throw error;
+  }
   return 'created';
 }

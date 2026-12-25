@@ -4,6 +4,7 @@
  * backend independently of write health. Callers publish metadata only after all writes succeed.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { useMultipart } from '../env-command.ts';
 import { link, mkdir, open, unlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -29,7 +30,7 @@ export interface MediaStore {
 
 export interface MultipartTarget { uploadId: string; parts: Array<{ number: number; size: number; url: string }> }
 export type UploadTarget = { key: string; url: string | null } | ({ key: string } & MultipartTarget);
-export const multipartThreshold = 8 * 1024 * 1024;
+export { multipartThreshold } from '../env-command.ts';
 const multipartPartSize = 5 * 1024 * 1024;
 
 function partLengths(size: number): number[] {
@@ -420,7 +421,7 @@ export class MediaStorage {
       try {
         for (const [index, key] of keys.entries()) {
           const size = sizes[index]!;
-          targets.push(allowMultipart && size > multipartThreshold && primary.startMultipart
+          targets.push(useMultipart(size,allowMultipart) && primary.startMultipart
             ? { key, ...await primary.startMultipart(key, size) }
             : { key, url: await primary.presignPut!(key, size) });
         }

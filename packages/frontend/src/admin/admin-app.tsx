@@ -6,11 +6,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button, Field, Input, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
 import {
-  adminAuditActions, adminPasswordIssues, hasPasswordUsernameOverlap, adminRolesForDisplay, auditActionLabel,
+  can, adminAuditActions, adminPasswordIssues, hasPasswordUsernameOverlap, adminRolesForDisplay, auditActionLabel,
   type AdminActor, type AdminRole, type SensitiveAction,
 } from '@closechat/shared/admin';
 import { PluginCenter, LogPanel } from '../plugins/center.tsx';
-import { PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
+import { EnvironmentPage, type ConfigSession } from './environment.tsx';
+import { SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
 import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
@@ -29,6 +30,7 @@ const useStyles = makeStyles({
 });
 
 const NAV_ITEMS: AdminNavItem[] = [
+  { key: 'environment', label: '环境配置', title: '环境配置', icon: <SettingsRegular/> },
   { key: 'users', label: '用户', title: '用户管理', icon: <PeopleRegular /> },
   { key: 'invitations', label: '邀请码', title: '邀请码管理', icon: <TicketDiagonalRegular /> },
   { key: 'grants', label: '授权', title: '授权管理', icon: <ShieldCheckmarkRegular /> },
@@ -53,12 +55,17 @@ export function AdminApp() {
   const pathname = path.split('?')[0] ?? '/';
   const approval = useActionToken();
   useEffect(() => tabResume.visit(actor?.account_id,path),[actor,path]);
-  const tab: AdminTab = tabFromPath(pathname) ?? 'users';
+  const [configSession,setConfigSession] = useState<ConfigSession>({saved:null});
+  const items = NAV_ITEMS.filter(item => actor && (actor.is_root || (
+    (item.key !== 'environment' || can(actor.role,'configuration.read')) &&
+    (item.key !== 'grants' || can(actor.role,'grants.read')))));
+  const current = items.find(item => item.key === tabFromPath(pathname));
+  const tab: AdminTab = current?.key ?? 'users';
   useEffect(() => {
-    if (phase === 'console' && tabFromPath(pathname) === null) {
+    if (phase === 'console' && actor && !current) {
       navigate(tabHref(adminBasePath(pathname), 'users'), { replace: true });
     }
-  }, [phase, pathname]);
+  }, [phase, pathname, actor, current]);
 
   const decide = useCallback(async () => {
     setProblem('');
@@ -83,6 +90,7 @@ export function AdminApp() {
 
   const signOut = async () => {
     try { await adminApi.logout(); } catch { /* Local state clears even if revocation fails. */ }
+    setConfigSession({saved:null});
     setActor(null);
     await decide();
   };
@@ -102,8 +110,9 @@ export function AdminApp() {
     }
 
     return (
-      <AdminShell actor={actor} items={NAV_ITEMS} tab={tab} onSignOut={() => void signOut()}>
+      <AdminShell actor={actor} items={items} tab={tab} onSignOut={() => void signOut()}>
         <PageTransition path={tab}>
+          {tab === 'environment' && <EnvironmentPage actor={actor} session={configSession}/>}
           {tab === 'plugins' ? <PluginCenter path={pathname} base={tabHref(adminBasePath(pathname),'plugins')}
             admin={{ actor, api:adminApi, ask:approval.ask, storage:(ready,bundle)=>
               <PluginDatabasePage key={bundle.id} actor={actor} ask={approval.ask} ready={ready} bundle={bundle}/> }} /> : null}
@@ -119,7 +128,7 @@ export function AdminApp() {
   }
 
   return <>
-    <RouteProgress path={pageKey === 'console' ? tab : pageKey} />
+    <RouteProgress path={pageKey === 'console' ? path : pageKey} />
     <PageTransition path={pageKey}>{renderPage()}</PageTransition>
   </>;
 }

@@ -4,6 +4,7 @@
  * inside this machine answers here and times out everywhere else, so it is reported as
  * local-only and never offered as a LAN address.
  */
+import ipaddr from 'ipaddr.js';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 
@@ -161,3 +162,49 @@ export function primaryUrl(host: string, port: number, path: string, adapters: A
   const report = describeAddresses(host, port, path, adapters);
   return report.external[0]?.url ?? report.loopback[0]?.url ?? '';
 }
+
+export function canonicalIp(value:string){
+  if(!value||value.length>64||!ipaddr.isValid(value))return '';
+  return ipaddr.process(value).toString().split('%')[0]!;
+}
+// Exactly one header policy per TCP peer, independent of client-supplied Host
+// or Origin. Never let a header select which proxy is trusted.
+export function singleAddress(raw:unknown){
+  if(typeof raw!=='string'||raw.length>45||raw.includes('%')||!isIP(raw.trim()))return '';
+  return canonicalIp(raw.trim());
+}
+
+function trustedPeers(input:string,key:string){
+  const peers=new Set<string>();
+  for(const name of input.trim()?input.split(','):[]){
+    const ip=singleAddress(name.trim());
+    if(!ip)throw Error(key+' 需要逐项填写代理 IP');
+    peers.add(ip);
+  }
+  return peers;
+}
+
+export function loginProxies(input='',cloudflare='',forwarded=''){
+  const peers=trustedPeers(input,'CLOSECHAT_LOGIN_PROXY_IPS');
+  const lastHop=trustedPeers(forwarded,'CLOSECHAT_LOGIN_XFF_PROXIES');
+  const ranges=(cloudflare.trim()?cloudflare.split(','):[]).map(raw=>{
+    const [host,prefix,...rest]=raw.trim().split('/');
+    const ip=singleAddress(host);
+    const bits=isIP(ip)===4?32:128;
+    const length=prefix===undefined?bits:Number(prefix);
+    if(!ip||rest.length||(prefix!==undefined&&!/^[1-9][0-9]{0,2}$/.test(prefix))||
+      length>bits||length<(bits===32?8:16)||isIP(host!)!==isIP(ip))
+      throw Error('CLOSECHAT_LOGIN_CLOUDFLARE_PROXIES 需要明确的代理 IP 或受限网段');
+    const network=ipaddr.parse(ip);
+    return (peer:ReturnType<typeof ipaddr.parse>)=>peer.kind()===network.kind()&&peer.match(network,length);
+  });
+  const fromCloudflare=(source:string)=>{
+    const address=ipaddr.parse(source);
+    return ranges.some(matches=>matches(address));
+  };
+  for(const peer of [...peers,...lastHop]){
+    if(fromCloudflare(peer)||(peers.has(peer)&&lastHop.has(peer)))throw Error('登录代理不能同时信任两种来源头');
+  }
+  return {peers,lastHop,fromCloudflare};
+}
+export type LoginProxies=ReturnType<typeof loginProxies>;

@@ -7,6 +7,9 @@
 | 变量 | 作用 | 缺省 |
 | --- | --- | --- |
 | `CLOSECHAT_MEDIA_DOWNLOAD_MODE` | `direct` 优先 S3 直连；`relay` 强制密文中转 | `direct` |
+| `CLOSECHAT_MEDIA_MULTIPART` | 允许支持分片的客户端为超过 8 MiB 的对象申请分片计划 | `1` |
+| `CLOSECHAT_MEDIA_DOWNLOAD_SOURCE` | 每分钟同来源下载预算，1 至 6000 | `600` |
+| `CLOSECHAT_MEDIA_DOWNLOAD_PAIR` | 同来源单账号每分钟预算，不超过来源预算 | `360` |
 | `CLOSECHAT_DATA_ROOT` | 本地媒体数据根。相对路径以部署根为基准 | `.local/data` |
 | `CLOSECHAT_S3_ENDPOINT` | 服务端签名所用的 S3 API 源站 | 留空，启用 S3 时必填 |
 | `CLOSECHAT_S3_BASE_URL` | 浏览器直传的外显地址回退 | 留空 |
@@ -22,6 +25,8 @@
 旧桶配置是 JSON 数组，至多八项。每项键名为 `endpoint`、`baseUrl`、`accessUrl`、`bucket`、`region`、`forcePathStyle`、`accessKeyId`、`secretAccessKey`。外显地址缺失时按空值处理。端点和桶名是位置身份的输入。保留旧配置时沿用原端点和桶名，凭据可以轮换。历史桶只参加读取。生产可将数据根指到独立卷，例如 `/var/lib/closechat`。在 Windows 以运行账号的文件 ACL 限制访问。Unix 新目录和文件分别使用 0700 与 0600。
 
 升级前核对旧实例的源站、区域与外显域名。新版不再推测服务商端点和区域，`env:init` 也不会清除旧模板中已有的外显地址。缺项会导致首选桶配置无效，服务记录错误并使用本地存储。发现该日志时先核对配置并验证旧媒体回读，再开放上传。不要通过换桶或清空目录排障。
+
+上述下载与分片选项按[请求策略](../operations/CONSOLE-CONFIGURATION.md)更新。图片属于附件，发图流程的编码和压缩发生在上传之前，个人云空间按已有媒体对象与引用规则计量。切换分片、直连和中转不改变计量或消息封包。未来原文件附件需要独立的保真上传约定，不能复用发图压缩语义。
 
 ## 接入与切换
 

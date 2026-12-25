@@ -10,6 +10,7 @@ import { ChatStickers } from './media/stickers.ts';
 import { createMediaStorage } from './media/storage.ts';
 import { mysqlPool, resolveDatabaseTargets } from './database.ts';
 import { loadEnvironment } from './config.ts';
+import { mediaRuntime, runtimeOverrides } from './env-command.ts';
 import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
@@ -36,6 +37,7 @@ import { join } from 'node:path';
 import { originFor, hostForUrl, readListenerConfig, readOriginList, readRequiredEnv } from './listener.ts';
 
 async function main(): Promise<void> {
+  const inherited = runtimeOverrides(process.env);
   loadEnvironment();
   // Any interface may be bound: a self-hosted install often listens on 0.0.0.0 behind its own
   // proxy. What is not optional is TLS in front of it, which the public URL rule enforces.
@@ -68,11 +70,11 @@ async function main(): Promise<void> {
   const presence = new RedisPresence(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const verifyCredentials = await createCredentialVerifier(business);
   const handshake = new DeviceHandshake(loadServerKeys(readFileSync(signingKeyFile(process.env.CLOSECHAT_RSA_KEY_FILE), 'utf8')), store);
-  const downloadMode = process.env.CLOSECHAT_MEDIA_DOWNLOAD_MODE?.trim() || 'direct';
-  if (downloadMode !== 'direct' && downloadMode !== 'relay') throw new Error('CLOSECHAT_MEDIA_DOWNLOAD_MODE must be direct or relay');
+  const runMedia = mediaRuntime(workspaceRoot, inherited, process.env,
+    () => log('warn', '读取媒体策略失败，保留上一次有效配置，请检查 .env'));
   const mediaKey = readRequiredEnv('CLOSECHAT_MESSAGE_KEY');
-  const media = new ChatImages(business, store, mediaStorage, limiter, mediaKey, downloadMode);
-  const stickers = new ChatStickers(business, store, mediaStorage, limiter, mediaKey, downloadMode);
+  const media = new ChatImages(business, store, mediaStorage, limiter, mediaKey);
+  const stickers = new ChatStickers(business, store, mediaStorage, limiter, mediaKey);
   const trustedLoginProxies=loginProxies(
     process.env.CLOSECHAT_LOGIN_PROXY_IPS,
     process.env.CLOSECHAT_LOGIN_CLOUDFLARE_PROXIES,
@@ -133,13 +135,13 @@ async function main(): Promise<void> {
     pluginRoute: (ctx, claims) => handlePluginRoute(store.plugins, ctx, claims,
       (address, subject) => limiter.pluginRoute(address, subject)),
     media: (ctx, claims, path) => {
-      if (mediaReady) return media.handle(ctx, claims, path);
+      if (mediaReady) return runMedia(() => media.handle(ctx, claims, path));
       ctx.status = 503;
       ctx.body = { code: 'message_upgrade_pending', message: 'Media schema upgrade pending', data: null, request_id: ctx.state.requestId };
       return Promise.resolve(true);
     },
     stickers: (ctx, claims, path) => {
-      if (mediaReady) return stickers.handle(ctx, claims, path, stickersChanged);
+      if (mediaReady) return runMedia(() => stickers.handle(ctx, claims, path, stickersChanged));
       ctx.status = 503;
       ctx.body = { code: 'message_upgrade_pending', message: 'Sticker schema upgrade pending', data: null, request_id: ctx.state.requestId };
       return Promise.resolve(true);

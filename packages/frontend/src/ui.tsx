@@ -52,12 +52,12 @@ const useSettingsStyles = makeStyles({
     '& [data-choice-trigger]': { width: '100%' } } },
 });
 
-export function SettingsBody({ children, bodyRef, loading, scrollReady = true, ...attributes }: {
-  children: ReactNode; bodyRef?: RefObject<HTMLDivElement>; loading?: boolean; scrollReady?: boolean;
+export function SettingsBody({ children, bodyRef, className, loading, scrollReady = true, ...attributes }: {
+  children: ReactNode; className?: string; bodyRef?: RefObject<HTMLDivElement>; loading?: boolean; scrollReady?: boolean;
 }) {
   const styles = useSettingsStyles();
   const scroll = useRouteScroll({ anchor: 'data-settings-group', ready: !loading && scrollReady });
-  return <div {...attributes} ref={bodyRef ?? scroll} className={styles.body} data-settings-body="">{loading ? <PageSpinner/> : children}</div>;
+  return <div {...attributes} ref={bodyRef ?? scroll} className={mergeClasses(styles.body, className)} data-settings-body="">{loading ? <PageSpinner/> : children}</div>;
 }
 
 export function PageSpinner() {
