@@ -19,7 +19,7 @@ pnpm install --frozen-lockfile
 
 ## 命令
 
-发布门禁是 `pnpm run check`：工作区契约、三个包的类型检查、全部离线测试，以及需要本机浏览器的夹具契约。真实数据库与浏览器业务链由 `pnpm run check:release` 或 CI 的 integration 任务执行，后者依赖 check 与 frontend 两个任务同时通过。
+发布门禁 `pnpm run check` 依次检查插件、环境模板、工作区、三个包的类型、离线测试和浏览器夹具。真实数据库与浏览器业务链由 `pnpm run check:release` 或 CI 的 integration 任务执行，后者依赖 check 与 frontend 两个任务同时通过。
 
 ```powershell
 # ---- 测试 ----
@@ -123,7 +123,7 @@ Invoke-WebRequest http://127.0.0.1:17883/health/live
 
 ## 构建与发布包
 
-CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 跑发布门禁并安装 Chromium，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`package.yml` 验证平台归档，`release.yml` 在标签发布时重新打包并验证，同一职责不在两个 workflow 里重复。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
+CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 安装 Chromium 和 WebKit 后跑发布门禁，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`package.yml` 验证平台归档，`release.yml` 在标签发布时重新打包并验证，同一职责不在两个 workflow 里重复。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
 
 本地构建：
 
@@ -227,7 +227,7 @@ node packages/api-server/src/admin/admin-server.ts      # 127.0.0.1:17883，直�
 
 ## 集成测试（需真实服务）
 
-一条命令跑完本地全部检查（离线套件、三包类型检查、前端产物、完整集成）：`pnpm run test:local`。它会自动发现本机 WSL 发行版（可用 `CLOSECHAT_TEST_WSL_DISTRO` 指定），启动 MySQL 与 Redis、重建三个测试库、按需重建前端产物，再把 `CLOSECHAT_TEST_*` 传给集成用例；已经自行提供四个 URL 时直接用，不再碰 WSL。`--skip-offline` 只跑集成，`--no-wsl` 在缺 URL 时直接报错而不探测 WSL。
+本地完整验证运行 `pnpm run test:local`。脚本先校验夹具参数，再调用 `pnpm run check`，要求 WebKit 可用。门禁失败时停止，不会启动 WSL 或重建测试库。通过后自动发现本机 WSL 发行版（可用 `CLOSECHAT_TEST_WSL_DISTRO` 指定），启动 MySQL 与 Redis、重建三个测试库、按需重建前端产物，再把 `CLOSECHAT_TEST_*` 传给集成用例。已经自行提供四个 URL 时直接用，不再碰 WSL。`--skip-offline` 只跑集成，`--no-wsl` 在缺 URL 时直接报错而不探测 WSL。
 
 [本地脚本](../../scripts/test-local.mjs)在连接前校验四个 URL 是否齐全、协议、回环地址、指定库名与路径，拒绝额外查询参数和片段。只设置浏览器开关不算已配置数据库。隔离集成会重建测试库，禁止与使用同一组库的其他测试并行。
 
@@ -243,7 +243,7 @@ node packages/api-server/src/admin/admin-server.ts      # 127.0.0.1:17883，直�
 
 隔离浏览器默认只断言几何，不保存图片。需要复盘[发送过渡](../ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md#从输入框到气泡)时，在本次测试进程中设置 `CLOSECHAT_TEST_SCREENSHOTS=motion`。夹具只截取合成好友会话底部。空输入栏按 320、548、600 像素视口写入 `.local/send-image-<宽度>.png`，发送过程按相对时间写入 `.local/send-frame-<毫秒>.png`，不覆盖未读角标截图。取帧时同步暂停底栏和消息区域的动画，避免占位文字和图标在气泡静止时提前恢复。复盘后取消这个测试变量。暂停动画采样用于检查形状和遮挡，不能据此估算实际帧率。
 
-没有 Docker 时，也可以在 WSL 里装 MySQL 8 当测试库；Redis 用本机实例，浏览器用已安装的 Edge。先建三个空库与账号，然后手工执行下面这段（与 `test:local` 等价）：
+没有 Docker 时，也可以在 WSL 里装 MySQL 8 当测试库；Redis 用本机实例，浏览器用已安装的 Edge。先建三个空库与账号，然后手工执行下面这段（只运行集成阶段，需先准备好聊天产物）：
 
 ```powershell
 $env:CLOSECHAT_TEST_DATABASE_URL='mysql://fixture:pw@127.0.0.1:3306/closechat_test'
@@ -265,7 +265,22 @@ pnpm run test:integration
 | 发送行原地升级专项 | ACK 后同一条消息仍是原来的 DOM 节点，状态从发送中变为已发送，列表中只有一行 |
 | 发送后滚动到底部专项 | 新消息确认后列表距底部不超过 2px |
 
-`check:browser` 在 CI 里安装 Chromium 与 WebKit 后才执行，并设置 `CLOSECHAT_BROWSER_REQUIRE_WEBKIT=1`：缺少 WebKit 时直接失败，不静默跳过。
+### 提交前复验
+
+在新 PowerShell 窗口中从仓库根目录执行。首次使用或 Playwright 版本变化后安装对应浏览器。Windows 默认使用系统 Edge 和 Playwright WebKit。PowerShell 7.5 及以上可用空字符串选择 Playwright 自带的 Chromium，与 CI 的浏览器选择一致。
+
+```powershell
+pnpm --filter @closechat/api-server exec playwright install chromium webkit
+if ($LASTEXITCODE -ne 0) { throw '浏览器安装失败' }
+$env:CLOSECHAT_BROWSER_REQUIRE_WEBKIT = '1'
+if ($PSVersionTable.PSVersion -ge [version]'7.5') { $env:CLOSECHAT_BROWSER_CHANNEL = '' }
+pnpm run check
+if ($LASTEXITCODE -ne 0) { throw '发布门禁未通过' }
+```
+
+核对输出中两个引擎的用例数和退出码。只复跑 `node scripts/check-browser-fixture.mjs --admin-only` 可以定位问题。修复后应在最终改动上重新执行完整门禁。CI 和 `test:local` 均要求 WebKit，单独执行 `check` 时也应设置上面的必需开关，防止缺少引擎时跳过。
+
+管理端用例在减少动态效果模式下提交再认证，检查成功提示的计算时长、授权记录回读、审计事件和临时配置文件。提示使用 Fluent 的隐藏动画计时，需保留 3600 毫秒的阅读时间。失败时先看 `/reauth` 和写入路径的结果，再查提示与记录。夹具使用内存存储和临时目录，不能据此判断真实实例已授权或已发布配置。
 
 ### 云配额、自动清理与加密缓存夹具
 

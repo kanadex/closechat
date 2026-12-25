@@ -1,8 +1,7 @@
 /*
- * One local gate: provision the isolated fixtures, build the client if it is stale, then run
- * the offline suite, the type checks and the integration suite. On Windows the fixture
- * services may live in WSL; the distribution is discovered, never hard-coded. When the
- * CLOSECHAT_TEST_* URLs are already set the script uses them as-is, which is what CI does.
+ * Run the same release gate as CI before provisioning fixtures. Then check the client
+ * build and run integration tests. Windows can use WSL, or pass all four test URLs
+ * explicitly to select an already provisioned loopback environment.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { connect } from 'node:net';
@@ -98,19 +97,6 @@ async function provisionWsl() {
   wsl(distro, 'mysql -uroot', { input: fixtureSql, stdio: ['pipe', 'ignore', 'inherit'] });
 }
 
-function offlineTests() {
-  const groups = [
-    join(root, 'tests', 's0'),
-    join(root, 'packages', 'ws-server', 'tests'),
-    join(root, 'packages', 'api-server', 'tests'),
-    join(root, 'packages', 'frontend', 'test'),
-  ];
-  return groups.flatMap(dir => existsSync(dir)
-    ? readdirSync(dir).filter(name => name.endsWith('.test.ts') && !name.includes('.integration.'))
-      .map(name => join(dir, name))
-    : []);
-}
-
 function fingerprint(workspace, paths) {
   const hash = createHash('sha256');
   function visit(file) {
@@ -158,23 +144,19 @@ async function main() {
     if (actual.hostname !== '127.0.0.1' || actual.protocol !== expected.protocol || actual.pathname !== expected.pathname
       || actual.search || actual.hash) throw new Error(key + ' 必须指向指定的回环测试库');
   }
+  if (!supplied.length && flag('--no-wsl')) throw new Error('未设置 CLOSECHAT_TEST_*，且指定了 --no-wsl');
+  if (!flag('--skip-offline')) {
+    step('发布门禁 · pnpm run check');
+    // A fixed command lets Windows resolve pnpm.cmd. No CLI arguments go to the shell.
+    run('pnpm run check', [], {shell:true,env:{...process.env,CLOSECHAT_BROWSER_REQUIRE_WEBKIT:'1'}});
+  }
   if (!supplied.length) {
-    if (flag('--no-wsl')) throw new Error('未设置 CLOSECHAT_TEST_*，且指定了 --no-wsl');
     await provisionWsl();
     for (const [key, value] of Object.entries(fixtureEnv)) if (!process.env[key]) process.env[key] = value;
   } else step('使用已提供的 CLOSECHAT_TEST_* 配置');
 
   ensureClient(root, () => run(process.execPath, [join(root, 'scripts', 'build', 'build-frontend.mjs'), '--chat']));
-  run(process.execPath,['scripts/build/plugins.mjs','--check']);
-  if (!flag('--skip-offline')) {
-    step('离线套件与类型检查');
-    run(process.execPath, ['scripts/check-workspace.ts']);
-    for (const pkg of ['api-server', 'ws-server', 'frontend']) {
-      run(process.execPath, ['packages/' + pkg + '/node_modules/typescript/bin/tsc', '-p', 'packages/' + pkg + '/tsconfig.json', '--noEmit']);
-    }
-    // 不用 --test-isolation：它只在较新的 Node 上可用，而本地与 CI 都应跑同一条命令。
-    run(process.execPath, ['--test', '--test-timeout=60000', ...offlineTests()]);
-  }
+  if (flag('--skip-offline')) run(process.execPath,['scripts/build/plugins.mjs','--check']);
   if(flag('--plugin-matrix')){
     step('历史与当前客户端、服务端四组交叉');
     run(process.execPath,['packages/api-server/tests/identity.mysql.integration.test.ts','--plugin-matrix']);

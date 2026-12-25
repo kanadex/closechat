@@ -16,6 +16,8 @@ import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 import { encodePlaintext, sealMessage } from '../packages/shared/src/crypto.ts';
 import { AdminService, serviceChecks } from '../packages/api-server/src/admin/admin-service.ts';
+import { generateTotpSecret, sealMfaCredential, totpCode, totpStep } from '../packages/api-server/src/admin/mfa.ts';
+import { hashPassword } from '../packages/api-server/src/password.ts';
 import { FakeAdminStore, FakeAuditStore } from '../tests/s0/admin-fixtures.ts';
 import { EnvironmentCommand } from '../packages/api-server/src/env-command.ts';
 import { renderEnvExample } from '../packages/api-server/src/config-schema.ts';
@@ -800,11 +802,19 @@ check('admin console holds account identity, config drafts and responsive routes
     writeFileSync(file,renderEnvExample().replace('CLOSECHAT_DB_MYSQL_PASSWORD=','CLOSECHAT_DB_MYSQL_PASSWORD=never-display')
       .replace('CLOSECHAT_MEDIA_DOWNLOAD_PAIR=360',''));
     const command = new EnvironmentCommand(dir,{});
-    const service = new AdminService({environment:command,store:new FakeAdminStore(),audit:new FakeAuditStore(),
-      adminSecret:randomBytes(32),kek:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
-    const actor = {account_id:'12345678-1234-1234-1234-123456789012',username:'operator',role:'superadmin',is_root:true,mfa_enrolled:true};
+    const store = new FakeAdminStore();
+    const audit = new FakeAuditStore();
+    const kek = randomBytes(32);
+    const secret = generateTotpSecret();
+    const passwordHash = await hashPassword('fixture-password');
+    const operator = store.addAccount({username:'operator',passwordHash,mfaCiphertext:sealMfaCredential(kek,secret,0)});
+    store.root = {...store.root,initialized:true,rootAccountId:operator};
+    let authTime = Date.now();
+    const service = new AdminService({environment:command,store,audit,kek,now:()=>authTime,
+      adminSecret:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
+    const actor = {account_id:operator,username:'operator',role:'superadmin',is_root:true,mfa_enrolled:true};
     const avatar = 'data:image/png;base64,'+(await sharp({create:{width:16,height:16,channels:3,background:'blue'}}).png().toBuffer()).toString('base64');
-    const user = {account_id:'12345678-1234-1234-1234-123456789013',username:'member',nickname:'成员',status:'active',
+    const user = {account_id:store.addAccount({username:'member',passwordHash}),username:'member',nickname:'成员',status:'active',
       avatar,is_root:false,roles:['moderator'],joined_at:Date.now()};
     const now = Math.floor(Date.now()/3600000)*3600000;
     const activity = Array.from({length:168},(_,i)=>({start:now-(167-i)*3600000,total:i%5,denied:0,failed:0}));
@@ -813,8 +823,23 @@ check('admin console holds account identity, config drafts and responsive routes
       hours:activity.map((h,i)=>i===155?{start:h.start,text:0,media:0,minutes:0,invalid:true}
         :{start:h.start,text:i%6,media:i%3,minutes:i?60:0})};
     const sub = name => page.getByRole('tab',{name,exact:true});
-    let granted = false;
-    let approved;
+    const writes = [];
+    const styleErrors = [];
+    page.on('console', message => {
+      if (message.type()==='error' && message.text().includes('::-ms-reveal')) styleErrors.push(message.text());
+    });
+    // Keep request bodies and credentials out of failure diagnostics.
+    const write = async (path, operation) => {
+      const index = writes.push(path+' pending') - 1;
+      try {
+        const result = await operation();
+        writes[index] = path+' ok';
+        return result;
+      } catch (error) {
+        writes[index] = path+' '+(error.code ?? error.name);
+        return null;
+      }
+    };
     const unexpected = [];
     await openHost(page,'/admin/',async route=>{
       const request = route.request();
@@ -836,10 +861,10 @@ check('admin console holds account identity, config drafts and responsive routes
         catch (error) {return route.fulfill({status:400,json:{code:error.message,message:'配置校验失败',data:{fields:error.fields}}});}
       }
       else if (path === '/environment/test') data = await service.testEnvironment(actor,body.draft,body.trial);
-      else if (path === '/environment/preview') data = command.preview(body.draft,true);
+      else if (path === '/environment/preview') data = service.previewEnvironment(actor,body.draft);
       else if (path === '/environment' && request.method()==='GET') data = command.snapshot(true);
-      else if (path === '/environment' && approved?.action==='configuration.apply' && approved.target_id===body.target)
-        data = {version:command.apply(body.draft,body.target,actor.account_id,true),auditRecorded:true};
+      else if (path === '/environment' && request.method()==='POST')
+        data = await write(path,()=>service.applyEnvironment(actor,body,'fixture-apply'));
       else if (path === '/users') {
         const query = url.searchParams;
         const off = Number(query.get('offset'));
@@ -848,10 +873,16 @@ check('admin console holds account identity, config drafts and responsive routes
           : [user,{...user,account_id:actor.account_id,username:actor.username,is_root:true}];
         data = {users: off ? [{...user,username:'last'}] : available,total:query.get('limit')==='10'?21:available.length};
       }
-      else if (path === '/grants' && request.method()==='GET') data = {grants:[],total:0};
-      else if (path === '/grants' && approved?.action==='grant.create' && approved.target_id===user.account_id && body.username===user.username)
-        { granted = true; data={grant_id:'example'}; }
-      else if (path === '/reauth') { approved=body; data={token:'synthetic'}; }
+      else if (path === '/grants' && request.method()==='GET') {
+        data = await service.listGrants(actor,{
+          limit:Number(url.searchParams.get('limit')),offset:Number(url.searchParams.get('offset')),
+        });
+      } else if (path === '/grants' && request.method()==='POST') {
+        data = await write(path,()=>service.createGrant(actor,{
+          username:body.username,role:body.role,expiresInDays:body.expires_in_days,actionToken:body.action_token,
+        }));
+      } else if (path === '/reauth' && request.method()==='POST')
+        data = await write(path,()=>service.reauth(actor,body));
       else if (path === '/audit' && url.searchParams.get('outcome')==='denied') data={events:[],total:0};
       else if (path === '/audit') data={events:[{event_id:'example',request_id:'example-request',action:'configuration.apply',
         outcome:'success',actor_username:actor.username,target_type:'configuration',metadata:{version:'z'.repeat(100)},occurred_at:now}],total:1};
@@ -859,6 +890,7 @@ check('admin console holds account identity, config drafts and responsive routes
         ? {invitations:[{invitation_id:'12345678-aaaa-1111-1111-222222222222',status:'active',used_count:1,max_uses:3,
           created_at:now,expires_at:now+3600000}],total:1} : {invitations:[],total:0};
       else { unexpected.push(path); return route.abort(); }
+      if (data === null) return route.fulfill({status:400,json:{code:'fixture_write_failed'}});
       return route.fulfill({json:{code:0,data}});
     });
     const link = name => page.getByRole('link',{name,exact:true});
@@ -887,12 +919,32 @@ check('admin console holds account identity, config drafts and responsive routes
       await responsive(320);
       assert(await trigger.evaluate(el=>Math.abs(el.clientWidth-el.parentElement.clientWidth)<4),name+' compact width');
     };
-    const confirm = async () => {
+    const confirm = async (path, title) => {
       const dialog = page.getByRole('dialog').filter({hasText:'再认证'});
+      authTime += 30_000;
       await dialog.getByLabel(/^口令/).filter({visible:true}).fill('fixture-password');
-      await dialog.getByLabel(/^验证器动态码/).fill('111111');
-      await dialog.getByRole('button',{name:'确认',exact:true}).click();
-      await dialog.waitFor({state:'hidden'});
+      await dialog.getByLabel(/^验证器动态码/).fill(totpCode(secret,totpStep(authTime)));
+      const start = writes.length;
+      const success = page.locator('.fui-ToastTitle').filter({hasText:title});
+      // The notification can appear and expire independently of the closing dialog.
+      try {
+        await Promise.all([
+          success.waitFor({state:'visible'}),
+          dialog.getByRole('button',{name:'确认',exact:true}).click(),
+        ]);
+        const duration = await success.evaluate(node => {
+          const timer = node.closest('.fui-ToastContainer')?.querySelector('[data-timer-status]');
+          if (!timer) return null;
+          const value = getComputedStyle(timer).animationDuration;
+          return parseFloat(value) * (value.endsWith('ms') ? 1 : 1000);
+        });
+        assert(duration===3600, title+' notification timer '+duration+'ms');
+        await dialog.waitFor({state:'hidden'});
+      } catch (error) {
+        throw new Error(path+' '+JSON.stringify(writes.slice(start))+' '+error.message);
+      }
+      const trace = writes.slice(start);
+      assert(trace.length===2 && trace[0]==='/reauth ok' && trace[1]===path+' ok','write sequence '+JSON.stringify(trace));
     };
     await page.getByText('欢迎回来，operator').waitFor();
     await page.getByText('2.5%',{exact:true}).waitFor();
@@ -948,9 +1000,15 @@ check('admin console holds account identity, config drafts and responsive routes
     await choice.click();
     await responsive(320);
     await button('授予角色').click();
-    await confirm();
-    await page.locator('.fui-ToastTitle').filter({hasText:'授权已生效'}).waitFor();
-    assert(granted,'grant target mismatch');
+    await confirm('/grants','授权已生效');
+    assert(store.grants.size===1,'expected exactly one grant');
+    const [[grantId,grant]] = store.grants;
+    assert(grant.accountId===user.account_id && grant.role==='viewer' &&
+      grant.grantedBy===operator && grant.expiresAt===null,'grant target or scope mismatch');
+    assert(audit.events.some(event=>event.action==='grant.create' && event.targetId===grantId && event.outcome==='success'),
+      'missing grant audit');
+    const row = page.locator('[data-admin-row="'+grantId+'"]');
+    for (const text of [user.username,'只读','有效','长期']) await row.getByText(text,{exact:true}).waitFor();
     await sub('转移根身份').click();
     await button('选择新根管理员').click();
     await choice.click();
@@ -1022,8 +1080,8 @@ check('admin console holds account identity, config drafts and responsive routes
     assert(!(await page.getByRole('dialog').innerText()).includes('changed #example'),'secret in preview');
     assert(!command.snapshot().history.length,'preview wrote the file');
     await button('确认并再认证').click();
-    await confirm();
-    await page.locator('.fui-ToastTitle').filter({hasText:'已保存配置'}).waitFor();
+    await confirm('/environment','已保存配置');
+    assert(audit.events.some(event=>event.action==='configuration.apply' && event.outcome==='success'),'missing configuration audit');
     assert(command.snapshot().history.length===1,'unexpected publication count');
     assert(readFileSync(file,'utf8').includes('export CLOSECHAT_MEDIA_DOWNLOAD_MODE = "relay"  # transfer'),'file formatting lost');
     const saved = parseEnv(readFileSync(file,'utf8'));
@@ -1071,6 +1129,7 @@ check('admin console holds account identity, config drafts and responsive routes
     await button('管理 member').click();
     await page.getByText('账号详情',{exact:true}).click();
     await page.getByRole('dialog').locator('img').first().evaluate(image=>image.decode());
+    assert(!styleErrors.length,'unsupported password reveal rule');
     assert(!unexpected.length,JSON.stringify(unexpected));
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });

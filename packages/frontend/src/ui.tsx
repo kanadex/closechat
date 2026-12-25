@@ -560,6 +560,9 @@ export function CredentialInput({ value, className, ...props }: Omit<ComponentPr
 }
 
 const useCredentialStyles = makeStyles({
-  input: { width: '100%', minWidth: 0, '& input::-ms-reveal': { display: 'none' } },
+  input: {
+    width: '100%', minWidth: 0,
+    '@supports selector(input::-ms-reveal)': { '& input::-ms-reveal': { display: 'none' } },
+  },
   row: { display: 'flex', width: '100%', minWidth: 0 },
 });
