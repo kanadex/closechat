@@ -123,6 +123,10 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     return { actor, expires_in_ms: Math.max(0, session!.expiresAt - Date.now()) };
   }));
 
+  route('GET', ADMIN_EP.engagement, wrap(async ({ session }) =>
+    service.engagement(await service.actorFor(session!.accountId))));
+  route('GET', ADMIN_EP.overview, wrap(async ({ session }) =>
+    service.overview(await service.actorFor(session!.accountId))));
   route('GET', ADMIN_EP.environment, wrap(async ({ session }) =>
     service.environment(await service.actorFor(session!.accountId))));
   route('POST', ADMIN_EP.environmentDocument, wrap(async ({ session, body }) =>

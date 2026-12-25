@@ -201,6 +201,12 @@ test('a resend with the same client_msg_id is idempotent and does not duplicate 
   const second = await a.next((f) => f.type === 'message.ack' && f.request_id === 'r2', 'second ack');
   assert.equal(second.server_msg_id, first.server_msg_id);
   assert.equal(second.seq, first.seq);
+  const snapshot=h.gateway.trafficSnapshot();
+  assert.equal(snapshot.connections,2);
+  assert.equal(snapshot.hours.length,1);
+  const {inbound,outbound,...counters}=snapshot.hours[0]!;
+  assert.deepEqual(counters,{start:Math.floor(NOW/3600000)*3600000,text:1,media:0});
+  assert.ok(inbound >= Buffer.byteLength(JSON.stringify(frame))*2 && outbound > 0);
   await sleep(150);
   assert.equal(b.frames.filter((f) => f.type === 'message.new').length, 1);
 });
@@ -291,6 +297,7 @@ test('inline images retain text positions across the encrypted message and idemp
   assert.equal(body.text, '前中后');
   assert.deepEqual(body.inline_media.map((entry: { offset: number; attachment: { id: string } }) => [entry.offset, entry.attachment.id]), [[1, ids[0]], [2, ids[1]]]);
   assert.equal((await send('retry', placements)).duplicate, true);
+  assert.deepEqual(h.gateway.trafficSnapshot().hours.map(({text,media})=>[text,media]),[[0,1]]);
   assert.equal((await send('changed', [{ ...placements[0]!, offset: 0 }, placements[1]!])).code, 'duplicate_conflict');
 });
 

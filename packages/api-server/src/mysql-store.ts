@@ -220,6 +220,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         await connection.execute('UPDATE media_objects SET message_seq = ? WHERE media_id = UUID_TO_BIN(?)', [stored.seq, image.media_id]);
       }
       await connection.commit();
+      this.observeActivity(input.senderAccountId, 'send');
       return { duplicate: false, stored };
     } catch (error) {
       await connection.rollback().catch(() => undefined);
@@ -999,6 +1000,12 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (result as { affectedRows?: number }).affectedRows ?? 0;
   }
 
+  onActivity?: (account: string, event: 'send' | 'read') => void;
+  private observeActivity(account: string, event: 'send' | 'read') {
+    try { this.onActivity?.(account,event); }
+    catch { /* A committed action must never be reported as failed by an observer. */ }
+  }
+
   /** Serialize readers on the account cursor. Only a contiguous prefix can replace individual receipts. */
   async markVisible(accountId: string, conversationId: string, pivot: number, visible: number[]) {
     if (!this.seenReady || !this.extensionReady) return null;
@@ -1014,16 +1021,21 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         'SELECT last_seq FROM conversation_reads WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) FOR UPDATE', pair);
       const floor = Number((cursors as {last_seq:number}[])[0]?.last_seq ?? 0);
       const ids = visible.filter(seq => seq > floor);
+      let newlySeen = false;
       if (ids.length) {
         const incoming = `m.conversation_id=UUID_TO_BIN(?) AND m.seq>? AND m.sender_account_id<>UUID_TO_BIN(?)
           AND m.system_kind IS NULL AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id=UUID_TO_BIN(?))`;
         const params = [conversationId, floor, accountId, accountId];
-        await connection.execute(`INSERT INTO message_seen(account_id,conversation_id,seq)
-          SELECT UUID_TO_BIN(?),m.conversation_id,m.seq FROM messages m WHERE ${incoming}
+        const [receipt] = await connection.execute(`INSERT INTO message_seen(account_id,conversation_id,seq)
+          SELECT UUID_TO_BIN(?),m.conversation_id,m.seq FROM messages m
+          LEFT JOIN message_seen seen_before ON seen_before.conversation_id=m.conversation_id AND seen_before.seq=m.seq
+            AND seen_before.account_id=UUID_TO_BIN(?)
+          WHERE seen_before.seq IS NULL AND ${incoming}
             AND m.seq IN (${ids.map(() => '?').join(',')})
             AND NOT EXISTS (SELECT 1 FROM message_visibility v WHERE v.account_id=UUID_TO_BIN(?)
               AND v.conversation_id=m.conversation_id AND v.seq=m.seq AND v.deleted_at IS NOT NULL)
-          ON DUPLICATE KEY UPDATE seq=message_seen.seq`, [accountId, ...params, ...ids, accountId]);
+          ON DUPLICATE KEY UPDATE seq=message_seen.seq`, [accountId, accountId, ...params, ...ids, accountId]);
+        newlySeen = (receipt as {affectedRows:number}).affectedRows > 0;
         const [gaps] = await connection.execute(`SELECT m.seq FROM messages m WHERE ${incoming}
           AND NOT EXISTS (SELECT 1 FROM message_seen s WHERE s.account_id=UUID_TO_BIN(?) AND s.conversation_id=m.conversation_id AND s.seq=m.seq)
           ORDER BY m.seq LIMIT 1`, [...params, accountId]);
@@ -1039,6 +1051,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         }
       }
       await connection.commit();
+      if (newlySeen) this.observeActivity(accountId, 'read');
     } catch (error) { await connection.rollback(); throw error; }
     finally { connection.release(); }
     return this.conversationFor(accountId, conversationId, pivot);

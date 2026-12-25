@@ -18,6 +18,8 @@ export const ADMIN_EP = {
   me: ADMIN_API_BASE + '/me',
   mfaEnroll: ADMIN_API_BASE + '/mfa/enroll',
   reauth: ADMIN_API_BASE + '/reauth',
+  overview: ADMIN_API_BASE + '/overview',
+  engagement: ADMIN_API_BASE + '/activity',
   environment: ADMIN_API_BASE + '/environment',
   environmentDocument: ADMIN_API_BASE + '/environment/document',
   testEnvironment: ADMIN_API_BASE + '/environment/test',
@@ -268,9 +270,78 @@ export function hasPasswordUsernameOverlap(password: string, username: string): 
   return false;
 }
 
+export interface ProcessSample {
+  at: number;
+  uptime: number;
+  rss: number;
+  heap: number;
+  hostMemory: number;
+  capacity: number;
+  cpu: number | null;
+  loop: number | null;
+  interval: number;
+}
 export interface MediaObservation {
   version: string | null;
   state: 'idle' | 'file' | 'override' | 'retained';
+}
+export interface ChatSample extends ProcessSample {
+  instance?: string;
+  media?: MediaObservation;
+  connections: number;
+}
+export interface MessageHour {
+  invalid?: true;
+  start: number;
+  text: number;
+  media: number;
+  minutes: number;
+}
+export interface ChatTelemetry {
+  partialNodes?: true;
+  nodes: ChatSample[];
+  hours: MessageHour[];
+}
+/** One UTC calendar day. Missing observations are explicit gaps, never quiet days. */
+export interface ActivityDay {
+  start: number;
+  minutes: number;
+  incomplete: boolean;
+  invalid?: true;
+  active: number;
+  senders: number;
+  readers: number;
+  text: number;
+  media: number;
+  inbound: number;
+  outbound: number;
+}
+export interface DeploymentActivity {
+  observedAt: number;
+  lastSample: number | null;
+  stale?: true;
+  days: ActivityDay[];
+  weekly: number | null;
+  monthly: number | null;
+}
+
+export interface ConsoleOverview {
+  management: ProcessSample;
+  chat: ChatTelemetry | null;
+  observedAt: number;
+  accounts: number;
+  registrations: number;
+  active: number;
+  invitations: number;
+  remaining: number;
+  grants: number | null;
+  plugins: { enabled: number; installed: number } | null;
+  pending: number;
+  backlogLimit: number;
+  uptime: number;
+  memory: number;
+  limiter: 'redis' | 'memory' | 'unavailable';
+  activity: { start: number; total: number; denied: number; failed: number }[] | null;
 }
 
 export type FieldControl =

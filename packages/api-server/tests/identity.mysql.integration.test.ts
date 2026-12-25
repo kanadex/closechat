@@ -36,6 +36,7 @@ import sharp from 'sharp';
 import {listDevices,terminateDevice,deviceBus,loginEvents,loginProxies} from '../src/devices.ts';
 import { verifyChatBrowser } from './chat.browser-fixture.ts';
 import { catalogBus } from '../src/plugins/loader.ts';
+import { chatMonitor, ChatReporter } from '../src/activity/telemetry.ts';
 import { RedisPresence } from '../src/presence.ts';
 import { webauthnFixture } from './webauthn-fixture.ts';
 import type { ImageUploadTicket } from '../../frontend/src/api.ts';
@@ -127,9 +128,13 @@ test('schema source is replayable and supports registration transactions', async
     const winner = results.find(result => result.ok);
     assert.ok(winner?.ok);
     assert.deepEqual(await (await createCredentialVerifier(business))(winner.username, 'correct horse battery staple'), { accountId: winner.accountId, username: winner.username });
-    await t.test('directory and actor filters use the isolated business and audit stores', async () => {
+    await t.test('console aggregates and actor filtering use the isolated business and audit stores', async () => {
       const admin = new AdminStore(business);
       const audit = new AuditStore(business,pools[2]!);
+      const counts = await admin.overview(false);
+      assert.ok(counts.accounts >= 1 && counts.active >= 1);
+      assert.equal(counts.grants,null);
+      assert.ok(Number.isInteger((await admin.overview(true)).grants));
       const selected = await admin.searchUsers({query:winner.username,limit:8,offset:0,picker:true});
       assert.equal(selected.users[0]?.account_id,winner.accountId);
       assert.equal((await admin.searchUsers({query:'不存在_多字节%',limit:8,offset:0,picker:true})).total,0);
@@ -138,6 +143,9 @@ test('schema source is replayable and supports registration transactions', async
       await audit.append({requestId,actorId:winner.accountId,action:'configuration.apply',targetType:'configuration',
         targetId:randomUUID(),outcome:'denied',metadata:{},occurredAt:now});
       await audit.deliverPending(100);
+      const series = await audit.activity(now+1);
+      assert.equal(series.length,168);
+      assert.ok(series.some(hour=>hour.denied>0));
       const page = await audit.list({limit:10,offset:0,actorId:winner.accountId,action:'configuration.apply'});
       assert.ok(page.events.some(event=>event.request_id===requestId));
       assert.equal((await audit.list({actorId:winner.accountId,outcome:'success',limit:5,offset:0,action:'configuration.apply'})).total,0);
@@ -158,6 +166,37 @@ test('schema source is replayable and supports registration transactions', async
       await admin.revokeInvitation(invite,now+2);
       assert.equal((await admin.listInvitations(1,0,{...filter,at:now+3,status:'expired'})).total,0);
       assert.equal((await admin.listInvitations(1,0,{...filter,at:now+3,status:'revoked'})).total,1);
+    });
+    await t.test('chat telemetry merges processes, counts retries once, and preserves gaps after exit',async()=>{
+      const prefix='metrics-test:'+randomUUID();
+      const start=Math.floor(Date.now()/3600000)*3600000;
+      const hour={start,text:3,media:2,inbound:400,outbound:920};
+      const first=new ChatReporter(redis,prefix,()=>({connections:2,hours:[hour]}));
+      const second=new ChatReporter(redis,prefix,()=>({connections:1,hours:[{start,text:1,media:0,inbound:25,outbound:200}]}));
+      const read=()=>chatMonitor(redis,prefix)(Date.now());
+      try {
+        await first.publish();
+        await first.publish();
+        await second.publish();
+        hour.media++;
+        await first.publish();
+        const data=await read();
+        assert.equal(data?.nodes.reduce((sum,node)=>sum+node.connections,0),3);
+        assert.equal(data?.hours.length,168);
+        const current=data!.hours.find(h=>h.start===start)!;
+        assert.equal(current.text,4);
+        assert.equal(current.media,3);
+        assert.ok(current.minutes<=2);
+        assert.equal(data!.hours[0]!.minutes,0);
+        assert.ok(await redis.ttl(prefix+':telemetry:v1:hour:'+start)>0);
+        await first.close();
+        await second.close();
+        assert.equal((await read())?.nodes.length,0);
+      } finally {
+        await first.close();
+        await second.close();
+        await redis.del(prefix+':telemetry:v1:hour:'+start,prefix+':telemetry:v1:live');
+      }
     });
     assert.equal(await (await createCredentialVerifier(business))(winner.username, 'incorrect password'), null);
 
@@ -854,6 +893,8 @@ test('schema source is replayable and supports registration transactions', async
         assert.equal((await request(preview, peer)).status, 200);
       }
 
+      const observed: [string,string][]=[];
+      store.onActivity=(account,event)=>observed.push([account,event]);
       const quote = await store.append({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
         clientMsgId: 'reply', chatType: 'cloud', body: 'Received', replySeq: localMessage.stored.seq, now: Date.now() });
       const afterReply = await store.append({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
@@ -878,6 +919,8 @@ test('schema source is replayable and supports registration transactions', async
       const seen = await store.markVisible(owner, conversationId, quote.stored.seq, [quote.stored.seq]);
       assert.equal(seen?.unread, newest!.unread - 1);
       assert.notEqual(seen?.last_message?.navigation?.reply, quote.stored.seq);
+      assert.deepEqual(observed,[[peer,'send'],[peer,'send'],[owner,'read'],[owner,'read']]);
+      delete store.onActivity;
       await assert.rejects(store.recall({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
         seq: localMessage.stored.seq, now: Date.now() }), /recall_forbidden/);
       const recall = { conversationId, senderAccountId: owner, senderDeviceId: credentials.get(owner)!.deviceId,

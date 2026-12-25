@@ -7,8 +7,9 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import {
   adminPasswordIssues, can, invitationLimits, reauthNeedsPassword, strongestRole, userStatuses,
   grantState, invitationState, type DirectoryFilter, type GrantFilter, type InvitationFilter, type AuditOutcome,
-  type ConfigTest, type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
+  type ConfigTest, type ConsoleOverview, type DeploymentActivity, type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
 } from '@closechat/shared/admin';
+import { ProcessMeter } from '../activity/telemetry.ts';
 import { AdmissionLimiter } from '../rate-limit.ts';
 import { deploymentPermissions, downloadPreference, EnvironmentCommand, EnvironmentError, runWithMediaPolicy, useMultipart } from '../env-command.ts';
 import { normalizeUsername, parseAvatarDataUrl } from '@closechat/shared/profile';
@@ -76,6 +77,11 @@ export function serviceChecks(probes:Record<string,()=>Promise<boolean>>,timeout
 export interface AdminServiceDeps {
   checkServices?: ReturnType<typeof serviceChecks>;
   environment?: EnvironmentCommand;
+  overview?: (includeGrants: boolean) => Promise<Pick<ConsoleOverview, 'accounts' | 'active' | 'registrations' | 'invitations' | 'remaining' | 'grants'>>;
+  engagement?: (now:number) => Promise<DeploymentActivity>;
+  chat?: (now: number) => Promise<ConsoleOverview['chat']>;
+  activity?: (now: number) => Promise<ConsoleOverview['activity']>;
+  limiterMode?: () => ConsoleOverview['limiter'];
   devices?:{
     list:(account:string)=>Promise<import('@closechat/shared/protocol').LoginDevice[]>;
     revoke:(account:string,id:string)=>Promise<boolean>;
@@ -456,6 +462,38 @@ export class AdminService {
         throw new AdminError('plugin_schema_permission',403,'管理服务缺少执行本次变更的数据库权限，请联系部署者核对授权');
       throw new AdminError('plugin_schema_failed',409,'结构同步未完成，已完成的步骤会保留，请重新查看差异');
     }
+  }
+
+  private readonly meter = new ProcessMeter();
+
+  async engagement(actor: AdminActor): Promise<DeploymentActivity> {
+    this.requirePermission(actor, 'audit.read');
+    if (this.deps.engagement) {
+      try { return await this.deps.engagement(this.now()); }
+      catch { /* Redis diagnostics stay on the server. */ }
+    }
+    throw new AdminError('activity_unavailable',503,'无法读取活跃统计，请检查 Redis 和聊天服务');
+  }
+
+  async overview(actor: AdminActor): Promise<ConsoleOverview> {
+    this.requirePermission(actor, 'audit.read');
+    if (!this.deps.overview) throw new AdminError('overview_unavailable', 503, '统计服务暂不可用');
+    const observedAt = this.now();
+    const registry = this.deps.plugins;
+    const [chat, counts, pending, activity, plugins] = await Promise.all([
+      this.deps.chat?.(observedAt).catch(()=>null) ?? null,
+      this.deps.overview(actor.is_root || can(actor.role, 'grants.read')),
+      this.audit.pendingCount(),
+      this.deps.activity?.(observedAt).catch(() => null) ?? null,
+      registry?.ready ? registry.read().then(({ items }) => ({
+        enabled: items.filter(item => item.enabled).length, installed: items.length,
+      })).catch(() => null) : null,
+    ]);
+    const management = this.meter.read();
+    const visible = chat && !actor.is_root && !can(actor.role,'configuration.read') ?
+      {...chat,nodes:chat.nodes.map(({media,...node})=>node)} : chat;
+    return { ...counts, pending, activity, plugins, observedAt, chat:visible, management, backlogLimit: this.deps.auditBacklogLimit ?? 500,
+      memory: management.rss, uptime: management.uptime, limiter: this.deps.limiterMode?.() ?? 'unavailable' };
   }
 
   private withEnvironment<T>(run: (command: EnvironmentCommand) => T): T {

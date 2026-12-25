@@ -3,7 +3,7 @@
  * write carries the admin request marker the server requires for same-origin checks.
  */
 import type { DirectoryFilter, GrantFilter, InvitationFilter, AuditOutcome } from '@closechat/shared/admin';
-import { ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, type AdminActor, type ConfigDraft, type ConfigDocument, type ConfigTrial, type ConfigTest, type ConfigPlan, type ConfigSnapshot, type ConfigVersion } from '@closechat/shared/admin';
+import { ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, type AdminActor, type ConsoleOverview, type DeploymentActivity, type ConfigDraft, type ConfigDocument, type ConfigTrial, type ConfigTest, type ConfigPlan, type ConfigSnapshot, type ConfigVersion } from '@closechat/shared/admin';
 
 export interface AdminUserRow {
   account_id: string;
@@ -108,6 +108,8 @@ function listParams(limit: number, offset: number, filters: object): string {
 }
 
 export const adminApi = {
+  engagement: () => call<DeploymentActivity>(ADMIN_EP.engagement, { cache:'no-store' }),
+  overview: () => call<ConsoleOverview>(ADMIN_EP.overview, { cache: 'no-store' }),
   environment: () => call<ConfigSnapshot>(ADMIN_EP.environment, { cache: 'no-store' }),
   environmentDocument: (draft:ConfigDraft) => post<ConfigDocument>(ADMIN_EP.environmentDocument,{draft}),
   testEnvironment: (draft: ConfigDraft,trial:ConfigTrial) => post<ConfigTest>(ADMIN_EP.testEnvironment, { draft,trial }),

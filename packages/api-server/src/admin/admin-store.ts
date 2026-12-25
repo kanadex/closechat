@@ -307,6 +307,21 @@ export class AdminStore {
     return row ? { accountId: row.account_id, username: row.username } : null;
   }
 
+  async overview(includeGrants: boolean) {
+    const [result] = await this.business.execute(
+      `SELECT COUNT(*) AS accounts, COALESCE(SUM(status='active'),0) AS active,
+          COALESCE(SUM(joined_at >= UTC_TIMESTAMP(3) - INTERVAL 24 HOUR),0) AS registrations,
+          (SELECT COUNT(*) FROM invitations WHERE revoked_at IS NULL AND used_count < max_uses
+            AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3))) AS invitations,
+          (SELECT COALESCE(SUM(max_uses-used_count),0) FROM invitations WHERE revoked_at IS NULL
+            AND used_count < max_uses AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3))) AS remaining,
+          ${includeGrants ? '(SELECT COUNT(*) FROM admin_grants WHERE expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3))' : 'NULL'} AS grants
+        FROM users`);
+    const row = (result as Array<Record<string, number | string>>)[0]!;
+    return { accounts: Number(row.accounts), registrations: Number(row.registrations), active: Number(row.active), invitations: Number(row.invitations),
+      remaining: Number(row.remaining), grants: includeGrants ? Number(row.grants) : null };
+  }
+
   async searchUsers(input: DirectoryFilter & { at?: number; query: string; limit: number; offset: number; picker?: boolean }): Promise<{ users: AdminUserRow[]; total: number }> {
     const term = input.query.replace(/[!%_]/g, '!$&') + '%';
     const ascii = /^[a-z0-9-]{1,39}$/.test(input.query);

@@ -11,7 +11,9 @@ import {
 } from '@closechat/shared/admin';
 import { PluginCenter, LogPanel } from '../plugins/center.tsx';
 import { EnvironmentPage, type ConfigSession } from './environment.tsx';
-import { SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
+import { ActivityPage } from './activity.tsx';
+import { OverviewPage } from './overview.tsx';
+import { BoardRegular, DataTrendingRegular, SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
 import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
@@ -30,6 +32,8 @@ const useStyles = makeStyles({
 });
 
 const NAV_ITEMS: AdminNavItem[] = [
+  { key: 'overview', label: '仪表盘', title: '仪表盘', icon: <BoardRegular/> },
+  { key: 'activity', label: '用户活跃', title: '用户活跃', icon: <DataTrendingRegular/> },
   { key: 'environment', label: '环境配置', title: '环境配置', icon: <SettingsRegular/> },
   { key: 'users', label: '用户', title: '用户管理', icon: <PeopleRegular /> },
   { key: 'invitations', label: '邀请码', title: '邀请码管理', icon: <TicketDiagonalRegular /> },
@@ -60,10 +64,10 @@ export function AdminApp() {
     (item.key !== 'environment' || can(actor.role,'configuration.read')) &&
     (item.key !== 'grants' || can(actor.role,'grants.read')))));
   const current = items.find(item => item.key === tabFromPath(pathname));
-  const tab: AdminTab = current?.key ?? 'users';
+  const tab: AdminTab = current?.key ?? 'overview';
   useEffect(() => {
     if (phase === 'console' && actor && !current) {
-      navigate(tabHref(adminBasePath(pathname), 'users'), { replace: true });
+      navigate(tabHref(adminBasePath(pathname), 'overview'), { replace: true });
     }
   }, [phase, pathname, actor, current]);
 
@@ -112,6 +116,8 @@ export function AdminApp() {
     return (
       <AdminShell actor={actor} items={items} tab={tab} onSignOut={() => void signOut()}>
         <PageTransition path={tab}>
+          {tab === 'activity' && <ActivityPage/>}
+          {tab === 'overview' && <OverviewPage actor={actor} base={adminBasePath(pathname)}/>}
           {tab === 'environment' && <EnvironmentPage actor={actor} session={configSession}/>}
           {['users','invitations','grants','audit'].includes(tab) && <PageHeader title={current?.title}/>}
           {tab === 'plugins' ? <PluginCenter path={pathname} base={tabHref(adminBasePath(pathname),'plugins')}

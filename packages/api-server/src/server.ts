@@ -17,6 +17,8 @@ import { databaseSchema } from './schema.ts';
 import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch, isPendingSeen,
   isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, isDeferredStickerSetting, planSchema } from './schema-reconcile.ts';
 import { deviceBus, loginEvents,loginProxies } from './devices.ts';
+import { ChatReporter } from './activity/telemetry.ts';
+import { AccountActivity } from './activity/accounts.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
 import { AdmissionLimiter, createAdmissionRedis } from './rate-limit.ts';
 import { createChatIngress } from './http.ts';
@@ -94,6 +96,11 @@ async function main(): Promise<void> {
     },
   });
   const sealBytes = (deviceId: string, plaintext: Uint8Array) => store.sealForDevice(deviceId, Buffer.from(plaintext));
+  const activity = new AccountActivity(readRequiredEnv('CLOSECHAT_RATE_LIMIT_HMAC_KEY'),readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
+  store.onActivity = (account,event) => activity.record(account,event);
+  const reporter = new ChatReporter(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), () => ({
+    ...gateway.trafficSnapshot(), media:runMedia.observation(),
+  }),activity);
   const catalog=catalogBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const bus=deviceBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),account=>gateway.refreshDevices(account));
   const stickerBus = deviceBus(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), account => gateway.refreshStickers(account), 'stickers.changed');
@@ -175,6 +182,7 @@ async function main(): Promise<void> {
       catalog.close();
       bus.close();
       stickerBus.close();
+      await reporter.close();
       redis.disconnect();
       await devPage.current?.close().catch(() => undefined);
       await gateway.close();
@@ -301,6 +309,7 @@ async function main(): Promise<void> {
     }
     if (stopping) return;
     await once(ingress.listen(listenPort, host), 'listening');
+    reporter.start(() => log('warn', '聊天运行指标暂时无法上报'));
     log('boot', '聊天 ↑', {
       address: hostForUrl(host) + ':' + listenPort, pid: process.pid,
       page: serveBuilt ? 'built' : 'dev', api: API_BASE_PATH, ws: wsPath, origins: origins.join(','),

@@ -181,7 +181,11 @@ async function main() {
     return;
   }
   step('完整集成');
-  run(process.execPath, ['--test', '--test-timeout=420000', 'packages/api-server/tests/identity.mysql.integration.test.ts']);
+  const integration = readdirSync(join(root,'packages','api-server','tests'))
+    .filter(name => name.endsWith('.integration.test.ts'))
+    .map(name => join(root,'packages','api-server','tests',name));
+  if (!integration.length) throw new Error('缺少集成夹具');
+  run(process.execPath, ['--test', '--test-timeout=420000', ...integration]);
   step('全部通过');
 }
 

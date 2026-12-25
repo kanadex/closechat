@@ -7,6 +7,8 @@ import { adminEvents } from '@closechat/ws-server/src/admin-events.ts';
 import { ADMIN_API_BASE,ADMIN_SESSION_COOKIE } from '@closechat/shared/admin';
 import { cookieValue } from './admin-app.ts';
 import { deviceBus,listDevices,terminateDevice } from '../devices.ts';
+import { chatMonitor } from '../activity/telemetry.ts';
+import { activityReport } from '../activity/accounts.ts';
 import { RedisPresence } from '../presence.ts';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -117,6 +119,11 @@ async function main(): Promise<void> {
       '审计库':async()=>{await audit.query({sql:'SELECT 1',timeout:2000});return true;},
       'Redis':async()=>redis.status==='ready' && (await redis.ping())==='PONG',
     }),
+    chat: chatMonitor(redis,prefix),
+    engagement: activityReport(redis,prefix),
+    overview: include => store.overview(include),
+    activity: now => auditStore.activity(now),
+    limiterMode: () => limiter.currentMode === 'memory' ? 'memory' : redis.status === 'ready' ? 'redis' : 'unavailable',
     limiter: { adminLogin: (address, username) => limiter.adminLogin(address, username) },
     auditBacklogLimit: 500,
   });

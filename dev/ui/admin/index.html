@@ -54,7 +54,7 @@ section{container-type:inline-size}
 <dialog id="config-modal"><div id="config-content"></div><form method="dialog"><button>关闭</button></form></dialog>
 <script>
 const $=s=>document.querySelector(s), body=document.body, view=$('article'), dialog=$('dialog')
-const tabs=[null,null,'用户','邀请码','授权','审计','环境配置'], icons=[null,null,'♙','⊟','◇','≡','⚙']
+const tabs=['仪表盘','用户活跃','用户','邀请码','授权','审计','环境配置'], icons=['▦','▥','♙','⊟','◇','≡','⚙']
 const data=['studio','operator-2','example-user'], params=new URLSearchParams(location.search)
 let selected='',mode='direct',draft='direct',turn=0
 body.classList.toggle('dark',params.get('theme')==='dark')
@@ -79,13 +79,35 @@ function sheet(titles,rows){
   return '<div class="sheet" tabindex="0"><table><thead><tr>'+titles.map(label=>'<th>'+label+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
 }
 function render(){
-  const i=tabs[Number(location.hash.slice(1))]?Number(location.hash.slice(1)):2
+  const i=tabs[Number(location.hash.slice(1))]?Number(location.hash.slice(1)):0
   const state=$('#state').selectedIndex, disabled=state===4?' disabled':''
   $('#title').textContent=tabs[i]
-  $('nav').innerHTML=tabs.map((x,k)=>!x?'':'<button onclick="go('+k+')" title="'+x+'" '+(i===k?'aria-current="page"':'')+'>'+icons[k]+'<span class="name">'+x+'</span></button>').join('')
+  $('nav').innerHTML=tabs.map((x,k)=>'<button onclick="go('+k+')" title="'+x+'" '+(i===k?'aria-current="page"':'')+'>'+icons[k]+'<span class="name">'+x+'</span></button>').join('')
   const empty=state===1
   const actions='<div class="tools"><label>目标账号<button onclick="picker()">'+(selected||'选择账号')+'</button></label>'
   if(state===2||state===3){view.innerHTML=card(tabs[i],state===2?'正在加载…':'读取失败 <button onclick="document.querySelector(\'#state\').selectedIndex=0;render()">重试</button>');return}
+  if(i===0){
+    const metrics=[['用户总数','1,024'],['已认证连接','85'],['消息发送','2,388'],['聊天 CPU','2.5%'],['聊天常驻内存','184 MiB'],['运行时间','2 天']]
+    const bars=[2,4,5,4,2,1,2,4,8,14,15,18,16,12,13,18,20,17,14,8,12,7,5,3].map((n,k)=>{
+      const h=sub[0]?n%4*12:5*n
+      return '<rect x="'+(k*20+3)+'" y="'+(120-h)+'" width="14" height="'+h+'" rx="2" fill="currentColor"><title>'+k+' 时，'+h+'</title></rect>'
+    })
+    view.innerHTML='<h2>欢迎回来，operator</h2><div class="grid">'+metrics.map(([name,value])=>'<section>'+name+'<strong>'+(empty?'—':value)+'</strong></section>').join('')+'</div>'+
+      card('活动趋势',strip(0,['消息发送','审计活动'])+(empty?'所选时间没有样本':'<svg viewBox="0 0 480 128">'+bars.join('')+'</svg>'))+
+      card('进程资源',row('聊天进程','已运行 2 天','CPU 2.5%')+row('管理进程','已运行 1 天','CPU 0.3%'))+
+      card('常用入口',row('授权记录','只读与管理角色','<button onclick="go(4)">打开</button>')+row('环境配置','媒体与请求限额','<button onclick="go(6)">打开</button>'))
+  }
+  if(i===1){
+    const samples=[16,20,19,23,21,27,24],kind=sub[i]
+    const bars=samples.map((n,k)=>{
+      const height=kind===0?n*4:kind===1?(k+1)*12:100-k*9
+      return '<rect x="'+(k*64+16)+'" width="36" y="'+(118-height)+'" height="'+height+'" rx="3" fill="currentColor"/>'
+    })
+    const summary=[['今日活跃','24','发送 18，读取 20'],['近 7 天活跃','41','按账号去重'],['近 30 天活跃','69','有采样 30 天'],['今日采样','530 分钟','最近 08:49 UTC']]
+    view.innerHTML='<div class="grid">'+summary.map(([name,value,hint])=>'<section>'+name+'<strong>'+(empty?'—':value)+'</strong><small>'+(empty?'未采集':hint)+'</small></section>').join('')+'</div>'+
+      card('每日趋势',strip(i,['活跃账号','消息量','连接流量'])+(empty?'尚无样本':'<svg viewBox="0 0 448 122">'+bars.join('')+'</svg>'))+
+      card('逐日记录',empty?'暂无记录':sheet(['日期 UTC','活跃账号','发送账号','读取账号','采样状态'],samples.map((n,k)=>['06-0'+(k+1),n,n-6,n-4,k===6?'进行中':'全天覆盖']).reverse()))
+  }
   if(i===2){
     const accounts=users().map((x,n)=>[x,n===1?'已停用':'正常',n===0?'管理员':'普通用户'])
     view.innerHTML=card('账号目录',strip(i,['全部','正常','已停用','已注销'])+'<div class="tools"><label>账号<input id="prefix" placeholder="用户名或昵称"></label><label>管理角色<select id="role"><option>全部角色</option><option>管理员</option><option>普通用户</option></select></label></div><div id="matches"></div>')

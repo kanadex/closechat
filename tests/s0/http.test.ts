@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import { renderEnvExample } from '../../packages/api-server/src/config-schema.ts';
+import { AccountActivity, activityReport, readActivity } from '../../packages/api-server/src/activity/accounts.ts';
+import { parseSample, ProcessMeter, chatMonitor } from '../../packages/api-server/src/activity/telemetry.ts';
 import { EnvironmentCommand } from '../../packages/api-server/src/env-command.ts';
 import { once } from 'node:events';
 import { test } from 'node:test';
@@ -140,16 +142,25 @@ test('an uninitialised deployment refuses login until bootstrap completes', asyn
   assert.equal(response.status, 401);
 });
 
-test('console reads require a session, project accounts and gate configuration changes', async t => {
+test('console reads require a session, project accounts, fail independently and gate configuration changes', async t => {
   const dir = mkdtempSync(join(tmpdir(),'closechat-admin-http-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   writeFileSync(join(dir,'.env'),'CLOSECHAT_DB_MYSQL_PASSWORD=redacted-example');
   const api = await serve(t,{
     environment:new EnvironmentCommand(dir,{}),
+    overview:async include=>({accounts:3,registrations:1,active:2,invitations:1,remaining:4,grants:include?1:null}),
+    activity:async()=>{throw Error('offline');},
+    limiterMode:()=> 'memory',
   });
-  for (const path of ['/environment']) assert.equal((await api.request(path)).status,401);
+  for (const path of ['/overview','/activity','/environment']) assert.equal((await api.request(path)).status,401);
   const login = await api.request('/login',{method:'POST',body:{username:'alice',password,totp:totpCode(api.secret,totpStep(Date.now()))}});
   const cookie = login.cookie!;
+  const dashboard = (await api.request('/overview',{cookie})).payload.data;
+  assert.equal(dashboard.accounts,3);
+  assert.equal(dashboard.chat,null);
+  assert.ok(dashboard.management.rss > 0 && dashboard.management.capacity >= 1);
+  assert.equal(dashboard.activity,null);
+  assert.equal(dashboard.limiter,'memory');
   const config = await api.request('/environment',{cookie});
   assert.equal(config.status,200);
   assert.doesNotMatch(JSON.stringify(config.payload),/redacted-example/);
@@ -203,6 +214,21 @@ test('list endpoints apply state, role, scope, expiry and outcome before paging'
   }
 });
 
+test('process samples retain numeric fields only, reject staleness and degrade on unavailable Redis',async()=>{
+  const meter=new ProcessMeter();
+  const sample={...meter.read(),connections:2};
+  assert.ok(sample.rss>0 && sample.hostMemory>0 && sample.capacity>=1);
+  assert.deepEqual(parseSample(JSON.stringify({...sample,extra:'private'}),sample.at),sample);
+  for(const invalid of [{cpu:101},{at:sample.at-40000},{at:sample.at+6000},{connections:-1},{heap:'1'},{loop:-0.1}])
+    assert.equal(parseSample(JSON.stringify({...sample,...invalid}),sample.at),null);
+  assert.equal(parseSample('{',sample.at),null);
+  assert.deepEqual(parseSample(JSON.stringify({...sample,media:{state:'idle',version:null,private:1}}),sample.at)?.media,
+    {state:'idle',version:null});
+  assert.equal(parseSample(JSON.stringify({...sample,media:{state:'retained',version:'not-a-version'}}),sample.at)?.media,undefined);
+  assert.equal(await chatMonitor({status:'end'} as never,'fixture')(sample.at),null);
+  assert.equal(await chatMonitor({status:'ready',pipeline(){throw Error('offline');}} as never,'fixture')(sample.at),null);
+});
+
 test('root configuration HTTP flow covers document, dry run, real policy, action proof, commit and audit',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'closechat-http-editor-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -246,4 +272,69 @@ test('root configuration HTTP flow covers document, dry run, real policy, action
   const next=await api.request('/environment',{cookie});
   assert.equal(next.payload.data.history.length,1);
   assert.doesNotMatch(JSON.stringify([current,repair,test,preview,published,next,api.audit.events]),/old-private|new-private/);
+});
+
+test('activity HTTP projects calendar windows and separates absence from a measured zero',async t=>{
+  const now=Date.UTC(2026,2,1,0,0,12);
+  const rows=Array.from({length:30},()=>Array(10).fill(null));
+  rows[29]=['0','0','0','0','0','512','1024','1','0',String(now)];
+  rows[28]=['3','2','2','7','1','1024','4096','1405','0',String(now-18000)];
+  const input=[...rows,0,3,3];
+  let healthy=true;
+  const api=await serve(t,{engagement:async()=>{
+    if (!healthy) throw Error('internal-redis-details');
+    return readActivity(now,input);
+  }});
+  const login=await api.request('/login',{method:'POST',body:{username:'alice',password,totp:totpCode(api.secret,totpStep(Date.now()))}});
+  const cookie=login.cookie!;
+  const data=(await api.request('/activity',{cookie})).payload.data;
+  assert.equal(data.days.length,30);
+  assert.equal(data.weekly,3);
+  assert.equal(data.days[29].active,0);
+  assert.equal(data.days[29].incomplete,false);
+  assert.equal(data.days[28].incomplete,true);
+  assert.equal(data.days[27].minutes,0);
+  assert.equal(data.days[0].start,Date.UTC(2026,0,31));
+  assert.equal(readActivity(now,[...rows,0,6,6]).weekly,null);
+  const batch={hmget(){},zcount(){},async exec(){return input.map(item=>[null,item]);}};
+  const redis={status:'ready',multi:()=>batch};
+  const read=activityReport(redis as never,'fixture');
+  assert.equal((await read(now)).weekly,3);
+  redis.status='end';
+  const saved=await read(now+5000);
+  assert.equal(saved.stale,true);
+  assert.equal(saved.observedAt,now);
+  await assert.rejects(read(now+300001),/unavailable/);
+  for (const value of [-1,'1.5',2**54,{}]) {
+    rows[29]![6]=value;
+    const partial=readActivity(now,input);
+    assert.equal(partial.days[29].invalid,true);
+    assert.equal(partial.days[28].active,3);
+  }
+  healthy=false;
+  const failure=await api.request('/activity',{cookie});
+  assert.equal(failure.status,503);
+  assert.doesNotMatch(JSON.stringify(failure.payload),/internal-redis-details/);
+});
+
+test('activity batching keeps concurrent flags and retries lost replies without publishing account identifiers',async()=>{
+  const activity=new AccountActivity('isolated-test','fixture');
+  const calls:unknown[][]=[];
+  let attempt=0;
+  const now=Date.UTC(2026,0,1);
+  const batch={eval(...args:unknown[]){ calls.push(args); },async exec(){
+    if (!attempt++) return [[Error('timeout'),null]];
+    if (attempt===2) activity.record('fixture-user','read',now);
+    return [[null,1]];
+  }};
+  const flush=()=>activity.flush({pipeline:()=>batch} as never,'instance',now,[]);
+  for(let i=0;i<50;i++) activity.record('fixture-user','send',now);
+  await assert.rejects(flush(),/write_failed/);
+  await flush();
+  await flush();
+  await flush();
+  const writes=calls.filter(args=>args[1]===3);
+  assert.deepEqual(writes.map(args=>args.at(-1)),[1,1,3]);
+  assert.equal(new Set(writes.map(args=>args.at(-2))).size,1);
+  assert.doesNotMatch(JSON.stringify(calls),/fixture-user|isolated-test/);
 });

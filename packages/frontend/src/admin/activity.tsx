@@ -1,0 +1,173 @@
+/*
+ * Calendar-day records use the same UTC boundaries as the server. Daily groups
+ * are disjoint. Weekly and monthly figures come from distinct-window queries.
+ */
+import { useState } from 'react';
+import { Badge, Button, ProgressBar, Text, tokens } from '@fluentui/react-components';
+import { ArrowClockwiseRegular, ArrowDownloadRegular, CalendarRegular, PeopleRegular, DataTrendingRegular, ClockRegular } from '@fluentui/react-icons';
+import type { ActivityDay, DeploymentActivity } from '@closechat/shared/admin';
+import { EmptyState, ErrorState, PageHeader, SettingRow, SettingsBody, SettingsGroup } from '../ui.tsx';
+import { AdminDataTable, ListTabs, Pager, type AdminColumn } from './admin-data-table.tsx';
+import { adminApi } from './admin-api.ts';
+import { SeriesChart, useReport, useStatsStyles } from './overview.tsx';
+
+const date = (at:number) => new Date(at).toISOString().slice(0,10);
+const number = (value:number|null) => value===null ? '—' : value.toLocaleString('zh-CN');
+const volume = (value:number) => {
+  const unit = Math.min(5,Math.floor(Math.log2(Math.max(1,value))/10));
+  return Number((value/1024**unit).toFixed(1))+' '+['B','KiB','MiB','GiB','TiB','PiB'][unit];
+};
+const observed = (row:ActivityDay) => Boolean(row.minutes || row.active || row.text || row.media || row.inbound || row.outbound);
+const coverage = (row:ActivityDay,today:number) =>
+  row.invalid ? '数据异常' : !observed(row) ? '未采集' : row.incomplete ? '部分采集' : row.start===today ? '进行中' : '全天覆盖';
+const breakdown = (row:ActivityDay) => [row.active-row.readers,row.senders+row.readers-row.active,row.active-row.senders];
+const categories = ['仅发送','收发均有','仅读取'];
+const colors = [tokens.colorBrandBackground,tokens.colorPaletteTealForeground2,tokens.colorPaletteDarkOrangeBackground3];
+const metrics = [
+  {value:'people',label:'活跃账号'}, {value:'messages',label:'消息量'}, {value:'traffic',label:'连接流量'},
+] as const;
+type Metric = typeof metrics[number]['value'];
+
+function exportDays(days:ActivityDay[],today:number) {
+  const lines = ['日期 UTC,活跃账号,发送账号,读取账号,文字消息,含媒体消息,上行字节,下行字节,采样分钟,覆盖情况'];
+  for (const row of days) {
+    const values = [row.active,row.senders,row.readers,row.text,row.media,row.inbound,row.outbound];
+    lines.push([date(row.start),...values.map(value=>observed(row)?value:''),row.minutes,coverage(row,today)].join(','));
+  }
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
+  link.download='closechat-activity-'+date(days[0]!.start)+'-'+date(today)+'.csv';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+
+function DailyRecords({days}:{days:ActivityDay[]}) {
+  const [offset,setOffset]=useState(0);
+  const [size,setSize]=useState(10);
+  const today=days.at(-1)!.start;
+  const measure = (key:'active'|'senders'|'readers'|'inbound'|'outbound',label:string):AdminColumn<ActivityDay> => ({
+    key,label,minWidth:92,render:row=>!observed(row)?'—':key==='inbound'||key==='outbound'?volume(row[key]):number(row[key]),
+  });
+  const columns:AdminColumn<ActivityDay>[]=[
+    {key:'date',label:'日期 UTC',minWidth:126,render:r=>date(r.start)},
+    measure('active','活跃账号'),measure('senders','发送账号'),measure('readers','读取账号'),
+    {key:'messages',label:'消息量',minWidth:88,render:r=>observed(r)?number(r.text+r.media):'—'},
+    measure('inbound','上行'),measure('outbound','下行'),
+    {key:'coverage',label:'采样分钟 / 状态',minWidth:180,render:r=><>
+      <Badge appearance="tint" color={!observed(r)?'subtle':r.incomplete?'warning':'success'}>{coverage(r,today)}</Badge>
+      {observed(r) && '　'+number(r.minutes)+' 分钟'}
+    </>},
+  ];
+  return <SettingsGroup title="逐日记录">
+    <AdminDataTable items={[...days].reverse().slice(offset,offset+size)} columns={columns} getRowId={d=>date(d.start)}
+      minWidth={900} mobile="scroll" ariaLabel="逐日活跃记录"/>
+    <Pager offset={offset} total={days.length} size={size} go={setOffset} resize={n=>{setSize(n);setOffset(0);}}/>
+  </SettingsGroup>;
+}
+
+function ActivitySummary({data,days}:{data:DeploymentActivity;days:ActivityDay[]}) {
+  const styles=useStatsStyles();
+  const today=days.at(-1)!;
+  const groups=breakdown(today);
+  const hasToday=observed(today);
+  const cards=[
+    {title:'今日活跃',icon:<PeopleRegular/>,value:hasToday?number(today.active):'—',
+      hint:hasToday?'发送 '+number(today.senders)+'，读取 '+number(today.readers):'今日暂无采样'},
+    ...[7,30].map(length=>{
+      const window=data.days.slice(-length);
+      const complete=window.filter(d=>!d.incomplete).length;
+      const distinct=length===7?data.weekly:data.monthly;
+      const lowerBound=Math.max(...window.map(d=>d.active));
+      const unavailable=distinct===null && window.some(observed);
+      return {title:'近 '+length+' 天活跃',icon:length===7?<CalendarRegular/>:<DataTrendingRegular/>,
+        value:unavailable && lowerBound ? '≥ '+number(lowerBound) : number(distinct),
+        hint:unavailable ? lowerBound ? '去重索引异常，显示单日峰值下限':'去重索引暂不可用' : complete===length?'含今日，按账号去重':'有采样 '+window.filter(observed).length+' 天，'+(length-complete)+' 天覆盖不足'};
+    }),
+    {title:'今日采样',icon:<ClockRegular/>,value:hasToday?number(today.minutes)+' 分钟':'—',
+      hint:data.lastSample?'最近 '+new Date(data.lastSample).toISOString().slice(5,19).replace('T',' ')+' UTC':'等待聊天进程上报'},
+  ];
+  const [kind,setKind]=useState<Metric>('people');
+  const legend=kind==='people'?categories:kind==='messages'?['文字','含媒体']:['上行','下行'];
+  const rows=days.map(row=>{
+    const values=kind==='people'?breakdown(row):kind==='messages'?[row.text,row.media]:[row.inbound,row.outbound];
+    return {start:row.start,minutes:row.minutes,values,total:values.reduce((a,b)=>a+b,0)};
+  });
+  const format=kind==='traffic'?volume:number;
+  const title=metrics.find(m=>m.value===kind)!.label;
+  return <>
+    <section aria-label="按账号去重" className={styles.metrics}>
+      {cards.map(card=><div key={card.title} className={styles.metric}>
+        <span className={styles.label}>{card.icon}<Text weight="medium">{card.title}</Text></span>
+        <span className={styles.amount}>{card.value}</span>
+        <Text size={200} className={styles.muted}>{card.hint}</Text>
+      </div>)}
+    </section>
+    <div className={styles.split}>
+      <SettingsGroup title="每日趋势">
+        <ListTabs label="每日指标" value={kind} options={metrics} select={setKind}/>
+        <div className={styles.legend}>
+          {legend.map((name,i)=><Text key={name} size={200}><i style={{backgroundColor:colors[i]}}/>{name}</Text>)}
+        </div>
+        {days.some(observed) ? <SeriesChart key={kind+days.length+data.observedAt} rows={rows} colors={colors} legend={legend}
+          format={format} title={title+'每日趋势'} date={start=>date(start).slice(5)}/> :
+          <EmptyState title="尚无样本" description="检查聊天服务和 Redis 连接。启用采集前的日期没有历史记录。"/>}
+        <Text size={200} className={styles.muted}>{kind==='people'
+          ?'首次发送成功或新增可见已读回执计入活跃。同一账号多台设备只计一次。'
+          :kind==='messages'?'首次提交计一条，图文混排计入含媒体。'
+          :'已认证 WebSocket 的应用帧字节，含同步与投递，不含 HTTP 上传下载或协议开销。'}
+          灰底表示未采集。</Text>
+      </SettingsGroup>
+      <div className={styles.stack}>
+        <SettingsGroup title="今日参与情况">
+          {categories.map((label,n)=><div key={label}>
+            <div className={styles.row}><Text>{label}</Text>
+              <Text weight="semibold">{hasToday?number(groups[n]!):'—'}</Text></div>
+            <ProgressBar aria-label={label} value={today.active ? groups[n]!/today.active : 0}/>
+          </div>)}
+          <Text size={200} className={styles.muted}>连接、心跳和后台投递均不计入活跃。</Text>
+        </SettingsGroup>
+        <SettingsGroup title="今日通信" rows>
+          <SettingRow title="消息" hint={hasToday?'含媒体 '+number(today.media)+' 条':undefined}>
+            {hasToday?number(today.text+today.media)+' 条':'—'}
+          </SettingRow>
+          <SettingRow title="上行" hint="客户端发往服务端">{hasToday?volume(today.inbound):'—'}</SettingRow>
+          <SettingRow title="下行" hint="服务端提交发送">{hasToday?volume(today.outbound):'—'}</SettingRow>
+        </SettingsGroup>
+      </div>
+    </div>
+  </>;
+}
+
+export function ActivityPage() {
+  const styles=useStatsStyles();
+  const {data,busy,problem,refresh}=useReport(adminApi.engagement);
+  const [length,setLength]=useState(7);
+  const days=data?.days.slice(-length);
+  return <>
+    <PageHeader title="用户活跃" actions={<Button appearance="subtle" disabled={busy} icon={<ArrowClockwiseRegular/>}
+      onClick={()=>void refresh()}>刷新</Button>}/>
+    <SettingsBody className={styles.body} loading={busy && !data}>
+      {problem && <ErrorState message={problem} onRetry={()=>void refresh()}/>}
+      {data && days && <>
+        <div className={styles.row}>
+          <Text weight="semibold" size={500}>本实例　{date(days[0]!.start)} 至 {date(days.at(-1)!.start)} UTC</Text>
+          <div className={styles.row}>
+            <div className={styles.segments} role="group" aria-label="记录范围">
+              {[7,14,30].map(n=><Button appearance="subtle" key={n} aria-pressed={length===n}
+                onClick={()=>setLength(n)}>{n} 天</Button>)}
+            </div>
+            <Button appearance="subtle" icon={<ArrowDownloadRegular/>} disabled={!days.some(observed)}
+              onClick={()=>exportDays(days,days.at(-1)!.start)}>导出 CSV</Button>
+          </div>
+        </div>
+        {(problem || data.stale || !data.lastSample || data.observedAt-data.lastSample>40_000 || days.some(d=>d.incomplete)) &&
+          <Text role="status" className={styles.muted}>
+            {problem || data.stale?'正在显示 '+new Date(data.observedAt).toISOString().slice(0,19).replace('T',' ')+' UTC 的快照。':!data.lastSample || data.observedAt-data.lastSample>40_000?'最近 40 秒未收到采样。':''}
+            缺测时仅统计已收到的活动，未采集或异常的日期留空。
+          </Text>}
+        <ActivitySummary data={data} days={days}/>
+        <DailyRecords key={length} days={days}/>
+      </>}
+    </SettingsBody>
+  </>;
+}

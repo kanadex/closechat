@@ -807,6 +807,11 @@ check('admin console holds account identity, config drafts and responsive routes
     const user = {account_id:'12345678-1234-1234-1234-123456789013',username:'member',nickname:'成员',status:'active',
       avatar,is_root:false,roles:['moderator'],joined_at:Date.now()};
     const now = Math.floor(Date.now()/3600000)*3600000;
+    const activity = Array.from({length:168},(_,i)=>({start:now-(167-i)*3600000,total:i%5,denied:0,failed:0}));
+    const sample = {at:now,uptime:121,rss:83886080,heap:16777216,hostMemory:2**33,capacity:4,cpu:2.5,loop:5,interval:10000};
+    const chat = {partialNodes:true,nodes:[{...sample,connections:12,media:{version:null,state:'retained'}}],
+      hours:activity.map((h,i)=>i===155?{start:h.start,text:0,media:0,minutes:0,invalid:true}
+        :{start:h.start,text:i%6,media:i%3,minutes:i?60:0})};
     const sub = name => page.getByRole('tab',{name,exact:true});
     let granted = false;
     let approved;
@@ -818,6 +823,14 @@ check('admin console holds account identity, config drafts and responsive routes
       const body = request.postDataJSON() ?? {};
       let data;
       if (path === '/me') data = {actor};
+      else if (path === '/overview') data = {observedAt:now,management:sample,chat,accounts:2,registrations:1,active:2,invitations:3,remaining:6,grants:1,
+        pending:0,backlogLimit:500,uptime:8123,memory:90000000,limiter:'redis',plugins:{installed:2,enabled:1},activity};
+      else if (path === '/activity') {
+        const start=Math.floor(now/86400000)*86400000;
+        const days=Array.from({length:30},(_,i)=>({start:start-(29-i)*86400000,active:i?3:0,readers:i?2:0,senders:i?2:0,
+          text:i*4,media:i,inbound:i*1200,outbound:i*6000,minutes:i===0?0:i===29?1:1440,incomplete:!i||i===29}));
+        data={observedAt:now,lastSample:now,weekly:null,monthly:12,days};
+      }
       else if (path === '/environment/document') {
         try { data = command.document(body.draft,true); }
         catch (error) {return route.fulfill({status:400,json:{code:error.message,message:'配置校验失败',data:{fields:error.fields}}});}
@@ -881,7 +894,44 @@ check('admin console holds account identity, config drafts and responsive routes
       await dialog.getByRole('button',{name:'确认',exact:true}).click();
       await dialog.waitFor({state:'hidden'});
     };
-    await button('管理 member').waitFor();
+    await page.getByText('欢迎回来，operator').waitFor();
+    await page.getByText('2.5%',{exact:true}).waitFor();
+    await page.getByText(/部分进程样本不可用/).waitFor();
+    await page.getByText(/1 个小时段数据异常/).waitFor();
+    await page.getByText(/读取失败，沿用最近有效策略/).waitFor();
+    await page.getByRole('slider',{name:'消息发送趋势'}).press('Home');
+    await sub('审计活动').click();
+    await button('7 天').click();
+    await page.getByRole('slider',{name:'审计事件趋势'}).press('End');
+    const insets = await page.evaluate(()=>{
+      const row=document.querySelector('[data-settings-group="运行状态"] > div > :nth-child(2)');
+      const links=Array.from(document.querySelectorAll('[data-settings-group="常用入口"] > div > a'));
+      return [row,...links].map((element,i)=>{
+        const style=getComputedStyle(element);
+        return {left:style.marginLeft,top:style.borderTopWidth,rounded:style.borderTopLeftRadius,icons:element.querySelectorAll('svg').length};
+      });
+    });
+    assert(insets.length===7 && insets.slice(2).every(x=>x.left===insets[0].left && x.top===insets[0].top &&
+      x.rounded==='0px' && x.icons===2),'grouped settings geometry '+JSON.stringify(insets));
+    await link('用户活跃').click();
+    await page.getByText('≥ 3',{exact:true}).waitFor();
+    await page.getByRole('slider',{name:'活跃账号每日趋势'}).press('Home');
+    await button('30 天').click();
+    await sub('消息量').click();
+    await page.getByRole('slider',{name:'消息量每日趋势'}).press('End');
+    await sub('连接流量').click();
+    await page.getByRole('slider',{name:'连接流量每日趋势'}).press('Home');
+    await button('末页').click();
+    await page.getByText('未采集',{exact:true}).waitFor();
+    const recording = page.waitForEvent('download');
+    await button('导出 CSV').click();
+    const download=await recording;
+    const lines=(await import('node:fs')).readFileSync(await download.path(),'utf8').trim().split(/\r?\n/);
+    assert(lines.length===31 && lines[1].includes(',,,,,,,,0,未采集') && lines.at(-1).includes(',3,2,2,'),'activity export mismatch');
+    await download.delete();
+    await responsive(320);
+    const records=page.getByRole('region',{name:'逐日活跃记录横向滚动'});
+    assert(await records.evaluate(el=>el.scrollWidth>el.clientWidth),'activity table not scrollable');
     await responsive(1080);
     await button('折叠侧栏').click();
     await button('展开侧栏').click();

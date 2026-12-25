@@ -431,3 +431,20 @@ test('live dependency results are bounded, shared and contain no native error de
   assert.deepEqual(first.map(row=>row.status),['pass','error','timeout']);
   assert.doesNotMatch(JSON.stringify(first),/omit-this-diagnostic/);
 });
+
+test('dashboard separates per-role media observations from aggregated connection counts',async()=>{
+  const {store,audit,accountId}=await setup();
+  const version=randomUUID();
+  const chat={nodes:[{at:fixedNow,connections:3,rss:1024,heap:100,capacity:1,hostMemory:4096,uptime:300,
+    interval:10000,cpu:12,loop:22,media:{state:'file' as const,version}}],hours:[]};
+  const service=new AdminService({store,audit,kek,adminSecret,now:()=>fixedNow,chat:async()=>chat,
+    overview:async include=>({accounts:1,registrations:1,active:1,invitations:0,remaining:0,grants:include?1:null})});
+  const actor=await service.actorFor(accountId);
+  const viewer=await service.overview({...actor,role:'viewer'});
+  assert.equal(viewer.chat?.nodes[0]?.connections,3);
+  assert.equal(viewer.grants,null);
+  assert.doesNotMatch(JSON.stringify(viewer),new RegExp(version));
+  const admin=await service.overview(actor);
+  assert.equal(admin.chat?.nodes[0]?.media?.version,version);
+  assert.equal(admin.grants,1);
+});

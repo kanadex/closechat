@@ -98,6 +98,23 @@ export class AuditStore {
     return { delivered, remaining: await this.pendingCount() };
   }
 
+  async activity(now: number) {
+    const hour = 3_600_000;
+    const first = Math.floor(now / hour) - 167;
+    const [rows] = await this.audit.execute(
+      `SELECT FLOOR(UNIX_TIMESTAMP(occurred_at)/3600) AS bucket, COUNT(*) AS total,
+          SUM(outcome = 'denied') AS denied, SUM(outcome = 'failure') AS failed
+         FROM admin_audit_events
+        WHERE occurred_at >= FROM_UNIXTIME(?) AND occurred_at <= FROM_UNIXTIME(? / 1000)
+        GROUP BY bucket`, [first * 3600, now]);
+    const series = Array.from({ length: 168 }, (_, i) => ({ start: (first + i) * hour, total: 0, denied: 0, failed: 0 }));
+    for (const row of rows as Array<Record<string, number | string>>) {
+      const point = series[Number(row.bucket) - first];
+      if (point) Object.assign(point, { total: Number(row.total), denied: Number(row.denied), failed: Number(row.failed) });
+    }
+    return series;
+  }
+
   async list(input: { outcome?: AuditOutcome | undefined; limit: number; offset: number; action?: string | null; actorId?: string | null; from?: number | null; to?: number | null }): Promise<{ events: AuditEventRow[]; total: number }> {
     const conditions: string[] = [];
     const params: Array<string | number | null> = [];

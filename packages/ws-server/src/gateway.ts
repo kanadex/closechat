@@ -67,6 +67,25 @@ const MAX_FRAME_BYTES = 1_200_000;
 
 export class ChatGateway {
   private readonly sessions = new Map<WebSocket, Session>();
+  private readonly traffic = new Map<number, { text: number; media: number; inbound: number; outbound: number }>();
+
+  // Counts belong to the commit hour. A retry, system notice or per-device fanout adds nothing.
+  private counters(at: number) {
+    const start = Math.floor(at / 3_600_000) * 3_600_000;
+    let bucket = this.traffic.get(start);
+    if (!bucket) {
+      bucket = { text: 0, media: 0, inbound: 0, outbound: 0 };
+      this.traffic.set(start, bucket);
+      for (const hour of this.traffic.keys()) if (hour < start - 3_600_000 || hour > start) this.traffic.delete(hour);
+    }
+    return bucket;
+  }
+
+  trafficSnapshot() {
+    this.counters(this.now());
+    return { connections:this.sessions.size,
+      hours:Array.from(this.traffic, ([start,counts]) => ({start,...counts})) };
+  }
   private readonly byDevice = new Map<string, Session>();
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   private readonly heartbeat: NodeJS.Timeout;
@@ -129,6 +148,8 @@ export class ChatGateway {
     let receiving = Promise.resolve();
     let queuedFrames = 0;
     socket.on('message', (data) => {
+      if (this.sessions.has(socket)) this.counters(this.now()).inbound += Array.isArray(data)
+        ? data.reduce((sum,part)=>sum+part.byteLength,0) : data.byteLength;
       if (queuedFrames >= 40) { socket.close(1013, 'frame_backlog'); return; }
       queuedFrames++;
       receiving = receiving.then(() => socket.readyState === socket.OPEN ? this.receive(socket, data.toString(), request) : undefined)
@@ -139,7 +160,10 @@ export class ChatGateway {
   }
 
   private send(socket: WebSocket, frame: ServerFrame): void {
-    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
+    if (socket.readyState !== socket.OPEN) return;
+    const wire = JSON.stringify(frame);
+    socket.send(wire);
+    if (this.sessions.has(socket)) this.counters(this.now()).outbound += Buffer.byteLength(wire);
   }
 
   private fail(socket: WebSocket, code: ErrorCode, requestId: string | null, message: string): void {
@@ -496,6 +520,11 @@ export class ChatGateway {
       if (code !== 'plugin_limit' && code !== 'duplicate_conflict' && code !== 'quota_exceeded' && code !== 'invalid_attachment' && code !== 'invalid_reply' && code !== 'not_a_member' && code !== 'message_upgrade_pending') throw error;
       this.fail(session.socket, code, frame.request_id, code);
       return;
+    }
+    if (!appended.duplicate) {
+      const counts = this.counters(this.now());
+      if (decoded.media_id || decoded.inline_media?.length) counts.media++;
+      else counts.text++;
     }
     this.send(session.socket, {
       type: 'message.ack', request_id: frame.request_id, client_msg_id: frame.client_msg_id,
