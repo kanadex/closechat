@@ -8,6 +8,9 @@ import { MAX_GIF_AUTO_BYTES, type ImageAttachment } from '@closechat/shared/prot
 import { api, mediaReadDelay } from '../api.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
 import { sessionStore, useStore } from '../stores.ts';
+import { MotionSticker } from '../media/lottie.tsx';
+import { usePlaybackSurface } from '../media/playback.ts';
+import { DraftSticker, StickerPoster, StickerSkeleton } from '../media/sticker-assets.tsx';
 import { AppDialog } from '../surface-motion.tsx';
 import { ErrorState } from '../ui.tsx';
 import { resolveImagePreview } from './chat-timeline.ts';
@@ -32,9 +35,9 @@ const useStyles = makeStyles({
     gap: '4px', backgroundColor: 'rgba(0,0,0,.16)', color: 'white', pointerEvents: 'none',
     '& > svg, & > span': { borderRadius: '24px', backgroundColor: 'rgba(0,0,0,.56)', padding: '2px 7px' },
     '& > svg': { padding: '7px', fontSize: '26px', border: '2px solid rgba(255,255,255,.82)' } },
-  surface: { inset: 0, width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', padding: 0, margin: 0,
+  surface: { inset: 0, willChange: 'transform, opacity', contain: 'strict', width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', padding: 0, margin: 0,
     boxSizing: 'border-box', border: 0, borderRadius: 0, boxShadow: 'none', backgroundColor: tokens.colorNeutralBackground1 },
-  viewer: { display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)', height: '100%', minHeight: 0 },
+  viewer: { contain: 'layout paint', display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)', height: '100%', minHeight: 0 },
   toolbar: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', padding: '8px 12px' },
   stage: { overflow: 'auto', overscrollBehavior: 'contain', minWidth: 0, minHeight: 0, scrollbarWidth: 'none' },
   canvas: { display: 'grid', placeItems: 'center', minWidth: '100%', minHeight: '100%' },
@@ -97,16 +100,18 @@ function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => vo
   const display=useContext(MediaAccess);
   const authKey = useStore(sessionStore).device?.authKey;
   const [url, setUrl] = useState('');
+  const [motion, setMotion] = useState<Blob>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const priority = useRef(visible);
   useLayoutEffect(() => {
     priority.current = visible;
-    if (authKey) imageReads.get(authKey)?.pump();
-  }, [visible, authKey]);
+    if (enabled && authKey) imageReads.get(authKey)?.pump();
+  }, [visible, authKey, enabled]);
   useLayoutEffect(() => {
     let objectUrl = '';
     setUrl('');
+    setMotion(undefined);
     setFailed(false);
     if (!authKey || !enabled) return;
     let reads = imageReads.get(authKey);
@@ -117,20 +122,37 @@ function useImageUrl(id: string, variant: Variant, onSize?: (size: number) => vo
     }
     const show = (image: Blob | null) => {
       if (!image) { setFailed(true); return; }
+      if (image.type === 'application/x-tgsticker') {
+        setMotion(image);
+        return;
+      }
       objectUrl = URL.createObjectURL(image);
       onSize?.(image.size);
       setUrl(objectUrl);
     };
-    const release = cachedGifBytes === undefined || (display && reads.has(id, variant))
-      ? reads.subscribe(id, variant, show, () => priority.current, display, cachedGifBytes !== undefined)
-      : display ? undefined : subscribeCachedGif(reads, id, cachedGifBytes, show);
-    const clear=()=>{release?.(); if(objectUrl) URL.revokeObjectURL(objectUrl);objectUrl='';};
-    const invalidate=()=>{clear();setUrl('');setAttempt(value=>value+1);};
+    // React can replay layout effects before the first paint. Subscribe once the
+    // commit settles, so a discarded mount never starts a ticket or publishes a
+    // blob URL that has already been revoked when the <img> receives it.
+    let active = true;
+    let release: (() => void) | undefined;
+    queueMicrotask(() => {
+      if (!active) return;
+      release = cachedGifBytes === undefined || (display && reads.has(id, variant))
+        ? reads.subscribe(id, variant, show, () => priority.current, display, cachedGifBytes !== undefined)
+        : display ? undefined : subscribeCachedGif(reads, id, cachedGifBytes, show);
+    });
+    const clear = () => {
+      active = false;
+      release?.();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = '';
+    };
+    const invalidate = () => { clear(); setUrl(''); setMotion(undefined); setAttempt(value => value + 1); };
     window.addEventListener('closechat:media-reset',invalidate);
     return () => { window.removeEventListener('closechat:media-reset',invalidate);clear(); };
   }, [attempt, authKey, id, variant, onSize, display, enabled, cachedGifBytes]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
-  return { url, failed, retry };
+  return { url, motion, failed, retry };
 }
 
 // Only mounted frames own URLs. Eviction unmounts the preview and revokes its URL.
@@ -147,7 +169,8 @@ function retainPreview(node: HTMLDivElement, bytes: number, evict: () => void) {
   }
 }
 
-export function ImageFrame({ attachment, onOpen, thumbnail, passive }: {
+export function ImageFrame({ attachment, onOpen, thumbnail, passive, inline }: {
+  inline?: boolean;
   attachment: ImageAttachment; thumbnail?: boolean; onOpen?: () => void; passive?: boolean;
 }) {
   const styles = useStyles();
@@ -183,8 +206,10 @@ export function ImageFrame({ attachment, onOpen, thumbnail, passive }: {
   const geometry = thumbnail ? { width: '100%', aspectRatio: '1' }
     : sticker ? stickerSize(attachment) : previewSize(attachment.width, attachment.height);
   return <div {...(passive ? { inert: '' } : {})} className={mergeClasses(styles.imageFrame, sticker && styles.sticker)}
-    style={geometry as CSSProperties} ref={observe} data-media-preview={attachment.id} data-sticker={sticker || undefined}>
-    {(visible || near || loaded > 0) && onOpen ? <PreviewImage key={attachment.id} visible={visible} onSize={setLoaded} attachment={attachment} thumbnail={!!thumbnail || !!passive} onOpen={onOpen} /> : null}
+    style={inline ? {display:'inline-grid',verticalAlign:'middle',width:'1.6em',height:'1.6em'} : geometry as CSSProperties} ref={observe} data-media-preview={attachment.id} data-sticker={sticker || undefined}>
+    {!onOpen && attachment.lottie && attachment.id.startsWith('pack-') ? <DraftSticker item={attachment}/>
+      : (visible || near || loaded > 0) && onOpen ? <PreviewImage key={attachment.id} visible={visible} onSize={setLoaded} attachment={attachment} thumbnail={!!thumbnail || !!passive} onOpen={onOpen} />
+      : sticker && (!onOpen || attachment.lottie) ? <StickerSkeleton item={attachment} fitted={!thumbnail}/> : null}
   </div>;
 }
 
@@ -208,7 +233,8 @@ function PreviewImage({ attachment, onOpen, thumbnail, onSize, visible }: { atta
   const [requested, request] = useState(false);
   const manual = !requested && (reduced || bytes > MAX_GIF_AUTO_BYTES);
   const image = useImageUrl(id, 'preview', onSize, visible);
-  const animation = useImageUrl(id, 'original', undefined, visible, gif && visible && (requested || !reduced), manual ? bytes : undefined);
+  const animate = gif ? requested || !reduced : !!attachment.lottie && !thumbnail && !reduced;
+  const animation = useImageUrl(id, 'original', undefined, visible, visible && animate, gif && manual ? bytes : undefined);
   const playing = gif && visible && !!animation.url && (!manual || !reduced);
   const action = gif && !playing && (manual || animation.failed);
   useEffect(() => { if (!visible) request(false); }, [visible]);
@@ -220,6 +246,17 @@ function PreviewImage({ attachment, onOpen, thumbnail, onSize, visible }: { atta
       animation.retry();
     });
   }, [gif, bytes, animation.retry]);
+  if ((sticker || mime === 'image/gif') && !image.url && !image.failed && !playing && !animation.motion)
+    return <div className={styles.thumbnailState} role="status" aria-label={attachment.lottie ? '加载贴纸' : '加载表情'}>
+      <StickerSkeleton item={attachment} fitted={!thumbnail}/>
+    </div>;
+  if (attachment.lottie && (image.url || animation.motion)) return <Button appearance="subtle" className={styles.imageButton}
+    aria-label={'查看贴纸 ' + attachment.lottie.alt} onClick={onOpen}>
+    <MotionSticker grid blob={animation.motion} label={attachment.lottie.alt}>
+      {image.url ? <StickerPoster item={attachment} fitted={!thumbnail} url={image.url}/>
+        : image.failed ? attachment.lottie.alt : <StickerSkeleton item={attachment} fitted={!thumbnail}/>}
+    </MotionSticker>
+  </Button>;
   if (!image.url && thumbnail) return <div className={styles.thumbnailState}>
     {image.failed ? <Button size="small" appearance="secondary" style={{ minWidth: 0, paddingInline: 6 }} onClick={image.retry}>重新加载</Button>
       : <Spinner size="tiny" aria-label={sticker ? '正在加载动画表情' : '正在加载图片'} />}
@@ -228,30 +265,76 @@ function PreviewImage({ attachment, onOpen, thumbnail, onSize, visible }: { atta
   return <Button appearance="subtle" className={styles.imageButton} data-gif={gif ? playing ? 'playing' : 'poster' : undefined}
     aria-label={action ? (manual ? '加载动图 ' : '重试动图 ') + formatBytes(bytes) : sticker ? '查看动画表情' : '查看大图'}
     onClick={action ? () => { request(true); if (!manual) animation.retry(); } : onOpen}>
-    <img src={playing ? animation.url : image.url} className={styles.previewImage} alt={sticker ? '动画表情' : '聊天图片'} />
+    {sticker ? <StickerPoster item={attachment} fitted={!thumbnail} url={playing ? animation.url : image.url} alt="动画表情"/>
+      : <img src={playing ? animation.url : image.url} className={styles.previewImage} alt="聊天图片" />}
     {action ? <span className={styles.download}><ArrowDownloadRegular /><span>{formatBytes(bytes)}</span></span>
-      : gif && !playing && visible && requested ? <span className={styles.download}><Spinner size="small" aria-label="加载动图" /></span> : null}
+      : gif && !playing && visible && requested ? <span className={styles.thumbnailState} role="status" aria-label="加载动图">
+          <StickerSkeleton item={attachment} fitted/>
+        </span> : null}
   </Button>;
 }
 
 
+function Cover({ id, alt }: { id:string; alt:string }) {
+  const image = useImageUrl(id,'preview');
+  return image.url ? <img width={20} height={20} alt={alt} src={image.url} data-sticker-cover=""
+    style={{verticalAlign:'middle',objectFit:'contain'}} /> : <>{alt}</>;
+}
+
+export function CoveredText({ text, covers }: {text:string; covers?: import('@closechat/shared/protocol').StickerCover[] | undefined}) {
+  if (!covers?.length) return <>{text}</>;
+  let start = 0;
+  const pieces = [];
+  for (const {id,offset,alt} of covers) {
+    if (offset < start || !text.startsWith(alt,offset)) continue;
+    pieces.push(text.slice(start,offset),<Cover key={offset} id={id} alt={alt} />);
+    start = offset + alt.length;
+  }
+  return <>{pieces}{text.slice(start)}</>;
+}
+
 const minZoom = 0.25;
 const maxZoom = 10;
 
-export function ImageViewer({ id, open, onClose, onExited, onCollect, sticker = false }: {
+type ViewerProps = {
   sticker?: boolean;
   id: string; open: boolean; onClose: () => void; onExited: () => void; onCollect?: () => void;
-}) {
+};
+
+// Portal, focus management and the Fluent motion stay mounted independently of
+// image decode, ResizeObserver, pan and zoom updates.
+export function ImageViewer({ onExited, ...props }: ViewerProps) {
+  const styles = useStyles();
+  return <AppDialog open={props.open} onOpenChange={(_, data) => { if (!data.open) props.onClose(); }} onExited={onExited}>
+    <DialogSurface className={styles.surface} data-viewport-dialog="" aria-label={props.sticker ? '动画表情' : '聊天图片'}>
+      <ViewerContents {...props}/>
+    </DialogSurface>
+  </AppDialog>;
+}
+
+const stickerCanvas = {width:512,height:512};
+function ViewerAnimation({id, blob}: {id:string;blob:Blob}) {
+  const poster = useImageUrl(id,'preview');
+  return <MotionSticker label="贴纸" blob={blob}>
+    {poster.url ? <img src={poster.url} width="100%" height="100%" alt="贴纸封面" />
+      : <StickerSkeleton item={stickerCanvas}/>}
+  </MotionSticker>;
+}
+
+function ViewerContents({ id, open, onClose, onCollect, sticker = false }: Omit<ViewerProps,'onExited'>) {
   const styles = useStyles();
   const image = useImageUrl(id, 'original');
+  const surface = usePlaybackSurface();
   const stage = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; x: number; y: number; left: number; top: number }>();
   const [zoom, setZoom] = useState(1);
-  const [natural, setNatural] = useState({ width: 0, height: 0 });
+  const [dimensions, setNatural] = useState({ width: 0, height: 0 });
+  const natural = image.motion ? stickerCanvas : dimensions;
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const previousZoom = useRef(1);
   const focus = useRef<{ x: number; y: number; relativeX: number; relativeY: number }>();
-  const fit = natural.width && natural.height ? Math.min(viewport.width / natural.width, viewport.height / natural.height) : 0;
+  const available = natural.width && natural.height ? Math.min(viewport.width / natural.width, viewport.height / natural.height) : 0;
+  const fit = image.motion ? Math.min(1, available * 0.88) : available;
   const width = natural.width * fit * zoom;
   const height = natural.height * fit * zoom;
 
@@ -270,10 +353,12 @@ export function ImageViewer({ id, open, onClose, onExited, onCollect, sticker = 
   useLayoutEffect(() => {
     const node = stage.current;
     if (!node || !open) return;
-    const measure = () => setViewport({ width: node.clientWidth, height: node.clientHeight });
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      setViewport(prev => prev.width === width && prev.height === height ? prev : { width, height });
+    });
     observer.observe(node);
-    measure();
     return () => observer.disconnect();
   }, [open]);
 
@@ -306,32 +391,29 @@ export function ImageViewer({ id, open, onClose, onExited, onCollect, sticker = 
     drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: node.scrollLeft, top: node.scrollTop };
     node.setPointerCapture(event.pointerId);
   }
-
-  return <AppDialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }} onExited={onExited}>
-    <DialogSurface className={styles.surface} aria-label={sticker ? '动画表情' : '聊天图片'}>
-      <div className={styles.viewer}>
-        <div className={styles.toolbar} role="group" aria-label={sticker ? '动画表情查看工具' : '图片查看工具'}>
-          {onCollect ? <Button appearance="subtle" icon={<StickerAddRegular />} aria-label="添加到表情" title="添加到表情"
-            onClick={onCollect} /> : null}
-          <Button appearance="subtle" icon={<SubtractRegular />} aria-label="缩小" disabled={!width || zoom <= minZoom} onClick={() => changeZoom(zoom / 1.25)} />
-          <Button appearance="subtle" aria-label="恢复适屏" disabled={!width} onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</Button>
-          <Button appearance="subtle" icon={<AddRegular />} aria-label="放大" disabled={!width || zoom >= maxZoom} onClick={() => changeZoom(zoom * 1.25)} />
-          <Button appearance="subtle" icon={<DismissRegular />} aria-label="关闭" onClick={onClose} />
-        </div>
-        <div ref={stage} className={styles.stage} onPointerDown={startPan} onLostPointerCapture={() => { drag.current = undefined; }}
-          onPointerMove={event => {
-            const active = drag.current;
-            if (!active || active.pointer !== event.pointerId) return;
-            event.currentTarget.scrollLeft = active.left + active.x - event.clientX;
-            event.currentTarget.scrollTop = active.top + active.y - event.clientY;
-          }}>
-          <div className={styles.canvas} style={{ width, height }}>
-            {image.url ? <img src={image.url} alt={sticker ? '动画表情大图' : '聊天图片大图'} className={styles.original} draggable={false} style={{ width, height }}
-              onLoad={event => setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} /> : image.failed
-              ? <ErrorState message={sticker ? '动画表情加载失败' : '图片加载失败'} onRetry={image.retry} /> : <Spinner label="正在加载大图" />}
-          </div>
-        </div>
+  return <div className={styles.viewer} ref={surface}>
+    <div className={styles.toolbar} role="group" aria-label={sticker ? '动画表情查看工具' : '图片查看工具'}>
+      {onCollect && !image.motion ? <Button appearance="subtle" icon={<StickerAddRegular />} aria-label="添加到表情" title="添加到表情"
+        onClick={onCollect} /> : null}
+      <Button appearance="subtle" icon={<SubtractRegular />} aria-label="缩小" disabled={!width || zoom <= minZoom} onClick={() => changeZoom(zoom / 1.25)} />
+      <Button appearance="subtle" aria-label="恢复适屏" disabled={!width} onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</Button>
+      <Button appearance="subtle" icon={<AddRegular />} aria-label="放大" disabled={!width || zoom >= maxZoom} onClick={() => changeZoom(zoom * 1.25)} />
+      <Button appearance="subtle" icon={<DismissRegular />} aria-label="关闭" onClick={onClose} />
+    </div>
+    <div ref={stage} className={styles.stage} onPointerDown={startPan} onLostPointerCapture={() => { drag.current = undefined; }}
+      onPointerMove={event => {
+        const active = drag.current;
+        if (!active || active.pointer !== event.pointerId) return;
+        event.currentTarget.scrollLeft = active.left + active.x - event.clientX;
+        event.currentTarget.scrollTop = active.top + active.y - event.clientY;
+      }}>
+      <div className={styles.canvas} style={{ width, height }}>
+        {image.motion ? <div style={{width,height}}>
+          <ViewerAnimation id={id} blob={image.motion}/>
+        </div> : image.url ? <img src={image.url} decoding="async" alt={sticker ? '动画表情大图' : '聊天图片大图'} className={styles.original} draggable={false} style={{ width, height }}
+          onLoad={event => setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} /> : image.failed
+          ? <ErrorState message={sticker ? '动画表情加载失败' : '图片加载失败'} onRetry={image.retry} /> : <Spinner label="正在加载大图" />}
       </div>
-    </DialogSurface>
-  </AppDialog>;
+    </div>
+  </div>;
 }

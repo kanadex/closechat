@@ -30,6 +30,7 @@ const entries = {
 
 const checkOnly = process.argv.includes('--check');
 if (!checkOnly) execFileSync(process.execPath,[join(root,'scripts/build/plugins.mjs')],{stdio:'inherit'});
+if (!checkOnly) execFileSync(process.execPath,[join(root,'scripts/build/stickers.mjs')],{stdio:'inherit'});
 
 // esbuild never deletes stale output; a renamed entry would otherwise stay in the archive.
 if (!checkOnly) rmSync(join(root, 'packages/api-server/dist'), { recursive: true, force: true });

@@ -15,7 +15,7 @@ import { readHistoryWindow, resolveHistoryQuery, type MessageStore, type StoredC
 import { parseSearchCommand } from './search/matching.ts';
 import { SearchRequestError } from './search/cloud-search.ts';
 import {listDevices,terminateDevice,type DeviceStatus} from './devices.ts';
-import { projectConversation, sealValue } from '@closechat/shared/projection';
+import { projectConversation, projectMessageContent, sealValue } from '@closechat/shared/projection';
 import { EP } from '@closechat/shared/endpoints';
 import { pluginCommandEnvelope,pluginProfileSchema,pluginResourceSchema } from '@closechat/shared/plugins';
 
@@ -42,7 +42,7 @@ export interface SocialDeps {
   renameLimit?: (accountId: string, consume: boolean) => Promise<{ allowed: boolean; remaining: number }>;
   sealForDevice: (deviceId: string, plaintext: Buffer) => Promise<string>;
   projectAvatar: (avatar: string | null, deviceId: string) => Promise<DeviceCiphertext | null>;
-  history: (messages: StoredMessage[], deviceId: string, known?: ReadonlySet<string>) =>
+  history: (messages: StoredMessage[], deviceId: string, known: ReadonlySet<string> | undefined, inlineStickers: boolean) =>
     Promise<Array<{ seq: number; ciphertext: string; sender: string; at: number; anchor_seq?: number; cache_tag?: string }>>;
   presence: (accountIds: readonly string[]) => Promise<Record<string, Presence>>;
   events: SocialEvents;
@@ -153,6 +153,7 @@ export async function handleProfileRead(ctx: any, deps: SocialDeps, reader: { su
 
 export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: string; deviceId: string; sessionId?: string }): Promise<boolean> {
   const path = ctx.path as string;
+  const inlineStickers = ctx.get?.('x-closechat-inline-stickers') === '1';
   const method = ctx.method as string;
   const body = (ctx.request.body ?? {}) as Record<string, unknown>;
   const write = (status: number, code: string | number, message: string, data: unknown = null) => {
@@ -287,7 +288,10 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
             await pushSummary(deps, claims.sub, state);
           }
         }
-        payload = result;
+        payload = !inlineStickers && result.display
+          ? { ...result, display: { ...result.display, rows: result.display.rows.map(row =>
+              ({ ...row, content: projectMessageContent(row.content, false) })) } }
+          : result;
       }
       const data = await sealValue((id,bytes) => deps.sealForDevice(id,Buffer.from(bytes)),claims.deviceId,payload);
       write(200,0,'ok',data);
@@ -589,7 +593,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const page = await deps.store.trash(claims.sub, limit + 1, before, filter);
     const hasMore = page.length > limit;
     const entries = hasMore ? page.slice(0, limit) : page;
-    const sealed = await deps.history(entries.map(entry => entry.message), claims.deviceId);
+    const sealed = await deps.history(entries.map(entry => entry.message), claims.deviceId, undefined, inlineStickers);
     const items = entries.map((entry, index) => ({
       conversation_id: entry.message.conversation_id, seq: entry.message.seq,
       sender: entry.message.sender_account_id, at: entry.message.created_at, deleted_at: entry.deletedAt,
@@ -662,11 +666,11 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
           ...(item.account_username ? { forward_sender_account_username: item.account_username } : {}),
           ...(item.source_mode ? { forward_sender_source_mode: item.source_mode } : {}),
         };
-        if (item.images.length) content.inline_media = item.images.map(attachment => ({ offset: 0, attachment }));
+        if (item.images.length) content.inline_media = item.images.map((attachment,index) => ({ offset: item.offsets?.[index] ?? 0, attachment }));
         if (item.nested) content.forward_group = { ...item.nested };
         return {
           seq, sender: '', at: item.at,
-          ciphertext: await deps.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(content), 'utf8')),
+          ciphertext: await deps.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(projectMessageContent(content, inlineStickers)), 'utf8')),
         };
       }));
       const forwardMeta = before === undefined && after === undefined
@@ -707,7 +711,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     }
     const hints: string = ctx.get('x-closechat-history');
     const known = /^v1(?:,[\w-]{43}){0,100}$/.test(hints) ? new Set(hints.split(',').slice(1)) : undefined;
-    const messages = await deps.history(window.messages, claims.deviceId, known);
+    const messages = await deps.history(window.messages, claims.deviceId, known, inlineStickers);
     ctx.set('Cache-Control', 'private, no-store');
     const reused = messages.filter(row => !row.ciphertext && row.cache_tag && known?.has(row.cache_tag));
     if (messages.filter(row => !row.ciphertext).length !== reused.length) throw new Error('invalid_history_projection');

@@ -27,6 +27,11 @@ export class MediaScheduler {
     preview: { entries: new Map(), bytes: 0, maxEntries: PREVIEW_CACHE_ENTRIES, maxBytes: PREVIEW_CACHE_BYTES },
     original: { entries: new Map(), bytes: 0, maxEntries: ORIGINAL_CACHE_ENTRIES, maxBytes: ORIGINAL_CACHE_BYTES },
   };
+  // A TGS is at most 64 KiB. Keep one full pack warm without evicting the 16 large GIFs.
+  private packAnimations: CacheBucket = { entries: new Map(), bytes: 0, maxEntries: 512, maxBytes: 16 * MiB };
+  private bucket(id:string, variant:Variant) {
+    return variant === 'original' && id.startsWith('pack-') ? this.packAnimations : this.caches[variant];
+  }
   private starts: number[] = [];
   private resumeAt = 0;
   private wake?: ReturnType<typeof setTimeout>;
@@ -38,11 +43,11 @@ export class MediaScheduler {
     this.cooldown = cooldown;
   }
 
-  has(id: string, variant: Variant) { return this.caches[variant].entries.has(id); }
+  has(id: string, variant: Variant) { return this.bucket(id, variant).entries.has(id); }
 
   subscribe(id: string, variant: Variant, listener: Consumer, visible: () => boolean, display?:string, cacheOnly = false) {
     const name = JSON.stringify([variant, id, display, cacheOnly]);
-    const bucket = this.caches[variant];
+    const bucket = this.bucket(id, variant);
     const cached = !display && bucket.entries.get(id);
     if (cached) {
       cached.used = Date.now();
@@ -76,7 +81,7 @@ export class MediaScheduler {
       for (const notify of pending) notify(null);
       return;
     }
-    for (const bucket of Object.values(this.caches)) {
+    for (const bucket of [...Object.values(this.caches), this.packAnimations]) {
       for (const [id, entry] of bucket.entries) {
         if (entry.used >= cutoff) continue;
         bucket.entries.delete(id);
@@ -93,7 +98,7 @@ export class MediaScheduler {
       task.reject?.();
     }
     this.tasks.clear();
-    for(const bucket of Object.values(this.caches)){bucket.entries.clear();bucket.bytes=0;}
+    for(const bucket of [...Object.values(this.caches),this.packAnimations]){bucket.entries.clear();bucket.bytes=0;}
   }
 
   private rank(task: Task) {
@@ -156,7 +161,7 @@ export class MediaScheduler {
   }
 
   private remember(variant: Variant, id: string, blob: Blob) {
-    const bucket = this.caches[variant];
+    const bucket = this.bucket(id, variant);
     if (blob.size > bucket.maxBytes) return;
     const previous = bucket.entries.get(id);
     if (previous) { bucket.entries.delete(id); bucket.bytes -= previous.bytes; }

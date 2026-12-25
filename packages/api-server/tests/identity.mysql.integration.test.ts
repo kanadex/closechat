@@ -31,7 +31,8 @@ import { openConversation } from '../src/social.ts';
 import { readHistoryWindow, resolveHistoryQuery } from '@closechat/shared/chat-store';
 import { openMessage } from '@closechat/shared/crypto';
 import { decodePlaintext } from '@closechat/shared/crypto';
-import type { ImageAttachment, ImageDownloadTicket } from '@closechat/shared/protocol';
+import type { ImageAttachment, ImageDownloadTicket, StickerDirectory, StickerDownloadTicket, StickerPack } from '@closechat/shared/protocol';
+import { gunzipSync } from 'node:zlib';
 import sharp from 'sharp';
 import {listDevices,terminateDevice,deviceBus,loginEvents,loginProxies} from '../src/devices.ts';
 import { verifyChatBrowser } from './chat.browser-fixture.ts';
@@ -475,7 +476,7 @@ test('schema source is replayable and supports registration transactions', async
         const { data } = await response.json() as { data: { ciphertext: string } };
         return JSON.parse(decodePlaintext(openMessage(downloadKey, Buffer.from(data.ciphertext, 'base64'), 'server-to-client')).payload.toString()) as ImageDownloadTicket;
       }
-      async function decodeImage(response: Response, ticket: ImageDownloadTicket): Promise<Buffer> {
+      async function decodeImage(response: Response, ticket: ImageDownloadTicket | StickerDownloadTicket): Promise<Buffer> {
         assert.equal(response.status, 200);
         assert.equal(response.headers.get('content-type'), 'application/octet-stream');
         const bytes = Buffer.from(await response.arrayBuffer());
@@ -718,8 +719,8 @@ test('schema source is replayable and supports registration transactions', async
           active = previous;
         }
       });
-      const postJson = (path: string, body: unknown) => fetch('http://127.0.0.1:' + endpoint.port + path, {
-        method: 'POST', headers: { authorization: 'Bearer ' + credentials.get(owner)!.token, 'content-type': 'application/json' },
+      const postJson = (path: string, body: unknown, account = owner) => fetch('http://127.0.0.1:' + endpoint.port + path, {
+        method: 'POST', headers: { authorization: 'Bearer ' + credentials.get(account)!.token, 'content-type': 'application/json' },
         body: JSON.stringify(body), signal: AbortSignal.timeout(25_000),
       });
       async function repeatedMedia(image: ImageAttachment, backend: LocalMediaStore | S3MediaStore,
@@ -801,6 +802,70 @@ test('schema source is replayable and supports registration transactions', async
           const removed = await list(added.revision);
           assert.ok('order' in removed && !removed.order.includes(item.id) && !removed.added.length);
           assert.equal((await request(EP.media.download(sent.id,'original'), peer)).status, 200);
+        } finally {
+          await stickers.close();
+          stickers = undefined;
+        }
+      });
+      await mediaTest.test('installed animations use device tickets and survive library removal as deduplicated media', async () => {
+        stickers = new ChatStickers(business, store, router, fixtureLimiter(), key);
+        try {
+          const before = (await cloudFiles(business,owner,{})).used;
+          const initial = await openUpload<StickerDirectory>(await request(EP.stickers.packs, owner));
+          assert.deepEqual(initial.installed,[]);
+          const pack = initial.packs.find(p => p.id === 'smileys-people')!;
+          const detail = await openUpload<StickerPack>(await request(EP.stickers.pack(pack.revision), owner));
+          assert.equal(detail.items.length,215);
+          assert.equal(detail.groups.length,8);
+          const item = pack.featured[0]!;
+          assert.ok(detail.items.some(i => i.id === item.id && i.outline.length === 96));
+          const ticket = await openUpload<StickerDownloadTicket>(await request(EP.stickers.download(item.id,'original'),owner));
+          assert.equal(ticket.direct_url,null);
+          const tgs = await decodeImage(await request(EP.stickers.object(item.id,'original'),owner),ticket);
+          assert.equal(JSON.parse(gunzipSync(tgs).toString()).w,512);
+          const send = () => postJson(EP.stickers.materialize(item.id),{conversation_id:conversationId});
+          assert.equal((await send()).status,404);
+          const change = async (action:string) => openUpload<StickerDirectory>(await postJson(EP.stickers.packs,{action,pack:pack.id}));
+          assert.deepEqual((await change('install')).installed,[pack.id]);
+          assert.equal((await cloudFiles(business,owner,{})).used,before);
+          const media = await openUpload<ImageAttachment>(await send());
+          assert.deepEqual(media.lottie,item.lottie);
+          await assert.rejects(sendMedia(media,'wrong-alt','wrong'),/invalid_attachment/);
+          await sendMedia(media,'animation',item.lottie.alt);
+          const history = await store.history(conversationId, { limit: 1, order: 'descending', viewerId: peer });
+          const device = credentials.get(peer)!.deviceId;
+          const decode = (row: {ciphertext:string}) => JSON.parse(decodePlaintext(openMessage(downloadKey,
+            Buffer.from(row.ciphertext,'base64'),'server-to-client')).payload.toString());
+          const [classic] = await store.sealHistoryForDevice(history,device,new Set(),false);
+          const [rich] = await store.sealHistoryForDevice(history,device,new Set([classic!.cache_tag!]),true);
+          assert.notEqual(classic!.cache_tag,rich!.cache_tag);
+          assert.equal(decode(classic!).text,'');
+          assert.equal(decode(classic!).attachment.id,media.id);
+          assert.equal(decode(classic!).attachment.lottie,undefined);
+          assert.equal(decode(rich!).text,item.lottie.alt);
+          assert.deepEqual(decode(rich!).attachment.lottie,item.lottie);
+          assert.equal(decode(rich!).attachment.outline,item.outline);
+          const copy = await openUpload<ImageAttachment>(await send());
+          assert.notEqual(copy.id,media.id);
+          assert.deepEqual(copy.lottie,item.lottie);
+          await sendMedia(copy,'animation-copy',item.lottie.alt);
+          const [locations] = await business.execute(
+            "SELECT key_prefix, descriptor->>'$.previewDigest' AS cover FROM media_objects WHERE media_id IN (UUID_TO_BIN(?),UUID_TO_BIN(?))",
+            [media.id,copy.id]);
+          const pair = locations as { key_prefix:string; cover:string }[];
+          assert.equal(pair.length,2);
+          assert.equal(pair[0]!.key_prefix,pair[1]!.key_prefix);
+          const coverTicket = await openUpload<StickerDownloadTicket>(await request(EP.stickers.download(item.id,'preview'),owner));
+          const cover = await decodeImage(await request(EP.stickers.object(item.id,'preview'),owner),coverTicket);
+          assert.equal(pair[0]!.cover,createHash('sha256').update(cover).digest('hex'));
+          assert.equal(pair[1]!.cover,pair[0]!.cover);
+          assert.equal((await cloudFiles(business,owner,{})).used,before+tgs.length);
+          assert.deepEqual((await change('archive')).archived,[pack.id]);
+          assert.equal((await send()).status,404);
+          assert.deepEqual((await change('remove')).archived,[]);
+          const sent = await downloadTicket(media.id,'original');
+          assert.deepEqual(await decodeImage(await request(EP.media.object(media.id,'original'),peer),sent),tgs);
+          assert.equal((await request(EP.media.download(media.id,'original'),outsider)).status,404);
         } finally {
           await stickers.close();
           stickers = undefined;
@@ -1308,7 +1373,7 @@ test('schema source is replayable and supports registration transactions', async
           }
           await assert.rejects(request({action:'status'}),/plugin_disabled/);
         });
-        await forwardTest.test('viewer protection, keyword rules, revalidation, replay rejection and media accounting', async () => {
+        await forwardTest.test('viewer protection, keyword rules, revalidation, replay rejection and media accounting', async guardTest => {
           const plugins=store.plugins;
           const device=credentials.get(fwdA)!.deviceId;
           const other=credentials.get(fwdB)!.deviceId;
@@ -1659,6 +1724,53 @@ test('schema source is replayable and supports registration transactions', async
           await business.execute("DELETE FROM messages WHERE conversation_id=UUID_TO_BIN(?) AND seq>? AND client_msg_id LIKE 'scan-%'",
             [sourceConv,sample.stored.seq]);
           await business.execute('UPDATE conversations SET seq=? WHERE conversation_id=UUID_TO_BIN(?)',[sample.stored.seq,sourceConv]);
+          await guardTest.test('inline animation stays behind the message guard including quoted covers and media access',async()=>{
+            const accountKey = randomBytes(256);
+            await store.saveDeviceKey({accountId:fwdB,deviceId:other,authKey:accountKey});
+            deviceKeys.set(fwdB,accountKey);
+            stickers = new ChatStickers(business,store,router,fixtureLimiter(),key);
+            try {
+              const installed = await openUpload<StickerDirectory>(await postJson(EP.stickers.packs,
+                {action:'install',pack:'smileys-people'},fwdB),fwdB);
+              const item = installed.packs.find(p=>p.id==='smileys-people')!.featured[1]!;
+              const animation = await openUpload<ImageAttachment>(await postJson(EP.stickers.materialize(item.id),
+                {conversation_id:sourceConv},fwdB),fwdB);
+              const send = {conversationId:sourceConv,senderAccountId:fwdB,senderDeviceId:other,chatType:'cloud' as const,now:Date.now()};
+              const message = await store.append({...send,body:'你好'+item.lottie.alt+'世界',clientMsgId:'pack-guard',
+                inlineMedia:[{offset:2,media_id:animation.id}]});
+              const seq = message.stored.seq;
+              const quote = await store.append({...send,body:'引用',clientMsgId:'pack-quote',replySeq:seq});
+              const covers = [{id:animation.id,offset:2,alt:item.lottie.alt}];
+              assert.deepEqual((await store.projectedContent(quote.stored,other)).reply_to?.covers,covers);
+              const session = sessions.verifyAccess(credentials.get(fwdB)!.token)!.sessionId;
+              const execute = (input:unknown)=>plugins.command(fwdB,other,input,'','closechat.veil',session);
+              const secret = randomUUID();
+              await execute({action:'setup',secret});
+              const target = {conversation:sourceConv,seqs:[seq]};
+              await execute({...target,action:'lock'});
+              assert.deepEqual(await store.projectedContent(message.stored,other),{text:'',protected_by:'closechat.veil'});
+              assert.deepEqual((await store.projectedContent(quote.stored,other)).reply_to,{
+                reply_to_msg_id:seq,sender_account_id:fwdB,quote_text:'',protected_by:'closechat.veil'});
+              const preview = EP.media.download(animation.id,'preview');
+              assert.equal((await request(preview,fwdB)).status,404);
+              const shown = await execute({...target,action:'reveal',secret,display:true});
+              assert.deepEqual(shown.display?.rows,[{seq,content:message.stored.content}]);
+              const ticket = shown.display!.ticket;
+              for (const variant of ['original','preview'] as const) {
+                const t = await openUpload<ImageDownloadTicket>(await request(EP.media.download(animation.id,variant),fwdB,undefined,ticket),fwdB);
+                const bytes = await decodeImage(await request(EP.media.object(animation.id,variant),fwdB,undefined,ticket),t);
+                if (variant === 'original') assert.equal(JSON.parse(gunzipSync(bytes).toString()).fr,60);
+                else assert.equal((await sharp(bytes).metadata()).format,'webp');
+              }
+              await execute({action:'closeDisplay',ticket});
+              assert.equal((await request(preview,fwdB,undefined,ticket)).status,404);
+              await execute({...target,action:'release',secret});
+              assert.deepEqual((await store.projectedContent(quote.stored,other)).reply_to?.covers,covers);
+            } finally {
+              await stickers.close();
+              stickers = undefined;
+            }
+          });
         });
         await forwardTest.test('private object bucket stages writes, checks account, mutation, quota and rollback',async()=>{
           const admin=new PluginRegistry(business,packageStore);

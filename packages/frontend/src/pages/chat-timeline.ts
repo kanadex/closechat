@@ -7,10 +7,10 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { randomUuid } from '../platform-crypto.ts';
-import { base64ToBytes, openMessage, type DeviceSession } from '@closechat/shared/client-crypto';
+import type { DeviceSession } from '@closechat/shared/client-crypto';
 import { maskedReply, replyMedia, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame, type VisibilitySnapshot } from '@closechat/shared/protocol';
 import { upsertConversation } from '../stores.ts';
-import { currentDeviceKey, openConversation, openDeviceValue } from '../secure-projection.ts';
+import { currentDeviceKey, openConversation, openDeviceMessage, openDeviceValue } from '../secure-projection.ts';
 import { mediaCache } from '../media-cache.ts';
 import { api, describeError, type HistoryMessage } from '../api.ts';
 import type { sharedChat } from '../session-channel.ts';
@@ -20,6 +20,8 @@ import { currentPath, tabResume } from '../route-path.ts';
 export type ReadingAnchor = { conversationId: string; seq: number; offset: number };
 
 export interface TimelineMessage extends MessageContent {
+  /** Local-only references. The committed row always uses its own authorized media IDs. */
+  stickerSources?: (string | undefined)[];
   key: string;
   seq: number;
   own: boolean;
@@ -45,7 +47,8 @@ export function replyPreview(link: MessageReplyHeader, target?: TimelineMessage)
 }
 
 export function acknowledgePending(row: TimelineMessage, seq: number): TimelineMessage {
-  return { ...row, seq, status: 'sent', ...(row.reply_to ? { awaitingReplyProjection: true } : {}) };
+  const { stickerSources: _sources, ...committed } = row;
+  return { ...committed, seq, status: 'sent', ...(row.reply_to ? { awaitingReplyProjection: true } : {}) };
 }
 
 // ACK 只补序号。待发和已确认的本地链接都从当前窗口投影，绝不把预览写回发件箱。
@@ -152,9 +155,7 @@ export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage
 }
 
 export async function decodeHistoryMessage(keys: DeviceSession, message: HistoryMessage, accountId: string): Promise<TimelineMessage> {
-  const payload = await openMessage(keys.authKey, base64ToBytes(message.ciphertext), 'server-to-client');
-  const content = JSON.parse(new TextDecoder().decode(payload)) as MessageContent;
-  if (typeof content.text !== 'string') throw new Error('消息格式不正确');
+  const content = await openDeviceMessage(keys.authKey, message);
   return { ...content, key: 'message:' + message.seq, seq: message.seq,
     own: message.sender === accountId, from: message.sender, at: message.at, status: 'sent',
     ...(message.anchor_seq === undefined ? {} : { anchor: message.anchor_seq }) };
@@ -841,7 +842,8 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   function applyOutbox(items: OutboxView[]): void {
     // 已经落到窗口里的消息不再以“待发”身份回来，否则同一行会短暂出现两次。
     const rows = items.filter(item => item.conversationId === conversationId && !materialized.current.has(item.id)).map(item => ({
-      ...item.content, key: 'local:' + item.id, seq: Number.MAX_SAFE_INTEGER, own: true, from: accountId,
+      ...item.content, ...(item.stickerSources ? { stickerSources:item.stickerSources } : {}),
+      key: 'local:' + item.id, seq: Number.MAX_SAFE_INTEGER, own: true, from: accountId,
       at: item.at, status: item.status === 'failed' ? 'failed' : item.status, clientMsgId: item.id,
     } satisfies TimelineMessage));
     rows.sort((a, b) => a.at - b.at);

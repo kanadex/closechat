@@ -92,6 +92,14 @@ for (const dir of ['shared', 'ws-server', 'api-server', 'frontend']) {
   writeFileSync(join(releaseRoot, 'packages', dir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 }
 // Copy only indexed versions. Development builds may have left older versions on disk.
+const { loadPacks } = await import('../../packages/api-server/src/media/sticker-archive.ts');
+const { catalog } = loadPacks(join(root, 'stickers/dist'));
+copy('stickers/dist/index.json', 'stickers/dist/index.json');
+copy('packages/frontend/node_modules/lottie-web/LICENSE.md', 'licenses/lottie-web.md');
+for (const { revision } of catalog.values()) {
+  const path = 'stickers/dist/' + revision + '.ccpack';
+  copy(path, path);
+}
 const pluginIndex = JSON.parse(readFileSync(join(root,'plugins/dist/index.json'),'utf8'));
 copy('plugins/dist/index.json','plugins/dist/index.json');
 for (const {id,version,sha256} of pluginIndex) {

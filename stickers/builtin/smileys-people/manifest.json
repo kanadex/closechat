@@ -1,0 +1,1957 @@
+{
+  "version": "1.0.0",
+  "title": "笑脸与人物",
+  "groups": [
+    "微笑与大笑",
+    "喜欢与俏皮",
+    "失落与生气",
+    "惊讶与思考",
+    "困倦与奇趣",
+    "猫咪与猴子",
+    "手势",
+    "人物与身体"
+  ],
+  "primary": [
+    "1f923",
+    "1f914",
+    "1f60b",
+    "1f605"
+  ],
+  "items": [
+    {
+      "id": "1f600",
+      "symbol": "😀",
+      "name": "露齿笑",
+      "group": 0,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 7226
+    },
+    {
+      "id": "1f603",
+      "symbol": "😃",
+      "name": "大笑",
+      "group": 0,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 7457
+    },
+    {
+      "id": "1f604",
+      "symbol": "😄",
+      "name": "开心",
+      "group": 0,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 7341
+    },
+    {
+      "id": "1f601",
+      "symbol": "😁",
+      "name": "笑嘻嘻",
+      "group": 0,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 7292
+    },
+    {
+      "id": "1f606",
+      "symbol": "😆",
+      "name": "眯眼笑",
+      "group": 0,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 7613
+    },
+    {
+      "id": "1f605",
+      "symbol": "😅",
+      "name": "笑出汗",
+      "group": 0,
+      "motion": "reference",
+      "frames": 180,
+      "bytes": 57163
+    },
+    {
+      "id": "1f602",
+      "symbol": "😂",
+      "name": "笑哭",
+      "group": 0,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 18080
+    },
+    {
+      "id": "1f923",
+      "symbol": "🤣",
+      "name": "笑到打滚",
+      "group": 0,
+      "motion": "reference",
+      "frames": 180,
+      "bytes": 57293
+    },
+    {
+      "id": "1f972",
+      "symbol": "🥲",
+      "name": "含泪微笑",
+      "group": 0,
+      "motion": "sob",
+      "frames": 140,
+      "bytes": 7588
+    },
+    {
+      "id": "1f979",
+      "symbol": "🥹",
+      "name": "忍住泪水",
+      "group": 0,
+      "motion": "sob",
+      "frames": 147,
+      "bytes": 7959
+    },
+    {
+      "id": "263a-fe0f",
+      "symbol": "☺️",
+      "name": "浅笑",
+      "group": 0,
+      "motion": "nuzzle",
+      "frames": 141,
+      "bytes": 10216
+    },
+    {
+      "id": "1f60a",
+      "symbol": "😊",
+      "name": "害羞",
+      "group": 0,
+      "motion": "nuzzle",
+      "frames": 148,
+      "bytes": 8247
+    },
+    {
+      "id": "1f607",
+      "symbol": "😇",
+      "name": "天使",
+      "group": 0,
+      "motion": "nuzzle",
+      "frames": 142,
+      "bytes": 8557
+    },
+    {
+      "id": "1f642",
+      "symbol": "🙂",
+      "name": "微笑",
+      "group": 0,
+      "motion": "blink",
+      "frames": 136,
+      "bytes": 7010
+    },
+    {
+      "id": "1f643",
+      "symbol": "🙃",
+      "name": "倒脸",
+      "group": 0,
+      "motion": "flop",
+      "frames": 143,
+      "bytes": 5354
+    },
+    {
+      "id": "1f609",
+      "symbol": "😉",
+      "name": "眨眼",
+      "group": 0,
+      "motion": "blink",
+      "frames": 137,
+      "bytes": 8586
+    },
+    {
+      "id": "1f60c",
+      "symbol": "😌",
+      "name": "松了口气",
+      "group": 0,
+      "motion": "sleep",
+      "frames": 174,
+      "bytes": 10257
+    },
+    {
+      "id": "1f60d",
+      "symbol": "😍",
+      "name": "花痴",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 23717
+    },
+    {
+      "id": "1f970",
+      "symbol": "🥰",
+      "name": "爱心环绕",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 17019
+    },
+    {
+      "id": "1f618",
+      "symbol": "😘",
+      "name": "飞吻",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 19619
+    },
+    {
+      "id": "1f617",
+      "symbol": "😗",
+      "name": "亲亲",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 17989
+    },
+    {
+      "id": "1f619",
+      "symbol": "😙",
+      "name": "微笑亲吻",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 14113
+    },
+    {
+      "id": "1f61a",
+      "symbol": "😚",
+      "name": "闭眼亲吻",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 16006
+    },
+    {
+      "id": "1f60b",
+      "symbol": "😋",
+      "name": "美味",
+      "group": 1,
+      "motion": "reference",
+      "frames": 180,
+      "bytes": 19366
+    },
+    {
+      "id": "1f61b",
+      "symbol": "😛",
+      "name": "吐舌",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 18212
+    },
+    {
+      "id": "1f61d",
+      "symbol": "😝",
+      "name": "眯眼吐舌",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 14334
+    },
+    {
+      "id": "1f61c",
+      "symbol": "😜",
+      "name": "眨眼吐舌",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 15422
+    },
+    {
+      "id": "1f92a",
+      "symbol": "🤪",
+      "name": "滑稽",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 16365
+    },
+    {
+      "id": "1f928",
+      "symbol": "🤨",
+      "name": "挑眉",
+      "group": 1,
+      "motion": "double-take",
+      "frames": 168,
+      "bytes": 26175
+    },
+    {
+      "id": "1f9d0",
+      "symbol": "🧐",
+      "name": "单片眼镜",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 23568
+    },
+    {
+      "id": "1f913",
+      "symbol": "🤓",
+      "name": "书呆子",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 21994
+    },
+    {
+      "id": "1f60e",
+      "symbol": "😎",
+      "name": "墨镜",
+      "group": 1,
+      "motion": "blink",
+      "frames": 145,
+      "bytes": 6984
+    },
+    {
+      "id": "1f978",
+      "symbol": "🥸",
+      "name": "伪装",
+      "group": 1,
+      "motion": "thought",
+      "frames": 139,
+      "bytes": 7020
+    },
+    {
+      "id": "1f929",
+      "symbol": "🤩",
+      "name": "星星眼",
+      "group": 1,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 16223
+    },
+    {
+      "id": "1f973",
+      "symbol": "🥳",
+      "name": "派对",
+      "group": 1,
+      "motion": "acting",
+      "frames": 180,
+      "bytes": 17064
+    },
+    {
+      "id": "1f60f",
+      "symbol": "😏",
+      "name": "坏笑",
+      "group": 2,
+      "motion": "blink",
+      "frames": 147,
+      "bytes": 9739
+    },
+    {
+      "id": "1f612",
+      "symbol": "😒",
+      "name": "无语",
+      "group": 2,
+      "motion": "thought",
+      "frames": 141,
+      "bytes": 9099
+    },
+    {
+      "id": "1f61e",
+      "symbol": "😞",
+      "name": "失望",
+      "group": 2,
+      "motion": "sigh",
+      "frames": 173,
+      "bytes": 8785
+    },
+    {
+      "id": "1f614",
+      "symbol": "😔",
+      "name": "沉思",
+      "group": 2,
+      "motion": "sigh",
+      "frames": 167,
+      "bytes": 8875
+    },
+    {
+      "id": "1f61f",
+      "symbol": "😟",
+      "name": "担心",
+      "group": 2,
+      "motion": "sigh",
+      "frames": 161,
+      "bytes": 8801
+    },
+    {
+      "id": "1f615",
+      "symbol": "😕",
+      "name": "困惑",
+      "group": 2,
+      "motion": "thought",
+      "frames": 143,
+      "bytes": 6310
+    },
+    {
+      "id": "1f641",
+      "symbol": "🙁",
+      "name": "微微不满",
+      "group": 2,
+      "motion": "sigh",
+      "frames": 162,
+      "bytes": 7229
+    },
+    {
+      "id": "2639-fe0f",
+      "symbol": "☹️",
+      "name": "不高兴",
+      "group": 2,
+      "motion": "sigh",
+      "frames": 169,
+      "bytes": 7530
+    },
+    {
+      "id": "1f623",
+      "symbol": "😣",
+      "name": "痛苦",
+      "group": 2,
+      "motion": "sob",
+      "frames": 138,
+      "bytes": 10288
+    },
+    {
+      "id": "1f616",
+      "symbol": "😖",
+      "name": "困窘",
+      "group": 2,
+      "motion": "sob",
+      "frames": 145,
+      "bytes": 12260
+    },
+    {
+      "id": "1f62b",
+      "symbol": "😫",
+      "name": "崩溃",
+      "group": 2,
+      "motion": "sob",
+      "frames": 139,
+      "bytes": 10174
+    },
+    {
+      "id": "1f629",
+      "symbol": "😩",
+      "name": "疲惫",
+      "group": 2,
+      "motion": "sob",
+      "frames": 146,
+      "bytes": 10897
+    },
+    {
+      "id": "1f97a",
+      "symbol": "🥺",
+      "name": "可怜",
+      "group": 2,
+      "motion": "sob",
+      "frames": 140,
+      "bytes": 7578
+    },
+    {
+      "id": "1f622",
+      "symbol": "😢",
+      "name": "哭泣",
+      "group": 2,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 11013
+    },
+    {
+      "id": "1f62d",
+      "symbol": "😭",
+      "name": "大哭",
+      "group": 2,
+      "motion": "sob",
+      "frames": 141,
+      "bytes": 10000
+    },
+    {
+      "id": "1f624",
+      "symbol": "😤",
+      "name": "生闷气",
+      "group": 2,
+      "motion": "rage",
+      "frames": 129,
+      "bytes": 11617
+    },
+    {
+      "id": "1f620",
+      "symbol": "😠",
+      "name": "生气",
+      "group": 2,
+      "motion": "rage",
+      "frames": 123,
+      "bytes": 8001
+    },
+    {
+      "id": "1f621",
+      "symbol": "😡",
+      "name": "愤怒",
+      "group": 2,
+      "motion": "rage",
+      "frames": 117,
+      "bytes": 6265
+    },
+    {
+      "id": "1f92c",
+      "symbol": "🤬",
+      "name": "骂人",
+      "group": 2,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 23774
+    },
+    {
+      "id": "1f92f",
+      "symbol": "🤯",
+      "name": "头脑爆炸",
+      "group": 2,
+      "motion": "shock",
+      "frames": 137,
+      "bytes": 8444
+    },
+    {
+      "id": "1f633",
+      "symbol": "😳",
+      "name": "脸红",
+      "group": 3,
+      "motion": "shock",
+      "frames": 144,
+      "bytes": 8173
+    },
+    {
+      "id": "1f975",
+      "symbol": "🥵",
+      "name": "燥热",
+      "group": 3,
+      "motion": "dizzy",
+      "frames": 138,
+      "bytes": 7596
+    },
+    {
+      "id": "1f976",
+      "symbol": "🥶",
+      "name": "冻僵",
+      "group": 3,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 9177
+    },
+    {
+      "id": "1f631",
+      "symbol": "😱",
+      "name": "尖叫",
+      "group": 3,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 22081
+    },
+    {
+      "id": "1f628",
+      "symbol": "😨",
+      "name": "害怕",
+      "group": 3,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 23416
+    },
+    {
+      "id": "1f630",
+      "symbol": "😰",
+      "name": "冷汗",
+      "group": 3,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 29624
+    },
+    {
+      "id": "1f625",
+      "symbol": "😥",
+      "name": "失落冒汗",
+      "group": 3,
+      "motion": "sigh",
+      "frames": 172,
+      "bytes": 9665
+    },
+    {
+      "id": "1f613",
+      "symbol": "😓",
+      "name": "汗颜",
+      "group": 3,
+      "motion": "sigh",
+      "frames": 166,
+      "bytes": 8269
+    },
+    {
+      "id": "1f917",
+      "symbol": "🤗",
+      "name": "拥抱",
+      "group": 3,
+      "motion": "nuzzle",
+      "frames": 148,
+      "bytes": 12515
+    },
+    {
+      "id": "1f914",
+      "symbol": "🤔",
+      "name": "思考",
+      "group": 3,
+      "motion": "reference",
+      "frames": 180,
+      "bytes": 64130
+    },
+    {
+      "id": "1fae3",
+      "symbol": "🫣",
+      "name": "偷看",
+      "group": 3,
+      "motion": "blink",
+      "frames": 136,
+      "bytes": 15232
+    },
+    {
+      "id": "1f92d",
+      "symbol": "🤭",
+      "name": "捂嘴",
+      "group": 3,
+      "motion": "blink",
+      "frames": 143,
+      "bytes": 7955
+    },
+    {
+      "id": "1fae2",
+      "symbol": "🫢",
+      "name": "偷笑",
+      "group": 3,
+      "motion": "blink",
+      "frames": 137,
+      "bytes": 6964
+    },
+    {
+      "id": "1fae1",
+      "symbol": "🫡",
+      "name": "敬礼",
+      "group": 3,
+      "motion": "float",
+      "frames": 144,
+      "bytes": 10363
+    },
+    {
+      "id": "1f92b",
+      "symbol": "🤫",
+      "name": "嘘",
+      "group": 3,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 21290
+    },
+    {
+      "id": "1fae0",
+      "symbol": "🫠",
+      "name": "融化",
+      "group": 3,
+      "motion": "sigh",
+      "frames": 170,
+      "bytes": 6741
+    },
+    {
+      "id": "1f925",
+      "symbol": "🤥",
+      "name": "说谎",
+      "group": 3,
+      "motion": "thought",
+      "frames": 139,
+      "bytes": 4295
+    },
+    {
+      "id": "1f636",
+      "symbol": "😶",
+      "name": "沉默",
+      "group": 3,
+      "motion": "thought",
+      "frames": 146,
+      "bytes": 6244
+    },
+    {
+      "id": "1fae5",
+      "symbol": "🫥",
+      "name": "虚线脸",
+      "group": 3,
+      "motion": "thought",
+      "frames": 140,
+      "bytes": 7311
+    },
+    {
+      "id": "1f610",
+      "symbol": "😐",
+      "name": "平静",
+      "group": 3,
+      "motion": "thought",
+      "frames": 147,
+      "bytes": 6900
+    },
+    {
+      "id": "1fae4",
+      "symbol": "🫤",
+      "name": "撇嘴",
+      "group": 3,
+      "motion": "thought",
+      "frames": 141,
+      "bytes": 6811
+    },
+    {
+      "id": "1f611",
+      "symbol": "😑",
+      "name": "面无表情",
+      "group": 3,
+      "motion": "thought",
+      "frames": 148,
+      "bytes": 6404
+    },
+    {
+      "id": "1fae8",
+      "symbol": "🫨",
+      "name": "震颤",
+      "group": 3,
+      "motion": "rage",
+      "frames": 123,
+      "bytes": 7243
+    },
+    {
+      "id": "1f62c",
+      "symbol": "😬",
+      "name": "咧嘴",
+      "group": 3,
+      "motion": "rage",
+      "frames": 117,
+      "bytes": 8866
+    },
+    {
+      "id": "1f644",
+      "symbol": "🙄",
+      "name": "翻白眼",
+      "group": 3,
+      "motion": "thought",
+      "frames": 143,
+      "bytes": 6788
+    },
+    {
+      "id": "1f62f",
+      "symbol": "😯",
+      "name": "吃惊",
+      "group": 3,
+      "motion": "shock",
+      "frames": 137,
+      "bytes": 8038
+    },
+    {
+      "id": "1f626",
+      "symbol": "😦",
+      "name": "错愕",
+      "group": 3,
+      "motion": "shock",
+      "frames": 144,
+      "bytes": 7084
+    },
+    {
+      "id": "1f627",
+      "symbol": "😧",
+      "name": "苦恼",
+      "group": 3,
+      "motion": "shock",
+      "frames": 138,
+      "bytes": 8865
+    },
+    {
+      "id": "1f62e",
+      "symbol": "😮",
+      "name": "张嘴",
+      "group": 3,
+      "motion": "shock",
+      "frames": 145,
+      "bytes": 6509
+    },
+    {
+      "id": "1f632",
+      "symbol": "😲",
+      "name": "震惊",
+      "group": 3,
+      "motion": "shock",
+      "frames": 139,
+      "bytes": 8429
+    },
+    {
+      "id": "1f634",
+      "symbol": "😴",
+      "name": "睡觉",
+      "group": 4,
+      "motion": "sleep",
+      "frames": 176,
+      "bytes": 12030
+    },
+    {
+      "id": "1f924",
+      "symbol": "🤤",
+      "name": "流口水",
+      "group": 4,
+      "motion": "sleep",
+      "frames": 170,
+      "bytes": 9823
+    },
+    {
+      "id": "1f971",
+      "symbol": "🥱",
+      "name": "哈欠",
+      "group": 4,
+      "motion": "sleep",
+      "frames": 177,
+      "bytes": 7964
+    },
+    {
+      "id": "1f62a",
+      "symbol": "😪",
+      "name": "困倦",
+      "group": 4,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 17195
+    },
+    {
+      "id": "1f62e-200d-1f4a8",
+      "symbol": "😮‍💨",
+      "name": "叹气",
+      "group": 4,
+      "motion": "sleep",
+      "frames": 178,
+      "bytes": 10656
+    },
+    {
+      "id": "1f635",
+      "symbol": "😵",
+      "name": "晕倒",
+      "group": 4,
+      "motion": "dizzy",
+      "frames": 142,
+      "bytes": 6484
+    },
+    {
+      "id": "1f635-200d-1f4ab",
+      "symbol": "😵‍💫",
+      "name": "蚊香眼",
+      "group": 4,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 24043
+    },
+    {
+      "id": "1f910",
+      "symbol": "🤐",
+      "name": "拉链嘴",
+      "group": 4,
+      "motion": "sigh",
+      "frames": 168,
+      "bytes": 6815
+    },
+    {
+      "id": "1f974",
+      "symbol": "🥴",
+      "name": "微醺",
+      "group": 4,
+      "motion": "dizzy",
+      "frames": 137,
+      "bytes": 10698
+    },
+    {
+      "id": "1f922",
+      "symbol": "🤢",
+      "name": "恶心",
+      "group": 4,
+      "motion": "dizzy",
+      "frames": 144,
+      "bytes": 6548
+    },
+    {
+      "id": "1f92e",
+      "symbol": "🤮",
+      "name": "呕吐",
+      "group": 4,
+      "motion": "dizzy",
+      "frames": 138,
+      "bytes": 6807
+    },
+    {
+      "id": "1f927",
+      "symbol": "🤧",
+      "name": "喷嚏",
+      "group": 4,
+      "motion": "shock",
+      "frames": 145,
+      "bytes": 8440
+    },
+    {
+      "id": "1f637",
+      "symbol": "😷",
+      "name": "口罩",
+      "group": 4,
+      "motion": "sigh",
+      "frames": 164,
+      "bytes": 7171
+    },
+    {
+      "id": "1f912",
+      "symbol": "🤒",
+      "name": "发烧",
+      "group": 4,
+      "motion": "acting",
+      "frames": 168,
+      "bytes": 24394
+    },
+    {
+      "id": "1f915",
+      "symbol": "🤕",
+      "name": "受伤",
+      "group": 4,
+      "motion": "sigh",
+      "frames": 165,
+      "bytes": 8371
+    },
+    {
+      "id": "1f911",
+      "symbol": "🤑",
+      "name": "财迷",
+      "group": 4,
+      "motion": "jump",
+      "frames": 147,
+      "bytes": 11331
+    },
+    {
+      "id": "1f920",
+      "symbol": "🤠",
+      "name": "牛仔",
+      "group": 4,
+      "motion": "jump",
+      "frames": 141,
+      "bytes": 6136
+    },
+    {
+      "id": "1f608",
+      "symbol": "😈",
+      "name": "小恶魔",
+      "group": 4,
+      "motion": "jump",
+      "frames": 148,
+      "bytes": 7838
+    },
+    {
+      "id": "1f47f",
+      "symbol": "👿",
+      "name": "恶魔",
+      "group": 4,
+      "motion": "jump",
+      "frames": 142,
+      "bytes": 7975
+    },
+    {
+      "id": "1f921",
+      "symbol": "🤡",
+      "name": "小丑",
+      "group": 4,
+      "motion": "jump",
+      "frames": 136,
+      "bytes": 6917
+    },
+    {
+      "id": "1f4a9",
+      "symbol": "💩",
+      "name": "便便",
+      "group": 4,
+      "motion": "jump",
+      "frames": 143,
+      "bytes": 5967
+    },
+    {
+      "id": "1f47b",
+      "symbol": "👻",
+      "name": "幽灵",
+      "group": 4,
+      "motion": "float",
+      "frames": 137,
+      "bytes": 5199
+    },
+    {
+      "id": "1f480",
+      "symbol": "💀",
+      "name": "骷髅",
+      "group": 4,
+      "motion": "float",
+      "frames": 144,
+      "bytes": 5325
+    },
+    {
+      "id": "1f47d",
+      "symbol": "👽",
+      "name": "外星人",
+      "group": 4,
+      "motion": "float",
+      "frames": 138,
+      "bytes": 4248
+    },
+    {
+      "id": "1f47e",
+      "symbol": "👾",
+      "name": "怪兽",
+      "group": 4,
+      "motion": "jump",
+      "frames": 145,
+      "bytes": 4286
+    },
+    {
+      "id": "1f916",
+      "symbol": "🤖",
+      "name": "机器人",
+      "group": 4,
+      "motion": "nod",
+      "frames": 139,
+      "bytes": 7772
+    },
+    {
+      "id": "1f63a",
+      "symbol": "😺",
+      "name": "猫咪笑",
+      "group": 5,
+      "motion": "jump",
+      "frames": 146,
+      "bytes": 12020
+    },
+    {
+      "id": "1f638",
+      "symbol": "😸",
+      "name": "猫咪大笑",
+      "group": 5,
+      "motion": "laugh",
+      "frames": 116,
+      "bytes": 13913
+    },
+    {
+      "id": "1f639",
+      "symbol": "😹",
+      "name": "猫咪笑哭",
+      "group": 5,
+      "motion": "laugh",
+      "frames": 123,
+      "bytes": 14915
+    },
+    {
+      "id": "1f63b",
+      "symbol": "😻",
+      "name": "猫咪花痴",
+      "group": 5,
+      "motion": "nuzzle",
+      "frames": 141,
+      "bytes": 12195
+    },
+    {
+      "id": "1f63c",
+      "symbol": "😼",
+      "name": "猫咪坏笑",
+      "group": 5,
+      "motion": "blink",
+      "frames": 148,
+      "bytes": 13421
+    },
+    {
+      "id": "1f63d",
+      "symbol": "😽",
+      "name": "猫咪亲亲",
+      "group": 5,
+      "motion": "kiss",
+      "frames": 142,
+      "bytes": 15753
+    },
+    {
+      "id": "1f640",
+      "symbol": "🙀",
+      "name": "猫咪惊恐",
+      "group": 5,
+      "motion": "shock",
+      "frames": 136,
+      "bytes": 11743
+    },
+    {
+      "id": "1f63f",
+      "symbol": "😿",
+      "name": "猫咪哭泣",
+      "group": 5,
+      "motion": "sob",
+      "frames": 143,
+      "bytes": 14132
+    },
+    {
+      "id": "1f63e",
+      "symbol": "😾",
+      "name": "猫咪生气",
+      "group": 5,
+      "motion": "rage",
+      "frames": 118,
+      "bytes": 13518
+    },
+    {
+      "id": "1f648",
+      "symbol": "🙈",
+      "name": "非礼勿视",
+      "group": 5,
+      "motion": "nod",
+      "frames": 144,
+      "bytes": 9453
+    },
+    {
+      "id": "1f649",
+      "symbol": "🙉",
+      "name": "非礼勿听",
+      "group": 5,
+      "motion": "nod",
+      "frames": 138,
+      "bytes": 8279
+    },
+    {
+      "id": "1f64a",
+      "symbol": "🙊",
+      "name": "非礼勿言",
+      "group": 5,
+      "motion": "nod",
+      "frames": 145,
+      "bytes": 9876
+    },
+    {
+      "id": "1f44b",
+      "symbol": "👋",
+      "name": "挥手",
+      "group": 6,
+      "motion": "wave",
+      "frames": 139,
+      "bytes": 6639
+    },
+    {
+      "id": "1f91a",
+      "symbol": "🤚",
+      "name": "手背",
+      "group": 6,
+      "motion": "wave",
+      "frames": 146,
+      "bytes": 6709
+    },
+    {
+      "id": "1f590-fe0f",
+      "symbol": "🖐️",
+      "name": "张开手掌",
+      "group": 6,
+      "motion": "wave",
+      "frames": 140,
+      "bytes": 6902
+    },
+    {
+      "id": "270b",
+      "symbol": "✋",
+      "name": "举手",
+      "group": 6,
+      "motion": "wave",
+      "frames": 147,
+      "bytes": 6968
+    },
+    {
+      "id": "1f596",
+      "symbol": "🖖",
+      "name": "瓦肯礼",
+      "group": 6,
+      "motion": "wave",
+      "frames": 141,
+      "bytes": 11369
+    },
+    {
+      "id": "1faf1",
+      "symbol": "🫱",
+      "name": "向右伸手",
+      "group": 6,
+      "motion": "point",
+      "frames": 148,
+      "bytes": 5984
+    },
+    {
+      "id": "1faf2",
+      "symbol": "🫲",
+      "name": "向左伸手",
+      "group": 6,
+      "motion": "point",
+      "frames": 142,
+      "bytes": 6337
+    },
+    {
+      "id": "1faf3",
+      "symbol": "🫳",
+      "name": "掌心向下",
+      "group": 6,
+      "motion": "point",
+      "frames": 136,
+      "bytes": 10473
+    },
+    {
+      "id": "1faf4",
+      "symbol": "🫴",
+      "name": "掌心向上",
+      "group": 6,
+      "motion": "point",
+      "frames": 143,
+      "bytes": 10009
+    },
+    {
+      "id": "1f44c",
+      "symbol": "👌",
+      "name": "好的",
+      "group": 6,
+      "motion": "heart",
+      "frames": 113,
+      "bytes": 8080
+    },
+    {
+      "id": "1f90c",
+      "symbol": "🤌",
+      "name": "捏手指",
+      "group": 6,
+      "motion": "clap",
+      "frames": 122,
+      "bytes": 13363
+    },
+    {
+      "id": "1f90f",
+      "symbol": "🤏",
+      "name": "一点点",
+      "group": 6,
+      "motion": "clap",
+      "frames": 116,
+      "bytes": 4230
+    },
+    {
+      "id": "270c-fe0f",
+      "symbol": "✌️",
+      "name": "胜利",
+      "group": 6,
+      "motion": "wave",
+      "frames": 145,
+      "bytes": 7755
+    },
+    {
+      "id": "1f91e",
+      "symbol": "🤞",
+      "name": "交叉手指",
+      "group": 6,
+      "motion": "wave",
+      "frames": 139,
+      "bytes": 8562
+    },
+    {
+      "id": "1faf0",
+      "symbol": "🫰",
+      "name": "比心",
+      "group": 6,
+      "motion": "heart",
+      "frames": 122,
+      "bytes": 6939
+    },
+    {
+      "id": "1f91f",
+      "symbol": "🤟",
+      "name": "爱你",
+      "group": 6,
+      "motion": "wave",
+      "frames": 140,
+      "bytes": 6767
+    },
+    {
+      "id": "1f918",
+      "symbol": "🤘",
+      "name": "摇滚",
+      "group": 6,
+      "motion": "wave",
+      "frames": 147,
+      "bytes": 7382
+    },
+    {
+      "id": "1f919",
+      "symbol": "🤙",
+      "name": "打电话",
+      "group": 6,
+      "motion": "wave",
+      "frames": 141,
+      "bytes": 7012
+    },
+    {
+      "id": "1f448",
+      "symbol": "👈",
+      "name": "向左指",
+      "group": 6,
+      "motion": "point",
+      "frames": 148,
+      "bytes": 4468
+    },
+    {
+      "id": "1f449",
+      "symbol": "👉",
+      "name": "向右指",
+      "group": 6,
+      "motion": "point",
+      "frames": 142,
+      "bytes": 4395
+    },
+    {
+      "id": "1f446",
+      "symbol": "👆",
+      "name": "向上指",
+      "group": 6,
+      "motion": "point",
+      "frames": 136,
+      "bytes": 4291
+    },
+    {
+      "id": "1f447",
+      "symbol": "👇",
+      "name": "向下指",
+      "group": 6,
+      "motion": "point",
+      "frames": 143,
+      "bytes": 4401
+    },
+    {
+      "id": "261d-fe0f",
+      "symbol": "☝️",
+      "name": "食指向上",
+      "group": 6,
+      "motion": "point",
+      "frames": 137,
+      "bytes": 5632
+    },
+    {
+      "id": "1faf5",
+      "symbol": "🫵",
+      "name": "指向你",
+      "group": 6,
+      "motion": "hit",
+      "frames": 116,
+      "bytes": 10329
+    },
+    {
+      "id": "1f44d",
+      "symbol": "👍",
+      "name": "赞",
+      "group": 6,
+      "motion": "hit",
+      "frames": 110,
+      "bytes": 8569
+    },
+    {
+      "id": "1f44e",
+      "symbol": "👎",
+      "name": "踩",
+      "group": 6,
+      "motion": "hit",
+      "frames": 117,
+      "bytes": 8354
+    },
+    {
+      "id": "270a",
+      "symbol": "✊",
+      "name": "举拳",
+      "group": 6,
+      "motion": "hit",
+      "frames": 111,
+      "bytes": 9828
+    },
+    {
+      "id": "1f44a",
+      "symbol": "👊",
+      "name": "出拳",
+      "group": 6,
+      "motion": "hit",
+      "frames": 118,
+      "bytes": 7402
+    },
+    {
+      "id": "1f91b",
+      "symbol": "🤛",
+      "name": "左拳",
+      "group": 6,
+      "motion": "hit",
+      "frames": 112,
+      "bytes": 6845
+    },
+    {
+      "id": "1f91c",
+      "symbol": "🤜",
+      "name": "右拳",
+      "group": 6,
+      "motion": "hit",
+      "frames": 119,
+      "bytes": 6982
+    },
+    {
+      "id": "1f44f",
+      "symbol": "👏",
+      "name": "鼓掌",
+      "group": 6,
+      "motion": "clap",
+      "frames": 119,
+      "bytes": 11082
+    },
+    {
+      "id": "1f64c",
+      "symbol": "🙌",
+      "name": "欢呼",
+      "group": 6,
+      "motion": "jump",
+      "frames": 148,
+      "bytes": 11156
+    },
+    {
+      "id": "1faf6",
+      "symbol": "🫶",
+      "name": "双手比心",
+      "group": 6,
+      "motion": "heart",
+      "frames": 118,
+      "bytes": 8390
+    },
+    {
+      "id": "1f450",
+      "symbol": "👐",
+      "name": "张开双手",
+      "group": 6,
+      "motion": "wave",
+      "frames": 136,
+      "bytes": 13217
+    },
+    {
+      "id": "1f932",
+      "symbol": "🤲",
+      "name": "双手捧起",
+      "group": 6,
+      "motion": "wave",
+      "frames": 143,
+      "bytes": 17241
+    },
+    {
+      "id": "1f91d",
+      "symbol": "🤝",
+      "name": "握手",
+      "group": 6,
+      "motion": "clap",
+      "frames": 115,
+      "bytes": 17607
+    },
+    {
+      "id": "1f64f",
+      "symbol": "🙏",
+      "name": "合十",
+      "group": 6,
+      "motion": "clap",
+      "frames": 122,
+      "bytes": 8046
+    },
+    {
+      "id": "270d-fe0f",
+      "symbol": "✍️",
+      "name": "写字",
+      "group": 6,
+      "motion": "wave",
+      "frames": 138,
+      "bytes": 11863
+    },
+    {
+      "id": "1f485",
+      "symbol": "💅",
+      "name": "美甲",
+      "group": 6,
+      "motion": "wave",
+      "frames": 145,
+      "bytes": 5432
+    },
+    {
+      "id": "1f933",
+      "symbol": "🤳",
+      "name": "自拍",
+      "group": 6,
+      "motion": "wave",
+      "frames": 139,
+      "bytes": 15646
+    },
+    {
+      "id": "1f4aa",
+      "symbol": "💪",
+      "name": "肌肉",
+      "group": 6,
+      "motion": "hit",
+      "frames": 118,
+      "bytes": 6942
+    },
+    {
+      "id": "1f440",
+      "symbol": "👀",
+      "name": "眼睛",
+      "group": 7,
+      "motion": "thought",
+      "frames": 140,
+      "bytes": 5144
+    },
+    {
+      "id": "1f441-fe0f",
+      "symbol": "👁️",
+      "name": "眼睛特写",
+      "group": 7,
+      "motion": "nod",
+      "frames": 147,
+      "bytes": 4270
+    },
+    {
+      "id": "1f442",
+      "symbol": "👂",
+      "name": "耳朵",
+      "group": 7,
+      "motion": "thought",
+      "frames": 141,
+      "bytes": 7888
+    },
+    {
+      "id": "1f443",
+      "symbol": "👃",
+      "name": "鼻子",
+      "group": 7,
+      "motion": "nod",
+      "frames": 148,
+      "bytes": 7063
+    },
+    {
+      "id": "1f444",
+      "symbol": "👄",
+      "name": "嘴唇",
+      "group": 7,
+      "motion": "heart",
+      "frames": 118,
+      "bytes": 4963
+    },
+    {
+      "id": "1f445",
+      "symbol": "👅",
+      "name": "舌头",
+      "group": 7,
+      "motion": "heart",
+      "frames": 112,
+      "bytes": 2744
+    },
+    {
+      "id": "1f9e0",
+      "symbol": "🧠",
+      "name": "大脑",
+      "group": 7,
+      "motion": "heart",
+      "frames": 119,
+      "bytes": 25202
+    },
+    {
+      "id": "1fac0",
+      "symbol": "🫀",
+      "name": "心脏",
+      "group": 7,
+      "motion": "heart",
+      "frames": 113,
+      "bytes": 34927
+    },
+    {
+      "id": "1f476",
+      "symbol": "👶",
+      "name": "婴儿",
+      "group": 7,
+      "motion": "nod",
+      "frames": 144,
+      "bytes": 8496
+    },
+    {
+      "id": "1f467",
+      "symbol": "👧",
+      "name": "女孩",
+      "group": 7,
+      "motion": "nod",
+      "frames": 138,
+      "bytes": 8090
+    },
+    {
+      "id": "1f9d2",
+      "symbol": "🧒",
+      "name": "小孩",
+      "group": 7,
+      "motion": "nod",
+      "frames": 145,
+      "bytes": 7531
+    },
+    {
+      "id": "1f466",
+      "symbol": "👦",
+      "name": "男孩",
+      "group": 7,
+      "motion": "nod",
+      "frames": 139,
+      "bytes": 6828
+    },
+    {
+      "id": "1f469",
+      "symbol": "👩",
+      "name": "女人",
+      "group": 7,
+      "motion": "nod",
+      "frames": 146,
+      "bytes": 7560
+    },
+    {
+      "id": "1f9d1",
+      "symbol": "🧑",
+      "name": "成人",
+      "group": 7,
+      "motion": "float",
+      "frames": 140,
+      "bytes": 7327
+    },
+    {
+      "id": "1f468",
+      "symbol": "👨",
+      "name": "男人",
+      "group": 7,
+      "motion": "nod",
+      "frames": 147,
+      "bytes": 8202
+    },
+    {
+      "id": "1f475",
+      "symbol": "👵",
+      "name": "奶奶",
+      "group": 7,
+      "motion": "nod",
+      "frames": 141,
+      "bytes": 10438
+    },
+    {
+      "id": "1f9d3",
+      "symbol": "🧓",
+      "name": "老人",
+      "group": 7,
+      "motion": "nod",
+      "frames": 148,
+      "bytes": 8776
+    },
+    {
+      "id": "1f474",
+      "symbol": "👴",
+      "name": "爷爷",
+      "group": 7,
+      "motion": "nod",
+      "frames": 142,
+      "bytes": 8241
+    },
+    {
+      "id": "1f64d",
+      "symbol": "🙍",
+      "name": "皱眉",
+      "group": 7,
+      "motion": "sigh",
+      "frames": 161,
+      "bytes": 8813
+    },
+    {
+      "id": "1f64e",
+      "symbol": "🙎",
+      "name": "噘嘴",
+      "group": 7,
+      "motion": "sigh",
+      "frames": 168,
+      "bytes": 9210
+    },
+    {
+      "id": "1f645",
+      "symbol": "🙅",
+      "name": "拒绝",
+      "group": 7,
+      "motion": "nod",
+      "frames": 137,
+      "bytes": 13976
+    },
+    {
+      "id": "1f646",
+      "symbol": "🙆",
+      "name": "同意",
+      "group": 7,
+      "motion": "nod",
+      "frames": 144,
+      "bytes": 9185
+    },
+    {
+      "id": "1f481",
+      "symbol": "💁",
+      "name": "介绍",
+      "group": 7,
+      "motion": "nod",
+      "frames": 138,
+      "bytes": 7079
+    },
+    {
+      "id": "1f64b",
+      "symbol": "🙋",
+      "name": "举手提问",
+      "group": 7,
+      "motion": "jump",
+      "frames": 145,
+      "bytes": 10337
+    },
+    {
+      "id": "1f9cf",
+      "symbol": "🧏",
+      "name": "听障",
+      "group": 7,
+      "motion": "nod",
+      "frames": 139,
+      "bytes": 9159
+    },
+    {
+      "id": "1f647",
+      "symbol": "🙇",
+      "name": "鞠躬",
+      "group": 7,
+      "motion": "sigh",
+      "frames": 171,
+      "bytes": 10889
+    },
+    {
+      "id": "1f926",
+      "symbol": "🤦",
+      "name": "捂脸",
+      "group": 7,
+      "motion": "sigh",
+      "frames": 165,
+      "bytes": 16489
+    },
+    {
+      "id": "1f937",
+      "symbol": "🤷",
+      "name": "耸肩",
+      "group": 7,
+      "motion": "dance",
+      "frames": 147,
+      "bytes": 8173
+    },
+    {
+      "id": "1f469-200d-1f4bb",
+      "symbol": "👩‍💻",
+      "name": "女程序员",
+      "group": 7,
+      "motion": "nod",
+      "frames": 141,
+      "bytes": 11337
+    },
+    {
+      "id": "1f468-200d-1f4bb",
+      "symbol": "👨‍💻",
+      "name": "男程序员",
+      "group": 7,
+      "motion": "nod",
+      "frames": 148,
+      "bytes": 10570
+    },
+    {
+      "id": "1f469-200d-1f393",
+      "symbol": "👩‍🎓",
+      "name": "女学生",
+      "group": 7,
+      "motion": "nod",
+      "frames": 142,
+      "bytes": 16264
+    },
+    {
+      "id": "1f468-200d-1f393",
+      "symbol": "👨‍🎓",
+      "name": "男学生",
+      "group": 7,
+      "motion": "nod",
+      "frames": 136,
+      "bytes": 14481
+    },
+    {
+      "id": "1f9d1-200d-1f680",
+      "symbol": "🧑‍🚀",
+      "name": "宇航员",
+      "group": 7,
+      "motion": "float",
+      "frames": 143,
+      "bytes": 17409
+    },
+    {
+      "id": "1f451",
+      "symbol": "👑",
+      "name": "皇冠",
+      "group": 7,
+      "motion": "nod",
+      "frames": 137,
+      "bytes": 9725
+    },
+    {
+      "id": "1f977",
+      "symbol": "🥷",
+      "name": "忍者",
+      "group": 7,
+      "motion": "nod",
+      "frames": 144,
+      "bytes": 14535
+    },
+    {
+      "id": "1f9da",
+      "symbol": "🧚",
+      "name": "仙子",
+      "group": 7,
+      "motion": "float",
+      "frames": 138,
+      "bytes": 12975
+    },
+    {
+      "id": "1f9dc",
+      "symbol": "🧜",
+      "name": "人鱼",
+      "group": 7,
+      "motion": "float",
+      "frames": 145,
+      "bytes": 17721
+    },
+    {
+      "id": "1f9d9",
+      "symbol": "🧙",
+      "name": "法师",
+      "group": 7,
+      "motion": "nod",
+      "frames": 139,
+      "bytes": 14227
+    },
+    {
+      "id": "1f9db",
+      "symbol": "🧛",
+      "name": "吸血鬼",
+      "group": 7,
+      "motion": "nod",
+      "frames": 146,
+      "bytes": 18803
+    },
+    {
+      "id": "1f9df",
+      "symbol": "🧟",
+      "name": "僵尸",
+      "group": 7,
+      "motion": "dance",
+      "frames": 140,
+      "bytes": 17056
+    },
+    {
+      "id": "1f9de",
+      "symbol": "🧞",
+      "name": "灯神",
+      "group": 7,
+      "motion": "float",
+      "frames": 147,
+      "bytes": 16070
+    },
+    {
+      "id": "1f9dd",
+      "symbol": "🧝",
+      "name": "精灵",
+      "group": 7,
+      "motion": "nod",
+      "frames": 141,
+      "bytes": 11863
+    },
+    {
+      "id": "1f9b8",
+      "symbol": "🦸",
+      "name": "超级英雄",
+      "group": 7,
+      "motion": "nod",
+      "frames": 148,
+      "bytes": 14698
+    },
+    {
+      "id": "1f9b9",
+      "symbol": "🦹",
+      "name": "反派",
+      "group": 7,
+      "motion": "nod",
+      "frames": 142,
+      "bytes": 16824
+    },
+    {
+      "id": "1f483",
+      "symbol": "💃",
+      "name": "跳舞",
+      "group": 7,
+      "motion": "dance",
+      "frames": 136,
+      "bytes": 16810
+    },
+    {
+      "id": "1f57a",
+      "symbol": "🕺",
+      "name": "舞者",
+      "group": 7,
+      "motion": "dance",
+      "frames": 143,
+      "bytes": 19774
+    },
+    {
+      "id": "1f46b",
+      "symbol": "👫",
+      "name": "男女牵手",
+      "group": 7,
+      "motion": "dance",
+      "frames": 137,
+      "bytes": 14598
+    },
+    {
+      "id": "1f46d",
+      "symbol": "👭",
+      "name": "女生牵手",
+      "group": 7,
+      "motion": "dance",
+      "frames": 144,
+      "bytes": 15883
+    },
+    {
+      "id": "1f46c",
+      "symbol": "👬",
+      "name": "男生牵手",
+      "group": 7,
+      "motion": "dance",
+      "frames": 138,
+      "bytes": 13550
+    },
+    {
+      "id": "1fac2",
+      "symbol": "🫂",
+      "name": "相拥",
+      "group": 7,
+      "motion": "nuzzle",
+      "frames": 145,
+      "bytes": 6380
+    },
+    {
+      "id": "1f468-200d-1f469-200d-1f467-200d-1f466",
+      "symbol": "👨‍👩‍👧‍👦",
+      "name": "一家人",
+      "group": 7,
+      "motion": "nod",
+      "frames": 139,
+      "bytes": 14444
+    }
+  ]
+}

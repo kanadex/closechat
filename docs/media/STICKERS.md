@@ -1,5 +1,7 @@
 # 表情库
 
+本文的表情库对应输入面板中的 GIF 页。第三个页签“贴纸”管理整包的动画与分组，共用下载票据与消息物化路径，区别见[动画贴纸](STICKER-PACKS.md)。
+
 账号级表情库：每个账号最多保存 100 张静态 WebP 或动态 GIF 表情，独立于聊天图片的 5 GiB 配额。浏览器在输入区提供表情入口与面板，支持从相册添加、从消息图片添加、发送和删除；消息图片的“更多操作”与查看器工具栏也提供“添加到表情”。
 
 ## 存储与密钥
@@ -91,7 +93,7 @@ sequenceDiagram
 
 面板沿用独立的内存调度器，已验证的表情信封以独立命名空间进入[持久缓存](ENCRYPTED-MEDIA-CACHE.md)。表情对象和聊天对象通常使用不同的对象键和密钥，即使内容相同也不可直接替换。重复消息若引用相同聊天密文，可在各自取得有效设备票据后[复用已验证的密文](ENCRYPTED-MEDIA-CACHE.md#不同媒体-id-引用同一密文)。
 
-桌面弹层与移动键盘面板均可切换表情符号和 GIF。GIF 页使用同一份 [StickerPicker](../../packages/frontend/src/pages/sticker-panel.tsx)，包含静态表情、动图、从相册添加、管理与确认删除。未取得目录时居中显示 Fluent Spinner。取得目录后按条目显示轮廓，直到本地解密或网络下载并解码完成。预览经 `api.sticker` 和调度器读取，使用[动图预览与手动加载规则](ANIMATED-IMAGES.md)。
+桌面弹层与移动键盘面板均可切换表情符号、GIF 和贴纸。GIF 页使用同一份 [StickerPicker](../../packages/frontend/src/pages/sticker-panel.tsx)，包含静态表情、动图、从相册添加、管理与确认删除。未取得目录时居中显示 Fluent Spinner。取得目录后按条目显示轮廓，直到本地解密或网络下载并解码完成。预览经 `api.sticker` 和调度器读取，使用[动图预览与手动加载规则](ANIMATED-IMAGES.md)。
 
 ```mermaid
 flowchart TD

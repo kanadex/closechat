@@ -223,7 +223,7 @@ export class ChatSocket {
       if (this.socket !== socket) return;
       this.setState('authenticating');
       socket.send(JSON.stringify({
-        type: 'auth', request_id: 'auth-' + randomUuid(),
+        type: 'auth', request_id: 'auth-' + randomUuid(), inline_stickers: true,
         token: this.options.token(), device_id: this.options.deviceId, protocol: PROTOCOL_VERSION,
       }));
     };

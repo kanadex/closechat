@@ -8,7 +8,7 @@ import { placedImages, type ChatType, type MediaPlacement, type MessageContent, 
 
 export type StoredConversationState = Omit<ConversationState, 'peer_avatar' | 'last_message'> & {
   peer_avatar: string | null;
-  last_message: Omit<MessagePreview, 'ciphertext'> & { text: string; protected_by?: string; navigation?: import('./protocol.ts').UnreadNavigation } | null;
+  last_message: Omit<MessagePreview, 'ciphertext'> & { text: string; covers?: import('./protocol.ts').StickerCover[]; protected_by?: string; navigation?: import('./protocol.ts').UnreadNavigation } | null;
 };
 
 export interface AppendInput {
@@ -222,7 +222,7 @@ export interface MessageStore {
   markVisible(accountId: string, conversationId: string, pivot: number, visible: number[]): Promise<StoredConversationState | null>;
   deliveryBacklog(deviceId: string, limit: number, afterConversation?: string): Promise<import('./protocol.ts').SyncCheckpoint['heads']>;
   acceptBacklog(deviceId: string, heads: import('./protocol.ts').SyncCheckpoint['heads']): Promise<void>;
-  sealHistoryForDevice?(messages: readonly StoredMessage[], deviceId: string, known: ReadonlySet<string>): Promise<{ ciphertext: string; cache_tag?: string }[]>;
+  sealHistoryForDevice?(messages: readonly StoredMessage[], deviceId: string, known: ReadonlySet<string>, inlineStickers: boolean): Promise<{ ciphertext: string; cache_tag?: string }[]>;
   confirmDelivery(deviceId: string, messageIds: readonly string[]): Promise<void>;
   drain(deviceId: string, cursor: number, limit: number): Promise<StoredMessage[]>;
   isFriend(accountId: string, conversationId: string): Promise<boolean>;

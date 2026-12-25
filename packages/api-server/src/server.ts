@@ -14,7 +14,7 @@ import { mediaRuntime, runtimeOverrides } from './env-command.ts';
 import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
-import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch, isPendingSeen,
+import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch, isPendingSeen, isPendingPacks,
   isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, isDeferredStickerSetting, planSchema } from './schema-reconcile.ts';
 import { deviceBus, loginEvents,loginProxies } from './devices.ts';
 import { ChatReporter } from './activity/telemetry.ts';
@@ -109,6 +109,7 @@ async function main(): Promise<void> {
   };
   const deviceChange=async(account:string)=>{await gateway.refreshDevices(account);await bus.notify(account);};
   store.onReplay=deviceChange;
+  store.onPacksChanged = account => stickersChanged(account).catch(() => log('sticker', '贴纸排序通知失败'));
   const social: SocialDeps = {
     deviceChange,deviceStatus:(account,device)=>gateway.deviceStatus(account,device),
       pool: business,
@@ -129,7 +130,7 @@ async function main(): Promise<void> {
       },
       sealForDevice: (deviceId, plaintext) => store.sealForDevice(deviceId, plaintext),
       projectAvatar: (avatar, deviceId) => projectAvatarWire(sealBytes, avatar, deviceId),
-      history: (messages, deviceId, known) => store.sealHistoryForDevice(messages, deviceId, known),
+      history: (messages, deviceId, known, inlineStickers) => store.sealHistoryForDevice(messages, deviceId, known, inlineStickers),
     };
   let mediaReady = false;
   let anchorReady = false;
@@ -217,7 +218,9 @@ async function main(): Promise<void> {
           social.stickerSettingAvailable = !plan.actions.some(isDeferredStickerSetting);
           store.seenReady = !plan.actions.some(isPendingSeen);
           if (!store.seenReady) log('db', '逐条已读与回复定位待升级，请审阅 pnpm run db:plan');
-          mediaReady = plan.actions.every(action => isPendingSeen(action) || isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
+          stickers.packs.ready = !plan.actions.some(isPendingPacks);
+          if (!stickers.packs.ready) log('db', '贴纸包等待结构同步，请审阅 pnpm run db:plan');
+          mediaReady = plan.actions.every(action => isPendingPacks(action) || isPendingSeen(action) || isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
           store.search.ready = mediaReady && !plan.actions.some(isPendingSearch);
           if (!store.search.ready) log('db', '搜索待升级，请审阅 pnpm run db:plan');
           anchorReady = mediaReady && !plan.actions.some(isDeferredMessageColumn);

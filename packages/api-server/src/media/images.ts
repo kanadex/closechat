@@ -31,6 +31,8 @@ export interface Descriptor {
   ready?: boolean;
   digest?: string;
   proof?: string;
+  /** A TGS pack can supply a different cover for the same original. */
+  previewDigest?: string;
   sealedOutline?: string;
 }
 
@@ -48,6 +50,15 @@ export function gifCacheTag(deviceId: string, variant: Variant, descriptor: Desc
   const tag = createHash('sha256').update('closechat.gif.v1\0').update(deviceId).update('\0').update(descriptor.digest).digest('hex');
   return { gif_tag: tag };
 }
+// A pack and a sent message have different envelopes. Identify equal contents
+// per device and per variant. Covers of identical animations may differ.
+export function mediaCacheTag(deviceId: string, variant: Variant, descriptor: Descriptor) {
+  if (descriptor.attachment.mime !== 'application/x-tgsticker') return gifCacheTag(deviceId, variant, descriptor);
+  const digest = variant === 'original' ? descriptor.digest : descriptor.previewDigest;
+  if (!digest || !/^[a-f0-9]{64}$/.test(digest)) return {};
+  return { content_tag: createHash('sha256').update(JSON.stringify(['closechat.tgs.v1',deviceId,variant,digest])).digest('hex') };
+}
+
 interface Location {
   conversation?: string;
   seq?: number;
@@ -67,6 +78,19 @@ export function imageId(now: number): string {
 
 export function keyFor(prefix: string, variant: Variant): string {
   return prefix + '/' + variant + '.enc';
+}
+
+// Only the encrypted message (or the owner's library projection) may contain the raw mask.
+export function sealMediaOutline(key: Buffer, id: string, outline: string): string {
+  return sealVariant(key, 'media-outline/v1/' + id, Buffer.from(outline,'base64')).toString('base64');
+}
+
+export function messageAttachment(key: Buffer, descriptor: Descriptor): ImageAttachment {
+  const { attachment, sealedOutline } = descriptor;
+  if (!sealedOutline || attachment.presentation !== 'sticker') return attachment;
+  const bits = openVariant(key, 'media-outline/v1/' + attachment.id, Buffer.from(sealedOutline,'base64'));
+  if (bits.length !== 72) throw Error('invalid_sticker_outline');
+  return { ...attachment, outline: bits.toString('base64') };
 }
 
 export function deriveMediaKey(messageKey: string): Buffer {
@@ -386,6 +410,7 @@ export class ChatImages {
       }
       d.key = this.rewrap(source.id, attachment.id, d.key);
       d.attachment = attachment;
+      delete d.sealedOutline;
       await conn.execute(
         'INSERT INTO media_objects (media_id, conversation_id, owner_id, backend_id, key_prefix, descriptor, expires_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, UTC_TIMESTAMP(3) + INTERVAL ? MICROSECOND)',
         [attachment.id, conversation, owner, row.backend_id, row.key_prefix, JSON.stringify(d), stagedLifetimeMs * 1000]);
@@ -560,7 +585,7 @@ export class ChatImages {
     const key = openVariant(this.key, 'media-key/' + mediaId, Buffer.from(row.descriptor.key!, 'base64'));
     try {
       const ticket: ImageDownloadTicket = { media_id: mediaId, variant,
-        ...gifCacheTag(claims.deviceId, variant, row.descriptor),
+        ...mediaCacheTag(claims.deviceId, variant, row.descriptor),
         ...(row.conversation && row.seq ? {source:{conversation:row.conversation,seq:Number(row.seq)}} : {}), key: key.toString('base64'),
         mime: variant === 'original' ? row.descriptor.attachment.mime : 'image/webp',
         object_key: objectKey, size: info.size, sha256: info.sha256, direct_url: directUrl };

@@ -171,7 +171,12 @@ export function isPendingSeen(action: SchemaAction): boolean {
   return action.table === 'message_seen' && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
 }
 
+export function isPendingPacks(action: SchemaAction): boolean {
+  return action.table === 'sticker_pack_libraries' && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
+}
+
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
+  if (isPendingPacks(action)) return true;
   if (isPendingSeen(action)) return true;
   if (isDeferredStickerSetting(action) || isPendingPlugin(action) || isPendingSearch(action) || isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');

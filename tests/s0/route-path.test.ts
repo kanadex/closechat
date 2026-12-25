@@ -116,6 +116,9 @@ test('settings subpages keep one route tree across desktop and mobile', () => {
   assert.equal(settingsSection('/settings/data/cache-content?from=chat'), 'data/cache-content');
   assert.equal(settingsSection('/settings/data/history?from=settings'), 'data/history');
   assert.equal(settingsSection('/settings/about/'), 'about');
+  for (const page of ['messages/stickers','messages/stickers/archived','messages/stickers/popular']) {
+    assert.equal(settingsDocument('/settings/'+page+'/?from=chat',[]),page);
+  }
   assert.equal(settingsSection('/settings/unknown'), 'root');
   for (const path of ['/settings/profile', '/settings/profile/edit', '/settings/profile/devices', '/settings/security/fingerprint', '/settings/data/cache-content', '/settings/data/history']) {
     assert.equal(profileUsername(path), null, path + ' must stay inside settings, not become a profile');

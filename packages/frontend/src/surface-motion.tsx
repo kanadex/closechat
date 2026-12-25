@@ -148,7 +148,12 @@ export function installSurfaceOrigin(): () => void {
       for (const node of addedNodes) {
         if (!(node instanceof HTMLElement)) continue;
         const surface = node.matches(SURFACE_SELECTOR) ? node : node.querySelector<HTMLElement>(SURFACE_SELECTOR);
-        if (surface && !surface.dataset.explicitOrigin) setSurfaceAnchor(surface, "--closechat-dialog-origin", anchor);
+        if (!surface || surface.dataset.explicitOrigin) continue;
+        // A viewport-sized viewer has its resting origin at (0,0). Measuring its
+        // animated rect here would force another style/layout flush during enter.
+        if (surface.hasAttribute("data-viewport-dialog"))
+          surface.style.setProperty("--closechat-dialog-origin", anchor.x + "px " + anchor.y + "px");
+        else setSurfaceAnchor(surface, "--closechat-dialog-origin", anchor);
       }
     }
   });

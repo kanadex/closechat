@@ -272,6 +272,8 @@ async function main() {
     if (task.status!==0) throw Error('插件构建失败');
   }
   compilePlugins();
+  const packs = spawnSync(process.execPath,[join(root,'scripts/build/stickers.mjs')],{cwd:root,stdio:'inherit'});
+  if (packs.status !== 0) throw Error('贴纸包构建失败');
   let pending;
   const watcher=watch(join(root,'plugins'),{recursive:true},(_,file)=>{
     if(!file || !/^(builtin|sdk)[\\/]/.test(file) || /[\\/](dist|node_modules)[\\/]/.test(file))return;

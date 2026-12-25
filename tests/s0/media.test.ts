@@ -5,6 +5,11 @@ import { mediaRuntime } from '../../packages/api-server/src/env-command.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { updateLibrary } from '../../packages/api-server/src/media/sticker-packs.ts';
+import { packZip } from '../../packages/shared/src/stored-zip.ts';
+import { validateAnimation, openPack, hash, packLimits } from '../../packages/api-server/src/media/sticker-archive.ts';
+import { gzipSync } from 'node:zlib';
+import { MAX_STICKER_PACKS } from '../../packages/shared/src/protocol.ts';
 import { CLOUD_QUOTA, planRelease } from '../../packages/api-server/src/media/cloud.ts';
 
 test('cloud quota: same bytes once per sender, even across a multi-image retry', () => {
@@ -58,7 +63,7 @@ import { encodePlaintext, sealMessage } from '../../packages/shared/src/crypto.t
 import { encryptImageVariant, prepareInOrder, uploadImageVariants } from '../../packages/frontend/src/image-upload.ts';
 import { api, ApiError } from '../../packages/frontend/src/api.ts';
 import { imageSelectionError, MAX_GIF_AUTO_BYTES, normalizeGif } from '../../packages/shared/src/protocol.ts';
-import { gifCacheTag, verifyImageVariant } from '../../packages/api-server/src/media/images.ts';
+import { gifCacheTag, mediaCacheTag, verifyImageVariant } from '../../packages/api-server/src/media/images.ts';
 import { EP } from '../../packages/shared/src/endpoints.ts';
 
 const key = 'media/2026-12/42/019adbbe-5100-7000-8000-000000000042/original.enc';
@@ -122,6 +127,19 @@ test('GIF parser refuses truncated blocks, excess frames, impossible rectangles 
   assert.ok(imageSelectionError([file, file], 1));
   assert.ok(imageSelectionError([new Blob([], { type: 'image/gif' })], 1));
   assert.equal(MAX_GIF_AUTO_BYTES, 1572864);
+});
+
+test('TGS and its separately sealed cover match across references only on the same device and variant', () => {
+  const attachment = {kind:'image',id:'pack-source',mime:'application/x-tgsticker',width:512,height:512,bytes:1024} as const;
+  const variant = {size:1053,sha256:'a'.repeat(64)};
+  const pack = {attachment,variants:{original:variant,preview:variant},digest,previewDigest:digest};
+  const message = {...pack,attachment:{...attachment,id:'message'},previewDigest:'d'.repeat(64)};
+  const tag = mediaCacheTag('one','original',pack);
+  assert.notDeepEqual(tag,{});
+  assert.deepEqual(mediaCacheTag('one','original',message),tag);
+  assert.notDeepEqual(mediaCacheTag('two','original',message),tag);
+  assert.notDeepEqual(mediaCacheTag('one','preview',pack),tag);
+  assert.notDeepEqual(mediaCacheTag('one','preview',message),mediaCacheTag('one','preview',pack));
 });
 
 test('GIF originals carry a device-scoped match independently of the download threshold', () => {
@@ -422,6 +440,45 @@ test('read-through verifies exact size and digest; local paths reject traversal 
   await local.delete(key);
   assert.equal(await storage.get('local', key, bytes.length, digest), null);
 });
+test('pack membership keeps archived slots, restores atomically and allows removing retired packs', () => {
+  const full = {installed:Array.from({length:MAX_STICKER_PACKS},(_,n)=>'pack-'+n), archived:[], large:true, dynamic:true};
+  const archive = updateLibrary(full,{action:'archive',pack:'pack-9'},()=>true);
+  assert.deepEqual(archive.archived,['pack-9']);
+  assert.throws(()=>updateLibrary(archive,{action:'install',pack:'extra'},()=>true),/sticker_pack_limit/);
+  assert.throws(()=>updateLibrary(archive,{action:'install',pack:'pack-9'},()=>false),/not_found/);
+  const restored = updateLibrary(archive,{action:'install',pack:'pack-9'},()=>true);
+  assert.equal(restored.installed[0],'pack-9');
+  assert.equal(restored.archived.length,0);
+  assert.equal(updateLibrary(restored,{action:'remove',pack:'pack-9'},()=>false).installed.length, MAX_STICKER_PACKS-1);
+  assert.equal(updateLibrary(restored,{action:'dynamic',enabled:false},()=>false).dynamic,false);
+  assert.throws(()=>updateLibrary(restored,{action:'large',enabled:'false'},()=>false),/invalid_request/);
+});
+
+test('the same fallback in two archives refers to separate artwork, and an unmapped sticker keeps a text range', () => {
+  const original = gzipSync(JSON.stringify({w:512,h:512,fr:60,ip:0,op:120,assets:[],layers:[{ty:4}]}));
+  const preview = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA','base64');
+  const read = (pack:string,symbol?:string)=>{
+    const files = new Map<string,string|Buffer>([['hello.tgs',original],['hello.webp',preview],['CREDITS.md','Fixture']]);
+    files.set('manifest.json',JSON.stringify({format:1,id:pack,version:'1.0.0',title:pack,groups:['日常'],primary:['hello'],
+      items:[{id:'hello',name:'打招呼',symbol,group:0,outline:Buffer.alloc(72,255).toString('base64'),
+        original:hash(original),preview:hash(preview)}]}));
+    return openPack(Buffer.from(packZip(files,packLimits))).detail.items[0]!;
+  };
+  const spring = read('spring','😀'), autumn = read('autumn','😀');
+  assert.notEqual(spring.id,autumn.id);
+  assert.equal(spring.lottie.alt,autumn.lottie.alt);
+  assert.equal(read('original-art').lottie.alt,'[打招呼]');
+});
+
+test('animation archive rejects malformed data, external references and expansion above the decoded budget', () => {
+  const payload = {w:512,h:512,fr:60,ip:0,op:120,assets:[],layers:[{ty:4}]};
+  validateAnimation(gzipSync(JSON.stringify(payload)));
+  assert.throws(()=>validateAnimation(gzipSync(JSON.stringify({...payload,layers:[{ty:4,refId:'remote'}]}))),/sticker_external_data/);
+  assert.throws(()=>validateAnimation(gzipSync(JSON.stringify({...payload,op:181}))),/invalid_sticker_animation/);
+  assert.throws(()=>validateAnimation(gzipSync(' '.repeat(1024*1024+1))));
+  assert.throws(()=>openPack(Buffer.alloc(42)));
+});
+
 import { MediaScheduler } from '../../packages/frontend/src/media-scheduler.ts';
 import { mediaDownloadBudget } from '../../packages/api-server/src/rate-limit.ts';
 

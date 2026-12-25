@@ -116,9 +116,9 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     },
     sealForDevice: (deviceId, plaintext) => store.sealForDevice(deviceId, plaintext),
     projectAvatar: (avatar,device)=>projectAvatar(sealBytes,avatar,device),
-    history: (messages, deviceId, known) => store.sealHistoryForDevice(messages, deviceId, known),
+    history: (messages, deviceId, known, inlineStickers) => store.sealHistoryForDevice(messages, deviceId, known, inlineStickers),
   };
-  const stickerGate: { preview?: Promise<void>; synthetic?: Promise<void>; materialize?: Promise<void> } = {};
+  const stickerGate: { message?: Promise<void>; preview?: Promise<void>; synthetic?: Promise<void>; materialize?: Promise<void> } = {};
   const chatHttp = createChatApi({ pool, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store, handshake,
     ensureDevice: (id, deviceId, label) => store.ensureDevice(id, deviceId, label),
     verifyCredentials: async (name, value) => {
@@ -128,7 +128,10 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     authenticate: ctx => authenticate(ctx.get('authorization').slice(7)),
     social: (ctx, claims) => handleSocial(ctx, social, claims),
     profileRead: (ctx, viewer, name) => handleProfileRead(ctx, social, viewer, name),
-    media: (ctx, claims, path) => media.handle(ctx, claims, path),
+    media: async (ctx, claims, path) => {
+      if (path.endsWith('/ticket')) await stickerGate.message;
+      return media.handle(ctx, claims, path);
+    },
     stickers: async (ctx, claims, path) => {
       if (path === EP.stickers.list && stickerGate.synthetic) delete ctx.req.headers['x-closechat-stickers'];
       if (path.endsWith('/preview/ticket')) await stickerGate.preview;
@@ -2077,7 +2080,14 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const recordRow = trashPage.locator('[data-setting-row="forward-cards"]');
   const searchOrder = trashPage.locator('[data-setting-row="search-order"]');
   await searchOrder.waitFor();
-  const divider = (row: typeof recordRow) => row.evaluate(node => getComputedStyle(node).borderTopWidth);
+  const divider = (row: typeof recordRow) => row.evaluate(node => {
+    const line = getComputedStyle(node, '::before');
+    return line.content === 'none' ? '0px' : line.height;
+  });
+  assert.ok(await trashLink.evaluate(node => {
+    const panel = node.parentElement!;
+    return node.clientWidth === panel.clientWidth && getComputedStyle(node).marginInlineStart === '0px';
+  }), 'navigation feedback reaches both edges of the settings card');
   assert.equal(await divider(recordRow), '1px', 'forward rows have a fine divider');
   assert.equal(await divider(searchOrder), await divider(recordRow), 'same divider in search and forwarding groups');
   assert.equal(await divider(trashLink), '0px', 'standalone navigation row has no duplicate divider');
@@ -2333,6 +2343,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   });
   mark('full sticker library: settled flyout, bounded rows and independent preview and GIF requests');
   await verifyFullPicker(desktop, store, stickerGate);
+  mark('pack installation, animated inline send and still quote');
+  await verifyPackPicker(desktop,stickerGate);
   // Revoke on the server only after the old client is actually ready to send.
   // Editable alone is insufficient while the shared socket catches up.
   await desktop.getByRole('textbox', { name: '输入消息' }).fill('非好友状态下不应发出');
@@ -3187,6 +3199,224 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   await landing(originalSeq, stickerSeq);
   await size(960);
   await page.goto(base + path);
+}
+
+async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; message?:Promise<void> }) {
+  // A mounted player can still be paused or stuck on its poster. Sample only its pixels,
+  // after the fade, without leaving the conversation or opening the full-screen viewer.
+  async function expectMotion(button: import('playwright').Locator) {
+    const player = button.locator(motion);
+    await player.waitFor();
+    await player.evaluate(async node => {
+      await Promise.allSettled(node.parentElement!.getAnimations().map(animation => animation.finished));
+    });
+    const frame = await player.screenshot({animations:'allow'});
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await page.waitForTimeout(180);
+      if (!frame.equals(await player.screenshot({animations:'allow'}))) return;
+    }
+    assert.fail('sent sticker must keep animating after acknowledgement');
+  }
+  async function checkSending(click:()=>Promise<unknown>, text:string[]) {
+    let resume!:()=>void;
+    gate.materialize = new Promise(resolve=>{resume=resolve;});
+    try {
+      await click();
+      const bubble = page.locator('[data-message-history] [data-send-state="uploading"] [data-message-bubble]').last();
+      const frame = bubble.locator('[data-media-preview^="pack-"]');
+      await frame.locator(motion).waitFor();
+      assert.deepEqual(await bubble.locator('[data-send-text]').allTextContents(),text);
+      if (!text.length) {
+        assert.equal(Math.round((await frame.boundingBox())!.width),156);
+        assert.equal(await bubble.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+      }
+      return await frame.elementHandle();
+    } finally { delete gate.materialize; resume(); }
+  }
+  const editor = page.getByRole('textbox',{name:'输入消息'});
+  const popup = page.locator('[data-input-popover]');
+  const browse = page.locator('[data-pack-popover]');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await editor.fill('你好世界');
+  await editor.press('Home');
+  await editor.press('ArrowRight');
+  await editor.press('ArrowRight');
+  await page.getByRole('button',{name:'表情',exact:true}).click();
+  await popup.getByRole('button',{name:'贴纸',exact:true}).click();
+  await popup.getByRole('button',{name:'热门表情',exact:true}).click();
+  assert.equal(await popup.getByRole('button',{name:'关闭贴纸',exact:true}).count(),0);
+  const panelColor = () => popup.locator('[data-input-panel]').evaluate(el=>getComputedStyle(el).backgroundColor);
+  assert.equal(await browse.evaluate(el=>getComputedStyle(el).backgroundColor),await panelColor());
+  await browse.locator('[data-motion-sticker="playing"] :is(svg,canvas)').first().waitFor();
+  await browse.getByRole('button',{name:'添加',exact:true}).first().click();
+  await browse.getByRole('button',{name:'移除',exact:true}).first().waitFor();
+  await browse.getByRole('button',{name:'关闭热门表情'}).click();
+  const tile = popup.getByRole('button',{name:'露齿笑',exact:true});
+  const motion = '[data-motion-sticker="playing"] :is(svg,canvas)';
+  await popup.locator('[aria-label="我的贴纸包"] img').first().waitFor();
+  await tile.locator(motion).waitFor();
+  const grid = popup.locator('[data-pack-grid]');
+  const cover = tile.locator('[data-motion-sticker]');
+  const retained = await cover.locator('img').elementHandle();
+  assert.ok(await grid.locator('[data-pack-tile]').count() < 64,'only nearby rows mount on open');
+  await grid.evaluate(el=>{ el.scrollTop=el.scrollHeight; });
+  await tile.locator('[data-motion-sticker="poster"] img').waitFor({state:'attached'});
+  const poster = await cover.locator('img').getAttribute('src');
+  await grid.evaluate(el=>{ el.scrollTop=0; });
+  assert.ok(poster && await cover.evaluate((el,original)=>el.dataset.motionSticker==='playing' || el.querySelector('img')?.src===original,poster));
+  await tile.locator(motion).waitFor();
+  assert.ok(await retained.evaluate(el=>el instanceof HTMLImageElement && el.isConnected && el.naturalWidth > 0),'returning to the top retains the decoded cover');
+  const asset = await tile.getAttribute('data-pack-tile');
+  assert.ok(asset?.startsWith('pack-'));
+  const reads: string[] = [];
+  const record = (r: import('playwright').Request) => reads.push(new URL(r.url()).pathname);
+  page.on('request',record);
+  await tile.click();
+  const draft = editor.locator('[data-draft-image][data-draft-sticker]');
+  await draft.locator(motion).waitFor();
+  assert.ok(await draft.evaluate(node=>node.clientWidth > 40 && getComputedStyle(node).backgroundColor==='rgba(0, 0, 0, 0)'));
+  const uploaded = page.context().waitForEvent('response',{
+    predicate:r=>new URL(r.url()).pathname.endsWith('/materialize') && r.status() !== 429,
+    timeout:75_000,
+  });
+  await checkSending(()=>page.getByRole('button',{name:'发送',exact:true}).click(),['你好','世界']);
+  assert.equal((await uploaded).status(),201,'mixed draft produces a staged media object');
+  const row = page.locator('[data-message-history] [data-send-state="sent"]').filter({hasText:'你好世界'}).last();
+  const inline = row.getByRole('button',{name:'查看贴纸 😀'});
+  await expectMotion(inline);
+  const sentId = await inline.locator('..').getAttribute('data-media-preview');
+  assert.ok(sentId);
+  const checkCache = (paths:string[],endpoint:typeof EP.media | typeof EP.stickers, id:string) => {
+    for (const variant of ['original','preview'] as const) {
+      assert.ok(paths.includes(endpoint.download(id,variant)), 'each reference must obtain its own ticket');
+      assert.ok(!paths.includes(endpoint.object(id,variant)), 'verified cache hit should not fetch the object: '+variant);
+    }
+  };
+  page.off('request',record);
+  checkCache(reads,EP.media,sentId);
+  await inline.click();
+  const viewer = page.getByRole('dialog',{name:'动画表情'});
+  const animation = viewer.locator(motion);
+  await animation.waitFor();
+  const edge = () => animation.evaluate(el=>el.clientWidth);
+  const fitted = await edge();
+  assert.ok(fitted > 0 && fitted <= 512);
+  await viewer.getByRole('button',{name:'缩小',exact:true}).click();
+  assert.ok(Math.abs(await edge()-fitted/1.25)<=1);
+  await viewer.getByRole('button',{name:'恢复适屏'}).click();
+  assert.equal(await edge(),fitted);
+  await viewer.getByRole('button',{name:'放大',exact:true}).click();
+  assert.ok(Math.abs(await edge()-fitted*1.25)<=1);
+  await viewer.getByRole('button',{name:'关闭',exact:true}).click();
+  await row.hover();
+  await row.getByRole('button',{name:'回复',exact:true}).click();
+  await page.locator('[data-chat-composer] img[data-sticker-cover][alt="😀"]').waitFor();
+  await page.getByRole('button',{name:'取消回复',exact:true}).click();
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({width:390,height:780});
+  await page.getByRole('button',{name:'表情',exact:true}).click();
+  const panel = page.locator('[data-input-panel]');
+  await panel.getByRole('button',{name:'贴纸',exact:true}).click();
+  assert.equal(await panel.getByRole('button',{name:'关闭贴纸',exact:true}).count(),1);
+  await panel.getByRole('button',{name:'关闭贴纸',exact:true}).click();
+  await panel.waitFor({state:'hidden'});
+  assert.equal(await editor.evaluate(node=>node===document.activeElement),false);
+  await page.getByRole('button',{name:'表情',exact:true}).click();
+  await panel.getByRole('button',{name:'贴纸',pressed:true}).waitFor();
+  const symbol = page.locator('[data-input-symbol]');
+  const fold = symbol.locator('[data-sticker-fold]');
+  await page.getByRole('button',{name:'切换到键盘'}).click();
+  await panel.waitFor({state:'hidden'});
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-sticker-fold]')!).opacity==='1');
+  const stickerIcon = await symbol.boundingBox();
+  assert.equal(stickerIcon?.height,stickerIcon?.width);
+  assert.ok(!(await symbol.innerText()).includes('贴纸'));
+  await page.getByRole('button',{name:'表情',exact:true}).click();
+  await panel.getByRole('button',{name:'贴纸',pressed:true}).waitFor();
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-sticker-fold]')!).opacity==='0');
+  const keyboard = await symbol.boundingBox();
+  assert.ok(keyboard && keyboard.width > keyboard.height);
+  assert.equal(await fold.count(),1);
+  const pendingFrame = await checkSending(()=>panel.getByRole('region',{name:'常用',exact:true}).getByRole('button',{name:'露齿笑',exact:true}).click(),[]);
+  const direct = page.locator('[data-message-history] [data-send-state="sent"]').getByRole('button',{name:'查看贴纸 😀'}).nth(1);
+  await direct.locator(motion).waitFor({timeout:75_000});
+  // Check before screenshot() can scroll the target back into view. WebKit
+  // clamps the chat scroll position if ACK detaches the last sticker box.
+  assert.ok(await direct.evaluate((button, frame) => frame.isConnected &&
+    frame === button.closest('[data-media-preview]') && !frame.getAttribute('data-media-preview')?.startsWith('pack-'), pendingFrame));
+  const gap = await page.locator('[data-message-history]').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  assert.ok(Math.abs(gap) <= 2, 'sticker ACK shifted the timeline by ' + gap);
+  await expectMotion(direct);
+  assert.equal(Math.round((await direct.boundingBox())!.width),156);
+  assert.equal(await editor.locator('[data-draft-image]').count(),0);
+  if (await panel.isVisible()) await panel.getByRole('button',{name:'关闭贴纸',exact:true}).click();
+  await page.setViewportSize(viewport);
+  await editor.fill('');
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole('button',{name:'表情',exact:true}).click();
+    await popup.getByRole('button',{name:'贴纸',exact:true}).click();
+    await popup.getByRole('button',{name:'露齿笑',exact:true}).first().click();
+    await popup.waitFor({state:'hidden'});
+    await draft.nth(i).locator(motion).waitFor();
+  }
+  let release!:()=>void;
+  gate.message = new Promise(resolve=>{release=resolve;});
+  const pair = page.locator('[data-message-history] [data-send-state="sent"]').last();
+  try {
+    await page.getByRole('button',{name:'发送',exact:true}).click();
+    const shapes = pair.locator('[data-media-preview] [data-sticker-outline="alpha"]');
+    await shapes.nth(1).waitFor({timeout:75_000});
+    const one = await shapes.first().boundingBox(), two = await shapes.nth(1).boundingBox();
+    assert.ok(one && two && one.width > 0 && one.width < 156 && one.x+one.width <= two.x && Math.abs(one.y-two.y) < 1);
+    assert.equal(await pair.locator('[data-media-preview] .fui-Spinner').count(),0);
+    assert.equal(await pair.locator('[data-send-text]').count(),0);
+  } finally { delete gate.message; release(); }
+  const sentStickers = pair.getByRole('button',{name:'查看贴纸 😀'});
+  await expectMotion(sentStickers.first());
+  await expectMotion(sentStickers.nth(1));
+  // A fresh page has no decoded tiles or shared media scheduler from the chat.
+  const settings = await page.context().newPage();
+  reads.length = 0;
+  settings.on('request',record);
+  try {
+    settings.setDefaultTimeout(10000);
+    await settings.emulateMedia({reducedMotion:'no-preference'});
+    await settings.goto(new URL('/settings/messages/stickers',page.url()).href);
+    const manage = settings.getByRole('button',{name:'管理笑脸与人物'});
+    const preview = settings.getByRole('region',{name:'我的贴纸包'}).getByRole('button',{name:'预览笑脸与人物'});
+    await preview.locator('img').waitFor();
+    const cover = await preview.locator('img').boundingBox();
+    const packTitle = await preview.getByText('笑脸与人物',{exact:true}).boundingBox();
+    const menu = await manage.boundingBox();
+    assert.ok(cover && packTitle && menu && cover.x+cover.width<=packTitle.x && packTitle.x+packTitle.width<=menu.x);
+    const library = settings.locator('[data-settings-group="贴纸库"]');
+    const titles = await Promise.all(['热门表情','已归档贴纸包'].map(name=>library.getByText(name,{exact:true}).boundingBox()));
+    assert.equal(titles[0]?.x,titles[1]?.x);
+    const trigger = library.getByRole('button',{name:'热门表情',exact:true});
+    await trigger.click();
+    await settings.locator('[data-pack-popover]').getByRole('button',{name:'关闭热门表情'}).click();
+    await settings.locator('[data-pack-popover]').waitFor({state:'hidden'});
+    await preview.click();
+    const dialog = settings.getByRole('dialog');
+    await dialog.getByRole('button',{name:'露齿笑',exact:true}).click();
+    await dialog.getByRole('button',{name:'返回贴纸包'}).waitFor();
+    await dialog.locator(motion).first().waitFor();
+    checkCache(reads,EP.stickers,asset!);
+    await dialog.getByRole('button',{name:'关闭预览'}).click();
+    await manage.click();
+    await settings.getByRole('menuitem',{name:'归档'}).click();
+    await settings.getByText('还没有贴纸包',{exact:true}).waitFor();
+    await settings.getByRole('link',{name:/已归档贴纸包/}).click();
+    await settings.locator('[data-settings-group="已归档贴纸包"]').waitFor();
+    await manage.click();
+    await settings.getByRole('menuitem',{name:'恢复'}).click();
+    await settings.getByText('暂无归档',{exact:true}).waitFor();
+    await settings.setViewportSize({width:390,height:780});
+    await settings.goto(new URL('/settings/messages/stickers',page.url()).href);
+    await settings.getByRole('link',{name:/热门表情/}).click();
+    await settings.getByRole('searchbox',{name:'搜索热门表情包'}).waitFor();
+  } finally { await settings.close(); }
+  await page.bringToFront();
 }
 
 async function verifyFullPicker(page: Page, store: MySqlChatStore, gate: { synthetic?: Promise<void> }) {

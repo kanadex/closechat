@@ -24,6 +24,27 @@ function codeOf(error: unknown): string {
     ? cause.message : 'image_upload_failed';
 }
 
+// Only an explicit admission refusal is safe to repeat. A lost response may already have staged an object.
+async function prepareSticker(id: string, conversation: string, signal: AbortSignal) {
+  const stage = () => openMediaResult<ImageAttachment>(api.materializeSticker(id,conversation,signal));
+  try { return await stage(); }
+  catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 429 || error.code !== 'rate_limited'
+      || error.retryAfterMs <= 0 || error.retryAfterMs > 60_000) throw error;
+    signal.throwIfAborted();
+    await new Promise<void>((resolve,reject) => {
+      const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort',cancel);
+        resolve();
+      },error.retryAfterMs + 150);
+      signal.addEventListener('abort',cancel,{once:true});
+    });
+    signal.throwIfAborted();
+    return stage();
+  }
+}
+
 async function upload(item: OutboxView, signal: AbortSignal): Promise<void> {
   let parts;
   try { parts = await sharedChat.entryBytes(item.id); }
@@ -34,7 +55,7 @@ async function upload(item: OutboxView, signal: AbortSignal): Promise<void> {
       const stickerId = part.sticker ? new TextDecoder().decode(part.data) : undefined;
       const attachment = stickerId !== undefined
         ? await prepareInOrder('sticker/' + stickerId, signal, () =>
-          openMediaResult<ImageAttachment>(api.materializeSticker(stickerId, item.conversationId, signal)))
+          prepareSticker(stickerId, item.conversationId, signal))
         : await prepareAndUploadImage(openMediaResult, item.conversationId, new Blob([part.data]), signal,
           value => sharedChat.uploadProgress(item.id, part.index, value));
       if (signal.aborted) return;

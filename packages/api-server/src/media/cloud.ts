@@ -223,7 +223,9 @@ export async function compactDuplicates(pool: Pool, storage: MediaStorage, rewra
         if (copy.backend === source.backend && copy.prefix === source.prefix) continue;
         const old = unpack(copy);
         if (old.proof !== canonical.proof || old.attachment.bytes !== canonical.attachment.bytes) continue;
-        const replacement = { ...canonical, attachment: old.attachment, key: rewrap(source.id, copy.id, canonical.key) };
+        if (old.previewDigest !== canonical.previewDigest) continue;
+        // Only the physical variants move. Role, identity and encrypted outline belong to each alias.
+        const replacement = { ...old, variants: canonical.variants, key: rewrap(source.id, copy.id, canonical.key) };
         await db.execute(`INSERT INTO media_objects (media_id, conversation_id, owner_id, backend_id, key_prefix, descriptor, expires_at)
           SELECT UUID_TO_BIN(UUID()), conversation_id, owner_id, backend_id, key_prefix, JSON_SET(descriptor, '$.ready', false),
             UTC_TIMESTAMP(3) + INTERVAL 30 MINUTE FROM media_objects WHERE media_id=UUID_TO_BIN(?)`, [copy.id]);

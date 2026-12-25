@@ -16,7 +16,9 @@ export interface DeviceCiphertext { ciphertext: string }
 export type VisibilityMark = [conversation: string, seq: number, provider: string];
 export type VisibilitySnapshot = { marks: VisibilityMark[] };
 
+export type StickerCover = { id: string; offset: number; alt: string };
 export interface MessageReplyHeader {
+  covers?: StickerCover[];
   reply_to_msg_id: number;
   quote_text: string;
   sender_account_id: string;
@@ -93,6 +95,7 @@ export interface ForwardGroupItem {
   text: string;
   at: number;
   images: ImageAttachment[];
+  offsets?: number[];
   /** 原发送者允许实时来源资料时的账号引用；快照模式下不存在。 */
   account_id?: string;
   account_username?: string;
@@ -245,9 +248,29 @@ export function mediaSummaryLabel(type: MessageReplyHeader['reply_media']): stri
   return type === 'image' ? '[图片]' : '';
 }
 
-export function replyMedia(content: MessageContent): Pick<MessageReplyHeader, 'reply_media'> {
-  const type = mediaSummaryType(placedImages(content).map(entry => entry.attachment));
-  return type ? { reply_media: type } : {};
+/** Offsets address UTF-16 code units. Only the staged descriptor can supply the symbol or its span. */
+export function validateStickerRanges(text: string, images: NonNullable<MessageContent['inline_media']>) {
+  let end = 0;
+  for (const {attachment, offset} of images) {
+    const alt = attachment.lottie?.alt;
+    if (offset < end || (alt && !text.startsWith(alt, offset))) throw Error('invalid_attachment');
+    end = offset + (alt?.length ?? 0);
+  }
+}
+
+export function replyMedia(content: MessageContent): Pick<MessageReplyHeader, 'reply_media' | 'covers'> {
+  if (content.is_recalled || content.protected_by) return {};
+  const images = placedImages(content);
+  const type = mediaSummaryType(images.filter(entry => !entry.attachment.lottie).map(entry => entry.attachment));
+  const covers = images.flatMap(({ offset, attachment: { id, lottie } }) =>
+    lottie && offset + lottie.alt.length <= 240 ? [{ id, offset, alt: lottie.alt }] : []);
+  return { ...(type ? {reply_media: type} : {}), ...(covers.length ? {covers} : {}) };
+}
+
+export function summaryCovers(content: MessageContent) {
+  const { covers, reply_media } = replyMedia(content);
+  const base = reply_media ? mediaSummaryLabel(reply_media).length + 1 : 0;
+  return covers ? { covers: covers.map(item => ({ ...item, offset: item.offset + base })) } : {};
 }
 
 export function messageSummary(content: MessageContent): string {
@@ -272,6 +295,7 @@ export interface MessageSettings {
 
 export interface ImageDownloadTicket {
   gif_tag?: string;
+  content_tag?: string;
   mime?: ImageAttachment['mime'];
   source?: {conversation:string;seq:number};
   media_id: string;
@@ -284,11 +308,38 @@ export interface ImageDownloadTicket {
 }
 
 export const MAX_STICKERS_PER_ACCOUNT = 100;
+export const MAX_STICKER_PACKS = 100;
+export type StickerIdentity = { pack: string; item: string; alt: string };
+export type PackSticker = ImageAttachment & {
+  lottie: StickerIdentity; name: string; group: number; outline: string;
+};
+export interface StickerPackSummary {
+  id: string;
+  title: string;
+  version: string;
+  revision: string;
+  count: number;
+  featured: PackSticker[];
+}
+export interface StickerPack {
+  groups: string[];
+  items: PackSticker[];
+}
+export interface StickerLibrary {
+  installed: string[];
+  archived: string[];
+  large: boolean;
+  dynamic: boolean;
+}
+export interface StickerDirectory extends StickerLibrary {
+  packs: StickerPackSummary[];
+}
+export type StickerChange = { action: 'install' | 'archive' | 'remove'; pack: string }
+  | { action: 'large' | 'dynamic'; enabled: boolean };
 
 export interface StickerList {
   revision?: string;
-  /** 24×24 的单色透明度掩码，按行高位在前，仅随账号的设备封包返回。 */
-  stickers: Array<ImageAttachment & { outline?: string }>;
+  stickers: ImageAttachment[];
 }
 
 export type StickerUpdate = StickerList
@@ -297,6 +348,7 @@ export type StickerUpdate = StickerList
 
 export interface StickerDownloadTicket {
   gif_tag?: string;
+  content_tag?: string;
   mime?: ImageAttachment['mime'];
   sticker_id: string;
   variant: 'preview' | 'original';
@@ -330,17 +382,20 @@ export interface ImageAttachment {
   kind: 'image';
   // 仅由表情物化赋值。图片编码和对象摘要都不能决定展示用途。
   presentation?: 'sticker';
+  lottie?: StickerIdentity;
+  /** 24×24 单色透明度掩码，按行高位在前，仅随设备封包返回。 */
+  outline?: string;
   width: number;
   height: number;
   bytes: number;
-  mime: 'image/webp' | 'image/gif';
+  mime: 'image/webp' | 'image/gif' | 'application/x-tgsticker';
 }
 
 /** Canonical avatar wire form shared by profiles, friend lists and conversation peers. */
 export type AvatarData = DeviceCiphertext | null;
 
 export type ClientFrame =
-  | { type: 'auth'; request_id: string; token: string; device_id: string; protocol: number }
+  | { type: 'auth'; request_id: string; token: string; device_id: string; protocol: number; inline_stickers?: boolean }
   | { type: 'sync.request'; request_id: string; cursors: Array<{ conversation_id: string; after_seq: number }>; bounded?: true }
   | { type: 'sync.accept'; request_id: string; token: string }
   | { type: 'message.view'; request_id: string; conversation_id: string; ciphertext: string }
@@ -505,6 +560,7 @@ export function parseClientFrame(input: unknown): ClientFrame | null {
   switch (frame.type) {
     case 'auth':
       return limit(frame.request_id, 64) && typeof frame.token === 'string' && frame.token.length <= 4096
+        && (frame.inline_stickers === undefined || typeof frame.inline_stickers === 'boolean')
         && limit(frame.device_id, 64) && frame.protocol === PROTOCOL_VERSION ? frame as ClientFrame : null;
     case 'message.view':
       return limit(frame.request_id, 64) && limit(frame.conversation_id, 64) && limit(frame.ciphertext, 4096) ? frame as ClientFrame : null;

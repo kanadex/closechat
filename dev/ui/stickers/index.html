@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>贴纸 · 布局原型</title>
+<style>
+:root{color-scheme:light dark;--card:light-dark(#fff,#222);--ink:light-dark(#191919,#eee);--brand:light-dark(#075fac,#6cb9ff);--line:light-dark(#e0e0e0,#444);--hover:light-dark(#eef5ff,#19374f)}
+*{box-sizing:border-box}
+body{margin:0;background:light-dark(#f6f6f6,#181818);font:14px/1.45 system-ui;color:var(--ink)}
+main{display:flex;align-items:center;justify-content:center;gap:12px;min-height:100dvh;padding:14px}
+article{display:flex;flex-direction:column;width:min(370px,100%);height:min(458px,95dvh);border-radius:18px;border:1px solid var(--line);background:var(--card);box-shadow:0 8px 30px #0001;padding:14px;gap:10px}
+[hidden]{display:none!important}
+header,nav,footer,section{display:flex;align-items:center;gap:6px}
+header strong,section strong{flex:1}
+button,input{appearance:none;font:inherit;color:inherit;background:transparent;border:0;padding:8px 12px;border-radius:18px;cursor:pointer}
+button:hover,button[aria-pressed=true]{background:var(--hover);color:var(--brand)}
+header button{font-size:17px;padding:5px 10px}
+main article>div{min-height:0;flex:1;overflow:auto}
+footer{align-self:center;border-radius:24px;padding:3px;border:1px solid var(--line)}
+input{border:1px solid var(--line);width:100%;cursor:text}
+section{border-bottom:1px solid var(--line);padding-block:12px}
+small{display:block;opacity:.7;font-weight:400}
+.samples{font-size:34px;display:grid;grid-template-columns:repeat(4,1fr);gap:2px}
+.samples button{font:inherit;padding:5px 0}
+.primary{background:#1064ac;color:#fff}
+.center{display:grid;place-content:center;text-align:center}
+nav{overflow:auto;white-space:nowrap}
+@media(max-width:767px){main{padding:0}article{width:100%;height:100dvh;border:0;border-radius:0}article+article{position:fixed;inset:0}}
+</style>
+<main>
+<article>
+<header><button aria-label="热门表情" id="browse">＋</button><strong id="current">贴纸</strong><button id="settings" aria-label="贴纸与表情">⚙</button></header>
+<div id="empty" class="center"><strong>还没有贴纸包</strong><small>点击左上角的加号，从热门表情中添加</small></div>
+<div hidden id="library"><nav><button aria-pressed="true">微笑与大笑</button><button>喜欢与俏皮</button></nav><div class="samples"></div></div>
+<footer><button>表情符号</button><button>GIF</button><button aria-pressed="true">贴纸</button></footer>
+</article>
+<article id="detail" hidden>
+<header><strong id="title">热门表情</strong><button id="close" aria-label="关闭">×</button></header>
+<div>
+<section><strong>笑脸与人物<small id="count">8 张示意贴纸</small></strong><button class="primary" id="action">添加</button></section>
+<div class="samples"></div>
+<button id="remove" hidden>移除</button>
+</div>
+</article>
+</main>
+<script>
+const node=id=>document.getElementById(id);
+let state='empty', page='热门表情';
+const groups=['😀😃😄😁🤣😂🥲😊','😍🥰😘😚😋😜🤪🥳'];
+function sample(grid,group){
+  grid.replaceChildren(...Array.from(groups[group],symbol=>{
+    const button=document.createElement('button');
+    button.textContent=symbol;
+    button.onclick=()=>node('current').textContent='预览 '+symbol;
+    return button;
+  }));
+}
+function render(){
+  node('empty').hidden=state==='installed';
+  node('library').hidden=state!=='installed';
+  node('title').textContent=page;
+  node('count').textContent=state==='archive'?'已归档':'16 张示意贴纸';
+  node('action').textContent=state==='empty'?'添加':state==='archive'?'恢复':page==='热门表情'?'移除':'归档';
+  node('remove').hidden=state==='empty'||page==='热门表情';
+}
+for(const id of ['browse','settings'])node(id).onclick=()=>{
+  page=id==='browse'?'热门表情':'贴纸与表情';
+  node('detail').hidden=false;render();
+};
+node('close').onclick=()=>node('detail').hidden=true;
+node('action').onclick=()=>{
+  state=state!=='installed'?'installed':page==='热门表情'?'empty':'archive';render();
+};
+node('remove').onclick=()=>{state='empty';render()};
+document.querySelectorAll('nav button').forEach((button,index)=>button.onclick=()=>{
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+  sample(document.querySelector('.samples'),index);
+});
+document.querySelectorAll('.samples').forEach(grid=>sample(grid,0));
+</script>
+</html>

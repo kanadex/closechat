@@ -2,7 +2,7 @@
  * Stores the browser outbox under an account/device scope. A local, non-extractable
  * key encrypts the draft and every attachment independently of the rotating wire key.
  */
-import type { ImageAttachment, MessageContent, MessageReplyHeader, SendMessageBody } from '@closechat/shared/protocol';
+import { MAX_MESSAGE_TEXT, type StickerIdentity, type ImageAttachment, type MessageContent, type MessageReplyHeader, type SendMessageBody } from '@closechat/shared/protocol';
 import type { ChatSocket } from './socket.ts';
 import type { ServerFrame } from '@closechat/shared/protocol';
 
@@ -10,10 +10,39 @@ export interface DraftToSend {
   text: string;
   reply?: MessageReplyHeader;
   /** Bytes rather than File objects: Safari cannot always structured-clone a File over a MessagePort. */
-  images: Array<{ data: ArrayBuffer; sticker?: boolean; name: string; offset: number; width: number; height: number }>;
+  images: Array<{ data: ArrayBuffer; sticker?: boolean; lottie?: StickerIdentity; name: string; offset: number; width: number; height: number }>;
 }
-export function stickerPart({ id, width, height }: ImageAttachment, offset: number): DraftToSend['images'][number] {
-  return { data: new TextEncoder().encode(id).buffer, sticker: true, name: '表情', offset, width, height };
+export function stickerPart({ id, width, height, lottie }: ImageAttachment, offset: number): DraftToSend['images'][number] {
+  return { data: new TextEncoder().encode(id).buffer, sticker: true, name: '表情', offset, width, height,
+    ...(lottie ? {lottie} : {}) };
+}
+
+type Draft = Omit<DraftToSend, 'images'> & { symbols?: Array<StickerIdentity | null> };
+type QueuedDraft = Draft & Pick<DraftToSend, 'images'>;
+
+// The tab knows the editor's atomic nodes. An already-running session worker can forward
+// this text and these offsets even when it only understands ordinary image attachments.
+export function prepareDraft(draft: QueuedDraft): QueuedDraft {
+  if (draft.symbols || !draft.images.some(image => image.lottie)) return draft;
+  const {parts, ...content} = composeMedia(draft.text,draft.images);
+  return { ...draft, ...content, images: parts };
+}
+
+/** Editor offsets do not include atomic nodes. Wire offsets include each preceding fallback symbol. */
+export function composeMedia<T extends { offset:number; lottie?:StickerIdentity | undefined }>(text: string, images: T[]) {
+  let shift = 0;
+  const symbols: Draft['symbols'] = [];
+  const parts = images.map(({lottie,...image}) => {
+    const offset = image.offset + shift;
+    symbols.push(lottie ?? null);
+    if (lottie) {
+      text = text.slice(0,offset) + lottie.alt + text.slice(offset);
+      shift += lottie.alt.length;
+    }
+    return {...image,offset};
+  });
+  if (text.length > MAX_MESSAGE_TEXT) throw Error('消息过长，请缩短文字后再发送');
+  return {text, parts, ...(shift ? {symbols} : {})};
 }
 
 type Sealed = { iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer };
@@ -22,8 +51,29 @@ type Entry = { order?: number; scope: string; id: string; conversationId: string
   draft: Sealed; images: Attachment[]; failed?: string; failedOnUpload?: boolean };
 export type PendingUpload = { index: number; data: ArrayBuffer; sticker?: boolean; offset: number; width: number; height: number };
 export type OutboxView = { id: string; conversationId: string; at: number; content: MessageContent;
+  stickerSources?: (string | undefined)[];
   files: Array<{ name: string; size: number; progress: number; uploaded: boolean }>;
   status: 'uploading' | 'sending' | 'failed'; error?: string; stage: 'upload' | 'send' };
+
+// During a rolling client update an older session owner may only publish image
+// placeholders. Match by draft index and offset, never by searching the fallback text.
+export function stickerPreviews(draft:QueuedDraft) {
+  return draft.images.map(({data,offset},i)=>{
+    const lottie = draft.symbols?.[i];
+    return lottie ? {id:new TextDecoder().decode(data),offset,lottie} : undefined;
+  });
+}
+
+export function projectStickerPreviews(view:OutboxView, previews?:ReturnType<typeof stickerPreviews>):OutboxView {
+  const media = view.content.inline_media;
+  if (!previews || view.stickerSources || !media || media.length !== previews.length) return view;
+  const inline_media = media.map((entry,index)=>{
+    const preview = previews[index];
+    if (!preview || preview.offset !== entry.offset || !view.content.text.startsWith(preview.lottie.alt,entry.offset)) return entry;
+    return {...entry,attachment:{...entry.attachment,presentation:'sticker' as const,lottie:preview.lottie}};
+  });
+  return {...view,stickerSources:previews.map(p=>p?.id),content:{...view.content,inline_media}};
+}
 
 export interface QueueCandidate {
   id: string;
@@ -99,7 +149,7 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
   const views = new Map<string, OutboxView>();
   const inFlight = new Map<string, { id: string; timer: ReturnType<typeof setTimeout> }>();
   const progressByEntry = new Map<string, number[]>();
-  const draftCache = new Map<string, Omit<DraftToSend, 'images'>>();
+  const draftCache = new Map<string, Draft & { sources?: (string | undefined)[] }>();
   // 领取有租约：页面刷新、上传被中断时，条目不会因为一次 claim 永久卡住。
   const claims = new Map<string, number>();
   const owners=new Map<string,string>();
@@ -149,25 +199,48 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     inFlight.delete(entry.conversationId);
     emit();
   }
-  async function draftOf(entry: Entry): Promise<Omit<DraftToSend, 'images'>> {
+  async function draftOf(entry: Entry) {
     const cached = draftCache.get(entry.id);
     if (cached) return cached;
-    const parsed = JSON.parse(new TextDecoder().decode(await open(entry.id, 'draft', entry.draft))) as Omit<DraftToSend, 'images'>;
+    const parsed = JSON.parse(new TextDecoder().decode(await open(entry.id, 'draft', entry.draft))) as Draft;
     // Discard legacy snapshots on read as well. A queued reply may outlive the
     // target's visibility and only its sequence is ever needed for sending.
     if (parsed.reply) parsed.reply = replyLink(parsed.reply);
-    draftCache.set(entry.id, parsed);
-    return parsed;
+    // A pre-sticker worker stored the editor offsets and ignored the symbol on the part.
+    // Upgrade those drafts once, moving the identity inside the encrypted envelope.
+    if (!parsed.symbols && entry.images.some(image => image.lottie)) {
+      const raw = entry.images.map(({offset,lottie}) => ({offset,lottie}));
+      const {parts, ...content} = composeMedia(parsed.text,raw);
+      Object.assign(parsed,content);
+      entry.images.forEach((image,index) => {
+        image.offset = parts[index]!.offset;
+        delete image.lottie;
+        if (image.uploaded) delete image.uploaded.lottie;
+      });
+      entry.draft = await seal(entry.id,'draft',new TextEncoder().encode(JSON.stringify(parsed)).buffer);
+      await save(entry);
+    }
+    // Reopen only the encrypted library references for the local view. Wire media IDs stay independent.
+    const sources = await Promise.all(entry.images.map(async (image, index) =>
+      parsed.symbols?.[index] && image.sticker ? new TextDecoder().decode(await open(entry.id, String(index), image.data)) : undefined));
+    const draft = { ...parsed, sources };
+    draftCache.set(entry.id, draft);
+    return draft;
   }
 
   async function project(entry: Entry) {
     const draft = await draftOf(entry);
-    const inline = entry.images.map((image, index) => ({ offset: image.offset, attachment: image.uploaded ?? {
-      id: entry.id + ':' + index, kind: 'image' as const, width: image.width, height: image.height, bytes: image.size, mime: 'image/webp' as const,
-      ...(image.sticker ? { presentation: 'sticker' as const } : {}),
-    } }));
+    const inline = entry.images.map((image, index) => {
+      const symbol = draft.symbols?.[index];
+      const attachment: ImageAttachment = image.uploaded ?? {
+        id: entry.id + ':' + index, kind: 'image', width: image.width, height: image.height, bytes: image.size, mime: 'image/webp',
+        ...(image.sticker ? { presentation: 'sticker' as const } : {}),
+      };
+      return { offset: image.offset, attachment: symbol ? { ...attachment, id: image.uploaded?.id ?? draft.sources?.[index] ?? attachment.id, lottie: symbol } : attachment };
+    });
     views.set(entry.id, { id: entry.id, conversationId: entry.conversationId, at: entry.at,
       content: { text: draft.text, ...(draft.reply ? { reply_to: draft.reply } : {}), ...(inline.length ? { inline_media: inline } : {}) },
+      ...(draft.symbols && draft.sources ? {stickerSources:draft.sources} : {}),
       files: entry.images.map((image, index) => ({ name: image.name, size: image.size,
         progress: image.uploaded ? 1 : (progressByEntry.get(entry.id)?.[index] ?? 0),
         uploaded: Boolean(image.uploaded) })),
@@ -214,11 +287,11 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
         candidates.splice(candidates.indexOf(item), 1);
         if (!entry) continue;
         const media = entry.images.map(image => ({ offset: image.offset, media_id: image.uploaded!.id }));
-        const leading = media.length === 1 && media[0]?.offset === 0 ? media[0] : undefined;
-        const view = views.get(entry.id);
-        const payload: SendMessageBody = { text: view?.content.text ?? '',
+        const draft = draftCache.get(entry.id)!;
+        const leading = !draft.symbols && media.length === 1 && media[0]?.offset === 0 ? media[0] : undefined;
+        const payload: SendMessageBody = { text: draft.text,
           ...(leading ? { media_id: leading.media_id } : media.length ? { inline_media: media } : {}),
-          ...(view?.content.reply_to ? { reply_to: { reply_to_msg_id: view.content.reply_to.reply_to_msg_id } } : {}),
+          ...(draft.reply ? { reply_to: { reply_to_msg_id: draft.reply.reply_to_msg_id } } : {}),
         };
         try {
           socket.sendMessage(entry.conversationId, payload, entry.id);
@@ -249,14 +322,15 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     return { reply_to_msg_id: reply.reply_to_msg_id, sender_account_id: reply.sender_account_id, quote_text: '' };
   }
 
-  function enqueue(id: string, conversationId: string, { text, reply, images }: DraftToSend) {
+  function enqueue(id: string, conversationId: string, input: QueuedDraft) {
     const task = intake.then(async () => {
       await initial;
       abort.signal.throwIfAborted();
       if (entries.has(id)) return;
+      const { images, reply, ...content } = prepareDraft(input);
       if (entries.size >= 100 || [...entries.values()].reduce((sum, item) => sum + item.images.reduce((size, image) => size + image.size, 0), 0)
         + images.reduce((sum, image) => sum + image.data.byteLength, 0) > 128 * 1024 * 1024) throw new Error('待发送队列已满');
-      const draft = await seal(id, 'draft', new TextEncoder().encode(JSON.stringify({ text, reply: reply && replyLink(reply) })).buffer);
+      const draft = await seal(id, 'draft', new TextEncoder().encode(JSON.stringify({ ...content, reply: reply && replyLink(reply) })).buffer);
       const sealed = await Promise.all(images.map(async ({ data: bytes, ...image }, index) => ({
         ...image, size: bytes.byteLength, data: await seal(id, String(index), bytes),
       })));
@@ -311,7 +385,11 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     async markUploaded(id: string, index: number, attachment: ImageAttachment) {
       const entry = entries.get(id);
       if (!entry) return;
-      entry.images[index]!.uploaded = attachment;
+      const {lottie, ...stored} = attachment;
+      const expected = (await draftOf(entry)).symbols?.[index];
+      if (lottie?.alt !== expected?.alt || lottie?.item !== expected?.item || lottie?.pack !== expected?.pack)
+        throw Error('invalid_attachment');
+      entry.images[index]!.uploaded = stored;
       await save(entry);
       await project(entry);
       emit();
@@ -328,7 +406,10 @@ export function createOutbox(scope: string, publish: (items: OutboxView[]) => vo
     async retry(id: string) {
       const entry = entries.get(id);
       if (!entry?.failed) return;
-      if (entry.failedOnUpload) for (const image of entry.images) delete image.uploaded;
+      if (entry.failedOnUpload || entry.failed === 'invalid_attachment') {
+        for (const image of entry.images) delete image.uploaded;
+        progressByEntry.delete(id);
+      }
       dropClaim(id);
       delete entry.failed;
       delete entry.failedOnUpload;

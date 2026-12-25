@@ -10,6 +10,8 @@ import { imageSelectionError, imageTypes, type ImageAttachment, MAX_MESSAGE_IMAG
 import { useAppToast } from '../feedback.tsx';
 import { normalizeMessageEnding } from '../format.ts';
 import { randomUuid } from '../platform-crypto.ts';
+import { createPortal } from 'react-dom';
+import { DraftSticker } from '../media/sticker-assets.tsx';
 import { stickerPart } from '../outbox.ts';
 import { decodeImage } from '../image-upload.ts';
 import { sharedChat } from '../session-channel.ts';
@@ -78,6 +80,15 @@ const useStyles = makeStyles({
     '& i': { position: 'absolute', width: '2px', height: '2px', backgroundColor: 'currentColor', borderRadius: '50%',
       left: 'calc(50% - 1px)', top: 'calc(50% - 1px)', transform: 'translate(-3px, -3px)', transitionDuration: '155ms',
       transitionProperty: 'transform, box-shadow', boxShadow: '6px 0 currentColor' } },
+  // Keep the same face and keycap mounted. The turned corner unfolds as the keys spread out.
+  fold: { position: 'absolute', bottom: '-1px', right: '-1px', width: '7px', height: '7px',
+    borderTop: '1.6px solid currentColor', borderLeft: '1.6px solid currentColor', borderTopLeftRadius: '5px',
+    opacity: 0, transform: 'scale(.1)', transformOrigin: 'bottom right',
+    transitionProperty: 'opacity, transform', transitionDuration: '145ms', transitionTimingFunction: 'cubic-bezier(.3,0,.2,1)' },
+  turned: { opacity: 1, transform: 'scale(1)' },
+  packFace: { borderRadius: '7px 7px 11px 7px',
+    '& svg': { transform: 'translate(-62%, -1px) scale(.82)' },
+    '& i': { transform: 'translate(-4px, -4px) scaleY(1.35)' } },
   keyboard: { width: '23px', height: '17px', borderRadius: '4px',
     '& svg': { transform: 'translate(-50%, 3px) scaleY(.22)' },
     '& i': { transform: 'translate(-6px,-3px)', boxShadow: '12px 0 currentColor, 3px 0 currentColor, 6px 0 currentColor, 9px 0 currentColor, 0 3px currentColor, 3px 3px currentColor, 6px 3px currentColor, 9px 3px currentColor, 12px 3px currentColor' } },
@@ -115,6 +126,7 @@ const useStyles = makeStyles({
     '& [data-draft-image]': { ...draftPreviewFrame, display: 'inline-block', verticalAlign: 'baseline',
       maxWidth: '100%', marginInlineEnd: '5px' },
     '& [data-draft-image] img': { ...draftPreviewImage, pointerEvents: 'none' },
+    '& [data-draft-image][data-draft-sticker]': { backgroundColor:'transparent', borderRadius:0 },
     [narrow]: { boxSizing: 'border-box', minHeight: '40px', maxHeight: 'min(19dvh, 144px)', fontSize: '16px', lineHeight: '22px', padding: '9px 2px',
       '&:empty::before': { content: '"输入消息"', pointerEvents: 'none', color: tokens.colorNeutralForeground4 },
       '&[data-send-origin]:empty::before': { animationName: {
@@ -132,7 +144,7 @@ const useStyles = makeStyles({
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
 });
 
-type DraftImage = { file: File; sticker?: ImageAttachment; url: string; onShelf?: boolean; width?: number; height?: number; dimensions?: Promise<void> };
+type DraftImage = { chip?: HTMLElement; file: File; sticker?: ImageAttachment; url: string; onShelf?: boolean; width?: number; height?: number; dimensions?: Promise<void> };
 
 function sizeDraftPreview(frame: HTMLElement | null, scale: number, width = 0, height = 0) {
   if (!frame) return;
@@ -355,21 +367,25 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
       if (chip) {
         chip.dataset.draftImage = id;
         chip.contentEditable = 'false';
+        if (sticker) chip.dataset.draftSticker = '';
+        if (sticker?.lottie) entry.chip = chip;
       }
       // 解码在插入时进行：blob 可能先于挂载完成，只靠 load 事件会漏掉尺寸。
       entry.dimensions = decodeImage(file).then(bitmap => {
         if (imageFiles.current.get(id) !== entry) { bitmap.close(); return; }
         entry.width = bitmap.width;
         entry.height = bitmap.height;
-        if (chip) sizeDraftPreview(chip, desktopPreviewScale, bitmap.width, bitmap.height);
+        if (chip) sizeDraftPreview(chip, desktopPreviewScale, sticker?.width ?? bitmap.width, sticker?.height ?? bitmap.height);
         bitmap.close();
         if (entry.onShelf) setDraftImages(Array.from(imageFiles.current, ([key, item]) => ({ id: key, image: item })));
       }).catch(() => undefined);
       if (!chip) continue;
-      const preview = document.createElement('img');
-      preview.src = url;
-      preview.alt = file.name || '待发送图片';
-      chip.append(preview);
+      if (!entry.chip) {
+        const preview = document.createElement('img');
+        preview.src = url;
+        preview.alt = file.name || '待发送图片';
+        chip.append(preview);
+      }
       fragment.append(chip);
     }
     if (mobile) {
@@ -495,12 +511,13 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     icon={panel.mobile ? { className: styles.mobileImageIcon, children: <Image28Regular /> } : <ImageRegular />}
     aria-label="选择图片" title="选择图片" disabled={!isFriend || (panel.mobile && (hasText || draftImages.length >= MAX_MESSAGE_IMAGES))}
     onPointerDown={event => event.preventDefault()} onClick={panel.pickImage} />;
-  const picker = <InputPanel editor={editor} gif={panel.gif} switchTab={panel.setGif}
+  const picker = <InputPanel editor={editor} tab={panel.tab} switchTab={panel.setTab}
     conversationId={conversationId} canSend={canSend} close={panel.close} expand={panel.expand} input={enterEmoji}
     {...(!panel.mobile && { desktop: { className: styles.toolButton, disabled: !isFriend, onOpen: panel.refresh,
       onInsert: (sticker: ImageAttachment, preview: File) => insertImages([preview], sticker) } })} />;
-  const showGif = panel.gif && !hasDraft && !panel.open;
-  const expandButton = panel.open && !hasDraft && (panel.gif || panel.expanded);
+  const showGif = panel.tab === 'gif' && !hasDraft && !panel.open;
+  const showPack = panel.tab === 'packs' && !panel.open;
+  const expandButton = panel.open && !hasDraft && (panel.tab !== 'symbols' || panel.expanded);
   return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer
     onClick={selection ? undefined : focusEditorFromBlank}>
     <div className={styles.split} role="separator" aria-label="调整发送区域高度" aria-orientation="horizontal" tabIndex={0}
@@ -511,6 +528,8 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
       <span className={styles.ellipsis}><ReplyPreview reply={reply} /></span>
       <Button appearance="subtle" size="small" icon={<DismissRegular />} aria-label="取消回复" onClick={onClearReply} />
     </div> : null}
+    {draftImages.map(({id,image}) => image.chip && image.sticker
+      ? createPortal(<DraftSticker item={image.sticker} poster={image.url}/>,image.chip,id) : null)}
     {draftImages.length ? <div className={styles.attachmentStrip} aria-label="待发送图片">
       {draftImages.map(({ id, image }, index) => <div key={id} className={styles.attachmentTile} data-shelf-image={image.onShelf || undefined}
         style={previewSize(image.width ?? 0, image.height ?? 0, mobilePreviewScale) as CSSProperties}>
@@ -535,8 +554,10 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
             if (panel.open) panel.requestKeyboard();
             else panel.show();
           }}>
-          <span aria-hidden data-input-symbol className={mergeClasses(styles.face, showGif && styles.gifFace, panel.open && styles.keyboard)}>
+          <span aria-hidden data-input-symbol className={mergeClasses(styles.face, showGif && styles.gifFace,
+            showPack && styles.packFace, panel.open && styles.keyboard)}>
             <span className={mergeClasses(styles.gifLabel, showGif && styles.gifVisible)}>GIF</span>
+            <span data-sticker-fold className={mergeClasses(styles.fold, showPack && styles.turned)} />
             <i /><svg viewBox="0 0 12 6" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6">
               <path d="M2 1.5 Q6 6.4 10 1.5" />
             </svg>

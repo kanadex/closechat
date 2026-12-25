@@ -34,8 +34,9 @@ export const useSettingsStyles = makeStyles({
     '--setting-inset': '16px', '@container setting-group (max-width: 400px)': { '--setting-inset': '12px' } },
   padded: { gap: '14px', padding: 'var(--setting-inset)' },
   row: { display: 'flex', gap: '14px', alignItems: 'center', boxSizing: 'border-box', minHeight: '56px',
-    padding: '12px 0', marginInline: 'var(--setting-inset)', minWidth: 0,
-    '& + &': { borderTop: '1px solid ' + tokens.colorNeutralStroke2 },
+    position: 'relative', padding: '12px var(--setting-inset)', minWidth: 0,
+    '& + &::before': { content: '""', position:'absolute', top:0, left:'var(--setting-inset)', right:'var(--setting-inset)',
+      height:'1px', backgroundColor:tokens.colorNeutralStroke2, pointerEvents:'none' },
     '@container setting-group (max-width: 400px)': { gap: '8px' } },
   link: { position:'relative',
     ':first-child': { borderTopLeftRadius:tokens.borderRadiusXLarge, borderTopRightRadius:tokens.borderRadiusXLarge },
@@ -44,10 +45,21 @@ export const useSettingsStyles = makeStyles({
     '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
     ':active': { backgroundColor: tokens.colorNeutralBackground2Pressed },
     ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '1px' } },
+  rowPreview: { display:'flex', alignItems:'center', gap:'inherit', minWidth:0, flexGrow:1, textAlign:'start',
+    color:'inherit', font:'inherit', backgroundColor:'transparent', border:0, padding:0, cursor:'pointer',
+    // Let the hit area reach the row edges. The independent action remains above it.
+    '::after': { content:'""', position:'absolute', inset:0 },
+    ':focus-visible': {outline:'none'},
+    ':focus-visible::after': {outline:'2px solid '+tokens.colorBrandStroke1, outlineOffset:'-2px'} },
+  previewable: {
+    ':first-child': { borderTopLeftRadius:tokens.borderRadiusXLarge, borderTopRightRadius:tokens.borderRadiusXLarge },
+    ':last-child': { borderBottomLeftRadius:tokens.borderRadiusXLarge, borderBottomRightRadius:tokens.borderRadiusXLarge },
+    '@media (hover: hover)': { ':has(> button:hover)': { backgroundColor:tokens.colorNeutralBackground2Hover } },
+    ':has(> button:active)': {backgroundColor:tokens.colorNeutralBackground2Pressed} },
   icon: { display: 'flex', flexShrink: 0, fontSize: '22px', color: tokens.colorNeutralForeground2 },
   copy: { display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, gap: '3px', overflowWrap: 'anywhere' },
   hint: { color: tokens.colorNeutralForeground3, lineHeight: '1.55' },
-  action: { flexShrink: 0, display: 'flex', justifyContent: 'end', minWidth: 0,
+  action: { position:'relative', flexShrink: 0, display: 'flex', justifyContent: 'end', minWidth: 0,
     '& [data-choice-trigger]': { width: '188px' },
     '@container setting-group (max-width: 400px)': { '& [data-choice-trigger]': { width: '134px' } } },
   stacked: { '@container setting-group (max-width: 400px)': { flexDirection: 'column', alignItems: 'stretch',
@@ -76,7 +88,8 @@ export function SettingsGroup({ title, rows, children }: { title: string; rows?:
   </section>;
 }
 
-export function SettingRow({ name, title, hint, icon, to, children, stack }: {
+export function SettingRow({ name, title, hint, icon, to, children, stack, onPreview }: {
+  onPreview?: (()=>void) | undefined;
   name?: string; title: string; hint?: ReactNode; icon?: ReactNode; to?: string; children?: ReactNode; stack?: boolean;
 }) {
   const styles = useSettingsStyles();
@@ -84,12 +97,18 @@ export function SettingRow({ name, title, hint, icon, to, children, stack }: {
     <Text weight="medium">{title}</Text>
     {hint ? <Text className={styles.hint} size={200}>{hint}</Text> : null}
   </span>;
-  if (to) return <Link to={to} className={mergeClasses(styles.row, styles.link)}>
+  const contents = <>
     {icon ? <span className={styles.icon} aria-hidden="true">{icon}</span> : null}
-    {copy}<ChevronRightRegular aria-hidden="true" />
+    {copy}
+  </>;
+  if (to) return <Link to={to} className={mergeClasses(styles.row, styles.link)}>
+    {contents}<ChevronRightRegular aria-hidden="true" />
   </Link>;
-  return <div className={mergeClasses(styles.row, stack && styles.stacked)} data-setting-row={name}>
-    {copy}{children ? <div className={styles.action}>{children}</div> : null}
+  return <div className={mergeClasses(styles.row, stack && styles.stacked, onPreview && styles.previewable)} data-setting-row={name}>
+    {onPreview ? <button type="button" className={styles.rowPreview} aria-label={'预览'+title} onClick={onPreview}>
+      {contents}
+    </button> : contents}
+    {children ? <div className={styles.action}>{children}</div> : null}
   </div>;
 }
 

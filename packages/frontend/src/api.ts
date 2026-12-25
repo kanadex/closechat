@@ -73,6 +73,7 @@ export interface FriendRequest {
 }
 
 export interface ConversationSummary {
+  covers?: import('@closechat/shared/protocol').StickerCover[];
   navigation?: import('@closechat/shared/protocol').UnreadNavigation;
   protected_by?: string;
   seq: number;
@@ -163,6 +164,8 @@ export function setAccessToken(token: string): void { accessToken = token; }
 export function hasAccessToken(): boolean { return accessToken.length > 0; }
 
 export function currentAccessToken(): string { return accessToken; }
+
+const messageHeaders = { 'x-closechat-inline-stickers': '1' };
 
 function headersFor(init: RequestInit): Headers {
   const headers = new Headers(init.headers);
@@ -326,7 +329,7 @@ async function authorizeImage(mediaId: string, variant: 'preview' | 'original', 
   const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket | StickerDownloadTicket;
   const mime = ticket.mime ?? 'image/webp';
   if ((sticker ? ('sticker_id' in ticket && ticket.sticker_id) : ('media_id' in ticket && ticket.media_id)) !== mediaId
-      || (mime !== 'image/webp' && (mime !== 'image/gif' || variant !== 'original')) || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
+      || (mime !== 'image/webp' && ((mime !== 'image/gif' && mime !== 'application/x-tgsticker') || variant !== 'original')) || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
       || ticket.size <= 29 || ticket.size > MAX_IMAGE_UPLOAD_BYTES + 29 || !/^[a-f0-9]{64}$/.test(ticket.sha256)) {
     throw new Error('invalid_image_ticket');
   }
@@ -334,7 +337,8 @@ async function authorizeImage(mediaId: string, variant: 'preview' | 'original', 
   const source = sticker ? cacheId : 'source' in ticket && ticket.source
     ? await cacheSource(ticket.source.conversation, ticket.source.seq) : undefined;
   const input = source ? { mediaId: cacheId, variant, digest: ticket.sha256, source,
-    ...(ticket.gif_tag ? { gifTag: ticket.gif_tag } : {}) } : undefined;
+    ...(ticket.gif_tag ? { gifTag: ticket.gif_tag } : {}),
+    ...(ticket.content_tag ? { contentTag: ticket.content_tag } : {}) } : undefined;
   const key = await crypto.subtle.importKey('raw', Uint8Array.from(base64ToBytes(ticket.key)), 'AES-GCM', false, ['decrypt']);
   async function openEnvelope(bytes:Uint8Array<ArrayBuffer>) {
     if (bytes.length !== ticket.size || bytes[0] !== 1) throw new Error('invalid_image_envelope');
@@ -352,21 +356,25 @@ async function authorizeImage(mediaId: string, variant: 'preview' | 'original', 
   return { ticket, cacheId, endpoint, input, open, openEnvelope };
 }
 
-// The sticker library and the message can hold different envelopes for the same GIF.
+// Library and message tickets can refer to the same media with different envelopes.
 // Authorize both references and open only the existing owner's encrypted payload.
-async function cachedGifCopy(target: ImageDownloadTicket | StickerDownloadTicket, cacheId: string,
+async function cachedMediaCopy(target: ImageDownloadTicket | StickerDownloadTicket, cacheId: string,
   authKey: Uint8Array, signal: AbortSignal): Promise<Blob | undefined> {
-  if (!target.gif_tag || !/^[a-f0-9]{64}$/.test(target.gif_tag)) return;
-  const candidates = await mediaCache.originalCandidates(target.size - 29);
+  const tag = target.content_tag ?? target.gif_tag;
+  if (!tag || !/^[a-f0-9]{64}$/.test(tag)) return;
+  const candidates = target.content_tag
+    ? await mediaCache.contentCandidates(target.variant, tag)
+    : await mediaCache.originalCandidates(target.size - 29);
   for (const candidate of candidates) {
     if (candidate.mediaId === cacheId || candidate.digest === target.sha256 ||
-        (candidate.gifTag && candidate.gifTag !== target.gif_tag)) continue;
+        candidate.bytes !== target.size - 29 || (candidate.gifTag && candidate.gifTag !== target.gif_tag)) continue;
     signal.throwIfAborted();
     const sticker = candidate.mediaId.startsWith('sticker/');
     const id = sticker ? candidate.mediaId.slice('sticker/'.length) : candidate.mediaId;
     try {
-      const source = await authorizeImage(id, 'original', authKey, signal, sticker);
-      if (!source.input || source.ticket.mime !== 'image/gif' || source.ticket.size !== target.size ||
+      const source = await authorizeImage(id, target.variant, authKey, signal, sticker);
+      if (!source.input || source.ticket.mime !== target.mime || source.ticket.size !== target.size ||
+          source.ticket.content_tag !== target.content_tag ||
           source.ticket.gif_tag !== target.gif_tag || source.ticket.sha256 !== candidate.digest ||
           source.input.source !== candidate.source) continue;
       const envelope = await mediaCache.read(source.input, signal, true);
@@ -387,6 +395,7 @@ export const api = {
     });
   },
   pluginCommand: (packet: DeviceCiphertext) => call<DeviceCiphertext>(EP.plugins, {
+    headers: messageHeaders,
     method: 'POST', body: JSON.stringify(packet), cache: 'no-store',
   }),
   search: (packet: DeviceCiphertext, signal?: AbortSignal) =>
@@ -394,6 +403,11 @@ export const api = {
   cloudFiles: (body: { scope?: 'all' | 'sent' | 'received'; conversationId?: string; since?: number; until?: number;
     cursor?: string; remove?: string; revision?: string; related?: string; auto?: boolean }, signal?: AbortSignal) =>
     call<{ packet: string }>(EP.cloudFiles, { method: 'POST', body: JSON.stringify(body), signal: signal ?? null, cache: 'no-store' }),
+  stickerPacks: (signal: AbortSignal) => call<DeviceCiphertext>(EP.stickers.packs, {signal, cache:'no-store'}),
+  packDetails: (revision: string, signal: AbortSignal) =>
+    call<DeviceCiphertext>(EP.stickers.pack(revision), {signal, cache:'no-store'}),
+  changePack: (change: import('@closechat/shared/protocol').StickerChange) =>
+    send<DeviceCiphertext>(EP.stickers.packs, change),
   stickerList: (revision?: string, signal?: AbortSignal) => call<{ packet: string }>(EP.stickers.list, {
     cache:'no-store', signal:signal ?? null, headers:revision ? {'x-closechat-stickers':revision} : {},
   }),
@@ -527,14 +541,14 @@ export const api = {
       return { image, envelope };
     }
     const load = async (): Promise<VerifiedImage> => {
-      const cached = input && await mediaCache.read(input, signal, !display && (!sticker || ticket.mime === 'image/gif'));
+      const cached = input && await mediaCache.read(input, signal, !display && (!sticker || !!ticket.content_tag || ticket.mime === 'image/gif'));
       if (cached) {
         try { return { image: await open(cached), envelope: cached }; }
         catch { signal.throwIfAborted(); await mediaCache.evict(cacheId); }
       }
       signal.throwIfAborted();
-      if (input && !display && variant === 'original' && ticket.mime === 'image/gif') {
-        const image = await cachedGifCopy(ticket, cacheId, authKey, signal);
+      if (input && !display && (input.contentTag || (variant === 'original' && ticket.mime === 'image/gif'))) {
+        const image = await cachedMediaCopy(ticket, cacheId, authKey, signal);
         if (image) return { image, envelope: null };
         signal.throwIfAborted();
       }
@@ -551,7 +565,8 @@ export const api = {
     };
     if (!input || display || cacheOnly) return (await load()).image;
     const identity = JSON.stringify([variant, ticket.object_key, ticket.sha256, ticket.size]);
-    const group = input.gifTag ? JSON.stringify(['gif', input.gifTag, ticket.size]) : identity;
+    const tag = input.contentTag ?? input.gifTag;
+    const group = tag ? JSON.stringify([variant,ticket.mime,tag,ticket.size]) : identity;
     return sharedImage(authKey, identity, signal, load, open, group);
   },
   sticker(stickerId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal,
@@ -574,11 +589,11 @@ export const api = {
     const path = EP.conversations.messages(conversationId) + (suffix ? '?' + suffix : '');
     type Page = { messages: HistoryMessage[]; conversation: WireConversation; reading?: { ciphertext: string }; forward_meta?: string;
       has_more: boolean; next_before: number | null; has_newer: boolean; next_after: number | null };
-    if (!generation || query.forward_group) return call<Page>(path,signal ? {signal} : {});
+    if (!generation || query.forward_group) return call<Page>(path, { signal: signal ?? null, headers: messageHeaders });
     const candidates = await mediaCache.historyCandidates(conversationId,generation,query);
     signal?.throwIfAborted();
     const fetchPage = (tags: string[]) => call<Page & {reuse?: {seq:number; tag:string}[]}>(path, {
-      signal:signal ?? null,cache:'no-store',headers:{'x-closechat-history':['v1',...tags].join(',')},
+      signal:signal ?? null,cache:'no-store',headers:{...messageHeaders,'x-closechat-history':['v1',...tags].join(',')},
     });
     let page = await fetchPage(candidates.map(row=>row.tag));
     let restored: HistoryMessage[] = [];
@@ -602,7 +617,7 @@ export const api = {
     if (query.since !== undefined) params.set('since', String(query.since));
     if (query.until !== undefined) params.set('until', String(query.until));
     const suffix = params.toString();
-    return call<WireTrashPage>(EP.messageTrash + (suffix ? '?' + suffix : ''), { signal: signal ?? null, cache: 'no-store' });
+    return call<WireTrashPage>(EP.messageTrash + (suffix ? '?' + suffix : ''), { headers: messageHeaders, signal: signal ?? null, cache: 'no-store' });
   },
   markRead: (conversationId: string, seq: number) => send<{ conversation: WireConversation }>(EP.conversations.read(conversationId), { seq }),
 };

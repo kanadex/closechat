@@ -30,7 +30,8 @@ import { browserTimeZone, formatMessageStamp, normalizeMessageEnding } from '../
 import type { ChatTimeline, TimelineMessage } from './chat-timeline.ts';
 import { ImageFrame, ImageViewer, MediaAccess } from './chat-images.tsx';
 import { buildDisplayRows, readingShift, type RowExtent, type DisplayRow } from './timeline-rows.ts';
-import { bubbleMenuOffset, isBareImageMessage } from './message-presentation.ts';
+import { useLargeEmoji } from '../media/sticker-library.ts';
+import { bubbleMenuOffset, isBareImageMessage, isLargeEmoji } from './message-presentation.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
 
 interface ForwardSourceProfile {
@@ -208,6 +209,7 @@ const useStyles = makeStyles({
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   mediaCopy: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   bubbleImage: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '7px', padding: '9px', width: 'max-content', minWidth: 0 },
+  bigSymbols: { fontSize:'32px',lineHeight:'1.4', backgroundColor:'transparent', padding:'2px' },
   bubbleBare: {
     padding: 0, backgroundColor: 'transparent', borderRadius: 0,
     // 窄屏没有悬浮操作按钮：透明留白保留点按消息菜单的触区，图片本身仍直接打开查看器。
@@ -295,7 +297,15 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const quote = message.reply_to;
   const quoteName = quote?.sender_account_id === accountId ? selfName : peerName;
   const images = placedImages(message);
-  const bareImage = isBareImageMessage(message);
+  const emoji = !message.reply_to && !message.forward_group && !message.protected_by && isLargeEmoji(message.text)
+    && images.every(({attachment}) => attachment.lottie);
+  const large = useLargeEmoji(emoji || !!images[0]?.attachment.lottie);
+  const bareImage = isBareImageMessage(message) && (!images[0]?.attachment.lottie || large);
+  const bigSymbols = emoji && large && !bareImage;
+  const after = (index:number) => {
+    const entry = images[index];
+    return entry ? entry.offset + (entry.attachment.lottie?.alt.length ?? 0) : 0;
+  };
   const forwardSource = message.forward_source;
   const forwardSourceMode = forwardSource?.source_mode
     ?? (forwardSource?.account_username ? 'live' : 'snapshot');
@@ -406,7 +416,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       <div className={mergeClasses(styles.bubbleStack, own && styles.bubbleStackOwn, selectable && styles.selectionStack)}
       >
         <div className={mergeClasses(styles.decorated,own && styles.decoratedOwn)}>
-        <div data-message-bubble="" className={mergeClasses(styles.bubble, hasMenuActions && styles.touchBubble, own && styles.bubbleOwn, images.length > 0 && styles.bubbleImage, bareImage && styles.bubbleBare, contribution.className)}
+        <div data-message-bubble="" className={mergeClasses(styles.bubble, hasMenuActions && styles.touchBubble, own && styles.bubbleOwn, images.some(entry => !entry.attachment.lottie) && !images.some(entry => entry.attachment.lottie) && styles.bubbleImage, bareImage && styles.bubbleBare, bigSymbols && styles.bigSymbols, contribution.className)}
           tabIndex={hasMenuActions ? 0 : undefined} aria-haspopup={hasMenuActions ? 'menu' : undefined}
           onClickCapture={event => {
             if (suppressTap.current) { suppressTap.current = false; event.preventDefault(); event.stopPropagation(); return; }
@@ -488,17 +498,25 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               <span className={styles.ellipsis}>{message.reply_recalled ? '原消息已撤回 ' : ''}<ReplyPreview reply={quote} /></span>
             </Button> : null}
             {images.map(({ attachment, offset }, index) => {
-              const text = message.text.slice(images[index - 1]?.offset ?? 0, offset);
-              return <Fragment key={attachment.id}>
-                {text ? <span data-send-text className={styles.mediaCopy}>{copy(text, images[index - 1]?.offset ?? 0)}</span> : null}
+              const text = message.text.slice(after(index - 1), offset);
+              const sourceId = !sent && attachment.lottie && message.stickerSources?.[index];
+              const preview = sourceId ? {...attachment,id:sourceId} : attachment;
+              // A pack preview and the committed attachment have different media IDs.
+              // Keep the placement mounted across ACK. Removing its box even within
+              // one commit lets WebKit clamp the scroller before the replacement.
+              const item = attachment.lottie;
+              const slot = item ? 'sticker:' + item.pack + ':' + item.item : attachment.id;
+              return <Fragment key={slot + ':' + index}>
+                {text ? <span data-send-text className={styles.mediaCopy}>{copy(text, after(index - 1))}</span> : null}
                 <MediaAccess.Provider value={props.mediaTicket??contribution.temporary?.ticket}>
-                {sent && props.onOpenImage ? <ImageFrame attachment={attachment} passive={selecting} onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
-                  : <ImageFrame attachment={attachment} />}
+                {sent && props.onOpenImage ? <ImageFrame attachment={attachment} passive={selecting} inline={!!attachment.lottie && !bareImage}
+                  onOpen={() => props.onOpenImage!(attachment.id, message.seq)} />
+                  : <ImageFrame attachment={preview} inline={!!attachment.lottie && !bareImage} />}
                 </MediaAccess.Provider>
               </Fragment>;
             })}
-            {message.text.length > (images.at(-1)?.offset ?? 0) ? <span data-send-text className={styles.mediaCopy}>
-              {copy(message.text.slice(images.at(-1)?.offset ?? 0), images.at(-1)?.offset ?? 0)}
+            {message.text.length > after(images.length - 1) ? <span data-send-text className={styles.mediaCopy}>
+              {copy(message.text.slice(after(images.length - 1)), after(images.length - 1))}
             </span> : null}
           </>}
         </div>
@@ -541,11 +559,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
       {!message.protected_by && props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
       {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
-        {attachment.presentation === 'sticker'
+        {attachment.lottie ? '查看贴纸 ' + attachment.lottie.alt : attachment.presentation === 'sticker'
           ? images.length === 1 ? '查看动画表情' : '查看第 ' + (index + 1) + ' 个动画表情'
           : images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
       </MenuItem> : null)}
-      {sent && !message.protected_by && props.onCollectSticker ? images.map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
+      {sent && !message.protected_by && props.onCollectSticker ? images.filter(entry => !entry.attachment.lottie).map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
         icon={<StickerAddRegular />} onClick={() => props.onCollectSticker?.(attachment.id)}>
         {images.length === 1 ? '添加到表情' : '添加第 ' + (index + 1) + ' 张到表情'}
       </MenuItem>) : null}
@@ -707,6 +725,64 @@ export interface MessageListViewProps {
   onOpenGroup: (groupId: string) => void;
 }
 
+// Keep viewer transitions local. A click must not reconcile the entire timeline or
+// mark hidden messages read while the exit animation is still covering the scroller.
+type ViewerHandle = { open(id: string, seq: number): void };
+const TimelineViewer = forwardRef<ViewerHandle, {
+  container: React.RefObject<HTMLDivElement>;
+  timeline: ChatTimeline;
+  rows: readonly DisplayRow[];
+  onCollectSticker: MessageListViewProps['onCollectSticker'];
+}>(function TimelineViewer({container, timeline, rows, onCollectSticker}, ref) {
+  const [viewer, setViewer] = useState<{ id: string; seq: number; open: boolean }>();
+  useImperativeHandle(ref, () => ({open: (id, seq) => setViewer({id,seq,open:true})}), []);
+  const covered = !!viewer;
+  const reportWindow = timeline.reading.reportWindow;
+  const trackUnread = timeline.reading.tracking;
+  useLayoutEffect(() => {
+    const root = container.current;
+    if (!root || !trackUnread || covered || timeline.phase !== 'ready') return;
+    const intersecting = new Set<HTMLElement>();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const node = entry.target as HTMLElement;
+        if (entry.isIntersecting && entry.intersectionRect.height > 0) intersecting.add(node);
+        else intersecting.delete(node);
+      }
+      const incoming: number[] = [];
+      let first = Infinity, last = 0;
+      for (const node of intersecting) {
+        const seq = Number(node.dataset.seq);
+        if (!node.isConnected || !Number.isSafeInteger(seq) || seq <= 0 || seq === Number.MAX_SAFE_INTEGER) continue;
+        first = Math.min(first, seq);
+        last = Math.max(last, seq);
+        if (node.hasAttribute('data-incoming')) incoming.push(seq);
+      }
+      if (last) reportWindow({ first, last, incoming });
+    }, { root, rootMargin: '-8px 0px', threshold: [0, 0.01] });
+    for (const node of root.querySelectorAll<HTMLElement>('[data-message-at][data-seq]')) observer.observe(node);
+    return () => observer.disconnect();
+  }, [reportWindow, rows, timeline.phase, trackUnread, covered, container]);
+
+  const viewed=viewer && timeline.messages.find(message=>message.seq===viewer.seq);
+  const viewerTicket=useDisplayTicket(viewed);
+  const unavailable=Boolean((viewer && !viewed) || viewed?.is_recalled || (viewed?.protected_by && !viewerTicket));
+  useLayoutEffect(() => {
+    if (!viewer) return;
+    const close = () => setViewer(undefined);
+    window.addEventListener('closechat:invalidate', close);
+    if (unavailable) close();
+    return () => window.removeEventListener('closechat:invalidate', close);
+  }, [unavailable, viewer]);
+  if (!viewer || unavailable || !viewed) return null;
+  const media = placedImages(viewed).find(({attachment}) => attachment.id === viewer.id)?.attachment;
+  return <MediaAccess.Provider value={viewerTicket}>
+    <ImageViewer key={viewer.id} id={viewer.id} open={viewer.open} sticker={media?.presentation === 'sticker'}
+      onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)}
+      {...(!viewed.protected_by && media && !media.lottie && onCollectSticker ? { onCollect: () => onCollectSticker(viewer.id) } : {})} />
+  </MediaAccess.Provider>;
+});
+
 export const MessageListView = forwardRef<MessageListHandle, MessageListViewProps>(function MessageListView(props, ref) {
   const { timeline, conversation, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
   const styles = useStyles();
@@ -716,7 +792,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const container = useRef<HTMLDivElement>(null);
   const [target, setTarget] = useState<number>();
   const [highlight, setHighlight] = useState<number>();
-  const [viewer, setViewer] = useState<{ id: string; seq: number; open: boolean }>();
+  const viewer = useRef<ViewerHandle>(null);
   const focusedTarget = useRef<number>();
   const lastScrollTop = useRef(0);
   // A scrollTop write cancels the native fling and the iOS rubber band. These refs keep the
@@ -826,32 +902,6 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     return [edge, ...body];
   }, [timeline.hasOlder, timeline.messages]);
   const floating = useTimelineClock(container, rows, now);
-  const reportWindow = timeline.reading.reportWindow;
-  const trackUnread = timeline.reading.tracking;
-  useLayoutEffect(() => {
-    const root = container.current;
-    if (!root || !trackUnread || viewer?.open || timeline.phase !== 'ready') return;
-    const intersecting = new Set<HTMLElement>();
-    const observer = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const node = entry.target as HTMLElement;
-        if (entry.isIntersecting && entry.intersectionRect.height > 0) intersecting.add(node);
-        else intersecting.delete(node);
-      }
-      const incoming: number[] = [];
-      let first = Infinity, last = 0;
-      for (const node of intersecting) {
-        const seq = Number(node.dataset.seq);
-        if (!node.isConnected || !Number.isSafeInteger(seq) || seq <= 0 || seq === Number.MAX_SAFE_INTEGER) continue;
-        first = Math.min(first, seq);
-        last = Math.max(last, seq);
-        if (node.hasAttribute('data-incoming')) incoming.push(seq);
-      }
-      if (last) reportWindow({ first, last, incoming });
-    }, { root, rootMargin: '-8px 0px', threshold: [0, 0.01] });
-    for (const node of root.querySelectorAll<HTMLElement>('[data-message-at][data-seq]')) observer.observe(node);
-    return () => observer.disconnect();
-  }, [reportWindow, rows, timeline.phase, trackUnread, viewer?.open]);
   const mediaTarget = useRef<string | undefined>(undefined);
   const jumpTo = useCallback((seq: number, media?: string) => {
     discardShift();
@@ -1185,7 +1235,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       void navigator.clipboard.writeText(normalizeMessageEnding(message.text, true)).then(() => toast.success('已复制消息'))
         .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
     },
-    openImage: (id: string, seq: number) => setViewer({ id, seq, open: true }),
+    openImage: (id: string, seq: number) => viewer.current?.open(id, seq),
     quote: (sourceSeq: number, targetSeq: number) => { props.onQuoteJump(sourceSeq); jumpTo(targetSeq); },
   }), [jumpTo, props.onQuoteJump, toast]);
 
@@ -1214,17 +1264,6 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       {...(props.onCollectSticker ? { onCollectSticker: props.onCollectSticker } : {})} />;
   }
 
-  const viewed=viewer && timeline.messages.find(message=>message.seq===viewer.seq);
-  const viewerTicket=useDisplayTicket(viewed);
-  const unavailable=Boolean((viewer && !viewed) || viewed?.is_recalled || (viewed?.protected_by && !viewerTicket));
-  useLayoutEffect(() => {
-    if (!viewer) return;
-    const close = () => setViewer(undefined);
-    window.addEventListener('closechat:invalidate', close);
-    if (unavailable) close();
-    return () => window.removeEventListener('closechat:invalidate', close);
-  }, [unavailable, viewer]);
-
   const empty = timeline.phase === 'ready' && timeline.messages.length === 0;
 
   return <>
@@ -1248,9 +1287,6 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     </div>
     {timeline.pageError ? <ErrorState message={timeline.pageError.message}
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}
-    {viewer && !unavailable ? <MediaAccess.Provider value={viewerTicket}><ImageViewer key={viewer.id} id={viewer.id} open={viewer.open}
-      sticker={!!viewed && placedImages(viewed).some(({ attachment }) => attachment.id === viewer.id && attachment.presentation === 'sticker')}
-      onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)}
-      {...(!viewed?.protected_by && props.onCollectSticker ? { onCollect: () => props.onCollectSticker!(viewer.id) } : {})} /></MediaAccess.Provider> : null}
+    <TimelineViewer ref={viewer} container={container} timeline={timeline} rows={rows} onCollectSticker={props.onCollectSticker} />
   </>;
 });

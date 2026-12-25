@@ -5,11 +5,13 @@
  */
 import { memo, useDeferredValue, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Button, PopoverSurface, PopoverTrigger, SkeletonItem, Spinner, Text, Tooltip, makeStyles, mergeClasses, tokens,
+  Button, PopoverSurface, PopoverTrigger, Spinner, Text, Tooltip, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
 import { DeleteRegular, DismissRegular, StickerAddRegular, StickerRegular } from '@fluentui/react-icons';
 import { MAX_GIF_AUTO_BYTES, imageTypes, imageSelectionError, MAX_STICKERS_PER_ACCOUNT, type ImageAttachment, type StickerList } from '@closechat/shared/protocol';
-import { api, mediaReadDelay } from '../api.ts';
+import { PackPanel } from './sticker-settings.tsx';
+import { readsFor, StickerSkeleton } from '../media/sticker-assets.tsx';
+import { api } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
 import { prepareAndUploadSticker } from '../image-upload.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
@@ -69,20 +71,6 @@ const useStyles = makeStyles({
     cursor: 'pointer', fontSize: tokens.fontSizeBase100 },
 });
 
-const stickerReads = new WeakMap<Uint8Array, MediaScheduler>();
-mediaCache.onImagesCleared(cutoff => {
-  const key = sessionStore.get().device?.authKey;
-  if (key) stickerReads.get(key)?.clearBefore(cutoff);
-});
-function readsFor(authKey: Uint8Array): MediaScheduler {
-  let reads = stickerReads.get(authKey);
-  if (!reads) {
-    reads = new MediaScheduler((stickerId, variant, signal, reserve, display, cacheOnly) =>
-      api.sticker(stickerId, variant, authKey, signal, reserve, display, cacheOnly), mediaReadDelay);
-    stickerReads.set(authKey, reads);
-  }
-  return reads;
-}
 
 type Region = 'away' | 'near' | 'visible';
 
@@ -125,33 +113,6 @@ type GridProps = {
   choose: (sticker: LibraryItem, preview?: Blob) => void;
 };
 
-// 输入只用于还原固定大小的位图，不能向样式传递任意路径、标记或远程地址。
-function outlineMask(encoded: string | undefined) {
-  if (!encoded || !/^[A-Za-z0-9+/]{96}$/.test(encoded)) return;
-  const bits = atob(encoded);
-  const on = (i: number) => bits.charCodeAt(i >> 3) & (128 >> (i & 7));
-  let path = '';
-  for (let y = 0; y < 24; y++) {
-    for (let x = 0; x < 24;) {
-      if (!on(y * 24 + x)) { x++; continue; }
-      const start = x++;
-      while (x < 24 && on(y * 24 + x)) x++;
-      path += 'M' + start + ' ' + y + 'h' + (x - start) + 'v1h-' + (x - start) + 'Z';
-    }
-  }
-  if (!path) return;
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" preserveAspectRatio="none"><path d="' + path + '"/></svg>';
-  return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
-}
-
-const StickerSkeleton = memo(function StickerSkeleton({ item }: { item: LibraryItem }) {
-  const ratio = item.width / item.height;
-  const mask = outlineMask(item.outline);
-  return <SkeletonItem as="span" animation="wave" aria-hidden data-sticker-outline={mask ? 'alpha' : 'bounds'}
-    style={{ pointerEvents: 'none', width: Math.min(1, ratio) * 100 + '%', height: Math.min(1, 1 / ratio) * 100 + '%',
-      maskImage: mask, WebkitMaskImage: mask, maskSize: '100% 100%', WebkitMaskSize: '100% 100%',
-      borderRadius: mask ? 0 : tokens.borderRadiusMedium }} />;
-});
 
 // 行的高度由四列等宽和间距决定，观察范围与图像是否就绪无关。
 function StickerRow({ items, ...props }: GridProps & { items: LibraryItem[] }) {
@@ -215,7 +176,7 @@ const StickerTile = memo(function StickerTile({ sticker, managing, disabled, cho
   useLayoutEffect(() => {
     const promoted = visible && !priority.current;
     priority.current = visible;
-    if (promoted && authKey) stickerReads.get(authKey)?.pump();
+    if (promoted && authKey) readsFor(authKey).pump();
   }, [visible, authKey]);
   useEffect(() => {
     if (!authKey) return;
@@ -259,10 +220,11 @@ type PickerProps = {
   onClose?: () => void;
   onOpen?: () => void;
   gif: boolean;
+  packs: boolean;
   renderPanel: (library: ReactNode, present: boolean) => ReactNode;
 };
 
-export function StickerPicker({ conversationId, canSend, disabled = false, className = '', onInsert, onClose, onOpen, gif, renderPanel }: PickerProps) {
+export function StickerPicker({ conversationId, canSend, disabled = false, className = '', onInsert, onClose, onOpen, gif, packs, renderPanel }: PickerProps) {
   const styles = useStyles();
   const toast = useAppToast();
   const authKey = useStore(sessionStore).device?.authKey;
@@ -271,7 +233,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
   const observe = useMemo(() => observeLibrary(embedded), [embedded]);
   const [open, setOpen] = useState(embedded);
   const present = useDeferredValue(open);
-  const setting = useMessagePreferences(open && gif && !embedded);
+  const setting = useMessagePreferences(open && (gif || packs) && !embedded);
   const direct = embedded || !!setting.value?.desktop_sticker_direct;
   const ready = embedded || !!setting.value;
   const { stickers, loading, loadError, load } = useStickerLibrary(open && gif);
@@ -284,7 +246,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
 
   useEffect(() => () => { uploadAbort.current?.abort(); }, []);
 
-  useEffect(() => { if (open && gif) setManaging(false); }, [open, gif]);
+  useEffect(() => { if (open) setManaging(false); }, [open, gif, packs]);
 
   async function sendSticker(sticker: ImageAttachment) {
     if (!canSend) return;
@@ -334,7 +296,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
   const chooseRef = useRef<GridProps['choose']>(() => {});
   useLayoutEffect(() => {
     chooseRef.current = (sticker, image) => {
-      if (managing) setPendingDelete(sticker);
+      if (managing && !sticker.lottie) setPendingDelete(sticker);
       else if (direct) void sendSticker(sticker);
       else if (image && onInsert) {
         onInsert(sticker, new File([image], '表情', { type: image.type }));
@@ -394,7 +356,10 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
         </button> : null}
   </>;
   const panel = renderPanel(<div className={embedded ? styles.embedded : styles.desktop}
-    data-sticker-panel aria-label="表情库">{library}</div>, contentReady);
+    data-sticker-panel aria-label={packs ? '贴纸' : '表情库'}>{packs && contentReady
+      ? <PackPanel mobile={embedded} disabled={!canSend || !ready} choose={choose}
+          failed={setting.failed} retry={setting.retry} close={() => { setOpen(false); onClose?.(); }} />
+      : library}</div>, contentReady);
   return <>
     {embedded ? panel :
     <AppPopover open={open} unstable_disableAutoFocus onOpenChange={(_, data) => {

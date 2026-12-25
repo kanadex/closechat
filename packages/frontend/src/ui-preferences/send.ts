@@ -44,7 +44,7 @@ export function useSendMode() {
 }
 
 export const inputTabKey = 'closechat.ui-input-tab.v1';
-export type InputTab = 'symbols' | 'gif';
+export type InputTab = 'symbols' | 'gif' | 'packs';
 
 export function createInputTabPreferences(storage: () => SendStorage | undefined) {
   let current: InputTab = 'symbols';
@@ -58,7 +58,8 @@ export function createInputTabPreferences(storage: () => SendStorage | undefined
   function refresh() {
     if (memoryOnly) return;
     try {
-      update(storage()?.getItem(inputTabKey) === 'gif' ? 'gif' : 'symbols');
+      const tab = storage()?.getItem(inputTabKey);
+      update(tab === 'gif' || tab === 'packs' ? tab : 'symbols');
     } catch { /* 禁用站点存储时保留本页选择。 */ }
   }
   refresh();
@@ -70,7 +71,7 @@ export function createInputTabPreferences(storage: () => SendStorage | undefined
       return () => { listeners.delete(listener); };
     },
     set(tab: InputTab) {
-      if (tab !== 'symbols' && tab !== 'gif') return;
+      if (tab !== 'symbols' && tab !== 'gif' && tab !== 'packs') return;
       try {
         const target = storage();
         target?.setItem(inputTabKey, tab);
@@ -85,7 +86,7 @@ const inputTabs = createInputTabPreferences(() => typeof window === 'undefined' 
 
 export function useInputTab() {
   const tab = useSyncExternalStore(inputTabs.subscribe, inputTabs.get, () => 'symbols' as const);
-  return { gif: tab === 'gif', setGif: (gif: boolean) => inputTabs.set(gif ? 'gif' : 'symbols'), refresh: inputTabs.refresh };
+  return { tab, setTab: inputTabs.set, refresh: inputTabs.refresh };
 }
 
 export interface EnterKey {

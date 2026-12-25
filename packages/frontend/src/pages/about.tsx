@@ -317,6 +317,16 @@ export function AboutPage() {
           </div>
         </SettingsGroup>
       </div>
+      <div className={styles.section}>
+        <SettingsGroup title="贴纸美术">
+          <Text size={200} className={styles.hint}>
+            部分图形基于 <a href="https://github.com/jdecked/twemoji" target="_blank" rel="noreferrer noopener">Twemoji</a>
+            {' '}© Twitter, Inc. and other contributors，按{' '}
+            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer noopener">CC BY 4.0</a>
+            {' '}使用。调整了颜色、轮廓与图层，并制作了动画。
+          </Text>
+        </SettingsGroup>
+      </div>
     </div>
   </div>;
 }

@@ -6,7 +6,13 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { type ServerFrame } from '@closechat/shared/protocol';
 import { deliverDevices, openDeviceValue } from './secure-projection.ts';
-import { invalidateStickers } from './stores.ts';
+import { invalidateStickers as invalidateGif } from './stores.ts';
+import { invalidatePacks } from './media/sticker-library.ts';
+
+function invalidateStickers() {
+  invalidateGif();
+  invalidatePacks();
+}
 import { sessionStore } from './stores.ts';
 import { record } from './plugins/runtime.ts';
 import { sharedChat } from './session-channel.ts';

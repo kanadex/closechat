@@ -1,3 +1,4 @@
+import { CoveredText } from '../pages/chat-images.tsx';
 /** Each active contribution owns its interaction state. Host tickets stay inside this scope. */
 import {createContext,useContext,useLayoutEffect,useState,useEffect,useRef,useMemo,type ReactNode} from 'react';
 import {Button,Input,DialogActions,DialogBody,DialogContent,DialogSurface,DialogTitle,Field,MenuItem,MenuList,
@@ -308,7 +309,7 @@ function WithheldPreview({provider}: {provider:string}) {
 
 export function ReplyPreview({reply}: {reply:MessageReplyHeader}) {
   if (reply.protected_by) return <WithheldPreview provider={reply.protected_by} />;
-  return <>{reply.reply_media ? mediaSummaryLabel(reply.reply_media) + ' ' : ''}{reply.quote_text}</>;
+  return <>{reply.reply_media ? mediaSummaryLabel(reply.reply_media) + ' ' : ''}<CoveredText text={reply.quote_text} covers={reply.covers} /></>;
 }
 
 export function useDisplayTicket(message:TimelineMessage|undefined) {

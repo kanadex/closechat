@@ -13,7 +13,7 @@ import {
   type Presence, type ServerFrame,
 } from '@closechat/shared/protocol';
 import { messageContent, type DeviceKeyStore, type MessageStore, type StoredConversationState, type StoredMessage } from '@closechat/shared/chat-store';
-import { projectAvatar, projectConversation as projectWire, sealValue as sealWire } from '@closechat/shared/projection';
+import { projectMessageContent, projectAvatar, projectConversation as projectWire, sealValue as sealWire } from '@closechat/shared/projection';
 import { MemoryPresence, type PresenceStore } from './presence.ts';
 
 export interface Authenticator {
@@ -41,6 +41,7 @@ export interface GatewayOptions {
 }
 
 interface Session {
+  inlineStickers: boolean;
   accountId: string;
   deviceId: string;
   socket: WebSocket;
@@ -328,6 +329,7 @@ export class ChatGateway {
     const existing = this.byDevice.get(frame.device_id);
     if (existing && existing.socket !== socket) existing.socket.close(4402, 'replaced_by_new_connection');
     const session: Session = {
+      inlineStickers: frame.inline_stickers === true,
       ...(resolved.login?{login:resolved.login}:{}), accountId: resolved.accountId, deviceId: frame.device_id, socket, alive: true,
       windowStart: this.now(), windowCount: 0, offered: new Set(),
       wireId: randomBytes(8).readBigInt64LE(), salt: randomBytes(8).readBigInt64LE(), lastMsgId: 0n, lastSeq: -1,
@@ -471,9 +473,10 @@ export class ChatGateway {
     }
   }
 
-  private async seal(message: StoredMessage, deviceId: string) {
+  private async seal(message: StoredMessage, deviceId: string, inlineStickers: boolean) {
     const store = this.options.store;
-    const content = store.projectedContent ? await store.projectedContent(message,deviceId) : messageContent(message);
+    const projected = store.projectedContent ? await store.projectedContent(message,deviceId) : messageContent(message);
+    const content = projectMessageContent(projected, inlineStickers);
     return this.options.keys
       .sealForDevice(deviceId, Buffer.from(JSON.stringify(content), 'utf8'))
       .then(ciphertext => ({ciphertext, ...(store.historyTag ? {cache_tag:store.historyTag(message, deviceId, content)} : {})}))
@@ -706,8 +709,8 @@ export class ChatGateway {
     const messages: DeliveredMessage[] = [];
     const store = this.options.store;
     const sealedRows = store.sealHistoryForDevice
-      ? await store.sealHistoryForDevice(batch, session.deviceId, new Set())
-      : await Promise.all(batch.map(message => this.seal(message, session.deviceId)));
+      ? await store.sealHistoryForDevice(batch, session.deviceId, new Set(), session.inlineStickers)
+      : await Promise.all(batch.map(message => this.seal(message, session.deviceId, session.inlineStickers)));
     if (sealedRows.length !== batch.length || sealedRows.some(row => !row?.ciphertext)) {
       this.fail(session.socket, 'internal', requestId, 'Delivery projection failed');
       session.socket.close(1013, 'sync_failed');

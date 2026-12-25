@@ -6,7 +6,12 @@ import { placedImages, type MessageContent } from '@closechat/shared/protocol';
  * Multi-image, captioned, quoted, and text-only messages keep the bubble.
  */
 export function isBareImageMessage(message: Pick<MessageContent, 'text' | 'attachment' | 'inline_media' | 'reply_to'>): boolean {
-  return placedImages(message).length === 1 && message.text.length === 0 && !message.reply_to;
+  const images = placedImages(message);
+  return images.length === 1 && (message.text.length === 0 || images[0]?.attachment.lottie?.alt === message.text) && !message.reply_to;
+}
+const shortEmoji = /^(?:\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200d\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20e3){1,3}$/u;
+export function isLargeEmoji(text: string) {
+  return text.length <= 96 && shortEmoji.test(text);
 }
 type Bounds = { top: number; bottom: number };
 

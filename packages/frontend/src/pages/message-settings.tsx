@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Field, Input, Spinner, Switch, Text, makeStyles, tokens } from '@fluentui/react-components';
-import { DeleteRegular } from '@fluentui/react-icons';
+import { DeleteRegular, StickerRegular } from '@fluentui/react-icons';
 import { api, describeError } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
 import type { SearchPreferences } from '@closechat/shared/protocol';
@@ -126,9 +126,10 @@ export function MessageSettingsPage() {
         <SettingRow to="/settings/messages/trash" icon={<DeleteRegular />} title="消息回收站" hint="按会话和日期查看、恢复已删除的消息" />
       </SettingsGroup>
       <SettingsGroup title="发送" rows>
+        <SettingRow to="/settings/messages/stickers" icon={<StickerRegular />} title="贴纸与表情" hint="热门表情、我的贴纸包和显示方式" />
         <SettingRow name="desktop-sticker-direct" title="桌面端点击表情直接发送"
           hint={value && !value.sticker_setting_available ? '服务器升级后可修改。当前点击表情会插入输入框。'
-            : '关闭时插入输入框。手机端点击 GIF 栏中的表情始终直接发送。'}>
+            : '关闭时插入输入框。手机端点击 GIF 或贴纸始终直接发送。'}>
           {failed ? <Button onClick={retry}>重新加载</Button> :
             <Switch aria-label="桌面端点击表情直接发送" checked={!!value?.desktop_sticker_direct}
               disabled={saving || !value?.sticker_setting_available} onChange={(_, data) => void save({ desktop_sticker_direct: data.checked })} />}

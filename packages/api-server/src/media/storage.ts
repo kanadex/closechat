@@ -63,7 +63,7 @@ export function sameMediaVariants(a: VariantInfo, b: VariantInfo) {
 }
 
 function objectKey(key: string): string {
-  if (!validKey.test(key)) throw new Error('invalid_media_key');
+  if (!validKey.test(key) && !/^packs\/[a-f0-9]{64}\/(?:original|preview)\.enc$/.test(key)) throw new Error('invalid_media_key');
   return key;
 }
 
@@ -449,6 +449,23 @@ export class MediaStorage {
 
   isLocal(backendId: string): boolean {
     return backendId === this.local.id;
+  }
+
+  /** Concurrent pack readers keep the first atomic publication, including its random nonce. */
+  async localPackObject(key: string, size: number, create: () => Buffer) {
+    let bytes = await this.local.get(key, size);
+    if (!bytes) {
+      const fresh = create();
+      try {
+        await this.local.put(key, fresh);
+        bytes = fresh;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        bytes = await this.local.get(key, size);
+        if (!bytes) throw error;
+      }
+    }
+    return { backend: this.local.id, bytes };
   }
 
   async writeLocal(key: string, bytes: Buffer): Promise<void> {

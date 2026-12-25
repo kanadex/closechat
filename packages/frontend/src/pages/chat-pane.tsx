@@ -177,7 +177,8 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         message_upgrade_pending: '图片与引用功能尚未启用，请联系部署者完成升级',
       };
       const inline: Record<string, string> = {
-        invalid_attachment: '这张图片已失效，请重新选择图片',
+        invalid_attachment: item.content.inline_media?.some(m => m.attachment.lottie)
+          ? '贴纸发送失败' : '附件已失效，请点击重试',
         quota_exceeded: '云空间不足，请到文件中清理后重试',
         invalid_image: '图片无法解码或超过尺寸限制，请重新选图',
         image_canvas_unavailable: '无法创建图片画布，请关闭其他页面后重试',
@@ -185,7 +186,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         invalid_reply: '原消息已无法引用，请取消引用后重发',
       };
       if (blocking[code]) setBlocking(blocking[code]);
-      else if (inline[code]) toast.error(inline[code], code);
+      else if (inline[code]) toast.notify('error',inline[code]);
       else toast.error(item.stage === 'upload' ? '图片发送失败' : '消息发送失败', code);
     }
   }), [toast]);

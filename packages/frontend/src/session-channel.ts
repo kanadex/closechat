@@ -1,6 +1,6 @@
 /* Connects a tab to the origin's session owner and exposes the chat transport to React. */
 import { mergeSummaryPage, type ImageAttachment, type SendMessageBody, type ServerFrame } from '@closechat/shared/protocol';
-import type { DraftToSend, OutboxView, PendingUpload } from './outbox.ts';
+import { prepareDraft, projectStickerPreviews, stickerPreviews, type DraftToSend, type OutboxView, type PendingUpload } from './outbox.ts';
 import { ApiError } from './api.ts';
 import { randomUuid } from './platform-crypto.ts';
 import type { OwnerEvent, OwnerRequest } from './session-owner.ts';
@@ -21,6 +21,7 @@ const frames = new Set<(frame: ServerFrame) => void>();
 const outboxListeners = new Set<(items: OutboxView[]) => void>();
 const ackListeners = new Set<(clientMsgId: string, seq: number) => void>();
 let outboxSnapshot: OutboxView[] = [];
+const previews = new Map<string,ReturnType<typeof stickerPreviews>>();
 let snapshot: Extract<ServerFrame, { type: 'sync.response' }> | undefined;
 let bootRequest: Extract<RequestBody, { type: 'boot' }> | undefined;
 
@@ -41,13 +42,16 @@ function receive(event: OwnerEvent) {
     for (const listener of frames) listener(event.frame);
     return;
   }
-  if (event.type === 'outbox-ack') { for (const listener of ackListeners) listener(event.clientMsgId, event.seq); return; }
+  if (event.type === 'outbox-ack') { previews.delete(event.clientMsgId); for (const listener of ackListeners) listener(event.clientMsgId, event.seq); return; }
   if (event.type === 'outbox') {
-    outboxSnapshot = event.items;
-    for (const listener of outboxListeners) listener(event.items);
+    outboxSnapshot = event.items.map(item=>{
+      if (item.stickerSources) previews.delete(item.id);
+      return projectStickerPreviews(item,previews.get(item.id));
+    });
+    for (const listener of outboxListeners) listener(outboxSnapshot);
     return;
   }
-  if (event.type === 'session' && !event.session) { snapshot = undefined; outboxSnapshot = []; }
+  if (event.type === 'session' && !event.session) { snapshot = undefined; outboxSnapshot = []; previews.clear(); }
   for (const listener of sessionEvents) listener(event);
 }
 
@@ -130,8 +134,11 @@ export const sharedChat = {
     return () => { frames.delete(listener); };
   },
   reconnectNow() { void requestOwner({ type: 'reconnect' }).catch(() => undefined); },
-  enqueue(conversationId: string, clientMsgId: string, draft: DraftToSend): Promise<void> {
-    return requestOwner({ type: 'enqueue', conversationId, clientMsgId, draft });
+  async enqueue(conversationId: string, clientMsgId: string, draft: DraftToSend): Promise<void> {
+    const prepared = prepareDraft(draft);
+    if (prepared.symbols) previews.set(clientMsgId,stickerPreviews(prepared));
+    try { await requestOwner({ type: 'enqueue', conversationId, clientMsgId, draft:prepared }); }
+    catch (error) { previews.delete(clientMsgId); throw error; }
   },
   retryOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-retry', clientMsgId }); },
   async entryBytes(clientMsgId: string): Promise<PendingUpload[]> {
@@ -177,7 +184,10 @@ export const sharedChat = {
   uploadFailed(clientMsgId: string, code: string): Promise<void> {
     return requestOwner({ type: 'upload-failed', clientMsgId, lease:leases.get(clientMsgId)??'', code });
   },
-  discardOutbox(clientMsgId: string): Promise<void> { return requestOwner({ type: 'outbox-discard', clientMsgId }); },
+  async discardOutbox(clientMsgId: string): Promise<void> {
+    await requestOwner({ type: 'outbox-discard', clientMsgId });
+    previews.delete(clientMsgId);
+  },
   markVisible(conversationId: string, pivot: number, visible: number[]) {
     const id = randomUuid();
     void requestOwner({ type: 'view', conversationId, pivot, visible }, id).catch(() => receive({

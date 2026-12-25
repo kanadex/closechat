@@ -39,11 +39,13 @@ function imageList(content: MessageContent): ImageAttachment[] {
 /** 卡片与回收站都用这一份文本：图片只留类型，正文折叠空白。 */
 export function forwardItemText(content: MessageContent): string {
   if (content.forward_group) return '聊天记录';
+  if (imageList(content).some(image => image.lottie)) return content.text;
   const label = mediaSummaryLabel(mediaSummaryType(imageList(content)));
   return ((label ? label + ' ' : '') + content.text).replace(/\s+/g, ' ').trim();
 }
 
 export function forwardItemBody(item: Pick<ForwardGroupItem, 'text' | 'images'>): string {
+  if (item.images.some(image => image.lottie)) return item.text;
   const label = mediaSummaryLabel(mediaSummaryType(item.images));
   if (!label) return item.text;
   if (item.text === label) return '';
@@ -127,6 +129,7 @@ export function buildForwardGroup(input: GroupBuildInput): GroupBuildResult {
       at: source.at,
       avatar: source.senderAvatar ?? null,
       images,
+      ...(images.some(image => image.lottie) ? {offsets: placedImages(source.content).map(entry => entry.offset)} : {}),
       ...(nested ? { nested } : {}),
     };
   });

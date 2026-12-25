@@ -1,3 +1,4 @@
+import { CoveredText } from './chat-images.tsx';
 /*
  * The shared conversation rows: the message sidebar and the forward-target dialog both use
  * the same avatar, summary and unread markup. Selection in dialogs uses Fluent List's own
@@ -65,7 +66,10 @@ function ConversationIdentity({ conversation, accountId, now, avatarButton, onPr
       <Text size={200} className={mergeClasses(styles.ellipsis, styles.compactHidden)} style={{ color: tokens.colorNeutralForeground3 }}>
         {conversation.unread > 0 && Boolean(conversation.last_message?.navigation?.reply)
           ? <span data-unread-reply="" style={{ color: tokens.colorPaletteRedForeground1, fontWeight: tokens.fontWeightSemibold, marginInlineEnd: 4 }}>[有新回复]</span> : null}
-        {summaryOf(conversation, accountId, binding?.bubble?.masked?.placeholder)}
+        {conversation.last_message?.covers && !conversation.last_message.protected_by
+          ? <>{conversation.last_message.sender_account_id === accountId ? '我：' : ''}
+            <CoveredText text={conversation.last_message.text} covers={conversation.last_message.covers} /></>
+          : summaryOf(conversation, accountId, binding?.bubble?.masked?.placeholder)}
       </Text>
     </span>
     <span className={mergeClasses(styles.rowMeta, styles.rowMetaNarrow)}>

@@ -60,6 +60,7 @@ pnpm run db:plan              # 生成只读数据库结构计划
 pnpm run db:check             # 只读结构校验
 pnpm run db:sync -- --digest=<sha256> # 应用与本次审阅摘要一致的数据库计划
 
+pnpm run stickers:build       # 从贴纸包源码构建独立的服务端归档
 pnpm run plugins:check        # 重算预装插件清单并运行插件工程测试
 pnpm run plugin:export <名称> # 把内置或示例插件导出为带 CI 的独立工程（输出到 .local/plugin-projects）
 

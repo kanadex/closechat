@@ -126,7 +126,7 @@ export function searchRoute(path: string): SearchRoute | undefined {
 }
 
 export type SettingsSection = 'root' | 'profile' | 'profile/edit' | 'profile/devices' | 'privacy' | 'security' | 'security/fingerprint'
-  | `plugins/${string}` | 'data' | 'data/cache-content' | 'data/history' | 'messages' | 'messages/trash' | 'appearance' | 'about';
+  | `plugins/${string}` | 'data' | 'data/cache-content' | 'data/history' | 'messages' | 'messages/trash' | 'messages/stickers' | 'messages/stickers/popular' | 'messages/stickers/archived' | 'appearance' | 'about';
 
 /** Only carry canonical, unscoped plugin pages through sign-in. Never accept a URL or arbitrary query. */
 export function pluginSettingsTarget(path: string): string | null {
@@ -176,6 +176,9 @@ export function settingsSection(path: string): SettingsSection {
     case 'data/history': return 'data/history';
     case 'messages': return 'messages';
     case 'messages/trash': return 'messages/trash';
+    case 'messages/stickers':
+    case 'messages/stickers/popular':
+    case 'messages/stickers/archived': return suffix;
     case 'appearance': return 'appearance';
     case 'about': return 'about';
     default: return 'root';

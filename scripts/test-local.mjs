@@ -156,7 +156,10 @@ async function main() {
   } else step('使用已提供的 CLOSECHAT_TEST_* 配置');
 
   ensureClient(root, () => run(process.execPath, [join(root, 'scripts', 'build', 'build-frontend.mjs'), '--chat']));
-  if (flag('--skip-offline')) run(process.execPath,['scripts/build/plugins.mjs','--check']);
+  if (flag('--skip-offline')) {
+    run(process.execPath,['scripts/build/stickers.mjs']);
+    run(process.execPath,['scripts/build/plugins.mjs','--check']);
+  }
   if(flag('--plugin-matrix')){
     step('历史与当前客户端、服务端四组交叉');
     run(process.execPath,['packages/api-server/tests/identity.mysql.integration.test.ts','--plugin-matrix']);

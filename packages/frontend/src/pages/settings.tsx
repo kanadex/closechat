@@ -18,6 +18,7 @@ import { forgetFingerprint, rememberedFingerprint, saveProfile, signOut } from '
 import { conversationsStore, sessionStore, useStore } from '../stores.ts';
 import { currentDeviceKey, openProfile } from '../secure-projection.ts';
 import { formatBytes, formatDateTime, formatJoined } from '../format.ts';
+import { StickerSettings } from './sticker-settings.tsx';
 import { Link, navigate, tabResume, usePath, useRouteKey, useRouteScroll } from '../router.tsx';
 import { settingsDocument, type SettingsSection } from '../route-path.ts';
 import { AvatarField, BioField, NicknameField, PrivacyFields, draftFrom, type ProfileDraft } from '../profile-fields.tsx';
@@ -145,7 +146,7 @@ function PageBody({ children }: { children: ReactNode }) {
   return <div ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
 }
 
-const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/devices' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'data/history' | 'messages/trash'>;
+const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/devices' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'data/history' | 'messages/trash' | `messages/stickers${string}`>;
   label: string; icon: ReactNode }> = [
   { key: 'profile', label: '资料与账户', icon: <PeopleRegular /> },
   { key: 'privacy', label: '隐私与可见范围', icon: <ShieldCheckmarkRegular /> },
@@ -852,6 +853,7 @@ export function SettingsPage({ projectionRevision }: { projectionRevision: numbe
                         : section === 'data/cache-content' ? <CacheContentPage key={projectionRevision} />
                           : section === 'messages' ? <MessageSettingsPage />
                             : section === 'messages/trash' ? <MessageTrashPage />
+                            : section.startsWith('messages/stickers') ? <StickerSettings section={section} />
                               : section.startsWith('plugins/') ? <PluginSettingsEntry key={section} section={section} />
                               : section === 'appearance' ? <AppearancePage />
                             : <AboutPage />}

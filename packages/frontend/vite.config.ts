@@ -13,6 +13,7 @@ function byPackage(id: string): string | undefined {
   const match = /node_modules[\\/](?:.pnpm[\\/])?([^\\/]+)/.exec(id);
   if (!match) return 'vendor';
   const name = match[1]!.replace(/^@/, '').replace(/[\\/]/g, '-');
+  if (name === 'lottie-web' || name.startsWith('lottie-web@')) return 'lottie';
   return name.startsWith('fluentui') ? 'fluentui' : 'vendor';
 }
 

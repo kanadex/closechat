@@ -11,11 +11,13 @@ import { PluginHost } from './plugins/host.ts';
 import { readableBy } from './plugins/loader.ts';
 import { CloudSearch } from './search/cloud-search.ts';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
-import { forwardCardPreview, messageSummary, placedImages, replyMedia, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { projectMessageContent } from '@closechat/shared/projection';
+import { promotePacks } from './media/sticker-packs.ts';
+import { validateStickerRanges, summaryCovers, forwardCardPreview, messageSummary, placedImages, replyMedia, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
 import { buildForwardContent, buildForwardSource, forwardItemText, isForwardable } from '@closechat/shared/forward';
-import { deriveMediaKey, imageId, openVariant, sealVariant, type Descriptor } from './media/images.ts';
+import { deriveMediaKey, messageAttachment, sealMediaOutline, imageId, openVariant, sealVariant, type Descriptor } from './media/images.ts';
 import type { SessionPorts } from './session.ts';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '@closechat/shared/crypto';
 
@@ -28,6 +30,7 @@ interface StoredGroupItem {
   text: string;
   at: number;
   images: ImageAttachment[];
+  offsets?: number[];
   /** 原发送者允许实时来源资料时的账号引用；快照模式不保存。 */
   accountId?: string;
   accountUsername?: string;
@@ -207,11 +210,12 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           'SELECT descriptor FROM media_objects WHERE media_id = UUID_TO_BIN(?) AND conversation_id = UUID_TO_BIN(?) AND owner_id = UUID_TO_BIN(?) AND message_seq IS NULL AND expires_at > UTC_TIMESTAMP(3) AND (JSON_EXTRACT(descriptor, \'$.ready\') IS NULL OR JSON_EXTRACT(descriptor, \'$.ready\') = TRUE) FOR UPDATE',
           [image.media_id, input.conversationId, input.senderAccountId],
         );
-        const media = (rows as Array<{ descriptor: { attachment: ImageAttachment } | string }>)[0];
+        const media = (rows as Array<{ descriptor: Descriptor | string }>)[0];
         if (!media) throw new Error('invalid_attachment');
-        const descriptor = typeof media.descriptor === 'string' ? JSON.parse(media.descriptor) as { attachment: ImageAttachment } : media.descriptor;
-        placed[images.indexOf(image)] = { offset: image.offset, attachment: descriptor.attachment };
+        const descriptor = typeof media.descriptor === 'string' ? JSON.parse(media.descriptor) as Descriptor : media.descriptor;
+        placed[images.indexOf(image)] = { offset: image.offset, attachment: messageAttachment(this.mediaKey,descriptor) };
       }
+      validateStickerRanges(input.body, placed);
       if (images.length) await enforceCapacity(connection, input.senderAccountId, images.map(image => image.media_id));
       if (input.inlineMedia) content.inline_media = placed;
       else if (placed[0]) content.attachment = placed[0].attachment;
@@ -219,7 +223,10 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       for (const image of images) {
         await connection.execute('UPDATE media_objects SET message_seq = ? WHERE media_id = UUID_TO_BIN(?)', [stored.seq, image.media_id]);
       }
+      const promoted = await promotePacks(connection, input.senderAccountId,
+        placed.flatMap(entry => entry.attachment.lottie ? [entry.attachment.lottie.pack] : []));
       await connection.commit();
+      if (promoted) void this.onPacksChanged?.(input.senderAccountId);
       this.observeActivity(input.senderAccountId, 'send');
       return { duplicate: false, stored };
     } catch (error) {
@@ -290,7 +297,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         const nested = item.nested;
         const childDepth = depth + 1;
         return {
-          name: item.name, text: item.text, at: item.at, images: item.images,
+          name: item.name, text: item.text, at: item.at, images: item.images, ...(item.offsets ? { offsets:item.offsets } : {}),
           ...(item.accountId ? { account_id: item.accountId } : {}),
           ...(item.accountUsername ? { account_username: item.accountUsername } : {}),
           ...(item.sourceMode ? { source_mode: item.sourceMode } : {}),
@@ -493,7 +500,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const descriptor = typeof row.descriptor === 'string' ? JSON.parse(row.descriptor) as Descriptor : row.descriptor;
     if (!descriptor.key) throw new Error('invalid_attachment');
     // 物理密文可共享，转发别名还携带本次附件的展示用途。
-    const digestKey = descriptor.digest ? descriptor.digest + ':' + (descriptor.attachment.presentation ?? 'image') : '';
+    const digestKey = descriptor.digest ? JSON.stringify([descriptor.digest, descriptor.previewDigest, descriptor.attachment.presentation, descriptor.attachment.lottie]) : '';
     if (digestKey && cache.byDigest.has(digestKey)) {
       const reused = cache.byDigest.get(digestKey)!;
       cache.bySource.set(sourceMediaId, reused);
@@ -504,8 +511,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     let sealedKey: string;
     try { sealedKey = sealVariant(this.mediaKey, 'media-key/' + aliasId, fileKey).toString('base64'); }
     finally { fileKey.fill(0); }
-    const attachment: ImageAttachment = { ...descriptor.attachment, id: aliasId };
-    const next: Descriptor = { ...descriptor, attachment, key: sealedKey };
+    const attachment = { ...messageAttachment(this.mediaKey, descriptor), id: aliasId };
+    const next: Descriptor = { ...descriptor, attachment: { ...descriptor.attachment, id:aliasId }, key: sealedKey };
+    if (attachment.outline) next.sealedOutline = sealMediaOutline(this.mediaKey, aliasId, attachment.outline);
     await connection.execute(
       'INSERT INTO media_objects (media_id, conversation_id, owner_id, backend_id, key_prefix, descriptor, expires_at) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, UTC_TIMESTAMP(3) + INTERVAL 1 HOUR)',
       [aliasId, input.conversationId, input.senderAccountId, row.backend_id, row.key_prefix, JSON.stringify(next)],
@@ -531,7 +539,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       budget.bytes += Buffer.byteLength(item.text, 'utf8');
       if (budget.bytes > MAX_FORWARD_GROUP_TEXT) throw new Error('invalid_forward');
       const next: StoredGroupItem = {
-        name: item.name, text: item.text, at: item.at, images: [],
+        name: item.name, text: item.text, at: item.at, images: [], ...(item.offsets ? { offsets:item.offsets } : {}),
         ...(item.accountId ? { accountId: item.accountId } : {}),
         ...(item.accountUsername ? { accountUsername: item.accountUsername } : {}),
         ...(item.sourceMode ? { sourceMode: item.sourceMode } : {}),
@@ -643,7 +651,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
             item.nested = await this.cloneForwardNode(node, 2, input.sourceConversationId, input, connection, media, budget);
           } else {
             item.text = forwardItemText(source.content);
-            for (const entry of placedImages(source.content)) {
+            const placements = placedImages(source.content);
+            if (placements.some(entry => entry.attachment.lottie)) item.offsets = placements.map(entry => entry.offset);
+            for (const entry of placements) {
               item.images.push(await this.aliasForwardImage(connection, input, input.sourceConversationId, entry.attachment.id, media));
             }
           }
@@ -934,9 +944,12 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       : await this.plugins.guardOwner(this.business,accountId,conversationId,[Number(row.seq)]);
     if (row.last_body) {
       try {
+        const original = !row.last_recalled && !protectedLast
+          ? this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }) : undefined;
         const text = row.last_recalled ? messageSummary({ text: '', is_recalled: true })
-          : protectedLast ? '' : messageSummary(this.readContent({ body_ciphertext: row.last_body, content_format: row.last_format }));
+          : original ? messageSummary(original) : '';
         preview = {
+          ...(original ? summaryCovers(original) : {}),
           ...(protectedLast ? { protected_by: protectedLast } : {}),
           ...(counts ? { navigation: { pivot, first: Number(counts.first), last: Number(counts.last),
             reply: Number(counts.reply), above: Number(counts.above), above_reply: Number(counts.above_reply) } } : {}),
@@ -1134,13 +1147,13 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       message.created_at, message.anchorSeq, value])).digest('base64url');
   }
 
-  async sealHistoryForDevice(messages: readonly StoredMessage[], deviceId: string, known?: ReadonlySet<string>) {
+  async sealHistoryForDevice(messages: readonly StoredMessage[], deviceId: string, known: ReadonlySet<string> | undefined, inlineStickers: boolean) {
     if (!messages.length) return [];
     const key = await this.deviceKey(deviceId);
     try {
       const values = await this.plugins.project(messages,deviceId);
       return messages.map((message,index) => {
-        const value = values[index]!;
+        const value = projectMessageContent(values[index]!, inlineStickers);
         const tag = known && this.historyTag(message, deviceId, value);
         return {
           seq: message.seq, sender: message.sender_account_id, at: message.created_at,
@@ -1283,6 +1296,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return { authKeyId: authKeyId.toString('hex') };
   }
 
+  onPacksChanged?: (account: string) => Promise<void>;
   onReplay?:(account:string)=>Promise<void>;
   async createSession(input: Parameters<SessionPorts['createSession']>[0]): Promise<void> {
     const db=await this.business.getConnection();

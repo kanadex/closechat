@@ -11,6 +11,7 @@ export interface MediaCacheLimits {
 
 export interface MediaCacheMeta {
   gifTag?: string;
+  contentTag?: string;
   source: string;
   key: string;
   scope: string;
@@ -35,6 +36,7 @@ export interface MediaCacheEntry {
 
 export interface MediaCacheInput {
   gifTag?: string;
+  contentTag?: string;
   source: string;
   mediaId: string;
   variant: MediaVariant;
@@ -48,6 +50,7 @@ export interface MediaCacheStore {
   getKey(scope: string): Promise<CryptoKey | undefined>;
   putKey(scope: string, key: CryptoKey): Promise<void>;
   getRecord(key: string): Promise<MediaCacheMeta | undefined>;
+  listContent?(scope: string, variant: MediaVariant, tag: string): Promise<MediaCacheMeta[]>;
   findEnvelope(scope: string, variant: MediaVariant, digest: string): Promise<MediaCacheMeta | undefined>;
   listOriginals?(scope: string): Promise<MediaCacheMeta[]>;
   putRecord(record: MediaCacheMeta): Promise<void>;
@@ -89,7 +92,7 @@ export function cacheIssue(error: unknown): CacheIssue {
 
 export const mediaCacheLimits: MediaCacheLimits = { maxBytes: 256 * 1024 * 1024, maxEntries: 4096 };
 const databaseName = 'closechat-media-cache';
-const databaseVersion = 5;
+const databaseVersion = 6;
 const catalogGroup = 'stickers';
 export const historyCacheLimitBytes = 320 * 1024 * 1024;
 interface SnapshotMeta {
@@ -285,7 +288,7 @@ function upgradeCache(db: IDBDatabase, tx: IDBTransaction, previous: number) {
     }
     return store;
   }
-  indexedStore('records', {scope:'scope', envelope:['scope','variant','digest']});
+  indexedStore('records', {scope:'scope', envelope:['scope','variant','digest'], content:['scope','variant','contentTag']});
   const snapshots = indexedStore('snapshots', {
     scope:'scope', slot:['scope','group','seq'], sequence:['scope','group','generation','seq'],
     recent:['scope','used'], groupRecent:['scope','group','used'],
@@ -372,6 +375,12 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
     const db = await this.database();
     const records = db.transaction('records', 'readonly').objectStore('records');
     return request(records.index('envelope').get([scope, variant, digest]));
+  }
+
+  async listContent(scope: string, variant: MediaVariant, tag: string): Promise<MediaCacheMeta[]> {
+    const db = await this.database();
+    const records = db.transaction('records').objectStore('records');
+    return request(records.index('content').getAll([scope,variant,tag]));
   }
 
   async listOriginals(scope: string): Promise<MediaCacheMeta[]> {
@@ -686,7 +695,7 @@ export class EncryptedMediaCache {
       await this.saveSnapshots(catalogGroup,'',[{seq:0,tag:value.revision ?? '',value}]);
       const ids = new Set(value.stickers.map(item=>'sticker/'+item.id));
       for (const record of await this.store.listRecords(scope)) {
-        if (record.mediaId.startsWith('sticker/') && !ids.has(record.mediaId)) await this.removeRecord(record.key);
+        if (record.mediaId.startsWith('sticker/') && !record.mediaId.startsWith('sticker/pack-') && !ids.has(record.mediaId)) await this.removeRecord(record.key);
       }
     }).catch(()=>undefined);
   }
@@ -813,6 +822,19 @@ export class EncryptedMediaCache {
     return (await this.originalScan).filter(row => row.variant === 'original' && row.bytes === bytes);
   }
 
+  // Look up only matching ciphertext owners. Loading a grid must not scan the
+  // entire originals table once per tile or authorize unrelated same-size items.
+  contentCandidates(variant: MediaVariant, tag: string) {
+    return this.serial(async () => {
+      const scope = this.scope;
+      if (!scope) return [];
+      const records = await (this.store.listContent?.(scope,variant,tag) ?? this.store.listRecords(scope)).catch(() => []);
+      const memory = Array.from(this.volatile.values(), ({input,envelope}) => ({...input,bytes:envelope.size - 29}));
+      return [...memory, ...records.filter(row => row.scope === scope)]
+        .filter(row => row.variant === variant && row.contentTag === tag);
+    });
+  }
+
   watchOriginal(bytes: number, ready: () => void) {
     const listener = (size: number) => { if (size === bytes) ready(); };
     this.originalListeners.add(listener);
@@ -889,6 +911,7 @@ export class EncryptedMediaCache {
         const stamp = this.now();
         const record: MediaCacheMeta = { key, scope, mediaId: input.mediaId, variant: input.variant,
           ...(input.gifTag ? { gifTag: input.gifTag } : {}),
+          ...(input.contentTag ? { contentTag: input.contentTag } : {}),
           source:input.source,digest: input.digest, bytes: bytes.byteLength-29, storedBytes: ciphertext.byteLength + iv.byteLength,
           createdAt: stamp, lastAccessed: stamp };
         try {

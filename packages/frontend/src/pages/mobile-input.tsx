@@ -5,13 +5,14 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { GlyphBatch, GlyphSheet } from './symbol-worker.ts';
 import { flushSync } from 'react-dom';
-import { Button, Input, SkeletonItem, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Button, SkeletonItem, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {
   AnimalCatRegular, BackspaceRegular, DismissRegular, EmojiRegular, FlagRegular, FoodAppleRegular, HeartRegular,
-  HistoryRegular, LightbulbRegular, SearchRegular, SportSoccerRegular, VehicleCarRegular,
+  HistoryRegular, LightbulbRegular, SportSoccerRegular, VehicleCarRegular,
 } from '@fluentui/react-icons';
 import type { ImageAttachment } from '@closechat/shared/protocol';
-import { useInputTab } from '../ui-preferences/send.ts';
+import { type InputTab, useInputTab } from '../ui-preferences/send.ts';
+import { PickerSearch, searchHeight } from './picker-search.tsx';
 import { StickerPicker } from './sticker-panel.tsx';
 import { useReducedMotion } from './chat-images.tsx';
 
@@ -65,7 +66,6 @@ const sheetColumns = 8;
 const columns = 7;
 const rowHeight = 44;
 const titleHeight = 28;
-const searchHeight = 42;
 const symbolFont = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji, sans-serif';
 
 const stylesFor = makeStyles({
@@ -79,9 +79,6 @@ const stylesFor = makeStyles({
   active: { backgroundColor: tokens.colorNeutralBackground1Selected, color: tokens.colorBrandForeground1 },
   scroll: { overflowY: 'auto', overscrollBehavior: 'contain', overflowAnchor: 'none', flexGrow: 1, minHeight: 0, paddingInline: '10px',
     paddingBottom: 'calc(50px + var(--picker-edge, 8px))', position: 'relative', scrollbarWidth: 'none' },
-  searchBox: { height: searchHeight + 'px', display: 'flex', alignItems: 'center' },
-  search: { width: '100%', borderRadius: '18px', marginBlock: '3px 6px',
-    '@media (max-width: 767px)': { '& input': { fontSize: '16px' } } },
   sheet: { position: 'relative', contain: 'layout' },
   grid: { position: 'absolute', contain: 'layout paint', insetInline: 0, height: rowHeight + 'px', display: 'grid',
     gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))', columnGap: '1px' },
@@ -95,15 +92,16 @@ const stylesFor = makeStyles({
     ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' } },
   title: { position: 'absolute', insetInline: 0, margin: 0, lineHeight: titleHeight + 'px', color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   tabs: { position: 'absolute', bottom: 'var(--picker-edge, 8px)', left: '50%', transform: 'translateX(-50%)',
-    isolation: 'isolate', display: 'grid', gridTemplateColumns: '96px 64px', alignItems: 'center',
+    isolation: 'isolate', display: 'grid', gridTemplateColumns: '84px 52px 60px', alignItems: 'center',
     padding: '4px', borderRadius: '24px', border: '1px solid ' + tokens.colorNeutralStrokeAlpha,
     backgroundColor: 'color-mix(in srgb, ' + tokens.colorNeutralBackground1 + ' 86%, transparent)',
     boxShadow: tokens.shadow8, backdropFilter: 'blur(20px)' },
-  indicator: { position: 'absolute', insetBlock: '4px', left: '4px', width: '96px', borderRadius: '20px',
+  indicator: { position: 'absolute', insetBlock: '4px', left: '4px', width: '84px', borderRadius: '20px',
     backgroundColor: tokens.colorBrandBackground2, pointerEvents: 'none', zIndex: -1,
     '@media (prefers-reduced-motion: no-preference)': { transitionProperty: 'width, transform',
       transitionDuration: tokens.durationNormal, transitionTimingFunction: tokens.curveDecelerateMid } },
-  indicatorGif: { transform: 'translateX(96px)', width: '64px' },
+  indicatorGif: { transform: 'translateX(84px)', width: '52px' },
+  indicatorPack: { transform: 'translateX(136px)', width: '60px' },
   tab: { minWidth: 0, padding: '5px 6px', borderRadius: '20px', whiteSpace: 'nowrap',
     '&[aria-pressed=true]': { backgroundColor: 'transparent', color: tokens.colorBrandForeground1 } },
   dismiss: { left: '10px' },
@@ -116,7 +114,7 @@ const stylesFor = makeStyles({
 export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefObject<HTMLInputElement>,
   restoreEditor: (options?: FocusOptions) => void, blocked: boolean) {
   const [mobile, setMobile] = useState(() => matchMedia('(max-width: 767px)').matches);
-  const { gif, setGif, refresh } = useInputTab();
+  const { tab, setTab, refresh } = useInputTab();
   const [open, setOpen] = useState(false);
   const [expanded, expand] = useState(false);
   const [present, setPresent] = useState(false);
@@ -388,7 +386,7 @@ export function useInputPanel(editor: RefObject<HTMLDivElement>, fileInput: RefO
     restoreEditor({ preventScroll: false });
   }, [restoreEditor]);
   const pickImage = () => openPicker.current?.();
-  return { mobile, open, gif, setGif, refresh, show, close, keyboard, requestKeyboard, heldSize, expanded, expand, surface, present, pickImage };
+  return { mobile, open, tab, setTab, refresh, show, close, keyboard, requestKeyboard, heldSize, expanded, expand, surface, present, pickImage };
 }
 
 const recentByEditor = new WeakMap<HTMLElement, string[]>();
@@ -647,10 +645,7 @@ const Symbols = memo(function Symbols({ editor, pick, expand }: {
   return <>
     <SymbolRail active={position.active} go={go} />
     <div className={styles.scroll} data-symbol-scroll ref={list} onScroll={() => follow(true)}>
-      <div className={styles.searchBox}>
-        <Input className={styles.search} type="search" placeholder="搜索" aria-label="搜索表情符号" value={query}
-          contentBefore={<SearchRegular />} onFocus={() => expand?.(true)} onChange={(_, data) => search(data.value)} />
-      </div>
+      <PickerSearch label="搜索表情符号" value={query} change={search} onFocus={()=>expand?.(true)}/>
       {!layout.rows.length && <Text>没有匹配的表情符号</Text>}
       <div style={{ height: layout.height }} className={styles.sheet} data-symbol-sheet
         onPointerDown={event => { if (event.target instanceof HTMLButtonElement) event.preventDefault(); }}
@@ -668,10 +663,10 @@ const Symbols = memo(function Symbols({ editor, pick, expand }: {
   </>;
 });
 
-export function InputPanel({ editor, conversationId, canSend, close, input, expand, gif, switchTab, desktop }: {
+export function InputPanel({ editor, conversationId, canSend, close, input, expand, tab, switchTab, desktop }: {
   desktop?: { className: string; disabled: boolean; onOpen: () => void; onInsert: (sticker: ImageAttachment, preview: File) => void };
   editor: RefObject<HTMLDivElement>;
-  gif: boolean; switchTab: (gif: boolean) => void;
+  tab: InputTab; switchTab: (tab: InputTab) => void;
   conversationId: string; canSend: boolean; close: () => void; input: (value: string) => void; expand: (value: boolean) => void;
 }) {
   const styles = stylesFor();
@@ -682,19 +677,20 @@ export function InputPanel({ editor, conversationId, canSend, close, input, expa
     const root = editor.current;
     if (root) recentByEditor.set(root, [value, ...(recentByEditor.get(root) ?? []).filter(item => item !== value)].slice(0, 28));
   }, [editor]);
-  return <StickerPicker conversationId={conversationId} canSend={canSend} gif={gif}
+  return <StickerPicker conversationId={conversationId} canSend={canSend} gif={tab === 'gif'} packs={tab === 'packs'}
     {...(desktop ?? { onClose: close })}
     renderPanel={(library, present) => <div className={mergeClasses(styles.panel, desktop && styles.desktop)} data-input-panel>
-    {gif ? library : present && <Symbols editor={editor} pick={pick} expand={desktop ? undefined : expand} />}
+    {tab !== 'symbols' ? library : present && <Symbols editor={editor} pick={pick} expand={desktop ? undefined : expand} />}
     <div className={styles.tabs} role="group" aria-label="输入面板"
       onPointerDown={event => event.preventDefault()}>
-      <span aria-hidden className={mergeClasses(styles.indicator, gif && styles.indicatorGif)} />
-      <Button className={styles.tab} appearance="subtle" aria-pressed={!gif} onClick={() => switchTab(false)}>表情符号</Button>
-      <Button className={styles.tab} appearance="subtle" aria-pressed={gif} onClick={() => switchTab(true)}>GIF</Button>
+      <span aria-hidden className={mergeClasses(styles.indicator, tab === 'gif' && styles.indicatorGif, tab === 'packs' && styles.indicatorPack)} />
+      <Button className={styles.tab} appearance="subtle" aria-pressed={tab === 'symbols'} onClick={() => switchTab('symbols')}>表情符号</Button>
+      <Button className={styles.tab} appearance="subtle" aria-pressed={tab === 'gif'} onClick={() => switchTab('gif')}>GIF</Button>
+      <Button className={styles.tab} appearance="subtle" aria-pressed={tab === 'packs'} onClick={() => switchTab('packs')}>贴纸</Button>
     </div>
-    {!desktop && !gif && <Button className={mergeClasses(styles.corner, styles.dismiss)} shape="circular" appearance="subtle"
+    {!desktop && tab === 'symbols' && <Button className={mergeClasses(styles.corner, styles.dismiss)} shape="circular" appearance="subtle"
       aria-label="关闭表情符号" icon={<DismissRegular />} onClick={close} />}
-    {!gif && <Button className={mergeClasses(styles.corner, styles.erase)} shape="circular" appearance="subtle" aria-label="退格" icon={<BackspaceRegular />}
+    {tab === 'symbols' && <Button className={mergeClasses(styles.corner, styles.erase)} shape="circular" appearance="subtle" aria-label="退格" icon={<BackspaceRegular />}
       onPointerDown={event => event.preventDefault()} onClick={() => input('')} />}
   </div>} />;
 }

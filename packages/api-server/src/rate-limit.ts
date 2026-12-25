@@ -50,6 +50,7 @@ const budgets = {
   search: { global: 2400, source: 360, pair: 180 },
   lookup: { global: 600, source: 60, pair: 20 },
   mediaUpload: { global: 120, source: 24, pair: 12 },
+  stickerLibrary: { global: 120, source: 24, pair: 12 },
   mediaDownload: mediaDownloadBudget,
   mediaRelay: mediaDownloadBudget,
   chatLogin: { global: 600, source: 60, pair: 12 },
@@ -148,6 +149,10 @@ export class AdmissionLimiter implements AdmissionBudget {
 
   pluginRoute(remoteAddress: string, subject: string): Promise<RateLimitDecision> {
     return this.consume('pluginRoute', remoteAddress, subject);
+  }
+
+  stickerLibrary(remoteAddress: string, accountId: string): Promise<RateLimitDecision> {
+    return this.consume('stickerLibrary', remoteAddress, accountId);
   }
 
   mediaUpload(remoteAddress: string, accountId: string): Promise<RateLimitDecision> {

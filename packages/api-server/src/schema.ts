@@ -207,6 +207,13 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       'KEY stickers_expiry (ready, expires_at)',
       'CONSTRAINT stickers_owner_fk FOREIGN KEY (owner_id) REFERENCES users (account_id)',
     ] },
+    { name: 'sticker_pack_libraries', columns: {
+      owner_id: 'BINARY(16) NOT NULL',
+      library: 'JSON NOT NULL',
+    }, constraints: [
+      'PRIMARY KEY (owner_id)',
+      'CONSTRAINT sticker_pack_owner_fk FOREIGN KEY (owner_id) REFERENCES users (account_id) ON DELETE CASCADE',
+    ] },
     { name: 'forward_groups', columns: {
       group_id: 'BINARY(16) NOT NULL',
       conversation_id: 'BINARY(16) NOT NULL',
