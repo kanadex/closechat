@@ -14,6 +14,6 @@
 | 界面 | [消息多选与操作栏](ui/MESSAGE-SELECTION.md)、[用户反馈与错误展示](ui/FEEDBACK-AND-ERROR-DISPLAY.md)、[聊天列表渲染与输入响应](ui/CHAT-LIST-RENDERING.md)、[桌面发送底栏与移动消息操作](ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md) |
 | 媒体 | [动态图片与按需下载](media/ANIMATED-IMAGES.md)、[附件去重、配额与文件页](media/CLOUD-FILES.md)、[加密媒体持久缓存](media/ENCRYPTED-MEDIA-CACHE.md)、[媒体存储与配置](media/MEDIA-STORAGE-AND-CONFIGURATION.md)、[媒体预览布局](media/MEDIA-PREVIEW-LAYOUT.md)、[S3 密文直连下载](media/S3-CIPHERTEXT-DIRECT-DOWNLOAD.md)、[密文中转与浏览器解密](media/CIPHERTEXT-RELAY-AND-BROWSER-DECRYPTION.md)、[表情库](media/STICKERS.md) |
 | 计划 | [社区发布与验收](plans/COMMUNITY-RELEASE.md)、 [主设备绑定](plans/PRIMARY-DEVICE.md)、[打包分发与命令行](plans/PACKAGING-AND-CLI.md)（S1，未实现） |
-| 运维 | [配置真源与模板生成](operations/CONFIGURATION-SCHEMA.md)、[PowerShell 与 CI](operations/03-POWERSHELL-AND-CI.md)、[数据库结构](operations/05-DATABASE-OPERATIONS.md)、[管理面板](operations/06-ADMIN-CONSOLE.md)、[配置发布与热更新](operations/CONSOLE-CONFIGURATION.md)、[管理端界面改进清单](operations/ADMIN-CONSOLE-IMPROVEMENTS.md)、[Ubuntu 部署](operations/07-UBUNTU-DEPLOYMENT.md) |
+| 运维 | [配置真源与模板生成](operations/CONFIGURATION-SCHEMA.md)、[PowerShell 与 CI](operations/03-POWERSHELL-AND-CI.md)、[数据库结构](operations/05-DATABASE-OPERATIONS.md)、[管理面板](operations/06-ADMIN-CONSOLE.md)、[管理列表](operations/ADMIN-LISTS.md)、[配置发布与热更新](operations/CONSOLE-CONFIGURATION.md)、[管理端界面改进清单](operations/ADMIN-CONSOLE-IMPROVEMENTS.md)、[Ubuntu 部署](operations/07-UBUNTU-DEPLOYMENT.md) |
 
 实际运行与人工验证记录见 [当前交接](../STATUS.md)。

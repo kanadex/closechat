@@ -22,7 +22,7 @@ import { outboxStore, useStore } from './stores.ts';
 import { pendingAttachmentCount } from './queue-model.ts';
 import { useContribution } from './plugins/runtime.ts';
 
-const useSettingsStyles = makeStyles({
+export const useSettingsStyles = makeStyles({
   body: { flexGrow: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '24px',
     padding: '20px 24px 32px', width: '100%', maxWidth: '960px', margin: '0 auto', boxSizing: 'border-box',
     '@media (max-width: 600px)': { padding: '16px 12px 24px', gap: '20px' } },
@@ -37,7 +37,9 @@ const useSettingsStyles = makeStyles({
     padding: '12px 0', marginInline: 'var(--setting-inset)', minWidth: 0,
     '& + &': { borderTop: '1px solid ' + tokens.colorNeutralStroke2 },
     '@container setting-group (max-width: 400px)': { gap: '8px' } },
-  link: { padding: '14px var(--setting-inset)', marginInline: 0, borderRadius: tokens.borderRadiusXLarge,
+  link: { position:'relative',
+    ':first-child': { borderTopLeftRadius:tokens.borderRadiusXLarge, borderTopRightRadius:tokens.borderRadiusXLarge },
+    ':last-child': { borderBottomLeftRadius:tokens.borderRadiusXLarge, borderBottomRightRadius:tokens.borderRadiusXLarge },
     color: 'inherit', textDecoration: 'none',
     '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
     ':active': { backgroundColor: tokens.colorNeutralBackground2Pressed },
@@ -313,7 +315,7 @@ export function usePaneResize(value: number, commit: (value: number) => void,
 }
 
 const desktop = '@media ' + desktopLayout;
-const useShellStyles = makeStyles({
+export const useShellStyles = makeStyles({
   root: {
     display: 'grid', gridTemplateColumns: '260px minmax(0, 1fr)', height: '100vh',
     backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground1,

@@ -2,6 +2,10 @@
 
 管理端是独立应用，使用独立进程、端口、前端产物与会话。业务访问限定为身份、设备、授权、邀请码、插件目录及审计所需的元数据。部署配置经[文件发布命令](CONSOLE-CONFIGURATION.md)处理。管理端没有消息正文、设备密钥或消息解密路径。
 
+## 管理工作台
+
+用户、邀请、授权和审计的表格与任务切换见[管理列表](ADMIN-LISTS.md)。
+
 ## 指定账号的登录设备
 
 用户详情的登录设备页仅对有 `users.devices` 的 admin 与 superadmin 开放。非根管理员不能查看根账号设备，这里禁止撤销根账号。对其他账号点退出登录，输入管理密码和动态验证码。票据绑定具体登录会话且只能使用一次。审计动作是 `user.devices.view` 和 `user.device.revoke`，不保存设备密钥、刷新令牌或验证码。
@@ -49,7 +53,7 @@
 | 测试、预览、补齐与媒体策略发布 |  |  |  | ✓ | ✓ |
 | 启动参数、凭据替换和文件布局 |  |  |  |  | ✓ |
 
-敏感写先调用 `POST /admin/api/v1/reauth` 换取绑定动作和目标的一次性票据，5 分钟内单次消费。创建邀请码和插件结构同步只要求动态码。授权、根转移和配置发布同时要求口令与动态码。缺票据返回 428，过期、复用或目标不符返回 401。
+敏感写先调用 `POST /admin/api/v1/reauth` 换取绑定动作和目标的一次性票据，5 分钟内单次消费。创建邀请码和插件结构同步只要求动态码。授权、根转移和配置发布同时要求口令与动态码。缺票据返回 428，过期、复用或目标不符返回 401。授权和根转移以目标账号 UUID 绑定，提交时重新解析用户名并检查账号状态。
 
 ## 接口
 
@@ -67,13 +71,13 @@
 | POST | /environment/test | 校验草稿、执行媒体策略样本、检查当前连接 |
 | POST | /environment/preview | 生成差异和再认证目标 |
 | POST | /environment | 重新核对目标、消费票据并发布 |
-| GET | /users?query=&limit=&offset= | 用户列表（前缀搜索） |
+| GET | /users?query=&status=&role=&order=&limit=&offset= | 用户名或昵称前缀搜索。选择器传 picker=1，每页至多 8 项 |
 | POST | /users/:id/status | 停用/恢复，需动作票据 |
-| GET/POST | /invitations | 列表；创建返回一次明文邀请码 |
+| GET/POST | /invitations | 列表可传 status、mine、order 与分页参数。创建返回一次明文邀请码 |
 | POST | /invitations/:id/revoke | 撤销邀请码 |
-| GET/POST | /grants | 列表；授予角色 |
+| GET/POST | /grants | 列表可传 status、role、order 与分页参数。写入授予角色 |
 | POST | /grants/:id/revoke | 撤销角色（只删 grant） |
-| GET | /audit?action=&limit=&offset= | 审计查询 |
+| GET | /audit?outcome=&action=&actor_id=&from=&to=&limit=&offset= | 审计查询 |
 | GET | /audit/export?since_hours= | 白名单字段 NDJSON 导出 |
 | POST | /root/transfer | 根身份转移（确认词 TRANSFER） |
 

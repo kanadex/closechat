@@ -140,7 +140,7 @@ test('an uninitialised deployment refuses login until bootstrap completes', asyn
   assert.equal(response.status, 401);
 });
 
-test('configuration reads require a session and changes require permission', async t => {
+test('console reads require a session, project accounts and gate configuration changes', async t => {
   const dir = mkdtempSync(join(tmpdir(),'closechat-admin-http-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   writeFileSync(join(dir,'.env'),'CLOSECHAT_DB_MYSQL_PASSWORD=redacted-example');
@@ -156,6 +156,50 @@ test('configuration reads require a session and changes require permission', asy
   for (const path of ['/environment/document','/environment/test','/environment/preview','/environment']) {
     assert.equal((await api.request(path,{cookie,method:'POST',body:{}})).status,403);
     assert.equal((await api.request(path,{cookie,method:'POST',marker:false,body:{}})).status,403);
+  }
+  const picker = await api.request('/users?picker=1&query=ali&limit=100',{cookie});
+  assert.equal(picker.payload.data.limit,8);
+  assert.deepEqual(Object.keys(picker.payload.data.users[0]).sort(),['account_id','avatar','is_root','nickname','roles','status','username']);
+  assert.equal((await api.request('/audit?actor_id=invalid',{cookie})).status,400);
+  const id = picker.payload.data.users[0].account_id;
+  const profile = await api.request('/users/'+id+'/profile',{cookie,method:'PATCH',body:{
+    nickname:'Member',avatar:'data:image/png;base64,'+'A'.repeat(48000),
+  }});
+  assert.equal(profile.payload.code,'invalid_avatar');
+});
+
+test('list endpoints apply state, role, scope, expiry and outcome before paging',async t=>{
+  const api = await serve(t);
+  const login = await api.request('/login',{method:'POST',body:{username:'alice',password,totp:totpCode(api.secret,totpStep(Date.now()))}});
+  const cookie=login.cookie!;
+  const query=async (path:string)=>{
+    const response=await api.request(path,{cookie});
+    assert.equal(response.status,200,path);
+    return response.payload.data;
+  };
+  const extra=api.store.addAccount({username:'member',status:'suspended',passwordHash:'unused'});
+  api.store.grants.set('expired',{role:'viewer',grantedBy:api.accountId,accountId:extra,grantedAt:0,expiresAt:1});
+  assert.equal((await query('/users?role=none&status=suspended&order=username')).users[0].account_id,extra);
+  assert.equal((await query('/users?status=active&role=none')).total,0);
+  assert.equal((await query('/users?role=admin')).total,1);
+  assert.equal((await query('/users?picker=1')).limit,8);
+  assert.equal((await query('/grants?role=viewer&status=expired&order=expiry')).grants[0].status,'expired');
+  assert.equal((await query('/grants?role=viewer&status=valid')).total,0);
+  for (const [i,creator] of [api.accountId,api.accountId,extra,api.accountId,api.accountId].entries()) {
+    const id=await api.store.createInvitation({digest:Buffer.alloc(32),createdBy:creator,maxUses:1,expiresAt:i===3?1:null});
+    if (i===4) await api.store.revokeInvitation(id);
+  }
+  const result=await query('/invitations?mine=1&status=active&limit=1&offset=1');
+  assert.equal(result.total,2);
+  assert.equal(result.invitations.length,1);
+  assert.equal(result.invitations[0].status,'active');
+  assert.equal((await query('/invitations?status=expired')).total,1);
+  assert.equal((await query('/invitations?status=revoked')).total,1);
+  assert.equal((await query('/audit?outcome=denied')).total,0);
+  assert.ok((await query('/audit?outcome=success')).total>=1);
+  for(const invalid of ['/users?role=system','/users?order=desc','/users?status=active&status=closed',
+    '/invitations?mine=2','/invitations?status=all','/grants?role=root','/grants?status=test','/audit?outcome=bad']) {
+    assert.equal((await api.request(invalid,{cookie})).status,400,invalid);
   }
 });
 

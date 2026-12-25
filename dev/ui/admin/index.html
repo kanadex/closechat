@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CloseChat 管理端离线原型</title>
+<style>
+*{box-sizing:border-box}
+body{--base:white;--card:#fafafa;--line:#e0e0e0;--fg:#242424;--sub:#616161;--active:#ebebeb;--accent:#0f6cbd;--ink:#fff;margin:0;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--fg);background:var(--base)}
+body.dark{--base:#292929;--card:#1f1f1f;--line:#525252;--fg:white;--sub:#c2c2c2;--active:#383838;--accent:#479ef5;--ink:#121212;color-scheme:dark}
+body{height:100dvh;display:grid;grid-template-columns:260px minmax(0,1fr);transition:grid-template-columns .16s}
+aside{display:flex;flex-direction:column;background:var(--card);border-right:1px solid var(--line);min-height:0}
+nav{padding:0 8px 8px;overflow:auto}nav button{width:100%;text-align:left;border:none;display:flex;gap:10px;align-items:center;margin:2px 0;min-height:36px;background:transparent}
+button,input,select,textarea{border:1px solid var(--line);border-radius:4px;color:inherit;background:var(--base);font:inherit;padding:4px 10px;min-height:32px;max-width:100%;min-width:0}
+button{cursor:pointer;white-space:nowrap}button:hover,button[aria-current]{background:var(--active)}button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--accent);color:var(--ink);border:none}.primary:hover{filter:brightness(.9);background:var(--accent)}
+header,footer,.row,.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,footer{padding:12px 16px;justify-content:space-between;min-height:56px}
+footer{margin-top:auto;border-top:1px solid var(--line)}main{display:flex;flex-direction:column;min-height:0}main>header{border-bottom:1px solid var(--line)}
+article{overflow:auto;min-height:0;padding:20px 24px 32px;margin:0 auto;width:100%;max-width:1100px}
+section,dialog{padding:16px;background:var(--card);border:1px solid var(--line);border-radius:8px;min-width:0;color:inherit}
+.row{justify-content:space-between;padding:12px 0}.row+.row{border-top:1px solid var(--line)}h2,h3{margin:18px 0 8px;font-size:16px}h2:first-child{margin-top:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:12px}
+small{display:block;font-size:12px;color:var(--sub);overflow-wrap:anywhere}strong{display:block;font-size:26px;margin:6px 0}
+svg{display:block;color:var(--accent);width:100%;max-height:220px}label{display:grid;gap:4px;min-width:0}.tools{align-items:end}
+dialog{width:min(420px,92vw)}dialog::backdrop{background:#0007}textarea{width:100%;font-family:monospace;min-height:150px}
+body.rail{grid-template-columns:62px minmax(0,1fr)}.rail aside .name{display:none}.rail aside :is(header,button){justify-content:center;padding-inline:6px}
+@media(max-width:767px){body{grid-template-columns:62px minmax(0,1fr)}aside .name{display:none}aside :is(header,button){justify-content:center;padding-inline:6px}article{padding:16px 12px}body.open aside{position:fixed;inset:0 auto 0 0;width:min(260px,90%);z-index:2;box-shadow:0 0 0 100vmax #0006}body.open aside .name{display:inline}body.open main{grid-column:2}}
+.strip,.sheet{overflow-x:auto;max-width:100%;margin:0 0 12px}.strip{display:flex;gap:4px}
+.strip button{border:0;background:none;flex:none;border-radius:0;border-bottom:2px solid transparent}
+.strip [aria-selected=true]{border-color:var(--accent);font-weight:600}
+.sheet table{border-spacing:0;width:100%;min-width:640px;text-align:left}
+.sheet :is(td,th){padding:10px;border-bottom:1px solid var(--line)}.sheet th{background:var(--active)}
+.row>div{min-width:0;overflow-wrap:anywhere}
+.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.filters select{flex:0 1 200px}.filters label{display:flex;align-items:center}
+section{container-type:inline-size}
+@container(max-width:428px){.filters select{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){body{transition:none}}
+.actions{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:10px}
+.actions button{border-radius:50%;width:48px;height:48px;padding:0;box-shadow:0 2px 6px #0002}
+.actions button:last-child,.tools [aria-pressed=true]{background:var(--accent);color:white}
+#config-card{padding:0 68px 96px 0}#config-card :is(input,select){max-width:100%;min-width:0}
+#config-content{overflow-wrap:anywhere}
+@media(max-width:760px){.actions{flex-direction:row}#config-card{padding-right:0}#config-card .row{flex-wrap:wrap}}
+</style>
+<aside>
+<header><b class="name">CloseChat 管理</b><button id="theme" title="切换主题">☼</button><button id="toggle" title="折叠或展开">☰</button></header>
+<nav></nav><footer>OP <span class="name">operator<small>根管理员</small></span></footer>
+</aside>
+<main><header><b id="title"></b><select id="state" aria-label="合成场景">
+<option>合成数据</option><option>空记录</option><option>加载中</option><option>读取失败</option><option>只读</option><option>长名称</option></select></header>
+<article></article></main>
+<dialog><form method="dialog"><h2>选择账号</h2><input id="search" placeholder="搜索账号" aria-label="搜索账号"><div id="people"></div><button value="">取消</button></form></dialog>
+<dialog id="config-modal"><div id="config-content"></div><form method="dialog"><button>关闭</button></form></dialog>
+<script>
+const $=s=>document.querySelector(s), body=document.body, view=$('article'), dialog=$('dialog')
+const tabs=[null,null,'用户','邀请码','授权','审计','环境配置'], icons=[null,null,'♙','⊟','◇','≡','⚙']
+const data=['studio','operator-2','example-user'], params=new URLSearchParams(location.search)
+let selected='',mode='direct',draft='direct',turn=0
+body.classList.toggle('dark',params.get('theme')==='dark')
+$('#state').selectedIndex=Math.max(0,['default','empty','loading','error','readonly','long'].indexOf(params.get('state')))
+$('#theme').onclick=()=>body.classList.toggle('dark')
+$('#toggle').onclick=()=>body.classList.toggle(innerWidth<768?'open':'rail')
+function go(i){location.hash=i;body.classList.remove('open')}
+function users(){return $('#state').selectedIndex===5?['very-long-example-account-for-testing',...data]:data}
+function renderPeople(){
+  $('#people').innerHTML=users().filter(x=>x.startsWith($('#search').value)).map(x=>'<p><button value="'+x+'">'+x+'</button></p>').join('')||'<p>没有匹配的账号</p>'
+}
+$('#search').oninput=renderPeople
+dialog.onclose=()=>{if(dialog.returnValue){selected=dialog.returnValue;render()}}
+function picker(){dialog.returnValue='';$('#search').value='';renderPeople();dialog.showModal()}
+const card=(title,content)=>'<h2>'+title+'</h2><section>'+content+'</section>'
+const row=(title,text,action)=>'<div class="row"><div>'+title+'<small>'+text+'</small></div>'+action+'</div>'
+const sub=[0,0,0,0,0,0]
+function strip(page,labels){
+  return '<div class="strip" role="tablist">'+labels.map((s,n)=>'<button role="tab" aria-selected="'+(n===sub[page])+'" onclick="sub['+page+']='+n+';render();this.focus()">'+s+'</button>').join('')+'</div>'
+}
+function sheet(titles,rows){
+  return '<div class="sheet" tabindex="0"><table><thead><tr>'+titles.map(label=>'<th>'+label+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+}
+function render(){
+  const i=tabs[Number(location.hash.slice(1))]?Number(location.hash.slice(1)):2
+  const state=$('#state').selectedIndex, disabled=state===4?' disabled':''
+  $('#title').textContent=tabs[i]
+  $('nav').innerHTML=tabs.map((x,k)=>!x?'':'<button onclick="go('+k+')" title="'+x+'" '+(i===k?'aria-current="page"':'')+'>'+icons[k]+'<span class="name">'+x+'</span></button>').join('')
+  const empty=state===1
+  const actions='<div class="tools"><label>目标账号<button onclick="picker()">'+(selected||'选择账号')+'</button></label>'
+  if(state===2||state===3){view.innerHTML=card(tabs[i],state===2?'正在加载…':'读取失败 <button onclick="document.querySelector(\'#state\').selectedIndex=0;render()">重试</button>');return}
+  if(i===2){
+    const accounts=users().map((x,n)=>[x,n===1?'已停用':'正常',n===0?'管理员':'普通用户'])
+    view.innerHTML=card('账号目录',strip(i,['全部','正常','已停用','已注销'])+'<div class="tools"><label>账号<input id="prefix" placeholder="用户名或昵称"></label><label>管理角色<select id="role"><option>全部角色</option><option>管理员</option><option>普通用户</option></select></label></div><div id="matches"></div>')
+    const display=()=>{
+      const result=accounts.filter(([name,status,role])=>(!sub[i]||['','正常','已停用','已注销'][sub[i]]===status)&&name.startsWith($('#prefix').value)&&(!$('#role').selectedIndex||$('#role').value===role))
+      $('#matches').innerHTML=empty||!result.length?'没有匹配的账号':result.map(([name,status,role])=>row(name,role,status)).join('')
+    }
+    $('#prefix').oninput=$('#role').onchange=display;display()
+  }
+  if(i===4&&disabled)sub[i]=0
+  if(i===3||i===4&&!sub[i]){
+    const invite=i===3
+    const items=invite?[['有效','0 / 3','06-05 14:00','05-05 14:00'],['已用尽','1 / 1','06-02 16:00','05-01 16:00']]:
+      [['studio','只读','长期','05-08 14:00'],['operator-2','管理员','06-04 14:00','05-04 03:00']]
+    const headers=invite?['状态','使用次数','有效期至','创建时间']:['账号','角色','有效期至','授予时间']
+    const grantRole='<select aria-label="按角色筛选" id="grant-role"><option>全部角色</option><option>管理员</option><option>只读</option></select>'
+    const filters='<div class="filters">'+(invite?'':grantRole)+'<select aria-label="排序" id="order"><option>最新在前</option><option>到期时间升序</option></select>'+
+      (invite?'<label><input type="checkbox" id="mine">只看我创建的</label>':'')+'</div>'
+    const grantTabs=strip(4,disabled?['授权记录']:['授权记录','授予角色','转移根身份'])
+    view.innerHTML=(invite?'':grantTabs)+card(invite?'邀请记录':'授权记录',(invite?strip(3,['全部','有效','已用尽','已过期','已撤销']):'')+filters+'<div id="records"></div>'+
+      (!invite||disabled?'':'<details><summary>创建邀请</summary><div class="tools"><label>次数<input type="number" value="1"></label><label>有效期（小时）<input type="number" value="168"></label><button disabled>创建邀请码</button></div></details>'))
+    const display=()=>{
+      const rows=items.filter((r,n)=>invite?(!sub[i]||sub[i]===n+1)&&(!$('#mine').checked||!n):
+        !$('#grant-role').selectedIndex||$('#grant-role').value===r[1])
+      if($('#order').selectedIndex)rows.sort((a,b)=>(a[2]==='长期'?1:b[2]==='长期'?-1:a[2].localeCompare(b[2])))
+      $('#records').innerHTML=empty||!rows.length?'没有匹配的记录':sheet(headers,rows)
+    }
+    $('#order').onchange=$(invite?'#mine':'#grant-role').onchange=display;display()
+  }
+  if(i===4&&sub[i])view.innerHTML=strip(i,['授权记录','授予角色','转移根身份'])+(sub[i]===1?
+      card('授予角色',actions+'<label>角色<select><option>只读</option><option>管理员</option></select></label><label>有效期（天）<input type="number" value="0"></label><button disabled>授予角色</button></div>'):
+      card('转移根身份',actions+'<label>确认词<input placeholder="TRANSFER"></label><button disabled>转移根身份</button></div>'))
+  if(i===5){
+    const events=[['06-05 09:00','管理员登录','operator','成功'],['06-04 11:22','<details><summary>授予角色</summary>grant.create</details>','operator','拒绝']]
+    const rows=sub[i]?events.slice(sub[i]-1,sub[i]):events
+    view.innerHTML=card('审计事件',strip(i,['全部','成功','拒绝','失败'])+(empty||!rows.length?'没有符合条件的事件':sheet(['时间','操作与详情','操作者','结果'],rows)))
+  }
+  if(i===6)showConfig(disabled)
+}
+let section=0, port='17883', filled=false
+function configAction(action){
+  const modal=$('#config-modal'), content=$('#config-content')
+  content.replaceChildren()
+  const title=document.createElement('h2'), info=document.createElement('p')
+  title.textContent=['预览补齐','策略试运行','编辑文件草稿','确认配置差异'][action]
+  info.textContent=['+ CLOSECHAT_MEDIA_MULTIPART=1','12 MiB 样本，支持分片，'+(draft==='relay'?'同源中转':'优先直连'),
+    '仅使用合成示例。输入内容不会发往服务器。','密文下载方式 '+mode+' → '+draft+'，管理端口 '+port+(filled?'，补齐分片开关':'')][action]
+  content.append(title,info)
+  const editor=document.createElement('textarea')
+  if(action===2){
+    editor.value='CLOSECHAT_ADMIN_PORT='+port+'\nCLOSECHAT_MEDIA_DOWNLOAD_MODE='+draft
+    content.append(editor)
+  }
+  const apply=document.createElement('button')
+  apply.textContent=['加入草稿','返回','应用到表单','应用到原型'][action]
+  apply.onclick=()=>{
+    if(action===0)filled=true
+    if(action===2){
+      const values=editor.value.split('\n').map(line=>line.split('=')[1])
+      if(!/^[1-9]\d{0,4}$/.test(values[0])||Number(values[0])>65535||!['direct','relay'].includes(values[1])){
+        info.textContent='请检查端口和下载方式';return
+      }
+      port=values[0];draft=values[1]
+    }
+    if(action===3)mode=draft
+    modal.close();render()
+  }
+  content.append(apply)
+  modal.showModal()
+}
+function showConfig(disabled){
+  const nav=['媒体策略','管理入口','MySQL'].map((name,i)=>'<button aria-pressed="'+(i===section)+'" onclick="section='+i+';render()">'+name+'</button>').join('')
+  const cards=[
+    card('媒体下载',row('密文下载方式','新票据生效','<select id="mode"'+disabled+'><option>direct</option><option>relay</option></select>'))
+      +card('媒体传输',row('允许分片上传',filled?'已加入草稿':'当前文件缺失','<input type="checkbox" checked disabled>')),
+    card('监听',row('管理端口','重启后生效','<input id="port" type="number" min="1" max="65535"'+disabled+'>')),
+    card('MySQL',row('数据库口令','仅演示控件，请勿输入真实凭据','<input type="password" autocomplete="new-password" placeholder="填写新凭据"'+disabled+'>'))
+  ]
+  view.innerHTML='<div class="tools">'+nav+'<button onclick="configAction(0)"'+disabled+'>预览补齐</button></div><div id="config-card">'+cards[section]+'</div>'
+    +'<div class="actions">'+['测试','编辑','保存'].map((s,i)=>'<button title="'+s+'" onclick="configAction('+(i+1)+')"'+disabled+'>'+s+'</button>').join('')+'</div>'
+  if($('#mode')){$('#mode').value=draft;$('#mode').onchange=e=>draft=e.target.value}
+  if($('#port')){$('#port').value=port;$('#port').onchange=e=>port=e.target.value}
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)$('#config-card').animate([{opacity:0},{opacity:1}],{duration:200})
+}
+$('#state').onchange=render
+onhashchange=async()=>{const id=++turn;if(matchMedia('(prefers-reduced-motion: reduce)').matches)return render()
+ await view.animate([{opacity:1},{opacity:0}],{duration:200,easing:'ease-in'}).finished
+ if(id!==turn)return
+ render();view.animate([{opacity:0},{opacity:1}],{duration:200,easing:'ease-in'})}
+render()
+</script>
+</html>

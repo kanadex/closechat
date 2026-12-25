@@ -150,3 +150,9 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 [设置和转发原型](plugins/workflows.html) 展示验证页、分组列表、选择会话及转发预览。用 `?forward` 直接查看转发，用 `?chat` 查看两侧气泡、图标、动画和偏好。原型只使用合成数据，正式版采用宿主会话行、Fluent 弹层和路由动画。页面验证、授权过期和转发结果由独立门禁与隔离服务夹具核对。
 
 [插件原型](plugins/index.html) 使用 24 个合成条目。`?state=intro` 进入使用引导，`empty`、`loading`、`failed`、`offline` 分别检查无记录、加载、错误和断连。`?theme=dark` 切换深色。320、600、960 三档核对搜索、分组吸顶、详情返回、筛选保留及日志。卡片与详情分列宿主服务和其他插件依赖，数量为合成数据。真实授权、安装、同步与自动重锁须在独立实例完成，原型不读写真实目录。
+
+## 管理原型
+
+直接打开 [admin/index.html](admin/index.html)。页面使用合成数据，独立展示用户、邀请、授权、审计与部署配置。对照[列表与筛选](../../docs/operations/ADMIN-LISTS.md)核对横向标签、局部滚动和卡片布局。切换浅深主题、侧栏和页面状态，检查窄容器、长名称、危险动作分区与配置差异。原型不读取工作区配置，不产生真实授权或发布记录。
+
+正式 React 入口、交互和复验路径见[管理端清单](../../docs/operations/ADMIN-CONSOLE-IMPROVEMENTS.md)。登录、插件管理和日志在各自既有入口验收。

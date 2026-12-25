@@ -793,7 +793,7 @@ async function openHost(page, path, adminRoute) {
   page.setDefaultTimeout(5000);
 }
 
-check('admin console tests, previews and saves configuration drafts', async page => {
+check('admin console holds account identity, config drafts and responsive routes', async page => {
   const dir = mkdtempSync(join(tmpdir(),'closechat-console-'));
   try {
     const file = join(dir,'.env');
@@ -803,9 +803,15 @@ check('admin console tests, previews and saves configuration drafts', async page
     const service = new AdminService({environment:command,store:new FakeAdminStore(),audit:new FakeAuditStore(),
       adminSecret:randomBytes(32),kek:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
     const actor = {account_id:'12345678-1234-1234-1234-123456789012',username:'operator',role:'superadmin',is_root:true,mfa_enrolled:true};
+    const avatar = 'data:image/png;base64,'+(await sharp({create:{width:16,height:16,channels:3,background:'blue'}}).png().toBuffer()).toString('base64');
+    const user = {account_id:'12345678-1234-1234-1234-123456789013',username:'member',nickname:'成员',status:'active',
+      avatar,is_root:false,roles:['moderator'],joined_at:Date.now()};
+    const now = Math.floor(Date.now()/3600000)*3600000;
+    const sub = name => page.getByRole('tab',{name,exact:true});
+    let granted = false;
     let approved;
     const unexpected = [];
-    await openHost(page,'/admin/environment',async route=>{
+    await openHost(page,'/admin/',async route=>{
       const request = route.request();
       const url = new URL(request.url());
       const path = url.pathname.slice('/admin/api/v1'.length);
@@ -821,7 +827,24 @@ check('admin console tests, previews and saves configuration drafts', async page
       else if (path === '/environment' && request.method()==='GET') data = command.snapshot(true);
       else if (path === '/environment' && approved?.action==='configuration.apply' && approved.target_id===body.target)
         data = {version:command.apply(body.draft,body.target,actor.account_id,true),auditRecorded:true};
+      else if (path === '/users') {
+        const query = url.searchParams;
+        const off = Number(query.get('offset'));
+        const available = query.get('status') === 'suspended'
+          ? [{...user,username:'paused',status:'suspended'}]
+          : [user,{...user,account_id:actor.account_id,username:actor.username,is_root:true}];
+        data = {users: off ? [{...user,username:'last'}] : available,total:query.get('limit')==='10'?21:available.length};
+      }
+      else if (path === '/grants' && request.method()==='GET') data = {grants:[],total:0};
+      else if (path === '/grants' && approved?.action==='grant.create' && approved.target_id===user.account_id && body.username===user.username)
+        { granted = true; data={grant_id:'example'}; }
       else if (path === '/reauth') { approved=body; data={token:'synthetic'}; }
+      else if (path === '/audit' && url.searchParams.get('outcome')==='denied') data={events:[],total:0};
+      else if (path === '/audit') data={events:[{event_id:'example',request_id:'example-request',action:'configuration.apply',
+        outcome:'success',actor_username:actor.username,target_type:'configuration',metadata:{version:'z'.repeat(100)},occurred_at:now}],total:1};
+      else if (path === '/invitations') data=url.searchParams.get('status')==='active'
+        ? {invitations:[{invitation_id:'12345678-aaaa-1111-1111-222222222222',status:'active',used_count:1,max_uses:3,
+          created_at:now,expires_at:now+3600000}],total:1} : {invitations:[],total:0};
       else { unexpected.push(path); return route.abort(); }
       return route.fulfill({json:{code:0,data}});
     });
@@ -834,6 +857,23 @@ check('admin console tests, previews and saves configuration drafts', async page
         nodes=>nodes.filter(node=>node.scrollWidth>node.clientWidth+2).map(node=>[node.tagName,node.getAttribute('aria-label'),node.clientWidth,node.scrollWidth]));
       assert(!overflow.length,'admin overflow at '+width+' '+JSON.stringify(overflow));
     };
+    const checkFilters = async (name, paired) => {
+      const trigger = button(name);
+      await trigger.waitFor();
+      await responsive(2200);
+      const layout=await trigger.evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        const peer=el.nextElementSibling.getBoundingClientRect();
+        return {width:rect.width,delta:Math.abs(rect.y+rect.height/2-peer.y-peer.height/2)};
+      });
+      assert(layout.width>=145 && layout.width<=240 && layout.delta<3,name+' desktop '+JSON.stringify(layout));
+      if(paired) {
+        const second=await button(paired).boundingBox();
+        assert(second && second.width===layout.width,'unequal desktop filters');
+      }
+      await responsive(320);
+      assert(await trigger.evaluate(el=>Math.abs(el.clientWidth-el.parentElement.clientWidth)<4),name+' compact width');
+    };
     const confirm = async () => {
       const dialog = page.getByRole('dialog').filter({hasText:'再认证'});
       await dialog.getByLabel(/^口令/).filter({visible:true}).fill('fixture-password');
@@ -841,6 +881,37 @@ check('admin console tests, previews and saves configuration drafts', async page
       await dialog.getByRole('button',{name:'确认',exact:true}).click();
       await dialog.waitFor({state:'hidden'});
     };
+    await button('管理 member').waitFor();
+    await responsive(1080);
+    await button('折叠侧栏').click();
+    await button('展开侧栏').click();
+    await responsive(320);
+    await button('打开菜单').click();
+    await link('授权').click();
+    await checkFilters('按角色筛选','授权排序');
+    await sub('授予角色').click();
+    await button('选择授权账号').click();
+    const choice = page.getByRole('dialog').getByRole('button',{name:/member/});
+    await choice.waitFor();
+    assert(!((await choice.innerText()).includes('@')),'prefixed username');
+    await choice.locator('img').evaluate(image=>image.decode());
+    await choice.click();
+    await responsive(320);
+    await button('授予角色').click();
+    await confirm();
+    await page.locator('.fui-ToastTitle').filter({hasText:'授权已生效'}).waitFor();
+    assert(granted,'grant target mismatch');
+    await sub('转移根身份').click();
+    await button('选择新根管理员').click();
+    await choice.click();
+    await page.getByLabel('输入 TRANSFER 确认').fill('TRANSFER');
+    await button('转移根身份').click();
+    await page.getByText(/将根身份转移给 member/).waitFor();
+    await button('取消').click();
+    await responsive(600);
+    await responsive(960);
+    await responsive(1366);
+    await link('环境配置').click();
     await button('预览补齐').click();
     await page.getByLabel('文件行差异').getByText(/CLOSECHAT_MEDIA_DOWNLOAD_PAIR=360/).waitFor();
     assert(!readFileSync(file,'utf8').includes('CLOSECHAT_MEDIA_DOWNLOAD_PAIR=360'),'repair preview wrote file');
@@ -856,6 +927,19 @@ check('admin console tests, previews and saves configuration drafts', async page
     assert(await editor.inputValue()===source,'editor restore failed');
     await editor.fill(source.replace('CLOSECHAT_MEDIA_DOWNLOAD_MODE=direct','export CLOSECHAT_MEDIA_DOWNLOAD_MODE = "relay"  # transfer'));
     await button('应用到表单').click();
+    await button('放弃草稿（1）').waitFor();
+    await link('邀请码').click();
+    await page.getByText('暂无邀请码').waitFor();
+    await checkFilters('邀请排序');
+    await responsive(1366);
+    await button('邀请排序').click();
+    await page.getByRole('menuitemradio',{name:'到期时间升序'}).click();
+    await page.getByRole('checkbox',{name:'只看我创建的'}).check({force:true});
+    await sub('有效').click();
+    await page.getByText('12345678',{exact:true}).waitFor();
+    await button('创建邀请').click();
+    await button('创建邀请码').waitFor();
+    await link('环境配置').click();
     await button('放弃草稿（1）').waitFor();
     const tab = name=>page.getByRole('navigation',{name:'配置分类'}).getByRole('button',{name});
     await tab(/管理端/).click();
@@ -901,6 +985,42 @@ check('admin console tests, previews and saves configuration drafts', async page
     await button('放弃草稿（2）').waitFor();
     await responsive(320);
     assert(!(await page.locator('body').innerText()).includes('never-display'),'secret visible');
+    await button('打开菜单').click();
+    await link('审计').click();
+    await page.locator('summary').click();
+    await page.getByText('example-request').waitFor();
+    const region = page.getByRole('region',{name:'审计事件横向滚动'});
+    assert(await region.evaluate(el=>{el.scrollLeft=100;return el.scrollLeft>0;}),'audit scroll not local');
+    await sub('拒绝').click();
+    await page.getByText('暂无审计记录').waitFor();
+    await sub('全部').click();
+    await page.locator('summary').waitFor();
+    await responsive(320);
+    await responsive(1366);
+    const bounded=async title=>{
+      const widths=await page.locator('[data-settings-group="'+title+'"] form [data-choice-trigger]').evaluateAll(
+        els=>els.map(el=>el.clientWidth));
+      assert(widths.length && widths.every(w=>w>=140 && w<=240),title+' choice widths '+JSON.stringify(widths));
+    };
+    await bounded('筛选审计事件');
+    await link('用户').click();
+    await button('管理 member').waitFor();
+    await bounded('账号目录');
+    await sub('已停用').click();
+    await button('管理 paused').waitFor();
+    await sub('全部').click();
+    await button('每页条数').click();
+    await page.getByRole('menuitemradio',{name:'每页 10 条'}).click();
+    await button('末页').click();
+    await button('管理 last').waitFor();
+    await button('首页').click();
+    await button('管理 member').waitFor();
+    await responsive(320);
+    await page.getByRole('list',{name:'用户列表'}).waitFor();
+    await responsive(1366);
+    await button('管理 member').click();
+    await page.getByText('账号详情',{exact:true}).click();
+    await page.getByRole('dialog').locator('img').first().evaluate(image=>image.decode());
     assert(!unexpected.length,JSON.stringify(unexpected));
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });

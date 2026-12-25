@@ -2,6 +2,7 @@
  * HTTP client for the administration API. The session is an HttpOnly cookie; every
  * write carries the admin request marker the server requires for same-origin checks.
  */
+import type { DirectoryFilter, GrantFilter, InvitationFilter, AuditOutcome } from '@closechat/shared/admin';
 import { ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, type AdminActor, type ConfigDraft, type ConfigDocument, type ConfigTrial, type ConfigTest, type ConfigPlan, type ConfigSnapshot, type ConfigVersion } from '@closechat/shared/admin';
 
 export interface AdminUserRow {
@@ -15,7 +16,10 @@ export interface AdminUserRow {
   is_root: boolean;
 }
 
+export type AccountChoice = Pick<AdminUserRow, 'account_id' | 'username' | 'nickname' | 'status' | 'is_root' | 'avatar' | 'roles'>;
+
 export interface InvitationRow {
+  status: NonNullable<InvitationFilter['status']>;
   invitation_id: string;
   max_uses: number;
   used_count: number;
@@ -26,6 +30,7 @@ export interface InvitationRow {
 }
 
 export interface GrantRow {
+  status: NonNullable<GrantFilter['status']>;
   grant_id: string;
   account_id: string;
   username: string;
@@ -94,6 +99,14 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
+function listParams(limit: number, offset: number, filters: object): string {
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  for (const [key, value] of Object.entries(filters)) {
+    if (typeof value === 'string' && value.length) params.set(key, value);
+  }
+  return '?' + params.toString();
+}
+
 export const adminApi = {
   environment: () => call<ConfigSnapshot>(ADMIN_EP.environment, { cache: 'no-store' }),
   environmentDocument: (draft:ConfigDraft) => post<ConfigDocument>(ADMIN_EP.environmentDocument,{draft}),
@@ -101,6 +114,8 @@ export const adminApi = {
   previewEnvironment: (draft: ConfigDraft) => post<ConfigPlan>(ADMIN_EP.previewEnvironment, { draft }),
   applyEnvironment: (draft: ConfigDraft, target: string, action_token: string) =>
     post<{ version: ConfigVersion; auditRecorded: boolean }>(ADMIN_EP.environment, { draft, target, action_token }),
+  accounts: (query: string, offset: number) => call<{ users: AccountChoice[]; total: number }>(
+    ADMIN_EP.users + '?picker=1&query=' + encodeURIComponent(query) + '&limit=8&offset=' + offset),
   plugins: () => call<import('@closechat/shared/plugins').Registry & {ready:boolean}>(ADMIN_EP.plugins,{cache:'no-store'}),
   pluginSchema: (id:string) => call<import('@closechat/shared/plugins').PluginSchemaStatus>(ADMIN_EP.pluginSchema+'?plugin_id='+encodeURIComponent(id),{cache:'no-store'}),
   applyPluginSchema: (plugin_id:string,digest:string,action_token:string) =>
@@ -119,28 +134,30 @@ export const adminApi = {
   me: () => call<{ actor: AdminActor; expires_in_ms: number }>(ADMIN_EP.me),
   reauth: (input: { password: string; totp: string; action: string; target_id: string | null }) =>
     post<{ token: string; expires_at: number; action: string }>(ADMIN_EP.reauth, input),
-  users: (query: string, limit = 20, offset = 0) =>
-    call<{ users: AdminUserRow[]; total: number }>(ADMIN_EP.users + '?query=' + encodeURIComponent(query) + '&limit=' + limit + '&offset=' + offset),
+  users: (query: string, limit = 20, offset = 0, filter: DirectoryFilter = {}) =>
+    call<{ users: AdminUserRow[]; total: number }>(ADMIN_EP.users + listParams(limit, offset, { ...filter, query })),
   devices:(account:string)=>call<{devices:import('@closechat/shared/protocol').LoginDevice[]}>(ADMIN_EP.userDevices(account),{cache:'no-store'}),
   revokeDevice:(account:string,login:string,token:string)=>post(ADMIN_EP.userDevices(account),{login,action_token:token}),
   setUserStatus: (accountId: string, status: string, actionToken: string) =>
     post<null>(ADMIN_EP.userStatus(accountId), { status, action_token: actionToken }),
   updateUserProfile: (accountId: string, input: { nickname: string; avatar: string | null; action_token: string }) =>
     call<null>(ADMIN_EP.userProfile(accountId), { method: 'PATCH', body: JSON.stringify(input) }),
-  invitations: (limit = 20, offset = 0) =>
-    call<{ invitations: InvitationRow[]; total: number }>(ADMIN_EP.invitations + '?limit=' + limit + '&offset=' + offset),
+  invitations: (limit = 20, offset = 0, filter: InvitationFilter = {}) =>
+    call<{ invitations: InvitationRow[]; total: number }>(ADMIN_EP.invitations + listParams(limit, offset, filter)),
   createInvitation: (input: { max_uses: number; lifetime_hours: number; action_token: string }) =>
     post<{ invitation_id: string; code: string; max_uses: number; expires_at: number }>(ADMIN_EP.invitations, input),
   revokeInvitation: (invitationId: string, actionToken: string) =>
     post<null>(ADMIN_EP.invitationRevoke(invitationId), { action_token: actionToken }),
-  grants: (limit = 20, offset = 0) =>
-    call<{ grants: GrantRow[]; total: number; root_account_id: string | null }>(ADMIN_EP.grants + '?limit=' + limit + '&offset=' + offset),
+  grants: (limit = 20, offset = 0, filter: GrantFilter = {}) =>
+    call<{ grants: GrantRow[]; total: number; root_account_id: string | null }>(ADMIN_EP.grants + listParams(limit, offset, filter)),
   createGrant: (input: { username: string; role: string; expires_in_days: number; action_token: string }) =>
     post<{ grant_id: string }>(ADMIN_EP.grants, input),
   revokeGrant: (grantId: string, actionToken: string) =>
     post<null>(ADMIN_EP.grantRevoke(grantId), { action_token: actionToken }),
-  audit: (input: { limit?: number; offset?: number; action?: string; from?: number; to?: number }) => {
+  audit: (input: { outcome?: AuditOutcome | undefined; limit?: number; offset?: number; actor_id?: string; action?: string; from?: number; to?: number }) => {
     const params = new URLSearchParams({ limit: String(input.limit ?? 30), offset: String(input.offset ?? 0) });
+    if (input.outcome) params.set('outcome', input.outcome);
+    if (input.actor_id) params.set('actor_id', input.actor_id);
     if (input.action) params.set('action', input.action);
     if (input.from !== undefined) params.set('from', String(input.from));
     if (input.to !== undefined) params.set('to', String(input.to));

@@ -329,6 +329,27 @@ test('single-hop ingress takes only the rightmost XFF from explicitly named peer
   assert.throws(()=>loginProxies('','::1','::1'));
 });
 
+test('grants and root transfers bind the exact selected identity and reject replacement or replay', async () => {
+  for (const action of ['grant.create','root.transfer'] as const) {
+    const { store,service,secret,accountId,passwordHash } = await setup();
+    store.root.rootAccountId = accountId;
+    const actor = await service.actorFor(accountId);
+    const bob = store.addAccount({ username:'bob', passwordHash });
+    store.addAccount({ username:'carol', passwordHash });
+    const auth = { action, password, totp:codeFor(secret), target_id:bob };
+    await expectFailure(service.reauth(actor,{...auth,target_id:null}),400,'invalid_target');
+    const proof = await service.reauth(actor,auth);
+    const submit = (username:string) => action === 'grant.create'
+      ? service.createGrant(actor,{username,role:'viewer',expiresInDays:7,actionToken:proof.token})
+      : service.transferRoot(actor,{targetUsername:username,confirmation:'TRANSFER',actionToken:proof.token});
+    await expectFailure(submit('carol'),401,'action_token_invalid');
+    await submit('bob');
+    if (action === 'grant.create') assert.deepEqual(await store.activeRoles(bob,fixedNow),['viewer']);
+    else assert.equal(store.root.rootAccountId,bob);
+    await expectFailure(submit('bob'),401,'action_token_invalid');
+  }
+});
+
 test('configuration permissions, token binding, outbox pressure and audit errors protect publication', async t => {
   const dir = mkdtempSync(join(tmpdir(),'closechat-config-service-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));

@@ -8,6 +8,7 @@ import Koa from 'koa';
 import { bodyParser } from '@koa/bodyparser';
 import { randomUUID } from 'node:crypto';
 import send from 'koa-send';
+import { adminRoles, auditOutcomes, directoryOrders, directoryRoles, grantStates, invitationStates, recordOrders, userStatuses } from '@closechat/shared/admin';
 import { ADMIN_ACTION_TOKEN_HEADER, ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, ADMIN_SESSION_COOKIE } from '@closechat/shared/admin';
 import { AdminError, type AdminService } from './admin-service.ts';
 import type { AdminSessionRecord } from './admin-store.ts';
@@ -31,6 +32,13 @@ interface RouteContext {
 }
 
 type Handler = (input: RouteContext) => Promise<void>;
+
+function option<const T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
+  if (value === undefined) return undefined;
+  const choice = allowed.find(item => item === value);
+  if (!choice) throw new AdminError('invalid_filter', 400, '筛选条件无效');
+  return choice;
+}
 
 const limitOf = (value: unknown, fallback: number, max: number): number => {
   const parsed = Number(value);
@@ -148,8 +156,12 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
   route('GET', ADMIN_EP.users, wrap(async ({ session, ctx }) => {
     const actor = await service.actorFor(session!.accountId);
     const query = typeof ctx.query.query === 'string' ? ctx.query.query.trim().toLowerCase() : '';
+    if (query.length > 48 || /[\x00-\x1F]/.test(query)) throw new AdminError('invalid_query', 400, '请输入用户名或昵称开头');
     return service.listUsers(actor, {
-      query: /^[a-z0-9-]{1,39}$/.test(query) ? query : '', limit: limitOf(ctx.query.limit, 20, 100), offset: offsetOf(ctx.query.offset),
+      picker: ctx.query.picker === '1',
+      status: option(ctx.query.status, userStatuses), role: option(ctx.query.role, directoryRoles),
+      order: option(ctx.query.order, directoryOrders),
+      query, limit: ctx.query.picker === '1' ? limitOf(ctx.query.limit, 8, 8) : limitOf(ctx.query.limit, 20, 100), offset: offsetOf(ctx.query.offset),
     });
   }));
 
@@ -180,7 +192,9 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
 
   route('GET', ADMIN_EP.invitations, wrap(async ({ session, ctx }) => {
     const actor = await service.actorFor(session!.accountId);
-    return service.listInvitations(actor, { limit: limitOf(ctx.query.limit, 20, 100), offset: offsetOf(ctx.query.offset) });
+    return service.listInvitations(actor, {
+      status: option(ctx.query.status, invitationStates), mine: option(ctx.query.mine, ['1']),
+      order: option(ctx.query.order, recordOrders), limit: limitOf(ctx.query.limit, 20, 100), offset: offsetOf(ctx.query.offset) });
   }));
 
   route('POST', ADMIN_EP.invitations, wrap(async ({ session, body }) => {
@@ -198,7 +212,9 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
 
   route('GET', ADMIN_EP.grants, wrap(async ({ session, ctx }) => {
     const actor = await service.actorFor(session!.accountId);
-    return service.listGrants(actor, { limit: limitOf(ctx.query.limit, 20, 100), offset: offsetOf(ctx.query.offset) });
+    return service.listGrants(actor, {
+      status: option(ctx.query.status, grantStates), role: option(ctx.query.role, adminRoles),
+      order: option(ctx.query.order, recordOrders), limit: limitOf(ctx.query.limit, 20, 100), offset: offsetOf(ctx.query.offset) });
   }));
 
   route('POST', ADMIN_EP.grants, wrap(async ({ session, body }) => {
@@ -228,7 +244,11 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     if (ctx.query.from !== undefined && from === null || ctx.query.to !== undefined && to === null || from !== null && to !== null && from >= to) {
       throw new AdminError('invalid_date_range', 400, '审计时间范围无效');
     }
-    return service.listAudit(actor, { limit: limitOf(ctx.query.limit, 30, 200), offset: offsetOf(ctx.query.offset), action, from, to });
+    const actorId = ctx.query.actor_id;
+    if (actorId !== undefined && (typeof actorId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(actorId)))
+      throw new AdminError('invalid_actor', 400, '请选择有效的操作者');
+    return service.listAudit(actor, { outcome: option(ctx.query.outcome, auditOutcomes),
+      actorId: actorId ?? null, limit: limitOf(ctx.query.limit, 30, 200), offset: offsetOf(ctx.query.offset), action, from, to });
   }));
 
   route('GET', ADMIN_EP.auditExport, async ({ ctx, session }) => {
@@ -281,6 +301,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
   });
 
   const parseConfig = bodyParser({ enableTypes:['json'], jsonLimit:'2304kb', jsonStrict:true, encoding:'utf-8' });
+  const parseProfile = bodyParser({ enableTypes:['json'], jsonLimit:'700kb', jsonStrict:true, encoding:'utf-8' });
   const parsePlugin = bodyParser({ enableTypes:['json'], jsonLimit:'2mb', jsonStrict:true, encoding:'utf-8' });
   const parseJson = bodyParser({ enableTypes: ['json'], jsonLimit: '32kb', jsonStrict: true, encoding: 'utf-8' });
 
@@ -312,8 +333,9 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
           ctx.body = { code: 'unsupported_media_type', message: '需要 application/json', data: null, request_id: ctx.state.requestId };
           return;
         }
+        const profile = ctx.method === 'PATCH' && ctx.path.startsWith(ADMIN_EP.users + '/') && ctx.path.endsWith('/profile');
         const config = [ADMIN_EP.environment, ADMIN_EP.environmentDocument, ADMIN_EP.testEnvironment, ADMIN_EP.previewEnvironment].some(path=>ctx.path === path);
-        await (ctx.path === ADMIN_EP.plugins ? parsePlugin : config ? parseConfig : parseJson)(ctx, async () => {});
+        await (ctx.path === ADMIN_EP.plugins ? parsePlugin : profile ? parseProfile : config ? parseConfig : parseJson)(ctx, async () => {});
       }
       const match = routes.find(entry => entry.method === ctx.method && entry.pattern.test(ctx.path));
       if (!match) {

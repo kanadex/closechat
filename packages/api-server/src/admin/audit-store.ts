@@ -98,10 +98,11 @@ export class AuditStore {
     return { delivered, remaining: await this.pendingCount() };
   }
 
-  async list(input: { limit: number; offset: number; action?: string | null; actorId?: string | null; from?: number | null; to?: number | null }): Promise<{ events: AuditEventRow[]; total: number }> {
+  async list(input: { outcome?: AuditOutcome | undefined; limit: number; offset: number; action?: string | null; actorId?: string | null; from?: number | null; to?: number | null }): Promise<{ events: AuditEventRow[]; total: number }> {
     const conditions: string[] = [];
     const params: Array<string | number | null> = [];
     if (input.action) { conditions.push('action = ?'); params.push(input.action); }
+    if (input.outcome) { conditions.push('outcome = ?'); params.push(input.outcome); }
     if (input.actorId) { conditions.push('actor_id = UUID_TO_BIN(?)'); params.push(input.actorId); }
     if (input.from !== undefined && input.from !== null) { conditions.push('occurred_at >= FROM_UNIXTIME(? / 1000)'); params.push(input.from); }
     if (input.to !== undefined && input.to !== null) { conditions.push('occurred_at < FROM_UNIXTIME(? / 1000)'); params.push(input.to); }
@@ -110,7 +111,7 @@ export class AuditStore {
       `SELECT BIN_TO_UUID(event_id) AS event_id, BIN_TO_UUID(request_id) AS request_id, BIN_TO_UUID(actor_id) AS actor_id,
               action, target_type, BIN_TO_UUID(target_id) AS target_id, outcome, metadata,
               UNIX_TIMESTAMP(occurred_at) * 1000 AS occurred_at
-         FROM admin_audit_events` + where + ' ORDER BY occurred_at DESC LIMIT ? OFFSET ?',
+         FROM admin_audit_events` + where + ' ORDER BY occurred_at DESC, event_id DESC LIMIT ? OFFSET ?',
       [...params, input.limit, input.offset],
     ))[0] as RawAuditRow[];
     const totals = (await this.audit.execute('SELECT COUNT(*) AS total FROM admin_audit_events' + where, params))[0] as Array<{ total: number }>;

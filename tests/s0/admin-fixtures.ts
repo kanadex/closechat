@@ -4,7 +4,8 @@
  * without touching a real database.
  */
 import { randomUUID } from 'node:crypto';
-import type { AdminRole, AuditOutcome, UserStatus } from '../../packages/shared/src/admin.ts';
+import { grantState, invitationState, type DirectoryFilter, type GrantFilter, type InvitationFilter,
+  type AdminRole, type AuditOutcome, type UserStatus } from '../../packages/shared/src/admin.ts';
 import type {
   AdminCredentialRow, AdminSessionRecord, AdminStorePort, AdminUserRow, BootstrapOutcome, GrantRow,
   InvitationRow, RootState,
@@ -138,15 +139,19 @@ export class FakeAdminStore implements AdminStorePort {
     return account ? { accountId: account.accountId, username: account.username } : null;
   }
 
-  async searchUsers(input: { query: string; limit: number; offset: number }): Promise<{ users: AdminUserRow[]; total: number }> {
+  async searchUsers(input: DirectoryFilter & { at?: number; query: string; limit: number; offset: number }): Promise<{ users: AdminUserRow[]; total: number }> {
+    const roles = (id:string) => [...this.grants.values()].filter(g=>g.accountId===id && (g.expiresAt===null || g.expiresAt>(input.at??Date.now()))).map(g=>g.role);
     const matching = [...this.accounts.values()]
-      .filter(account => input.query.length === 0 || account.username.startsWith(input.query))
-      .sort((a, b) => a.username.localeCompare(b.username));
+      .filter(account => !input.status || account.status === input.status)
+      .filter(({accountId:id}) => !input.role || (this.root.rootAccountId===id ? input.role==='root' :
+        input.role==='none' ? !roles(id).length : input.role!=='root' && roles(id).includes(input.role)))
+      .filter(account => input.query.length === 0 || account.username.startsWith(input.query) || account.nickname.toLowerCase().startsWith(input.query))
+      .sort((a, b) => (input.order==='username'?0:(input.order==='oldest'?1:-1)*(a.joinedAt-b.joinedAt)) || a.username.localeCompare(b.username));
     const users = matching.slice(input.offset, input.offset + input.limit).map(account => ({
       account_id: account.accountId, username: account.username, nickname: account.nickname,
       avatar: account.avatar,
       status: account.status, joined_at: account.joinedAt,
-      roles: [...this.grants.values()].filter(grant => grant.accountId === account.accountId).map(grant => grant.role),
+      roles: roles(account.accountId),
     }));
     return { users, total: matching.length };
   }
@@ -168,8 +173,10 @@ export class FakeAdminStore implements AdminStorePort {
     return { previous };
   }
 
-  async listInvitations(limit: number, offset: number): Promise<{ invitations: InvitationRow[]; total: number }> {
-    const all = [...this.invitations.values()].sort((a, b) => b.created_at - a.created_at);
+  async listInvitations(limit:number,offset:number,filter:InvitationFilter & {creator?:string|undefined;at?:number}={}): Promise<{invitations:InvitationRow[];total:number}> {
+    const all = [...this.invitations.values()]
+      .filter(row=>(!filter.creator || row.created_by===filter.creator) && (!filter.status || invitationState(row,filter.at??Date.now())===filter.status))
+      .sort((a,b)=>(filter.order==='expiry' ? (a.expires_at??Infinity)-(b.expires_at??Infinity):0) || b.created_at-a.created_at);
     return { invitations: all.slice(offset, offset + limit), total: all.length };
   }
 
@@ -189,13 +196,14 @@ export class FakeAdminStore implements AdminStorePort {
     return { ...invitation };
   }
 
-  async listGrants(limit: number, offset: number): Promise<{ grants: GrantRow[]; total: number }> {
+  async listGrants(limit: number, offset: number, filter:GrantFilter & {at?:number}={}): Promise<{ grants: GrantRow[]; total: number }> {
     const all: GrantRow[] = [...this.grants.entries()].map(([grantId, grant]) => ({
       grant_id: grantId,
       account_id: grant.accountId,
       username: this.accounts.get(grant.accountId)?.username ?? '',
       role: grant.role, granted_by: grant.grantedBy, granted_at: grant.grantedAt, expires_at: grant.expiresAt,
-    }));
+    })).filter(row=>(!filter.role || row.role===filter.role) && (!filter.status || grantState(row,filter.at??Date.now())===filter.status))
+      .sort((a,b)=>(filter.order==='expiry' ? (a.expires_at??Infinity)-(b.expires_at??Infinity):0) || b.granted_at-a.granted_at);
     return { grants: all.slice(offset, offset + limit), total: all.length };
   }
 
@@ -250,13 +258,15 @@ export class FakeAuditStore implements AuditStorePort {
     return { delivered: 0, remaining: this.backlog };
   }
 
-  async list(input: { limit: number; offset: number }): Promise<{ events: AuditEventRow[]; total: number }> {
-    const rows = this.events.slice(input.offset, input.offset + input.limit).map((event, index): AuditEventRow => ({
+  async list(input: { limit:number;offset:number;outcome?:AuditOutcome|undefined;actorId?:string|null;action?:string|null;from?:number|null;to?:number|null }): Promise<{ events: AuditEventRow[]; total: number }> {
+    const matching = this.events.filter(event=>(!input.actorId || event.actorId===input.actorId) && (!input.action || event.action===input.action)
+      && (!input.outcome || input.outcome===event.outcome) && (input.from==null || event.occurredAt>=input.from) && (input.to==null || event.occurredAt<input.to));
+    const rows = matching.slice(input.offset, input.offset + input.limit).map((event, index): AuditEventRow => ({
       event_id: 'e' + index, request_id: event.requestId, actor_id: event.actorId, actor_username: null,
       action: event.action, target_type: event.targetType, target_id: event.targetId,
       outcome: event.outcome as AuditOutcome, metadata: event.metadata, occurred_at: event.occurredAt,
     }));
-    return { events: rows, total: this.events.length };
+    return { events: rows, total: matching.length };
   }
 
   async exportSince(sinceMs: number, limit: number): Promise<AuditEventRow[]> {

@@ -168,7 +168,8 @@ export function isAdminAuditAction(value: unknown): value is AdminAuditAction {
   return typeof value === 'string' && (adminAuditActions as readonly string[]).includes(value);
 }
 
-export type AuditOutcome = 'success' | 'denied' | 'failure';
+export const auditOutcomes = ['success', 'denied', 'failure'] as const;
+export type AuditOutcome = (typeof auditOutcomes)[number];
 
 /** Audit metadata is a closed vocabulary so a caller cannot smuggle message text into the audit store. */
 export const auditMetadataFields = [
@@ -215,6 +216,38 @@ export const adminRolesForDisplay: Record<AdminRole, string> = {
 
 export const userStatuses = ['active', 'suspended', 'closed'] as const;
 export type UserStatus = (typeof userStatuses)[number];
+
+export const directoryRoles = ['root', ...adminRoles, 'none'] as const;
+export const directoryOrders = ['newest', 'oldest', 'username'] as const;
+export const invitationStates = ['active', 'exhausted', 'expired', 'revoked'] as const;
+export const grantStates = ['valid', 'expired'] as const;
+export const recordOrders = ['newest', 'expiry'] as const;
+
+export interface DirectoryFilter {
+  status?: UserStatus | undefined;
+  role?: (typeof directoryRoles)[number] | undefined;
+  order?: (typeof directoryOrders)[number] | undefined;
+}
+export interface InvitationFilter {
+  status?: (typeof invitationStates)[number] | undefined;
+  order?: (typeof recordOrders)[number] | undefined;
+  mine?: '1' | undefined;
+}
+export interface GrantFilter {
+  status?: (typeof grantStates)[number] | undefined;
+  order?: (typeof recordOrders)[number] | undefined;
+  role?: AdminRole | undefined;
+}
+
+export function invitationState(row: { revoked_at: number | null; expires_at: number | null; used_count: number; max_uses: number }, at: number) {
+  if (row.revoked_at !== null) return 'revoked';
+  if (row.expires_at !== null && row.expires_at <= at) return 'expired';
+  return row.used_count >= row.max_uses ? 'exhausted' : 'active';
+}
+
+export function grantState(row: { expires_at: number | null }, at: number) {
+  return row.expires_at !== null && row.expires_at <= at ? 'expired' : 'valid';
+}
 
 export const userStatusLabels: Record<UserStatus, string> = {
   active: '正常',

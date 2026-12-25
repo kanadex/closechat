@@ -13,14 +13,15 @@ import { DismissRegular, ImageAddRegular } from '@fluentui/react-icons';
 import { ADMIN_EP } from '@closechat/shared/admin';
 import { adminApi, type AdminUserRow } from './admin-api.ts';
 
-export function UserDetailDialog({ user: activeUser, manageDevices: allowed, onRevoke, onClose, busy, onChangeStatus, onSaveProfile, statusLabels, formatDateTime }: {
+export function UserDetailDialog({ user: activeUser, readOnly, manageDevices: allowed, onRevoke, onClose, busy, onChangeStatus, onSaveProfile, statusLabels, formatDateTime }: {
   user: AdminUserRow | null;
   manageDevices:boolean;
+  readOnly:boolean;
   onRevoke:(user:AdminUserRow,login:string)=>Promise<void>;
   onClose: () => void;
   busy: boolean;
   onChangeStatus: (user: AdminUserRow, status: 'active' | 'suspended') => void;
-  onSaveProfile: (user: AdminUserRow, patch: { nickname: string; avatar: string | null }) => Promise<void>;
+  onSaveProfile: (user: AdminUserRow, patch: { nickname: string; avatar: string | null }) => Promise<boolean>;
   statusLabels: Record<string, string>;
   formatDateTime: (value: number) => string;
 }) {
@@ -62,7 +63,7 @@ export function UserDetailDialog({ user: activeUser, manageDevices: allowed, onR
     const value = nickname.trim();
     if (!value || value.length > 48) { setProblem('昵称需为 1–48 个字符'); return; }
     try {
-      await onSaveProfile(user, { nickname: value, avatar: avatarChanged ? avatar : user.avatar });
+      if (!await onSaveProfile(user, { nickname: value, avatar: avatarChanged ? avatar : user.avatar })) return;
       setAvatarChanged(false);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : '保存失败');
@@ -83,22 +84,22 @@ export function UserDetailDialog({ user: activeUser, manageDevices: allowed, onR
             {tab === 'profile' ? <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', paddingTop: '12px', minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
                 <Avatar name={name} size={64} {...(avatar ? { image: { src: avatar } } : { initials: name.slice(0, 2).toUpperCase() })} />
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {!readOnly && <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <input ref={fileRef} hidden type="file" accept="image/png,image/jpeg,image/webp"
                     onChange={event => { const file = event.currentTarget.files?.[0]; if (file) readFile(file); event.currentTarget.value = ''; }} />
                   <Button appearance="secondary" icon={<ImageAddRegular />} onClick={() => fileRef.current?.click()}>更换头像</Button>
                   {avatar ? <Button appearance="subtle" icon={<DismissRegular />} onClick={() => { setAvatar(null); setAvatarChanged(true); }}>移除头像</Button> : null}
-                </div>
+                </div>}
               </div>
               <Field label="用户名" hint="用户名不可修改">
                 <Input value={user.username} readOnly />
               </Field>
               <Field label="昵称" hint="最多 48 个字符">
-                <Input value={nickname} maxLength={48} onChange={(_, data) => setNickname(data.value)} />
+                <Input readOnly={readOnly} value={nickname} maxLength={48} onChange={(_, data) => setNickname(data.value)} />
               </Field>
               <Text size={200}>{'加入时间 ' + formatDateTime(user.joined_at)}</Text>
               {problem ? <Text role="alert" size={200} style={{ color: 'var(--colorPaletteRedForeground1)' }}>{problem}</Text> : null}
-              <div><Button appearance="primary" disabled={busy} onClick={() => void save()}>保存资料</Button></div>
+              {!readOnly && <div><Button appearance="primary" disabled={busy} onClick={() => void save()}>保存资料</Button></div>}
             </div> : null}
             {tab==='devices'&&manageDevices?<AdminDevices key={user.account_id} user={user} busy={busy} revoke={onRevoke}/>:null}
             {tab === 'status' ? <div style={{ paddingTop: '12px' }}>
@@ -113,7 +114,7 @@ export function UserDetailDialog({ user: activeUser, manageDevices: allowed, onR
             </div> : null}
           </DialogContent>
           <DialogActions>
-            {tab === 'status' && user.status !== 'closed' && !user.is_root ? <Button appearance="secondary" disabled={busy}
+            {!readOnly && tab === 'status' && user.status !== 'closed' && !user.is_root ? <Button appearance="secondary" disabled={busy}
               onClick={() => onChangeStatus(user, user.status === 'active' ? 'suspended' : 'active')}>
               {user.status === 'active' ? '停用账号' : '恢复账号'}
             </Button> : null}

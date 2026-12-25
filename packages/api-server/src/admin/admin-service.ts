@@ -6,6 +6,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   adminPasswordIssues, can, invitationLimits, reauthNeedsPassword, strongestRole, userStatuses,
+  grantState, invitationState, type DirectoryFilter, type GrantFilter, type InvitationFilter, type AuditOutcome,
   type ConfigTest, type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
 } from '@closechat/shared/admin';
 import { AdmissionLimiter } from '../rate-limit.ts';
@@ -310,7 +311,7 @@ export class AdminService {
     if (!action) throw new AdminError('invalid_action', 400, '未知的敏感操作');
     const targetId = typeof input.target_id === 'string' && input.target_id.length > 0 ? input.target_id : null;
     this.requirePermission(actor, sensitivePermission[action]);
-    if (action === 'configuration.apply'
+    if (['configuration.apply', 'grant.create', 'root.transfer'].includes(action)
         && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetId ?? ''))
       throw new AdminError('invalid_target', 400, '请重新选择目标或预览变更');
     if(action==='plugin.schema.apply' && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(targetId??''))
@@ -550,18 +551,26 @@ export class AdminService {
     return { version, auditRecorded: true };
   }
 
-  async listUsers(actor: AdminActor, input: { query: string; limit: number; offset: number }) {
+  async listUsers(actor: AdminActor, input: DirectoryFilter & { query: string; limit: number; offset: number; picker?: boolean }) {
     this.requirePermission(actor, 'users.read');
-    const page = await this.store.searchUsers(input);
+    const page = await this.store.searchUsers({ ...input, at: this.now() });
     const root = await this.store.readRootState();
     return {
-      users: page.users.map(user => ({ ...user, is_root: user.account_id === root.rootAccountId })),
+      users: page.users.map(user => {
+        const parsed = parseAvatarDataUrl(user.avatar);
+        const avatar = parsed.ok ? parsed.avatar?.base64 ?? null : null;
+        const identity = { account_id:user.account_id, username:user.username, nickname:user.nickname, status:user.status,
+          avatar, roles:user.roles, is_root:user.account_id === root.rootAccountId };
+        return input.picker ? identity : { ...identity, joined_at:user.joined_at };
+      }),
       total: page.total, limit: input.limit, offset: input.offset,
     };
   }
 
   async updateUserProfile(actor: AdminActor, input: { accountId: string; nickname: unknown; avatar: unknown; actionToken: string }): Promise<void> {
     this.requirePermission(actor, 'users.status');
+    if (!actor.is_root && (await this.store.readRootState()).rootAccountId === input.accountId)
+      throw new AdminError('root_protected',403,'根管理员账号受保护');
     const nickname = typeof input.nickname === 'string' ? input.nickname.trim() : '';
     if (!nickname || nickname.length > 48) throw new AdminError('invalid_nickname', 400, '昵称需为 1–48 个字符');
     const parsed = parseAvatarDataUrl(input.avatar);
@@ -635,10 +644,14 @@ export class AdminService {
     });
   }
 
-  async listInvitations(actor: AdminActor, input: { limit: number; offset: number }) {
+  async listInvitations(actor: AdminActor, input: InvitationFilter & { limit: number; offset: number }) {
     this.requirePermission(actor, 'invitations.read');
-    const page = await this.store.listInvitations(input.limit, input.offset);
-    return { invitations: page.invitations.map(invitationView), total: page.total, limit: input.limit, offset: input.offset };
+    const at = this.now();
+    const page = await this.store.listInvitations(input.limit, input.offset, {
+      status: input.status, order: input.order, at, creator: input.mine ? actor.account_id : undefined,
+    });
+    const invitations = page.invitations.map(row => ({ ...invitationView(row), status: invitationState(row, at) }));
+    return { invitations, total: page.total, limit: input.limit, offset: input.offset };
   }
 
   async createInvitation(actor: AdminActor, input: { maxUses: unknown; lifetimeHours: unknown; actionToken: string }) {
@@ -671,11 +684,13 @@ export class AdminService {
     });
   }
 
-  async listGrants(actor: AdminActor, input: { limit: number; offset: number }) {
+  async listGrants(actor: AdminActor, input: GrantFilter & { limit: number; offset: number }) {
     this.requirePermission(actor, 'grants.read');
-    const page = await this.store.listGrants(input.limit, input.offset);
+    const at = this.now();
+    const page = await this.store.listGrants(input.limit, input.offset, { ...input, at });
     const root = await this.store.readRootState();
-    return { grants: page.grants, total: page.total, limit: input.limit, offset: input.offset, root_account_id: root.rootAccountId };
+    const grants = page.grants.map(row => ({ ...row, status: grantState(row, at) }));
+    return { grants, total: page.total, limit: input.limit, offset: input.offset, root_account_id: root.rootAccountId };
   }
 
   async createGrant(actor: AdminActor, input: { username: unknown; role: unknown; expiresInDays: unknown; actionToken: string }) {
@@ -688,10 +703,12 @@ export class AdminService {
     if (!target) throw new AdminError('not_found', 404, '账号不存在');
     const root = await this.store.readRootState();
     if (root.rootAccountId === target.accountId) throw new AdminError('root_has_no_grant', 409, '根管理员不需要单独授权');
+    if (target.accountId === actor.account_id) throw new AdminError('invalid_target',400,'不能给自己授权');
     if (target.status !== 'active') throw new AdminError('account_inactive', 409, '账号当前不可授权');
+    const days = input.expiresInDays === undefined ? 0 : input.expiresInDays;
+    if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > invitationLimits.lifetimeHoursMax / 24)
+      throw new AdminError('invalid_expiry', 400, '有效期需为 0 至 365 的整数');
     await this.requireActionToken(actor, 'grant.create', target.accountId, input.actionToken);
-    const days = typeof input.expiresInDays === 'number' && Number.isFinite(input.expiresInDays) ? input.expiresInDays : 0;
-    if (days < 0 || days > invitationLimits.lifetimeHoursMax / 24) throw new AdminError('invalid_expiry', 400, '有效期超出范围');
     const expiresAt = days > 0 ? this.now() + Math.round(days * 24 * 60 * 60 * 1000) : null;
     let grantId: string;
     try {
@@ -727,7 +744,7 @@ export class AdminService {
     if (!username || username === actor.username) throw new AdminError('invalid_target', 400, '目标账号无效');
     const target = await this.store.findAccountIdByUsername(username);
     if (!target || target.status !== 'active') throw new AdminError('not_found', 404, '目标账号不可用');
-    await this.requireActionToken(actor, 'root.transfer', null, input.actionToken);
+    await this.requireActionToken(actor, 'root.transfer', target.accountId, input.actionToken);
     const moved = await this.store.transferRoot({ fromAccountId: actor.account_id, toAccountId: target.accountId, now: this.now() });
     if (!moved) throw new AdminError('conflict', 409, '根身份已变更，请重新登录');
     await this.record({
@@ -736,9 +753,9 @@ export class AdminService {
     });
   }
 
-  async listAudit(actor: AdminActor, input: { limit: number; offset: number; action: string | null; from: number | null; to: number | null }) {
+  async listAudit(actor: AdminActor, input: { outcome?: AuditOutcome | undefined; actorId?: string | null; limit: number; offset: number; action: string | null; from: number | null; to: number | null }) {
     this.requirePermission(actor, 'audit.read');
-    return this.audit.list({ limit: input.limit, offset: input.offset, action: input.action, from: input.from, to: input.to });
+    return this.audit.list({ outcome: input.outcome, actorId: input.actorId ?? null, limit: input.limit, offset: input.offset, action: input.action, from: input.from, to: input.to });
   }
 
   async exportAudit(actor: AdminActor, input: { sinceHours: number }): Promise<{ lines: string[]; count: number }> {

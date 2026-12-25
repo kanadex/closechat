@@ -5,7 +5,7 @@
  */
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
-import type { AdminRole, UserStatus } from '@closechat/shared/admin';
+import type { AdminRole, UserStatus, DirectoryFilter, InvitationFilter, GrantFilter } from '@closechat/shared/admin';
 
 export interface RootState {
   initialized: boolean;
@@ -307,22 +307,45 @@ export class AdminStore {
     return row ? { accountId: row.account_id, username: row.username } : null;
   }
 
-  async searchUsers(input: { query: string; limit: number; offset: number }): Promise<{ users: AdminUserRow[]; total: number }> {
-    const like = input.query.length > 0 ? input.query + '%' : null;
+  async searchUsers(input: DirectoryFilter & { at?: number; query: string; limit: number; offset: number; picker?: boolean }): Promise<{ users: AdminUserRow[]; total: number }> {
+    const term = input.query.replace(/[!%_]/g, '!$&') + '%';
+    const ascii = /^[a-z0-9-]{1,39}$/.test(input.query);
+    const at = input.at ?? Date.now();
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (input.query) {
+      clauses.push(ascii ? "(u.username LIKE ? ESCAPE '!' OR u.nickname LIKE ? ESCAPE '!')" : "u.nickname LIKE ? ESCAPE '!'");
+      if (ascii) params.push(term);
+      params.push(term);
+    }
+    if (input.status) { clauses.push('u.status = ?'); params.push(input.status); }
+    if (input.role) {
+      const root = 'EXISTS (SELECT 1 FROM admin_root_state r WHERE r.root_slot = 1 AND r.account_id = u.account_id)';
+      clauses.push(input.role === 'root' ? root : 'NOT ' + root);
+      if (input.role !== 'root') {
+        const unassigned = input.role === 'none';
+        clauses.push((unassigned ? 'NOT ' : '') + 'EXISTS (SELECT 1 FROM admin_grants f WHERE f.account_id = u.account_id'
+          + ' AND (f.expires_at IS NULL OR f.expires_at > FROM_UNIXTIME(? / 1000))' + (unassigned ? ')' : ' AND f.role = ?)'));
+        params.push(at);
+        if (!unassigned) params.push(input.role);
+      }
+    }
+    const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
+    const order = input.order === 'username' ? 'u.username ASC' : input.order === 'oldest'
+      ? 'u.joined_at ASC, u.username ASC' : 'u.joined_at DESC, u.username ASC';
     const [rows] = await this.business.execute(
       `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.avatar_base64 AS avatar, u.status,
               UNIX_TIMESTAMP(u.joined_at) * 1000 AS joined_at,
               GROUP_CONCAT(g.role ORDER BY g.role) AS roles
          FROM users u
-         LEFT JOIN admin_grants g ON g.account_id = u.account_id AND (g.expires_at IS NULL OR g.expires_at > UTC_TIMESTAMP(3))
-        WHERE (? IS NULL OR u.username LIKE ?)
-        GROUP BY u.account_id, u.username, u.nickname, u.avatar_base64, u.status, u.joined_at
-        ORDER BY u.joined_at DESC, u.username ASC LIMIT ? OFFSET ?`,
-      [like, like, input.limit, input.offset],
+         LEFT JOIN admin_grants g ON g.account_id = u.account_id AND (g.expires_at IS NULL OR g.expires_at > FROM_UNIXTIME(? / 1000))
+        ${where}
+        GROUP BY u.account_id, u.username, u.nickname, u.status, u.joined_at
+        ORDER BY (u.username = ?) DESC, ${order}, u.account_id LIMIT ? OFFSET ?`,
+      [at, ...params, ascii && (!input.order || input.picker) ? input.query : '', input.limit, input.offset],
     );
     const [countRows] = await this.business.execute(
-      'SELECT COUNT(*) AS total FROM users WHERE (? IS NULL OR username LIKE ?)',
-      [like, like],
+      'SELECT COUNT(*) AS total FROM users u ' + where, params,
     );
     return {
       users: (rows as Array<Record<string, any>>).map(row => ({
@@ -385,15 +408,31 @@ export class AdminStore {
     }
   }
 
-  async listInvitations(limit: number, offset: number): Promise<{ invitations: InvitationRow[]; total: number }> {
+  async listInvitations(limit: number, offset: number, filter: Omit<InvitationFilter, 'mine'> & { at?: number; creator?: string | undefined } = {}):
+    Promise<{ invitations: InvitationRow[]; total: number }> {
+    const clauses: string[] = [];
+    const params: (number | string)[] = [];
+    if (filter.creator) { clauses.push('created_by = UUID_TO_BIN(?)'); params.push(filter.creator); }
+    if (filter.status) {
+      clauses.push(filter.status === 'revoked' ? 'revoked_at IS NOT NULL' : 'revoked_at IS NULL');
+      if (filter.status !== 'revoked') {
+        clauses.push(filter.status === 'expired' ? 'expires_at <= FROM_UNIXTIME(? / 1000)'
+          : '(expires_at IS NULL OR expires_at > FROM_UNIXTIME(? / 1000))');
+        params.push(filter.at ?? Date.now());
+        if (filter.status === 'active') clauses.push('used_count < max_uses');
+        if (filter.status === 'exhausted') clauses.push('used_count >= max_uses');
+      }
+    }
+    const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
+    const order = filter.order === 'expiry' ? 'expires_at IS NULL, expires_at, ' : '';
     const [rows] = await this.business.execute(
       `SELECT BIN_TO_UUID(invitation_id) AS invitation_id, max_uses, used_count,
               UNIX_TIMESTAMP(expires_at) * 1000 AS expires_at, UNIX_TIMESTAMP(revoked_at) * 1000 AS revoked_at,
               UNIX_TIMESTAMP(created_at) * 1000 AS created_at, BIN_TO_UUID(created_by) AS created_by
-         FROM invitations ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-      [limit, offset],
+         FROM invitations ${where} ORDER BY ${order}created_at DESC, invitation_id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
     );
-    const [countRows] = await this.business.execute('SELECT COUNT(*) AS total FROM invitations');
+    const [countRows] = await this.business.execute('SELECT COUNT(*) AS total FROM invitations ' + where, params);
     return {
       invitations: (rows as Array<Record<string, any>>).map(row => ({
         invitation_id: row.invitation_id, max_uses: Number(row.max_uses), used_count: Number(row.used_count),
@@ -433,16 +472,27 @@ export class AdminStore {
     } : null;
   }
 
-  async listGrants(limit: number, offset: number): Promise<{ grants: GrantRow[]; total: number }> {
+  async listGrants(limit: number, offset: number, filter: GrantFilter & { at?: number } = {}):
+    Promise<{ grants: GrantRow[]; total: number }> {
+    const clauses: string[] = [];
+    const params: (number | string)[] = [];
+    if (filter.role) { clauses.push('g.role = ?'); params.push(filter.role); }
+    if (filter.status) {
+      clauses.push(filter.status === 'expired' ? 'g.expires_at <= FROM_UNIXTIME(? / 1000)'
+        : '(g.expires_at IS NULL OR g.expires_at > FROM_UNIXTIME(? / 1000))');
+      params.push(filter.at ?? Date.now());
+    }
+    const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
+    const order = filter.order === 'expiry' ? 'g.expires_at IS NULL, g.expires_at, ' : '';
+    const source = 'FROM admin_grants g JOIN users u ON u.account_id = g.account_id ' + where;
     const [rows] = await this.business.execute(
       `SELECT BIN_TO_UUID(g.grant_id) AS grant_id, BIN_TO_UUID(g.account_id) AS account_id, u.username, g.role,
               BIN_TO_UUID(g.granted_by) AS granted_by, UNIX_TIMESTAMP(g.granted_at) * 1000 AS granted_at,
               UNIX_TIMESTAMP(g.expires_at) * 1000 AS expires_at
-         FROM admin_grants g JOIN users u ON u.account_id = g.account_id
-        ORDER BY g.granted_at DESC LIMIT ? OFFSET ?`,
-      [limit, offset],
+         ${source} ORDER BY ${order}g.granted_at DESC, g.grant_id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
     );
-    const [countRows] = await this.business.execute('SELECT COUNT(*) AS total FROM admin_grants');
+    const [countRows] = await this.business.execute('SELECT COUNT(*) AS total ' + source, params);
     return {
       grants: (rows as Array<Record<string, any>>).map(row => ({
         grant_id: row.grant_id, account_id: row.account_id, username: row.username, role: row.role,
@@ -491,6 +541,9 @@ export class AdminStore {
       );
       const row = (rows as Array<{ account_id: string | null }>)[0];
       if (!row?.account_id || row.account_id !== input.fromAccountId) { await connection.rollback(); return false; }
+      const [targets] = await connection.execute(
+        'SELECT status FROM users WHERE account_id = UUID_TO_BIN(?) FOR UPDATE', [input.toAccountId]);
+      if ((targets as Array<{ status: string }>)[0]?.status !== 'active') { await connection.rollback(); return false; }
       await connection.execute(
         'UPDATE admin_root_state SET account_id = UUID_TO_BIN(?), root_version = root_version + 1 WHERE root_slot = 1',
         [input.toAccountId],

@@ -21,6 +21,7 @@ import { ChatImages, fingerprint } from '../src/media/images.ts';
 import { LocalMediaStore, MediaStorage, S3MediaStore, multipartThreshold } from '../src/media/storage.ts';
 import { ChatSessions } from '../src/session.ts';
 import { AuditStore } from '../src/admin/audit-store.ts';
+import { AdminStore } from '../src/admin/admin-store.ts';
 import { PluginRegistry } from '../src/plugins/loader.ts';
 import { PluginPackageStore,loadDistribution,packageDigest } from '../src/plugins/store.ts';
 import { applyPluginStorage, planPluginStorage } from '../src/plugins/schema.ts';
@@ -126,6 +127,38 @@ test('schema source is replayable and supports registration transactions', async
     const winner = results.find(result => result.ok);
     assert.ok(winner?.ok);
     assert.deepEqual(await (await createCredentialVerifier(business))(winner.username, 'correct horse battery staple'), { accountId: winner.accountId, username: winner.username });
+    await t.test('directory and actor filters use the isolated business and audit stores', async () => {
+      const admin = new AdminStore(business);
+      const audit = new AuditStore(business,pools[2]!);
+      const selected = await admin.searchUsers({query:winner.username,limit:8,offset:0,picker:true});
+      assert.equal(selected.users[0]?.account_id,winner.accountId);
+      assert.equal((await admin.searchUsers({query:'不存在_多字节%',limit:8,offset:0,picker:true})).total,0);
+      const now = Date.now();
+      const requestId = randomUUID();
+      await audit.append({requestId,actorId:winner.accountId,action:'configuration.apply',targetType:'configuration',
+        targetId:randomUUID(),outcome:'denied',metadata:{},occurredAt:now});
+      await audit.deliverPending(100);
+      const page = await audit.list({limit:10,offset:0,actorId:winner.accountId,action:'configuration.apply'});
+      assert.ok(page.events.some(event=>event.request_id===requestId));
+      assert.equal((await audit.list({actorId:winner.accountId,outcome:'success',limit:5,offset:0,action:'configuration.apply'})).total,0);
+      const id=await admin.createGrant({accountId:winner.accountId,role:'viewer',grantedBy:winner.accountId,expiresAt:now+1000});
+      try {
+        const query={query:winner.username,status:'active',role:'viewer',limit:5,offset:0,order:'username'} as const;
+        assert.equal((await admin.searchUsers({...query,at:now})).total,1);
+        assert.equal((await admin.searchUsers({...query,at:now+1000})).total,0);
+        assert.equal((await admin.searchUsers({...query,role:'none',at:now+1000})).total,1);
+        const expired=await admin.listGrants(100,0,{at:now+1000,role:'viewer',status:'expired',order:'expiry'});
+        assert.ok(expired.grants.some(row=>row.grant_id===id));
+      } finally { await admin.revokeGrant(id); }
+      const invite=await admin.createInvitation({createdBy:winner.accountId,maxUses:1,expiresAt:now+1,digest:randomBytes(32)});
+      const filter={creator:winner.accountId,order:'expiry'} as const;
+      assert.equal((await admin.listInvitations(1,0,{...filter,at:now,status:'active'})).invitations[0]?.invitation_id,invite);
+      assert.equal((await admin.listInvitations(1,0,{...filter,at:now+1,status:'active'})).total,0);
+      assert.equal((await admin.listInvitations(1,0,{...filter,at:now+1,status:'expired'})).total,1);
+      await admin.revokeInvitation(invite,now+2);
+      assert.equal((await admin.listInvitations(1,0,{...filter,at:now+3,status:'expired'})).total,0);
+      assert.equal((await admin.listInvitations(1,0,{...filter,at:now+3,status:'revoked'})).total,1);
+    });
     assert.equal(await (await createCredentialVerifier(business))(winner.username, 'incorrect password'), null);
 
     if(process.argv.includes('--plugin-matrix')){

@@ -16,7 +16,7 @@ import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
 import { ServerClock, TotpSetup } from './totp-setup.tsx';
-import { AuthLayout, ThemeToggle, CredentialInput } from '../ui.tsx';
+import { PageHeader, AuthLayout, ThemeToggle, CredentialInput } from '../ui.tsx';
 import { PluginDatabasePage } from './plugin-storage.tsx';
 import { useActionToken } from './reauth.tsx';
 import { navigate, tabResume, useDocumentTitle, usePath } from '../router.tsx';
@@ -113,6 +113,7 @@ export function AdminApp() {
       <AdminShell actor={actor} items={items} tab={tab} onSignOut={() => void signOut()}>
         <PageTransition path={tab}>
           {tab === 'environment' && <EnvironmentPage actor={actor} session={configSession}/>}
+          {['users','invitations','grants','audit'].includes(tab) && <PageHeader title={current?.title}/>}
           {tab === 'plugins' ? <PluginCenter path={pathname} base={tabHref(adminBasePath(pathname),'plugins')}
             admin={{ actor, api:adminApi, ask:approval.ask, storage:(ready,bundle)=>
               <PluginDatabasePage key={bundle.id} actor={actor} ask={approval.ask} ready={ready} bundle={bundle}/> }} /> : null}
@@ -120,7 +121,7 @@ export function AdminApp() {
           {tab === 'users' ? <UsersPage actor={actor} /> : null}
           {tab === 'invitations' ? <InvitationsPage actor={actor} /> : null}
           {tab === 'grants' ? <GrantsPage actor={actor} /> : null}
-          {tab === 'audit' ? <AuditPage actor={actor} /> : null}
+          {tab === 'audit' ? <AuditPage /> : null}
         </PageTransition>
         {approval.dialog}
       </AdminShell>
