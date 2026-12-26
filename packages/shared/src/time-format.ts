@@ -102,6 +102,13 @@ export function zonedDate(value: number, timeZone?: string): ZonedDate | null {
   return { year, month, day, hour, minute, weekday: weekdayOf(year, month, day) };
 }
 
+/** Local calendar arithmetic for process-wide reporting. A day can have 23 or 25 hours. */
+export function localDayStart(value: number, offset = 0): number {
+  const date = new Date(value);
+  if (offset) date.setDate(date.getDate() + offset);
+  return date.setHours(0, 0, 0, 0);
+}
+
 /** Zone-local YYYY-MM-DD, used as a grouping key rather than a display string. */
 export function calendarDay(value: number, timeZone?: string): string {
   const date = zonedDate(value, timeZone);

@@ -328,7 +328,7 @@ function Records({ id, text }: { id: string; text: string }) {
   return <>
   <section className={styles.preview} aria-label="聊天记录预览">
     <div className={styles.heading}>
-      <Text className={styles.line}>{peer ? peer.username + ' · ' + peer.count + ' 条记录' : '聊天记录'}</Text>
+      <Text className={styles.line}>{peer ? peer.username + '，共 ' + peer.count + ' 条记录' : '聊天记录'}</Text>
       <Button appearance="subtle" size="small" icon={<ArrowRightRegular />} iconPosition="after"
         disabled={!peer} onClick={() => void chat(id)}>进入聊天</Button>
     </div>
@@ -353,8 +353,8 @@ function Records({ id, text }: { id: string; text: string }) {
             avatar={msg.own ? session.profile?.avatar ?? null : conversation?.peer_avatar ?? null}
             onOpenImage={imageId => setViewer({ id: imageId, open: true })} />
           {snapshot ? <div className={styles.snapshot}>
-            <Text size={200} className={styles.muted}>第 {snapshot.path.map(n => n + 1).join(' · ')} 条 · {snapshot.name}
-              {snapshot.matches > 1 ? ' · 共 ' + snapshot.matches + ' 条匹配' : ''}</Text>
+            <Text size={200} className={styles.muted}>第 {snapshot.path.map(n => n + 1).join(' / ')} 条　{snapshot.name}
+              {snapshot.matches > 1 ? '，共 ' + snapshot.matches + ' 条匹配' : ''}</Text>
             <div><Highlight text={snapshot.text} ranges={hit.ranges} /></div>
           </div> : null}
         </div>;

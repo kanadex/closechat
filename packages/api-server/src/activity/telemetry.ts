@@ -112,9 +112,11 @@ export class ChatReporter {
     batch.expire(index,80);
     batch.set(this.base+this.id,JSON.stringify({...process,connections,media}),'PX',liveMs);
     for (const bucket of hours) {
-      const minute = Math.floor((now-bucket.start)/60000);
+      const start = Math.floor(bucket.start/hour)*hour;
+      const minute = Math.floor((now-start)/60000);
+      const writer = start === bucket.start ? this.id : this.id + ':' + bucket.start;
       if (minute < 0 || minute >= 120) continue;
-      batch.eval(updateHour,1,this.base+'hour:'+bucket.start,this.id,bucket.text,bucket.media,
+      batch.eval(updateHour,1,this.base+'hour:'+start,writer,bucket.text,bucket.media,
         minute < 60 ? String(minute) : '',retention);
     }
     // Settle both writes before the next tick. A broken hourly counter must

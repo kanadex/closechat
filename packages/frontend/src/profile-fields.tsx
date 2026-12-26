@@ -53,7 +53,7 @@ export function AvatarField({ value, onChange, error }: { value: string | null; 
         <Button appearance="secondary" onClick={() => input.current?.click()}>选择图片</Button>
         {value ? <Button appearance="secondary" size="small" onClick={() => onChange(null)}>移除</Button> : null}
       </div>
-      <Text size={200} className={styles.hint}>PNG、JPEG 或 WebP，服务端会重新编码后以 base64 存储。</Text>
+      <Text size={200} className={styles.hint}>支持 PNG、JPEG 或 WebP，最大 512 KiB。</Text>
     </Field>
   );
 }
@@ -63,7 +63,7 @@ export function NicknameField({ username, value, onChange, error, disabled }: {
 }) {
   return (
     <Field label="昵称" validationState={error ? 'error' : 'none'} validationMessage={error ?? null}
-      hint={disabled ? null : '留空则与用户名一致；列表始终显示用户名，昵称作为辅助展示'}>
+      hint={disabled ? null : '留空时使用用户名。'}>
       <Input value={value} maxLength={48} disabled={disabled} onChange={(_, data) => onChange(data.value)} />
     </Field>
   );
@@ -116,9 +116,6 @@ export function PrivacyFields({ privacy, onChange, grouped }: { grouped?: boolea
         {switches.map(([key, label]) => <Switch key={key} label={label} checked={privacy[key]}
           onChange={(_, data) => set({ [key]: data.checked })} />)}
       </div>
-      <Text size={200} className={styles.hint}>
-        主页只展示身份与社交元信息；消息、会话、设备与密钥材料永远不会出现在这里。
-      </Text>
     </>
   );
 }

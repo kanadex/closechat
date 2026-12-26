@@ -471,6 +471,9 @@ test('blank author project produces an independent two-sided guard and checks bo
   try{
     assert.throws(()=>createPlugin(dir,'closechat.reserved'));
     createPlugin(dir,'paper.delivery');
+    for (const file of ['LICENSE', 'COPYING.LESSER']) {
+      assert.deepEqual(readFileSync(join(dir, 'sdk', file)), readFileSync(new URL('../../'+file, import.meta.url)));
+    }
     assert.throws(()=>createPlugin(dir,'paper.other'),/overwrite/);
     await compile(dir);
     const bundle=packageToBundle(readFileSync(join(dir,'dist','closechat.plugin.ccplug')));

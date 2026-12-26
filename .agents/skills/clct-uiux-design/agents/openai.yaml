@@ -1,0 +1,4 @@
+interface:
+  display_name: "CloseChat 界面设计"
+  short_description: "按现有 Fluent UI 组件设计设置、管理列表、弹窗动效和反馈"
+  default_prompt: "用 $clct-uiux-design 检查这次界面改动。先确认可以复用的页面，再处理窄屏、键盘和退场状态。"

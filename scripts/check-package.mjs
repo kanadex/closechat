@@ -47,7 +47,13 @@ async function refusedBoot(file) {
 try {
   extract();
   for (const path of ['.env','.local','node_modules','packages/api-server/src']) assert.ok(!existsSync(join(root,path)),path);
-  const commands=Object.keys(JSON.parse(read('package.json')).scripts).sort();
+  for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md']) {
+    assert.equal(read(file), readFileSync(new URL('../' + file, import.meta.url), 'utf8'), file);
+  }
+  const releaseManifest = JSON.parse(read('package.json'));
+  assert.equal(releaseManifest.license, 'GPL-3.0-only');
+  assert.equal(JSON.parse(read('packages/shared/package.json')).license, 'LGPL-3.0-only');
+  const commands = Object.keys(releaseManifest.scripts).sort();
   assert.deepEqual(commands, ['start','admin','db:plan','db:check','db:sync','admin:reset-mfa',
     'env:init','env:example','check:env','secrets:init','deps:check','deps:ensure'].sort());
   assert.deepEqual(Object.keys(JSON.parse(read('packages/api-server/package.json')).scripts).sort(),commands);

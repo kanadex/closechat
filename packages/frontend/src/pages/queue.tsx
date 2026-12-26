@@ -95,7 +95,7 @@ export function QueuePage() {
                   <span className={styles.name}>{group.label}</span>
                   <span className={styles.meta}>
                     {group.status === 'failed' ? '发送失败' : group.status === 'sending' ? '正在发送' : '正在上传'}
-                    {' · '}{group.files.length} 个附件
+                    {'　'}{group.files.length} 个附件
                   </span>
                 </span>
                 <span className={styles.pct}>{Math.round(group.progress * 100)}%</span>
@@ -117,7 +117,7 @@ export function QueuePage() {
                     <span className={styles.fileMain}>
                       <span className={styles.fileName} title={file.name}>{file.name}</span>
                       <ProgressBar value={file.progress} thickness="medium" color={group.status === 'failed' ? 'error' : 'brand'} />
-                      <span className={styles.fileMeta}>{sizeLabel(file.size)} · {Math.round(file.progress * 100)}%</span>
+                      <span className={styles.fileMeta}>{sizeLabel(file.size)}　{Math.round(file.progress * 100)}%</span>
                     </span>
                   </div>)}
                 </div>

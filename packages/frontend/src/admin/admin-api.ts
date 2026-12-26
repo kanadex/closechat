@@ -134,7 +134,7 @@ export const adminApi = {
     post<{ actor: AdminActor; expires_at: number }>(ADMIN_EP.mfaEnroll, input),
   logout: () => post<null>(ADMIN_EP.logout),
   me: () => call<{ actor: AdminActor; expires_in_ms: number }>(ADMIN_EP.me),
-  reauth: (input: { password: string; totp: string; action: string; target_id: string | null }) =>
+  reauth: (input: { password?: string; totp: string; action: string; target_id: string | null }) =>
     post<{ token: string; expires_at: number; action: string }>(ADMIN_EP.reauth, input),
   users: (query: string, limit = 20, offset = 0, filter: DirectoryFilter = {}) =>
     call<{ users: AdminUserRow[]; total: number }>(ADMIN_EP.users + listParams(limit, offset, { ...filter, query })),

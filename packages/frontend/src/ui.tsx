@@ -569,10 +569,12 @@ export function CredentialInput({ value, className, ...props }: Omit<ComponentPr
       <Input {...fieldProps} {...(value === undefined ? {} : { value })} className={mergeClasses(styles.input, className)}
         type={reveal ? 'text' : 'password'}
         contentAfter={Boolean(value) ? (
-          <Button type="button" appearance="transparent" size="small"
-            icon={reveal ? <EyeOffRegular /> : <EyeRegular />}
-            aria-label={reveal ? '隐藏口令' : '显示口令'} aria-pressed={reveal}
-            onClick={() => setRevealed(previous => !previous)} />
+          <Tooltip relationship="label" content={reveal ? '隐藏口令' : '显示口令'}>
+            <Button type="button" appearance="transparent" size="small"
+              icon={reveal ? <EyeOffRegular /> : <EyeRegular />}
+              aria-label={reveal ? '隐藏口令' : '显示口令'} aria-pressed={reveal}
+              onClick={() => setRevealed(previous => !previous)} />
+          </Tooltip>
         ) : null} />
     </div>
   );

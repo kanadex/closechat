@@ -5,7 +5,7 @@
  */
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
-  adminPasswordIssues, can, invitationLimits, reauthNeedsPassword, strongestRole, userStatuses,
+  adminPasswordIssues, can, invitationLimits, type ReauthMethod, strongestRole, userStatuses,
   grantState, invitationState, type DirectoryFilter, type GrantFilter, type InvitationFilter, type AuditOutcome,
   type ConfigTest, type ConsoleOverview, type DeploymentActivity, type AdminActor, type AdminPermission, type AdminRole, type SensitiveAction, type UserStatus,
 } from '@closechat/shared/admin';
@@ -75,6 +75,7 @@ export function serviceChecks(probes:Record<string,()=>Promise<boolean>>,timeout
 }
 
 export interface AdminServiceDeps {
+  reauthMethod?: ReauthMethod;
   checkServices?: ReturnType<typeof serviceChecks>;
   environment?: EnvironmentCommand;
   overview?: (includeGrants: boolean) => Promise<Pick<ConsoleOverview, 'accounts' | 'active' | 'registrations' | 'invitations' | 'remaining' | 'grants'>>;
@@ -123,6 +124,7 @@ const sensitivePermission: Record<SensitiveAction, AdminPermission> = {
 
 export class AdminService {
   private readonly deps: AdminServiceDeps;
+  private readonly reauthMethod: ReauthMethod;
 
   private readonly store: AdminStorePort;
 
@@ -134,6 +136,7 @@ export class AdminService {
 
   constructor(deps: AdminServiceDeps) {
     this.deps = deps;
+    this.reauthMethod = deps.reauthMethod ?? 'totp';
     this.store = deps.store;
     this.audit = deps.audit;
     this.now = deps.now ?? Date.now;
@@ -303,7 +306,7 @@ export class AdminService {
     const role: AdminRole | null = isRoot ? 'superadmin' : strongestRole(await this.store.activeRoles(accountId, now));
     return {
       account_id: accountId, username: credential.username, role, is_root: isRoot,
-      mfa_enrolled: credential.mfaEnrolled,
+      mfa_enrolled: credential.mfaEnrolled, reauth_method: this.reauthMethod,
     };
   }
 
@@ -312,7 +315,7 @@ export class AdminService {
     if (!can(actor.role, permission)) throw new AdminError('forbidden', 403, '没有执行该操作的权限');
   }
 
-  async reauth(actor: AdminActor, input: { password: unknown; totp: unknown; action: unknown; target_id: unknown }): Promise<{ token: string; expires_at: number; action: string }> {
+  async reauth(actor: AdminActor, input: { password?: unknown; totp: unknown; action: unknown; target_id: unknown }): Promise<{ token: string; expires_at: number; action: string }> {
     const action = typeof input.action === 'string' && Object.hasOwn(sensitivePermission,input.action) ? input.action as SensitiveAction : null;
     if (!action) throw new AdminError('invalid_action', 400, '未知的敏感操作');
     const targetId = typeof input.target_id === 'string' && input.target_id.length > 0 ? input.target_id : null;
@@ -324,9 +327,7 @@ export class AdminService {
       throw new AdminError('plugin_stale',409,'请重新打开插件的数据结构计划');
     if (action === 'root.transfer' && !actor.is_root) throw new AdminError('forbidden', 403, '只有根管理员可以转移根身份');
     const credential = await this.store.findCredential(actor.username);
-    // Routine actions ask only for the current code; the password stays on the ones that
-    // move privilege or access.
-    const passwordOk = reauthNeedsPassword(action)
+    const passwordOk = this.reauthMethod === 'password_totp'
       ? await verifyPassword(credential?.passwordHash ?? await this.dummyHash, typeof input.password === 'string' ? input.password : '')
       : true;
     const opened = credential?.mfaCiphertext ? openMfaCredential(this.deps.kek, credential.mfaCiphertext) : null;
@@ -356,7 +357,7 @@ export class AdminService {
     });
     await this.record({
       actorId: actor.account_id, action: 'admin.reauth', targetType: 'admin_action',
-      targetId: null, outcome: 'success', metadata: { ticket_action: action, method: 'totp' },
+      targetId: null, outcome: 'success', metadata: { ticket_action: action, method: this.reauthMethod },
     });
     return { token, expires_at: expiresAt, action };
   }
@@ -830,7 +831,7 @@ export class AdminService {
     await this.store.createSession({
       sessionId, accountId, tokenDigest: this.tokenDigest(token, 'session'), expiresAt, now: this.now(),
     });
-    return { token, sessionId, expiresAt, actor: { account_id: accountId, username, role, is_root: isRoot, mfa_enrolled: mfaEnrolled } };
+    return { token, sessionId, expiresAt, actor: { account_id: accountId, username, role, is_root: isRoot, mfa_enrolled: mfaEnrolled, reauth_method: this.reauthMethod } };
   }
 
   private async enforceLoginBudget(ip: string, username: string): Promise<void> {

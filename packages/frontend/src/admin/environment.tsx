@@ -86,7 +86,7 @@ function FieldRow({ field, value, error, update, write }: {
   const long = field.description.length > 68;
   const hint = <><span className={styles.key}>{key}</span>
     {field.description && <span>{long && !show ? field.description.slice(0,58)+'…' : field.description}
-      {long && <Button size="small" appearance="transparent" aria-expanded={show} onClick={()=>setShow(!show)}>{show?'收起':'展开'}</Button>}<br/></span>}
+      {long && <Button size="small" appearance="secondary" aria-expanded={show} onClick={()=>setShow(!show)}>{show?'收起':'展开'}</Button>}<br/></span>}
     {policies[policy]}{field.line !== null && '，第 '+field.line+' 行'}
     {(field.state !== 'present' || policy === 'secret') && '，'+states[field.state]}
     {field.source === 'external' && '，管理进程有外部覆盖'}
@@ -142,7 +142,7 @@ function FileChanges({lines}:{lines:ConfigPlan['diff']}) {
 export function EnvironmentPage({actor, session}: {actor:AdminActor; session:ConfigSession}) {
   const styles = useStyles();
   const toast = useAppToast();
-  const proof = useActionToken();
+  const proof = useActionToken(actor);
   const write = actor.is_root || can(actor.role,'configuration.write');
   const [snapshot,setSnapshot] = useState<ConfigSnapshot|null>(null);
   const [draft,setDraft] = useState<ConfigDraft|null>(session.saved);
@@ -316,9 +316,9 @@ export function EnvironmentPage({actor, session}: {actor:AdminActor; session:Con
         <div className={styles.line}>
           <Input className={styles.search} contentBefore={<SearchRegular/>} placeholder="搜索字段、说明或模块"
             aria-label="搜索配置" value={query} onChange={(_,data) => setQuery(data.value)}/>
-          {query && <Button appearance="subtle" onClick={()=>setQuery('')}>清除</Button>}
+          {query && <Button appearance="secondary" onClick={()=>setQuery('')}>清除</Button>}
           <Text size={200} className={styles.hint}>.env　{snapshot.revision.slice(0,10)}{!write && '（只读）'}</Text>
-          {dirty && <Button appearance="subtle" disabled={busy} onClick={()=>setDialog({kind:'discard'})}>放弃草稿（{count}）</Button>}
+          {dirty && <Button appearance="secondary" disabled={busy} onClick={()=>setDialog({kind:'discard'})}>放弃草稿（{count}）</Button>}
           {write && canFill && <Button disabled={busy || stale} onClick={()=>void fileRequest('repair')}>预览补齐</Button>}
           {write && <Checkbox checked={draft.fill} disabled={!canFill || busy || stale || !!draft.document}
             label={canFill ? '补齐缺失项（'+missing.length+'）并同步注释' : '部署端已禁用补齐'}
@@ -407,9 +407,12 @@ export function EnvironmentPage({actor, session}: {actor:AdminActor; session:Con
           </div>}
           {test.services && <div className={styles.report}>
             <Text weight="semibold">当前服务连接</Text>
-            {test.services.map(result=><Text key={result.label}>
-              {result.label}　{{pass:'正常',error:'不可用',timeout:'超时'}[result.status]}　{result.latency} ms　{formatDateTime(result.at)}
-            </Text>)}
+            {test.services.map(result=><div className={styles.line} key={result.label}>
+              <Text>{result.label}</Text>
+              <Text>{{pass:'正常',error:'不可用',timeout:'超时'}[result.status]}</Text>
+              <Text>{result.latency} ms</Text>
+              <Text className={styles.hint}>{formatDateTime(result.at)}</Text>
+            </div>)}
             {!test.services.length && <Text>当前环境未提供连接检查</Text>}
           </div>}
           <Text>候选文件检查不写入磁盘。</Text>
@@ -418,8 +421,8 @@ export function EnvironmentPage({actor, session}: {actor:AdminActor; session:Con
               {{pass:'通过',warning:'提醒',error:'错误'}[check.status]}　{check.label}
             </Text>
             <Text>{check.info}</Text>
-            {check.keys.filter(key=>test.fields[key]).map(key=><Button key={key} appearance="subtle"
-              onClick={()=>{setQuery(key);setTest(null);}}>{key}　{test.fields[key]}</Button>)}
+            {check.keys.filter(key=>test.fields[key]).map(key=><Button key={key} appearance="secondary"
+              onClick={()=>{setQuery(key);setTest(null);}}>{key}（{test.fields[key]}）</Button>)}
           </div>)}
         </DrawerBody>
         <DrawerFooter>
@@ -459,12 +462,12 @@ export function EnvironmentPage({actor, session}: {actor:AdminActor; session:Con
             </> : '将重新读取服务器上的配置，未保存的改动会丢失。'}
           </DialogContent>
           <DialogActions>
-            {content?.kind === 'lines' && <Button disabled={busy} appearance="subtle" onClick={()=>{setLines(content.original);setIssue('');}}>还原文本</Button>}
+            {content?.kind === 'lines' && <Button disabled={busy} appearance="secondary" onClick={()=>{setLines(content.original);setIssue('');}}>还原文本</Button>}
             <Button disabled={busy} onClick={()=>setDialog(null)}>取消</Button>
             {content?.kind === 'repair' ? <Button appearance="primary" disabled={!!draft.document || draft.fill || !content.file.diff.length}
               onClick={()=>{change(draft.changes,true);setDialog(null);}}>加入草稿</Button>
               : content?.kind === 'lines' ? <Button appearance="primary" disabled={busy} onClick={()=>void fileRequest('accept')}>应用到表单</Button> : content?.kind === 'preview' ?
-              <Button appearance="primary" onClick={()=>void apply(content)}>确认并再认证</Button> :
+              <Button appearance="primary" onClick={()=>void apply(content)}>验证并发布</Button> :
               content?.kind==='discard' && <Button appearance="primary" onClick={reset}>放弃并重新读取</Button>}
           </DialogActions>
         </DialogBody>

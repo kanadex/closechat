@@ -660,20 +660,25 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
         {e.source==='服务器托管'&&b.client?<span>{policyNames[e.policy]}</span>:null}</div>
       <div>{b.description}</div>
       {n?.omitted.length?<Text>当前客户端不提供 {n.omitted.map(k=>slots[k as keyof typeof slots]??'扩展入口').join('、')}</Text>:null}
-      {n?.missing.length?<Text role="status">{({upgrade:'请升级客户端',dependency:'请检查依赖',storage:'请同步存储结构',platform:'请切换平台',policy:'管理员已停用',none:''})[n.recovery]}{n.recovery==='dependency'?' · '+n.missing.join('、'):''}</Text>:null}
+      {n?.missing.length?<Text role="status">{({upgrade:'请升级客户端',dependency:'请检查依赖',storage:'请同步存储结构',platform:'请切换平台',policy:'管理员已停用',none:''})[n.recovery]}{n.recovery==='dependency'?'，缺少 '+n.missing.join('、'):''}</Text>:null}
       <Readiness entry={e} admin={!!admin} ready={readyForEntry}/>
       {storageBlocked?<StorageNotice tables={e.missingTables??[]} detail={admin?'请在插件详情中同步数据库结构。':''} />:null}
       {e.fault?<Text role="alert">入口装载失败，已暂停此版本。请更新或恢复上一版本。</Text>:null}
       {e.blocked?<Text>缺少已启用的依赖 {e.blocked}</Text>:null}
       {e.reason?<Text>{e.reason}</Text>:null}
-      <footer className={s.foot}><span className={s.fill}>{b.permissions.length} 项权限　{b.services?.length??0} 项宿主服务　{b.requires.length+b.optional.length} 项插件依赖</span>
-        {controls&&settings?<Button icon={<SettingsRegular/>} appearance="subtle" onClick={()=>navigate(settings)}>{admin?'策略':'设置'}</Button>:null}
+      <footer className={s.foot}>
+        <div className={s.fill}><div className={s.row}>
+          <span>{b.permissions.length} 项权限</span>
+          <span>{b.services?.length??0} 项宿主服务</span>
+          <span>{b.requires.length+b.optional.length} 项插件依赖</span>
+        </div></div>
+        {controls&&settings?<Button icon={<SettingsRegular/>} appearance="secondary" onClick={()=>navigate(settings)}>{admin?'策略':'设置'}</Button>:null}
         {admin&&pluginStorageTables(b).length?<span className={s.badgeWrap}>
-          <Button appearance="subtle" icon={<DatabaseRegular/>} onClick={()=>navigate(details+'/database')}>数据库</Button>
+          <Button appearance="secondary" icon={<DatabaseRegular/>} onClick={()=>navigate(details+'/database')}>数据库</Button>
           {(e.pendingFields??0)>0?<Badge size="small" appearance="filled" color="danger" className={s.dbBadge}
             aria-label={'未同步数据库字段 '+(e.pendingFields??0)+' 项'}>{(e.pendingFields??0)>99?'99+':(e.pendingFields??0)}</Badge>:null}
         </span>:null}
-        <Button appearance="subtle" icon={<BookOpenRegular/>} onClick={()=>navigate(details)}>详情</Button></footer>
+        <Button appearance="secondary" icon={<BookOpenRegular/>} onClick={()=>navigate(details)}>详情</Button></footer>
     </article>;
   }
   function content(){
@@ -692,8 +697,8 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
           <div className={s.row}><Badge appearance="tint">{e.hasServer?'双端':'客户端'}</Badge><span>{policyNames[e.policy]}</span>
             <span>{e.storageReady===false?'数据库尚未同步，客户端不会安装':(e.enabled||e.preinstalled&&!e.hasServer)&&e.policy!=='forbidden'?(distribution(e).automatic?'自动下载':'按需下载'):'已停止分发'}</span></div>
           <div className={s.foot}><span className={s.fill}></span>
-            <Button appearance="subtle" onClick={()=>navigate(base+'/policy/'+e.bundle.id)}>策略</Button>
-            <Button appearance="subtle" onClick={()=>navigate(base+'/'+e.bundle.id)}>详情</Button></div>
+            <Button appearance="secondary" onClick={()=>navigate(base+'/policy/'+e.bundle.id)}>策略</Button>
+            <Button appearance="secondary" onClick={()=>navigate(base+'/'+e.bundle.id)}>详情</Button></div>
         </article>)}
         {!hosted.length?<Text>没有由服务端分发的客户端插件。</Text>:null}</>;
     }
@@ -707,7 +712,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
         <div><Button disabled={busy||!source} onClick={()=>void inspect()}>读取插件</Button></div></section>
         {!admin && import.meta.env.DEV && <DebugPanel/>}
         {review?<><Manifest bundle={review.bundle} server={!!admin}/><section className={s.card}>
-          <div className={s.warn}>{review.bundle.release?'待服务端核验签名 · '+review.bundle.release.source:'未签名'}　规范化清单 SHA-256 {review.hash}</div>
+          <div className={s.warn}>{review.bundle.release?'签名待核验　'+review.bundle.release.source:'未签名'}　规范化清单 SHA-256 {review.hash}</div>
           {old?<Text>从 {old.bundle.version} 更新至 {review.bundle.version}。新增权限为 {review.bundle.permissions.filter(p=>!old.bundle.permissions.includes(p)).join('、')||'无'}</Text>:null}
           {blockers.length?<Text role="alert">存储结构不兼容，请审阅迁移方案并备份数据。涉及 {blockers.length} 处变化。</Text>:null}
           <Button appearance="primary" disabled={busy||!!blockers.length} onClick={event=>reviewChange({action:'install',bundle:review.bundle,id:review.bundle.id,revision,
@@ -741,7 +746,7 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
     return <><div className={s.row}><Input className={s.fill} aria-label="搜索插件" placeholder="搜索插件或作者" contentBefore={<SearchRegular/>}
       value={query} onChange={(_,d)=>{setQuery(d.value);tabResume.save(base+':query',d.value);}}/>
       <Button icon={!admin && client.syncing ? <Spinner size="tiny"/> : <ArrowClockwiseRegular/>} aria-label="刷新插件" onClick={()=>admin?setRefresh(x=>x+1):window.dispatchEvent(new Event('closechat:plugins'))}/>
-      <Button appearance="subtle" onClick={()=>setIntro(true)}>使用说明</Button>
+      <Button appearance="secondary" onClick={()=>setIntro(true)}>使用说明</Button>
       {admin?<Button icon={<ShieldCheckmarkRegular/>} onClick={()=>navigate(base+'/policy')}>策略</Button>:null}
       {admin?<Button icon={<PuzzlePieceRegular/>} onClick={()=>navigate(base+'/client-install')}>客户端自动安装</Button>:null}
       <Button disabled={!allowed} icon={<AddRegular/>} appearance="primary" onClick={()=>navigate(base+'/install')}>安装</Button></div>
@@ -765,6 +770,11 @@ export function PluginCenter({base,path,admin}:{base:string;path:string;admin?:A
     <ConfirmDialog open={!!remove} options={{title:'卸载插件',message:'将移除插件及保留的上一版本。依赖它的插件须先卸载。',danger:true}}
       onCancel={()=>setRemove(null)} onConfirm={()=>{if(remove)void save(actions(remove,'remove'));setRemove(null);}}/>
   </PageTransition>;
+}
+
+// 旧版和服务端诊断仍用间隔号拼接字段。只规范展示和检索，保留事件原文。
+function logText(value: string) {
+  return value.replaceAll(' · ', '　');
 }
 
 export function LogPanel({admin}:{admin?:typeof adminApi}) {
@@ -794,7 +804,7 @@ export function LogPanel({admin}:{admin?:typeof adminApi}) {
           return {at:e.occurred_at,source:e.metadata.plugin??'管理端',
             level:e.outcome==='success'?'info':e.outcome==='denied'?'warning':'error',
             channel:'审计',message:[e.action,operation,e.outcome,
-              e.request_id?'#'+e.request_id.slice(0,12):''].filter(Boolean).join(' · ')};
+              e.request_id?'#'+e.request_id.slice(0,12):''].filter(Boolean).join('　')};
         }):[];
         if(server.status==='fulfilled'||audit.status==='fulfilled')
           setRemote([...(server.status==='fulfilled'?server.value.events.map(e=>({...e,channel:'服务端'})):[]),...audited]);
@@ -808,9 +818,9 @@ export function LogPanel({admin}:{admin?:typeof adminApi}) {
   },[admin]);
   const all=[...events.map(e=>({...e,channel:admin?'管理端':'客户端'})),...remote].sort((a,b)=>a.at-b.at);
   const sources=Array.from(new Set([...all.map(e=>e.source),...(source?[source]:[])])).sort();
-  const search=query.trim().toLowerCase();
+  const search=logText(query.trim()).toLowerCase();
   const rows=all.filter(e=>(!channel||channel===e.channel)&&(!source||source===e.source)&&(level==='all'||level===e.level)
-    &&(e.source+' '+e.message+' '+(e.frames??[]).join(' ')).toLowerCase().includes(search));
+    && (!search || logText([e.source, e.message, ...e.frames??[]].join(' ')).toLowerCase().includes(search)));
   useLayoutEffect(()=>{if(follow&&root.current)root.current.scrollTop=root.current.scrollHeight;},[follow,events,remote,channel,source,level,query]);
   return <><PageHeader title={admin?'管理日志':'客户端日志'}/>
     <div className={s.logBody}><div className={s.row}>
@@ -825,7 +835,12 @@ export function LogPanel({admin}:{admin?:typeof adminApi}) {
       {failed?<Text role="alert">部分日志暂时无法读取，将自动重试。</Text>:null}
       <div className={s.console} ref={root} role="log" aria-label="运行事件" tabIndex={0}>
         {rows.map((e,i)=><div data-channel={e.channel} data-source={e.source} data-level={e.level} key={e.at+'-'+i}>
-          {new Date(e.at).toLocaleString()}.{String(e.at%1000).padStart(3,'0')} [{e.channel}] [{e.level.toUpperCase()}] [{e.source}] {e.message}{e.frames?.length?<details><summary>调用堆栈（{e.frames.length}）</summary>{e.frames.map((f,j)=><div key={j}>{f}</div>)}</details>:null}</div>)}
+          {new Date(e.at).toLocaleString()}.{String(e.at%1000).padStart(3,'0')} [{e.channel}] [{e.level.toUpperCase()}] [{e.source}] {logText(e.message)}
+          {e.frames?.length ? <details>
+            <summary>调用堆栈（{e.frames.length}）</summary>
+            {e.frames.map((frame, index) => <div key={index}>{logText(frame)}</div>)}
+          </details> : null}
+        </div>)}
         {!rows.length?'当前筛选范围没有记录':null}
       </div></div></>;
 }

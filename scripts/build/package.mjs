@@ -132,7 +132,7 @@ copy('packages/frontend/index.html', 'packages/frontend/index.html');
 copy('packages/frontend/admin.html', 'packages/frontend/admin.html');
 copy('packages/frontend/dist', 'packages/frontend/dist');
 copy('packages/frontend/dist-admin', 'packages/frontend/dist-admin');
-for (const file of ['pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.env.example', 'scripts/init-secrets.mjs', 'scripts/provision-databases.sql']) {
+for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.env.example', 'scripts/init-secrets.mjs', 'scripts/provision-databases.sql']) {
   mkdirSync(dirname(join(releaseRoot, file)), { recursive: true });
   copy(file, file);
 }

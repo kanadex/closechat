@@ -603,8 +603,9 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     const historyText=await journal.innerText();
     for(const line of ['气泡标识、消息菜单和限时查看已就绪','临时查看已开启','临时内容已清除','已移除消息保护'])
       assert.ok(historyText.includes(line),line);
-    for(const text of ['反馈场景已生成','交互 reveal · 已取消','交互 reveal · 系统验证 · 完成','交互 lock · 未完成'])
-      assert.ok(historyText.includes(text),text);
+    assert.doesNotMatch(historyText, /\s·\s/);
+    for (const event of [/反馈场景已生成/, /交互 reveal\s+已取消/, /交互 reveal\s+系统验证\s+完成/, /交互 lock\s+未完成/])
+      assert.match(historyText, event);
     assert.ok(!historyText.includes('fixture-never-log'));
     assert.equal(historyText.split('已应用消息保护').length-1,2);
     assert.ok(!historyText.includes('移动端文字在前')&&!historyText.includes('手动保护已提交'));

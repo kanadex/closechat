@@ -488,7 +488,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
                 <strong>{line.name}：</strong>{line.text}
               </span>)}
               <span className={styles.forwardDivider} />
-              <span className={styles.forwardLabel}>{message.forward_group.depth >= 3 ? '聊天记录 · 已达打开层级上限' : '聊天记录'}</span>
+              <span className={styles.forwardLabel}>{message.forward_group.depth >= 3 ? '聊天记录（已达打开层级上限）' : '聊天记录'}</span>
             </button>
           ) : <>
             {quote ? <Button appearance="subtle" size="small" className={styles.quote} data-reply-to={quote.reply_to_msg_id}

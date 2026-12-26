@@ -29,7 +29,7 @@ import { characters, matchText } from '../../packages/api-server/src/search/matc
 import { databaseSchema } from '../../packages/api-server/src/schema.ts';
 import { isPendingPlugin, isPluginDataAction, planSchema } from '../../packages/api-server/src/schema-reconcile.ts';
 import { pluginStorageBlueprint } from '../../packages/api-server/src/plugins/schema.ts';
-import { can, reauthNeedsPassword, sensitiveActionLabel } from '../../packages/shared/src/admin.ts';
+import { can, sensitiveActions, sensitiveActionLabel } from '../../packages/shared/src/admin.ts';
 import { accessCommand } from '../../packages/shared/src/plugins.ts';
 import { sealSurfaceDocument } from '../../packages/plugin-loader/ui-surface.ts';
 import { bundleToPackage, packZip, packageToBundle, unpackZip } from '../../packages/plugin-loader/package-file.ts';
@@ -292,7 +292,7 @@ test('enable policy, dependency removal, monotonic revisions, approval binding a
   assert.notEqual(await ticketTarget(change),await ticketTarget({...change,enabled:true}));
   assert.equal(can('admin','plugins.write'),false);
   assert.equal(can('superadmin','plugins.write'),true);
-  assert.equal(reauthNeedsPassword('plugin.change'),true);
+  assert.equal(sensitiveActions.some(action => String(action) === 'plugin.change'), false);
   assert.equal(sensitiveActionLabel('plugin.schema.apply'),'同步插件数据结构');
 });
 

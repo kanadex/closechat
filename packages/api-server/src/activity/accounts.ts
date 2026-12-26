@@ -6,10 +6,11 @@
 import { createHmac } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import type { ActivityDay, DeploymentActivity } from '@closechat/shared/admin';
+import { localDayStart, resolveTimeZone } from '@closechat/shared/time-format';
 
-const day = 86_400_000;
-const midnight = (at:number) => Math.floor(at / day) * day;
-const namespace = (prefix:string) => prefix + ':activity:v1:';
+// Only UTC can reuse the original UTC aggregates. Their per-day unique counts cannot be split.
+const timeZone = resolveTimeZone();
+export const activityNamespace = (prefix:string) => prefix + ':activity:v1:' + (timeZone === 'UTC' ? '' : timeZone + ':');
 const fields = ['active','senders','readers','text','media','inbound','outbound','minutes','loss','last'];
 type Bucket = Pick<ActivityDay,'start'|'text'|'media'|'inbound'|'outbound'>;
 type Pending = { events:Map<string,number>; loss:boolean };
@@ -18,9 +19,8 @@ type Pending = { events:Map<string,number>; loss:boolean };
 // counts but must never move the rolling window's last active date backwards.
 const merge = `
 local date = tonumber(ARGV[1])
-local nextDay = date + 86400000
 local active, senders, readers = 0, 0, 0
-for i = 2, #ARGV, 2 do
+for i = 4, #ARGV, 2 do
   local id = ARGV[i]
   local before = tonumber(redis.call('HGET',KEYS[1],id) or '0')
   local after = bit.bor(before,tonumber(ARGV[i+1]))
@@ -36,8 +36,8 @@ end
 redis.call('HINCRBY',KEYS[2],'active',active)
 redis.call('HINCRBY',KEYS[2],'senders',senders)
 redis.call('HINCRBY',KEYS[2],'readers',readers)
-redis.call('PEXPIREAT',KEYS[1],nextDay + 86400000)
-redis.call('PEXPIREAT',KEYS[2],date + 2678400000)
+redis.call('PEXPIREAT',KEYS[1],ARGV[2])
+redis.call('PEXPIREAT',KEYS[2],ARGV[3])
 redis.call('PEXPIRE',KEYS[3],2678400000)
 return active
 `;
@@ -53,10 +53,10 @@ if ARGV[3] ~= '' then
   if at > tonumber(redis.call('HGET',key,'last') or '0') then redis.call('HSET',key,'last',at) end
   local minute = math.floor((at-date)/60000)
   if redis.call('HSETNX',key,'m'..minute,1) == 1 then redis.call('HINCRBY',key,'minutes',1) end
-  local old = redis.call('ZRANGEBYSCORE',KEYS[2],'-inf','('..(date - 2505600000),'LIMIT',0,512)
+  local old = redis.call('ZRANGEBYSCORE',KEYS[2],'-inf','('..(ARGV[4]),'LIMIT',0,512)
   if #old > 0 then redis.call('ZREM',KEYS[2],unpack(old)) end
 end
-for i = 4, #ARGV, 5 do
+for i = 6, #ARGV, 5 do
   for n,field in ipairs({'text','media','inbound','outbound'}) do
     local counter = ARGV[i]..field
     local before = tonumber(redis.call('HGET',key,counter) or '0')
@@ -67,7 +67,7 @@ for i = 4, #ARGV, 5 do
     end
   end
 end
-redis.call('PEXPIREAT',key,date + 2678400000)
+redis.call('PEXPIREAT',key,ARGV[5])
 return 1
 `;
 
@@ -78,7 +78,7 @@ export class AccountActivity {
   private readonly limit:number;
 
   constructor(secret:string, prefix:string, limit=20_000) {
-    this.base = namespace(prefix);
+    this.base = activityNamespace(prefix);
     this.key = createHmac('sha256',secret).update(this.base+'account').digest();
     this.limit = limit;
   }
@@ -88,13 +88,13 @@ export class AccountActivity {
     if (!bucket) {
       bucket = {events:new Map(),loss:false};
       this.pending.set(date,bucket);
-      for (const older of this.pending.keys()) if (older < date-day) this.pending.delete(older);
+      for (const older of this.pending.keys()) if (older < localDayStart(date,-1)) this.pending.delete(older);
     }
     return bucket;
   }
 
   record(account:string, kind:'send'|'read', at=Date.now()) {
-    const bucket = this.bucket(midnight(at));
+    const bucket = this.bucket(localDayStart(at));
     const id = createHmac('sha256',this.key).update(account.toLowerCase()).digest('base64url');
     const before = bucket.events.get(id) ?? 0;
     if (!before && bucket.events.size >= this.limit) { bucket.loss=true; return; }
@@ -102,22 +102,23 @@ export class AccountActivity {
   }
 
   async flush(redis:Redis, instance:string, at:number, hours:readonly Bucket[]) {
-    const today = midnight(at);
+    const today = localDayStart(at);
     this.bucket(today);
     const batch = redis.pipeline();
     const delivered: [Pending, [string,number][]][] = [];
     for (const [date,pending] of this.pending) {
-      if (date < today-day || date > today) continue;
+      if (date < localDayStart(today,-1) || date > today) continue;
       const entries = Array.from(pending.events);
       const summary = this.base+'day:'+date;
       const last = this.base+'last';
       for (let i=0; i<entries.length; i+=256) {
-        batch.eval(merge,3,this.base+'members:'+date,summary,last,date,...entries.slice(i,i+256).flat());
+        batch.eval(merge,3,this.base+'members:'+date,summary,last,date,localDayStart(date,2),localDayStart(date,31),...entries.slice(i,i+256).flat());
       }
-      const counters = hours.filter(h=>midnight(h.start)===date)
+      const counters = hours.filter(h=>localDayStart(h.start)===date)
         .flatMap(h=>[instance+':'+h.start+':',h.text,h.media,h.inbound,h.outbound]);
       if (entries.length || counters.length || date===today || pending.loss) {
-        batch.eval(sample,2,summary,last,date,pending.loss?'1':'0',date===today?at:'',...counters);
+        batch.eval(sample,2,summary,last,date,pending.loss?'1':'0',date===today?at:'',
+          localDayStart(date,-29),localDayStart(date,31),...counters);
       }
       delivered.push([pending,entries]);
     }
@@ -143,19 +144,20 @@ function parseDay(row:unknown,start:number,at:number) {
   if (!Array.isArray(row) || row.length!==fields.length) throw Error('activity_invalid');
   const [active,senders,readers,text,media,inbound,outbound,minutes,loss,last] = row.map(count) as
     [number,number,number,number,number,number,number,number,number,number];
-  if (senders>active || readers>active || active>senders+readers || minutes>1440 || loss>1 ||
-      (minutes>0)!==(last>0) || last && (midnight(last)!==start || last>at+5000)) throw Error('activity_invalid');
-  const expected=Math.min(1440,Math.floor((at-start)/60000)+1);
+  const duration=(localDayStart(start,1)-start)/60_000;
+  if (senders>active || readers>active || active>senders+readers || minutes>duration || loss>1 ||
+      (minutes>0)!==(last>0) || last && (localDayStart(last)!==start || last>at+5000)) throw Error('activity_invalid');
+  const expected=Math.min(duration,Math.floor((at-start)/60000)+1);
   const record={start,active,senders,readers,text,media,inbound,outbound,minutes,incomplete:!!loss || minutes<expected};
   return {record,last};
 }
 
 export function readActivity(at:number, rows:unknown[]): DeploymentActivity {
   if (rows.length !== 33) throw Error('activity_invalid');
-  const today = midnight(at);
+  const today = localDayStart(at);
   let lastSample:number|null = null;
   const days = rows.slice(0,30).map((row,i):ActivityDay=>{
-    const start=today-(29-i)*day;
+    const start=localDayStart(today,i-29);
     try {
       const {record,last}=parseDay(row,start,at);
       if (last) lastSample=last;
@@ -179,19 +181,19 @@ export function readActivity(at:number, rows:unknown[]): DeploymentActivity {
   };
   const weekly=recent(7,rows[31]), monthly=recent(30,rows[32]);
   const conflict=monthly!==null && weekly!==null && weekly>monthly;
-  return {observedAt:at,lastSample,days,weekly:conflict?null:weekly,monthly:conflict?null:monthly};
+  return {timeZone,observedAt:at,lastSample,days,weekly:conflict?null:weekly,monthly:conflict?null:monthly};
 }
 
 export function activityReport(redis:Redis,prefix:string) {
-  const base=namespace(prefix);
+  const base=activityNamespace(prefix);
   let cached:{at:number; result:Promise<DeploymentActivity>} | undefined;
   let lastGood:DeploymentActivity|undefined;
   async function query(now:number) {
     if (redis.status!=='ready') throw Error('activity_unavailable');
-    const today=midnight(now);
+    const today=localDayStart(now);
     const batch=redis.multi();
-    for (let i=29;i>=0;i--) batch.hmget(base+'day:'+(today-i*day),...fields);
-    for (const length of [1,7,30]) batch.zcount(base+'last',today-(length-1)*day,today);
+    for (let i=29;i>=0;i--) batch.hmget(base+'day:'+localDayStart(today,-i),...fields);
+    for (const length of [1,7,30]) batch.zcount(base+'last',localDayStart(today,1-length),today);
     const result=await batch.exec();
     if (!result) throw Error('activity_unavailable');
     const report=readActivity(now,result.map(([error,row])=>error?undefined:row));
@@ -199,10 +201,10 @@ export function activityReport(redis:Redis,prefix:string) {
     return report;
   }
   return (now:number) => {
-    if (!cached || now<cached.at || now-cached.at>=3000 || midnight(now)!==midnight(cached.at)) {
+    if (!cached || now<cached.at || now-cached.at>=3000 || localDayStart(now)!==localDayStart(cached.at)) {
       cached={at:now,result:query(now).catch(error=>{
         if (lastGood && now>=lastGood.observedAt && now-lastGood.observedAt<=300_000 &&
-            midnight(lastGood.observedAt)===midnight(now)) return {...lastGood,stale:true as const};
+            localDayStart(lastGood.observedAt)===localDayStart(now)) return {...lastGood,stale:true as const};
         throw error;
       })};
     }

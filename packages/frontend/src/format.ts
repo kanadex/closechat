@@ -5,18 +5,18 @@
  * output is stable in tests and never depends on render order.
  */
 import {
+  localDayStart, resolveTimeZone,
   formatCompactTime as compactInZone, formatDayLabel as dayLabelInZone, formatRelativeTime as relativeInZone,
 } from '@closechat/shared/time-format';
 
 const pad = (value: number): string => String(value).padStart(2, '0');
 
 export function startOfDay(value: number): number {
-  const date = new Date(value);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return localDayStart(value);
 }
 
 export function browserTimeZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; }
+  return resolveTimeZone();
 }
 
 /** 明确按 IANA 时区格式化，测试与跨时区显示共用同一条规则。 */
@@ -39,9 +39,7 @@ export function formatClock(value: number): string {
 }
 
 export function previousStartOfDay(value: number): number {
-  const date = new Date(value);
-  date.setDate(date.getDate() - 1);
-  return startOfDay(date.getTime());
+  return localDayStart(value, -1);
 }
 
 /** Day divider label: 今天 / 昨天 / 星期三 / 12-09 / 2024-12-09. */

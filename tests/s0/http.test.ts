@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -274,8 +275,33 @@ test('root configuration HTTP flow covers document, dry run, real policy, action
   assert.doesNotMatch(JSON.stringify([current,repair,test,preview,published,next,api.audit.events]),/old-private|new-private/);
 });
 
+test('daily coverage and the rolling window use the deployment calendar across DST', () => {
+  const source = new URL('../../packages/api-server/src/activity/accounts.ts', import.meta.url);
+  for (const [zone,month,date,hours] of [
+    ['America/New_York',2,8,23], ['America/New_York',10,1,25], ['Asia/Kathmandu',2,8,24],
+  ] as const) {
+    // 在进程启动前确定部署时区。运行中切换 TZ 也会改变同进程其他测试的本地日期。
+    const result = execFileSync(process.execPath, ['--input-type=module', '--eval', `
+      import { readActivity } from '${source.href}';
+      const start = new Date(2026,${month},${date}).getTime();
+      const now = new Date(2026,${month},${date}+1).getTime();
+      const first = new Date(2026,${month},${date}-28).getTime();
+      const rows = Array.from({ length: 30 }, () => Array(10).fill(null));
+      rows[28] = [1,1,0,1,0,0,0,${hours}*60,0,now-1];
+      process.stdout.write(JSON.stringify({ start, now, first, report: readActivity(now,[...rows,0,1,1]) }));
+    `], { encoding: 'utf8', env: { ...process.env, TZ: zone } });
+    const { start, now, first, report } = JSON.parse(result);
+    assert.equal(now-start,hours*3600000);
+    assert.equal(report.days[28].start,start);
+    assert.equal(report.days[28].incomplete,false);
+    assert.equal(report.days[29].start,now);
+    assert.equal(report.days[0].start,first);
+    assert.equal(report.weekly,1);
+  }
+});
+
 test('activity HTTP projects calendar windows and separates absence from a measured zero',async t=>{
-  const now=Date.UTC(2026,2,1,0,0,12);
+  const now=new Date(2026,2,1,0,0,12).getTime();
   const rows=Array.from({length:30},()=>Array(10).fill(null));
   rows[29]=['0','0','0','0','0','512','1024','1','0',String(now)];
   rows[28]=['3','2','2','7','1','1024','4096','1405','0',String(now-18000)];
@@ -294,7 +320,8 @@ test('activity HTTP projects calendar windows and separates absence from a measu
   assert.equal(data.days[29].incomplete,false);
   assert.equal(data.days[28].incomplete,true);
   assert.equal(data.days[27].minutes,0);
-  assert.equal(data.days[0].start,Date.UTC(2026,0,31));
+  assert.equal(data.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.equal(data.days[0].start,new Date(2026,0,31).getTime());
   assert.equal(readActivity(now,[...rows,0,6,6]).weekly,null);
   const batch={hmget(){},zcount(){},async exec(){return input.map(item=>[null,item]);}};
   const redis={status:'ready',multi:()=>batch};

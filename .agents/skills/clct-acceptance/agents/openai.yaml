@@ -1,0 +1,4 @@
+interface:
+  display_name: "CloseChat 验收"
+  short_description: "从用户操作出发，验证浏览器交互、隔离服务与发布制品，区分证据范围"
+  default_prompt: "使用 $clct-acceptance 验收这次改动，逐项核对可见结果、回归风险和未验证范围。"

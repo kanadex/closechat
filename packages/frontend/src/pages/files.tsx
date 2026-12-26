@@ -216,7 +216,7 @@ export function FilesPage({ related }: { related?: string }) {
             <div className={styles.meta}>
               <Text weight="semibold">{item.sent ? '发给' : '来自'} {names.get(item.conversationId) ?? '历史会话'}</Text>
               <Text size={200} className={styles.muted}>{formatClock(item.time)}　{size(item.image.bytes)}</Text>
-              <Text size={200} className={styles.muted}>{item.image.width} × {item.image.height}　{item.image.presentation === 'sticker' ? '动画表情 · ' : ''}{item.image.lottie ? 'TGS' : item.image.mime === 'image/gif' ? 'GIF' : 'WebP'}</Text>
+              <Text size={200} className={styles.muted}>{item.image.width} × {item.image.height}　{item.image.presentation === 'sticker' ? '动画表情　' : ''}{item.image.lottie ? 'TGS' : item.image.mime === 'image/gif' ? 'GIF' : 'WebP'}</Text>
               <Text size={200}>{item.sent ? item.reclaim ? '可释放 ' + size(item.reclaim) : `已发 ${item.refs} 次，单条释放 0 B` : '不占空间'}</Text>
             </div>
             <div className={styles.actions}>

@@ -4,7 +4,7 @@
  * a fresh reauthentication and receive a single-use action token.
  */
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Button, Field, Input, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { Button, Field, Input, Spinner, Text } from '@fluentui/react-components';
 import {
   can, adminAuditActions, adminPasswordIssues, hasPasswordUsernameOverlap, adminRolesForDisplay, auditActionLabel,
   type AdminActor, type AdminRole, type SensitiveAction,
@@ -18,7 +18,7 @@ import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
 import { ServerClock, TotpSetup } from './totp-setup.tsx';
-import { PageHeader, AuthLayout, ThemeToggle, CredentialInput } from '../ui.tsx';
+import { PageHeader, AuthLayout, ThemeToggle, CredentialInput, FormError } from '../ui.tsx';
 import { PluginDatabasePage } from './plugin-storage.tsx';
 import { useActionToken } from './reauth.tsx';
 import { navigate, tabResume, useDocumentTitle, usePath } from '../router.tsx';
@@ -26,10 +26,7 @@ import { UsersPage, InvitationsPage, GrantsPage, AuditPage } from './console-pag
 import { AdminShell, adminBasePath, tabFromPath, tabHref, type AdminNavItem, type AdminTab } from './admin-shell.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { mapBootstrapErrors } from './bootstrap-errors.ts';
-
-const useStyles = makeStyles({
-  hint: { color: tokens.colorNeutralForeground3 },
-});
+import { normalizeUsername, usernameRules } from '@closechat/shared/profile';
 
 const NAV_ITEMS: AdminNavItem[] = [
   { key: 'overview', label: '仪表盘', title: '仪表盘', icon: <BoardRegular/> },
@@ -48,7 +45,6 @@ type Phase = 'loading' | 'bootstrap' | 'login' | 'console';
 interface BootstrapState { initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number }
 
 export function AdminApp() {
-  const styles = useStyles();
   const [phase, setPhase] = useState<Phase>('loading');
   const [actor, setActor] = useState<AdminActor | null>(null);
   const [state, setState] = useState<BootstrapState | null>(null);
@@ -57,7 +53,7 @@ export function AdminApp() {
   // is normalized to the first section instead of silently showing it under a bare path.
   const path = usePath();
   const pathname = path.split('?')[0] ?? '/';
-  const approval = useActionToken();
+  const approval = useActionToken(actor);
   useEffect(() => tabResume.visit(actor?.account_id,path),[actor,path]);
   const [configSession,setConfigSession] = useState<ConfigSession>({saved:null});
   const items = NAV_ITEMS.filter(item => actor && (actor.is_root || (
@@ -141,16 +137,14 @@ export function AdminApp() {
 }
 
 function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone: () => void }) {
-  useDocumentTitle('初始化管理端...');
-  const styles = useStyles();
+  useDocumentTitle('初始化管理端');
   const [secret] = useState(generateSecret);
   const [form, setForm] = useState({ token: '', username: '', password: '', confirmation: '', code: '' });
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const toast = useAppToast();
   const passwordWarning = hasPasswordUsernameOverlap(form.password, form.username)
-    ? '口令与用户名较相似，建议换一个口令。你也可以继续提交。' : null;
+    ? '口令与用户名相似，建议更换。' : null;
 
   const change = (key: keyof typeof form) => (_: unknown, data: { value: string }) => {
     setForm(previous => ({ ...previous, [key]: data.value }));
@@ -160,7 +154,7 @@ function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone
     event.preventDefault();
     const next: Record<string, string> = {};
     if (form.token.trim().length < 20) next.token = '请粘贴启动日志或 .local/admin-bootstrap.txt 中的令牌';
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(form.username.trim().toLowerCase()) || form.username.trim().length < 3) next.username = '用户名需 3–39 位小写字母、数字与单个连字符';
+    if (!normalizeUsername(form.username)) next.username = `用户名需 ${usernameRules.min}–${usernameRules.max} 位，字母和数字之间可用单个连字符分隔`;
     const issues = adminPasswordIssues(form.password);
     if (issues.includes('password_too_short')) next.password = '口令至少 16 位';
     else if (issues.includes('password_too_simple')) next.password = '口令需包含大写、小写、数字、符号中的至少三类';
@@ -168,7 +162,6 @@ function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone
     if (form.password !== form.confirmation) next.confirmation = '两次输入的口令不一致';
     if (!/^[0-9]{6}$/.test(form.code.trim())) next.code = '请输入 6 位验证码';
     setErrors(next);
-    setProblem('');
     if (Object.keys(next).length) return;
     setBusy(true);
     try {
@@ -180,22 +173,13 @@ function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone
     } catch (error) {
       if (error instanceof AdminError) {
         const fields = mapBootstrapErrors(error.fields);
-        setErrors(fields);
-        if (error.code === 'invalid_mfa_code') {
-          const message = totpFailureMessage(error);
-          setErrors({ ...fields, code: message });
-          toast.error('初始化失败', message);
-        } else if (Object.keys(fields).length > 0) {
-          const message = Object.values(fields).join('；');
-          setProblem(message);
-          toast.error('初始化失败', message);
-        } else {
-          setProblem(error.message);
-          toast.error('初始化失败', error.message);
+        if (error.code === 'invalid_mfa_code' || error.code === 'mfa_clock_skew') {
+          fields.code = totpFailureMessage(error);
         }
+        if (Object.keys(fields).length) setErrors(fields);
+        else toast.notify('error', '初始化失败', error.message);
       } else {
-        setProblem('初始化失败，请检查管理服务连接');
-        toast.error('初始化失败', '请求未能完成，请检查管理服务连接');
+        toast.notify('error', '初始化失败', '请检查与管理服务的连接。');
       }
       setBusy(false);
     }
@@ -203,8 +187,8 @@ function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone
 
   return (
     <AuthLayout
-      title="初始化管理端..."
-      subtitle={state?.bootstrapAvailable ? '使用一次性令牌创建根管理员，并立即绑定二次验证' : '尚未生成初始化令牌，请查看管理进程启动日志或 .local/admin-bootstrap.txt'}
+      title="初始化管理端"
+      subtitle={state?.bootstrapAvailable ? '请准备好初始化令牌和验证器。' : '尚未生成初始化令牌，请查看管理进程启动日志或 .local/admin-bootstrap.txt'}
       footer={<Button appearance="secondary" onClick={() => void window.location.reload()}>重新检查状态</Button>}
     >
       <form onSubmit={submit} noValidate>
@@ -222,8 +206,8 @@ function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone
           <CredentialInput value={form.confirmation} autoComplete="new-password" onChange={change('confirmation')} />
         </Field>
         <TotpSetup secret={secret} account={form.username || 'root'} serverTimeMs={state?.time} />
-        <Field label="验证器当前验证码" required validationState={errors.code ? 'error' : 'none'} validationMessage={errors.code ?? null}
-          hint="输入验证器中此账号当前显示的 6 位数字">
+        <Field label="验证器动态码" required validationState={errors.code ? 'error' : 'none'} validationMessage={errors.code ?? null}
+          hint="输入验证器显示的 6 位数字">
           <Input value={form.code} maxLength={6} inputMode="numeric" onChange={change('code')} />
         </Field>
         <Button type="submit" appearance="primary" disabled={busy} icon={busy ? <Spinner size="tiny" /> : null}>
@@ -238,7 +222,6 @@ function AdminLoginPage({ onSignedIn, initialProblem, serverTimeMs }: {
   onSignedIn: (actor: AdminActor) => void; initialProblem: string; serverTimeMs?: number | undefined;
 }) {
   useDocumentTitle('管理登录');
-  const styles = useStyles();
   const [form, setForm] = useState({ username: '', password: '', totp: '' });
   const [problem, setProblem] = useState(initialProblem);
   const [busy, setBusy] = useState(false);
@@ -260,22 +243,15 @@ function AdminLoginPage({ onSignedIn, initialProblem, serverTimeMs }: {
         if (data?.ticket) {
           setEnrollment({ ticket: data.ticket, serverTime: typeof data.server_time === 'number' ? data.server_time : Date.now() });
           setSecret(generateSecret());
-          setProblem('');
         } else {
-          setProblem('需要绑定二次验证，请重新登录');
-          toast.error('需要绑定二次验证', '请重新登录后再完成绑定');
+          toast.notify('error', '需要绑定验证器', '请重新登录后完成绑定。');
         }
       } else if (error instanceof AdminError && error.code === 'mfa_clock_skew') {
-        const message = totpFailureMessage(error);
-        setProblem(message);
-        toast.error('验证码时钟偏差', message);
+        toast.notify('error', '验证器时间与服务器不一致', totpFailureMessage(error));
       } else if (error instanceof AdminError && error.status === 401) {
-        setProblem('登录被拒绝');
-        toast.error('登录被拒绝', '口令或验证码不正确');
+        toast.notify('error', '登录失败', '口令或动态码不正确。');
       } else {
-        const message = error instanceof Error ? error.message : '登录失败';
-        setProblem(message);
-        toast.error('登录失败', message);
+        toast.error('登录失败', error);
       }
       setBusy(false);
     }
@@ -290,19 +266,17 @@ function AdminLoginPage({ onSignedIn, initialProblem, serverTimeMs }: {
       const result = await adminApi.enroll({ ticket: enrollment.ticket, secret, code: code.trim() });
       onSignedIn(result.actor);
     } catch (error) {
-      const message = totpFailureMessage(error);
-      setProblem(message);
-      toast.error('绑定二次验证失败', message);
+      toast.notify('error', '绑定验证器失败', totpFailureMessage(error));
       setBusy(false);
     }
   };
 
   if (enrollment) {
     return (
-      <AuthLayout title="绑定二次验证" subtitle="该账号已获授权，但尚未绑定验证器；绑定后立即进入管理端">
+      <AuthLayout title="绑定二次验证" subtitle="首次登录需要绑定验证器。">
         <form onSubmit={enroll}>
           <TotpSetup secret={secret} account={form.username || 'admin'} serverTimeMs={enrollment.serverTime} />
-          <Field label="验证器当前验证码" required hint="输入验证器中此账号当前显示的 6 位数字">
+          <Field label="验证器动态码" required hint="输入验证器显示的 6 位数字">
             <Input value={code} maxLength={6} inputMode="numeric" onChange={(_, data) => setCode(data.value)} />
           </Field>
           <Button type="submit" appearance="primary" disabled={busy} icon={busy ? <Spinner size="tiny" /> : null}>
@@ -314,7 +288,8 @@ function AdminLoginPage({ onSignedIn, initialProblem, serverTimeMs }: {
   }
 
   return (
-    <AuthLayout title="管理端登录" subtitle="独立会话；登录需要口令与验证器动态码">
+    <AuthLayout title="管理端登录">
+      {problem && <FormError message={problem} />}
       <form onSubmit={submit} noValidate>
         <Field label="用户名" required>
           <Input value={form.username} autoComplete="username" onChange={(_, data) => setForm(previous => ({ ...previous, username: data.value }))} />
@@ -322,7 +297,7 @@ function AdminLoginPage({ onSignedIn, initialProblem, serverTimeMs }: {
         <Field label="口令" required>
           <CredentialInput value={form.password} autoComplete="current-password" onChange={(_, data) => setForm(previous => ({ ...previous, password: data.value }))} />
         </Field>
-        <Field label="验证器动态码" required hint="6 位数字；空格与连字符会自动忽略">
+        <Field label="验证器动态码" hint="尚未绑定验证器时请留空">
           <Input value={form.totp} maxLength={6} inputMode="numeric" autoComplete="one-time-code" onChange={(_, data) => setForm(previous => ({ ...previous, totp: data.value }))} />
         </Field>
         <ServerClock serverTimeMs={serverTimeMs} />
@@ -330,9 +305,6 @@ function AdminLoginPage({ onSignedIn, initialProblem, serverTimeMs }: {
           {busy ? '登录中…' : '登录'}
         </Button>
       </form>
-      <Text size={200} className={styles.hint}>
-        管理端与聊天端不共享会话，也不提供任何消息正文、私钥或解密入口。
-      </Text>
     </AuthLayout>
   );
 }

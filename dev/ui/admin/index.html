@@ -103,10 +103,10 @@ function render(){
       const height=kind===0?n*4:kind===1?(k+1)*12:100-k*9
       return '<rect x="'+(k*64+16)+'" width="36" y="'+(118-height)+'" height="'+height+'" rx="3" fill="currentColor"/>'
     })
-    const summary=[['今日活跃','24','发送 18，读取 20'],['近 7 天活跃','41','按账号去重'],['近 30 天活跃','69','有采样 30 天'],['今日采样','530 分钟','最近 08:49 UTC']]
+    const summary=[['今日活跃','24','发送 18，读取 20'],['近 7 天活跃','41','按账号去重'],['近 30 天活跃','69','有采样 30 天'],['今日采样','530 分钟','最近 08:49']]
     view.innerHTML='<div class="grid">'+summary.map(([name,value,hint])=>'<section>'+name+'<strong>'+(empty?'—':value)+'</strong><small>'+(empty?'未采集':hint)+'</small></section>').join('')+'</div>'+
       card('每日趋势',strip(i,['活跃账号','消息量','连接流量'])+(empty?'尚无样本':'<svg viewBox="0 0 448 122">'+bars.join('')+'</svg>'))+
-      card('逐日记录',empty?'暂无记录':sheet(['日期 UTC','活跃账号','发送账号','读取账号','采样状态'],samples.map((n,k)=>['06-0'+(k+1),n,n-6,n-4,k===6?'进行中':'全天覆盖']).reverse()))
+      card('逐日记录',empty?'暂无记录':sheet(['日期','活跃账号','发送账号','读取账号','采样状态'],samples.map((n,k)=>['06-0'+(k+1),n,n-6,n-4,k===6?'进行中':'全天覆盖']).reverse()))
   }
   if(i===2){
     const accounts=users().map((x,n)=>[x,n===1?'已停用':'正常',n===0?'管理员':'普通用户'])

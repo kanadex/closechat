@@ -3,6 +3,7 @@
  * written in one request so a half-finished wizard never leaves a partial profile.
  */
 import { useState } from 'react';
+import { usernameRules } from '@closechat/shared/profile';
 import { Button, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { ApiError, api } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
@@ -81,7 +82,7 @@ export function OnboardingPage({ destination }: { destination: string }) {
   return (
     <AuthLayout
       title="完善你的资料"
-      subtitle="用户名是公开身份，每天可修改 3 次；下面的内容随时可以在设置里修改"
+      subtitle="稍后也可以在设置中修改这些资料。"
       footer={<Button appearance="secondary" onClick={skip} disabled={busy}>稍后再说，先进入聊天</Button>}
     >
       <div className={styles.steps} aria-label={'步骤 ' + (step + 1) + ' / ' + totalSteps}>
@@ -96,7 +97,7 @@ export function OnboardingPage({ destination }: { destination: string }) {
           <NicknameField username={profile.username} value={draft.nickname} error={errors.nickname ?? ''}
             onChange={nickname => setDraft(previous => ({ ...previous, nickname }))} />
           <BioField value={draft.bio} error={errors.bio ?? ''} onChange={bio => setDraft(previous => ({ ...previous, bio }))} />
-          <Text size={200} className={styles.note}>用户名 {profile.username} 是公开身份，好友通过它找到你；在设置里每天可改 3 次。</Text>
+          <Text size={200} className={styles.note}>你的用户名是 {profile.username}，每 24 小时最多可修改 {usernameRules.changesPerDay} 次。</Text>
         </>
       ) : null}
 

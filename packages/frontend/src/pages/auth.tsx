@@ -3,6 +3,7 @@
  * produced them and the submit button is locked while a request is in flight.
  */
 import { hasPasswordUsernameOverlap } from '@closechat/shared/admin';
+import { normalizeUsername, usernameRules } from '@closechat/shared/profile';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Field, Input, Spinner, Text } from '@fluentui/react-components';
 import { AuthLayout, AuthSecondaryButton, CredentialInput } from '../ui.tsx';
@@ -12,7 +13,7 @@ import { signIn } from '../session.ts';
 import { navigate, useDocumentTitle } from '../router.tsx';
 
 const fieldText: Record<string, string> = {
-  invalid_username: '用户名需 3–39 位，只能包含字母、数字和单个连字符，首尾为字母或数字',
+  invalid_username: `用户名需 ${usernameRules.min}–${usernameRules.max} 位，字母和数字之间可用单个连字符分隔`,
   password_too_short: '密码至少 12 位',
   password_too_long: '密码过长',
   password_mismatch: '两次输入的密码不一致',
@@ -26,7 +27,6 @@ function fieldMessage(code: string): string {
   return fieldText[code] ?? '请检查该项';
 }
 
-const usernamePattern = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
 
 export function LoginPage({ prefill, registered }: { prefill: string; registered: boolean }) {
   useDocumentTitle('登录');
@@ -43,7 +43,7 @@ export function LoginPage({ prefill, registered }: { prefill: string; registered
     const next: Record<string, string> = {};
     const canonical = username.trim();
     if (!canonical) next.username = '请输入用户名';
-    else if (canonical.length < 3 || canonical.length > 39 || !usernamePattern.test(canonical)) {
+    else if (!normalizeUsername(canonical)) {
       next.username = fieldMessage('invalid_username');
     }
     if (!password) next.password = '请输入密码';
@@ -62,13 +62,12 @@ export function LoginPage({ prefill, registered }: { prefill: string; registered
   return (
     <AuthLayout
       title="登录 CloseChat"
-      subtitle="面向开发者的自部署私聊服务"
       footer={<AuthSecondaryButton onClick={() => navigate('/register')}>使用邀请码注册</AuthSecondaryButton>}
     >
       {registered ? <Text size={300} style={{ color: 'var(--colorNeutralForeground2)' }}>注册成功，请登录</Text> : null}
       <form onSubmit={submit} noValidate>
         <Field label="用户名" required validationState={errors.username ? 'error' : 'none'} validationMessage={errors.username ?? null}>
-          <Input size="large" value={username} autoComplete="username" placeholder="例如 octocat"
+          <Input size="large" value={username} autoComplete="username"
             onChange={(_, data) => setUsername(data.value)} />
         </Field>
         <Field label="密码" required validationState={errors.password ? 'error' : 'none'} validationMessage={errors.password ?? null}>
@@ -79,9 +78,6 @@ export function LoginPage({ prefill, registered }: { prefill: string; registered
           {busy ? '登录中…' : '登录'}
         </Button>
       </form>
-      <Text size={200} style={{ color: 'var(--colorNeutralForeground3)' }}>
-        登录后自动完成设备密钥协商，消息以设备密钥封装后传输。
-      </Text>
     </AuthLayout>
   );
 }
@@ -98,14 +94,14 @@ export function RegisterPage() {
   };
 
   const passwordWarning = hasPasswordUsernameOverlap(form.password, form.username)
-    ? '密码与用户名较相似，建议换一个密码。你也可以继续提交。' : null;
+    ? '密码与用户名相似，建议更换。' : null;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const next: Record<string, string> = {};
-    const canonical = form.username.trim().toLowerCase();
+    const canonical = form.username.trim();
     if (!canonical) next.username = '请输入用户名';
-    else if (canonical.length < 3 || canonical.length > 39 || !usernamePattern.test(canonical)) {
+    else if (!normalizeUsername(canonical)) {
       next.username = fieldMessage('invalid_username');
     }
     if (form.password.length < 12) next.password = fieldMessage('password_too_short');
@@ -134,12 +130,12 @@ export function RegisterPage() {
   return (
     <AuthLayout
       title="使用邀请码注册"
-      subtitle="用户名注册后不可更改，它会出现在好友搜索与联系人列表中"
+      subtitle="用户名会显示在联系人列表中。你可以在设置中更改用户名和搜索权限。"
       footer={<AuthSecondaryButton onClick={() => navigate('/login')}>返回登录</AuthSecondaryButton>}
     >
       <form onSubmit={submit} noValidate>
         <Field label="用户名" required validationState={errors.username ? 'error' : 'none'} validationMessage={errors.username ?? null}>
-          <Input size="large" value={form.username} autoComplete="username" placeholder="小写字母、数字与单个连字符"
+          <Input size="large" value={form.username} autoComplete="username" placeholder="字母、数字或单个连字符"
             onChange={change('username')} />
         </Field>
         <Field label="密码" required validationState={errors.password ? 'error' : passwordWarning ? 'warning' : 'none'}

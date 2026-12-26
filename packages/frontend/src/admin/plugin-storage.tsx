@@ -1,7 +1,7 @@
 /*
  * Dedicated plugin database subpage. It lists declared tables, columns, primary keys,
  * pending SQL actions and blockers from the reviewed server plan. Applying DDL uses
- * the same password plus TOTP reauthentication as other sensitive admin writes.
+ * the same server-selected verification as other sensitive admin writes.
  */
 import { useEffect, useState } from 'react';
 import { Badge, Button, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
@@ -72,7 +72,7 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
     <section className={s.panel}>
       <div className={s.row}>
         <DatabaseRegular /><Text weight="semibold">{bundle.name} 数据库</Text>
-        <Button appearance="subtle" icon={<ArrowClockwiseRegular />} disabled={busy} onClick={() => { setError(''); reload(n => n + 1); }}>重新读取</Button>
+        <Button appearance="secondary" icon={<ArrowClockwiseRegular />} disabled={busy} onClick={() => { setError(''); reload(n => n + 1); }}>重新读取</Button>
       </div>
       <Text className={s.muted}>这里只展示插件清单声明的数据表与结构计划。表名由插件标识生成；按账号的表由宿主增加 plugin_account_id 作为主键前缀。同步只允许新增本插件的表、列和索引，不会修改核心表。</Text>
       {!ready ? <Text role="status">宿主插件基础表尚未就绪。请由部署者完成数据库结构升级后再同步插件数据库。</Text> : null}

@@ -2,7 +2,11 @@
 
 ## 四个参考动作
 
-1f923、1f914、1f60b、1f605 的图形和运动依据本次项目提供的四份 GIF 重建。提供素材不代表授予第三方公开发行权。上线前请由发布方确认这四份素材的使用范围。下列 Twemoji 授权只覆盖相应的 Twemoji 图形。
+贴纸 `1f923`、`1f914`、`1f60b`、`1f605` 的图形和动作根据四份 GIF 重新绘制。目前我们还没有找到原作者，也未能确认这些参考素材的授权范围。
+
+如果你知道原作的出处、希望我们注明作者和作品链接，或认为相关内容侵犯了你的权益，请通过 [CloseChat 的问题反馈页](https://github.com/kanadex/closechat/issues) 联系我们，附上贴纸编号和原作线索。我们会核实并补充署名、更正来源或移除相关内容。请勿在公开留言中上传私人证明材料。
+
+下文的 Twemoji 授权只覆盖相应的 Twemoji 图形。
 
 ## 录屏动作和其他表情
 
@@ -14,7 +18,7 @@
 
 Twemoji graphics © Twitter, Inc. and other contributors. Licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Twemoji 项目](https://github.com/jdecked/twemoji) 提供矢量图形。本项目使用 [@twemoji/svg 15.0.0](https://www.npmjs.com/package/@twemoji/svg/v/15.0.0) 中的图形作为部分底稿，调整了颜色、轮廓、分层、高光和形状，增加动画和交互。挑眉的曲线单独重绘。使用这些图形或衍生动画时请保留署名、许可链接和改动说明。
 
-适合放在聊天软件「关于 / 开源许可」中的署名文字如下。
+如需在其他作品中使用这些改编图形，可采用以下署名。
 
 > Emoji artwork adapted from Twemoji © Twitter, Inc. and other contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Source](https://github.com/jdecked/twemoji). Recolored, reshaped, layered and animated for this project.
 

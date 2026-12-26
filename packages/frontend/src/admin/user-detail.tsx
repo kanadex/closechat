@@ -5,11 +5,10 @@
  * stay in the existing page flow.
  */
 import { useEffect, useRef, useState } from 'react';
-import { formatRelativeTime } from '@closechat/shared/time-format';
-import { useCalendarClock } from '../calendar-clock.ts';
-import { AppDialog, useDialogContent, pendingAccentStyle } from '../surface-motion.tsx';
+import { LoginDeviceList, type DeviceOrder } from '../login-device-list.tsx';
+import { AppDialog, useDialogContent } from '../surface-motion.tsx';
 import { Avatar, Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Tab, TabList, Text } from '@fluentui/react-components';
-import { DismissRegular, ImageAddRegular } from '@fluentui/react-icons';
+import { DeleteRegular, ImageAddRegular } from '@fluentui/react-icons';
 import { ADMIN_EP } from '@closechat/shared/admin';
 import { adminApi, type AdminUserRow } from './admin-api.ts';
 
@@ -88,10 +87,11 @@ export function UserDetailDialog({ user: activeUser, readOnly, manageDevices: al
                   <input ref={fileRef} hidden type="file" accept="image/png,image/jpeg,image/webp"
                     onChange={event => { const file = event.currentTarget.files?.[0]; if (file) readFile(file); event.currentTarget.value = ''; }} />
                   <Button appearance="secondary" icon={<ImageAddRegular />} onClick={() => fileRef.current?.click()}>更换头像</Button>
-                  {avatar ? <Button appearance="subtle" icon={<DismissRegular />} onClick={() => { setAvatar(null); setAvatarChanged(true); }}>移除头像</Button> : null}
+                  {avatar ? <Button appearance="secondary" aria-label="移除头像" icon={<DeleteRegular color="var(--colorPaletteRedForeground1)" />}
+                    onClick={() => { setAvatar(null); setAvatarChanged(true); }} /> : null}
                 </div>}
               </div>
-              <Field label="用户名" hint="用户名不可修改">
+              <Field label="用户名">
                 <Input value={user.username} readOnly />
               </Field>
               <Field label="昵称" hint="最多 48 个字符">
@@ -127,8 +127,7 @@ export function UserDetailDialog({ user: activeUser, readOnly, manageDevices: al
 }
 
 function AdminDevices({user,busy,revoke}:{user:AdminUserRow;busy:boolean;revoke:(user:AdminUserRow,id:string)=>Promise<void>}){
-  const now=useCalendarClock();
-  const stamp=(time:number|null)=>time==null?'未记录':formatRelativeTime(time,{now,seconds:true}).text;
+  const [order,setOrder]=useState<DeviceOrder>('lastSeen');
   const [rows,setRows]=useState<import('@closechat/shared/protocol').LoginDevice[]>();
   const [error,setError]=useState('');
   useEffect(()=>{
@@ -167,11 +166,7 @@ function AdminDevices({user,busy,revoke}:{user:AdminUserRow;busy:boolean;revoke:
   },[user.account_id]);
   return <div style={{paddingTop:12}}>
     {error?<span role="alert">{error}</span>:!rows?'正在连接…':!rows.length?'暂无登录设备':null}
-    {rows?.map(device=><div key={device.id} style={{display:'flex',alignItems:'center',justifyContent:'space-between',paddingBlock:10,gap:8}}>
-      <div style={{overflowWrap:'anywhere'}}><b>{device.model||device.platform}</b>　{device.online==='online'?'在线':device.online==='offline'?'离线':'状态未知'}
-      <br/>最近 IP {device.ip||'未记录'}<br/>IP 归属地 {device.location||'未知'}<br/>登录时间 {stamp(device.loginAt)}
-        <br/>最后在线 {stamp(device.lastSeen)}</div>
-      {!user.is_root?<Button appearance="primary" style={busy||error?pendingAccentStyle:undefined} disabled={busy||!!error} onClick={()=>void revoke(user,device.id)}>退出登录</Button>:null}
-    </div>)}
+    {!!rows?.length && <LoginDeviceList list={rows} busy={busy || !!error} order={order} onOrder={setOrder}
+      onRevoke={user.is_root ? undefined : row=>void revoke(user,row.id)}/>}
   </div>;
 }

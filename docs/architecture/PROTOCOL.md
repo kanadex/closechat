@@ -173,7 +173,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | POST | `/mfa/enroll` | 登记票据 + 生成密钥与动态码 |
 | POST | `/logout` | 撤销会话并清 cookie |
 | GET | `/me` | 当前操作者与到期时间 |
-| POST | `/reauth` | 换一次性动作票据 |
+| POST | `/reauth` | 根据登录或 `/me` 返回的 `actor.reauth_method` 提交 `totp`，仅在 `password_totp` 模式附加 `password`，换一次性动作票据 |
 | GET | `/users?query=&limit=&offset=` | 用户列表 |
 | POST | `/users/:id/status` | 停用或恢复，需动作票据 |
 | GET/POST | `/invitations` | 列表；创建时明文只返回一次 |

@@ -177,7 +177,7 @@ export function Link({ to, children, className, onNavigate, label, current, inte
 export function useDocumentTitle(title: string): void {
   useEffect(() => {
     const previous = document.title;
-    document.title = title ? title + ' · CloseChat' : 'CloseChat';
+    document.title = title ? title + ' — CloseChat' : 'CloseChat';
     return () => { document.title = previous; };
   }, [title]);
 }

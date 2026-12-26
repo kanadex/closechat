@@ -7,6 +7,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { randomBytes } from 'node:crypto';
+import { localDayStart } from '@closechat/shared/time-format';
 import {
   parseClientFrame, parseSendMessageBody, PROTOCOL_VERSION, validView, type SyncCheckpoint,
   type ClientFrame, type ConversationState, type DeliveredMessage, type DeviceCiphertext, type ErrorCode, type FriendState,
@@ -72,12 +73,14 @@ export class ChatGateway {
 
   // Counts belong to the commit hour. A retry, system notice or per-device fanout adds nothing.
   private counters(at: number) {
-    const start = Math.floor(at / 3_600_000) * 3_600_000;
+    // A fractional UTC offset splits one reporting hour across two calendar days.
+    const hourStart = Math.floor(at / 3_600_000) * 3_600_000;
+    const start = Math.max(hourStart, localDayStart(at));
     let bucket = this.traffic.get(start);
     if (!bucket) {
       bucket = { text: 0, media: 0, inbound: 0, outbound: 0 };
       this.traffic.set(start, bucket);
-      for (const hour of this.traffic.keys()) if (hour < start - 3_600_000 || hour > start) this.traffic.delete(hour);
+      for (const hour of this.traffic.keys()) if (hour < hourStart - 3_600_000 || hour > start) this.traffic.delete(hour);
     }
     return bucket;
   }

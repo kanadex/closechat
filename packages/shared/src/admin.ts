@@ -96,6 +96,7 @@ export interface AdminActor {
   role: AdminRole | null;
   is_root: boolean;
   mfa_enrolled: boolean;
+  reauth_method: ReauthMethod;
 }
 
 /** Sensitive writes require a fresh, single-use action token bound to action and target. */
@@ -118,16 +119,7 @@ export function sensitiveActionLabel(action: SensitiveAction): string {
   return sensitiveActionLabels[action];
 }
 
-/**
- * Actions that ask only for a fresh TOTP code. Creating an invitation is routine and
- * creates no privilege; re-typing the password on every invitation is friction without a
- * matching risk. Grant, revoke, status and root changes keep password plus code.
- */
-export const totpOnlyActions: readonly SensitiveAction[] = ['invitation.create', 'plugin.schema.apply'];
-
-export function reauthNeedsPassword(action: SensitiveAction): boolean {
-  return !totpOnlyActions.includes(action);
-}
+export type ReauthMethod = 'totp' | 'password_totp';
 
 export const adminAuditActions = [
   'configuration.prepare', 'configuration.apply',
@@ -302,7 +294,7 @@ export interface ChatTelemetry {
   nodes: ChatSample[];
   hours: MessageHour[];
 }
-/** One UTC calendar day. Missing observations are explicit gaps, never quiet days. */
+/** One deployment calendar day. Missing observations are explicit gaps, never quiet days. */
 export interface ActivityDay {
   start: number;
   minutes: number;
@@ -317,6 +309,7 @@ export interface ActivityDay {
   outbound: number;
 }
 export interface DeploymentActivity {
+  timeZone: string;
   observedAt: number;
   lastSample: number | null;
   stale?: true;

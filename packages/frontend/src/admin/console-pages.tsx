@@ -122,7 +122,7 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
   const canManage = actor.is_root || can(actor.role,'users.status');
   const [busyId, setBusyId] = useState('');
   const [detail, setDetail] = useState<AdminUserRow | null>(null);
-  const token = useActionToken();
+  const token = useActionToken(actor);
   const toast = useAppToast();
 
   useEffect(() => {
@@ -161,9 +161,8 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
           options={[{value:'newest',label:'最近加入'},{value:'oldest',label:'最早加入'},{value:'username',label:'用户名升序'}] as const}
           onChange={order=>apply({...filter,order})}/></Field>
         <Button type="submit">查询</Button>
-        <Button type="button" appearance="subtle" onClick={() => {setQuery('');apply({query:''});}}>重置</Button>
+        <Button type="button" appearance="secondary" onClick={() => {setQuery('');apply({query:''});}}>重置</Button>
       </form>
-      {filter.query && <Text size={200} className={styles.muted}>当前搜索前缀「{filter.query}」</Text>}
       {phase === 'loading' ? <LoadingState label="正在加载用户" /> : null}
       {phase === 'error' ? <ErrorState message={error} onRetry={refresh} /> : null}
       {phase === 'ready' && rows.length === 0 ? <EmptyState title="没有匹配的账号" description="按用户名或昵称查询" /> : null}
@@ -201,7 +200,7 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
         onRevoke={async(user,login)=>{
           setBusyId(user.account_id);
           try{
-            const proof=await token.ask('user.device.revoke',login);
+            const proof=await token.ask('user.device.revoke',login, '退出 '+user.username+' 的这台设备后，需要重新登录。');
             if(proof)await adminApi.revokeDevice(user.account_id,login,proof);
           }catch(error){toast.error('退出设备失败',errorText(error));}
           finally{setBusyId('');}
@@ -210,7 +209,7 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
         onSaveProfile={async (user, patch) => {
           setBusyId(user.account_id);
           try {
-            const actionToken = await token.ask('user.profile.update', user.account_id);
+            const actionToken = await token.ask('user.profile.update', user.account_id, '保存对 '+user.username+' 资料的修改。');
             if (!actionToken) return false;
             await adminApi.updateUserProfile(user.account_id, { ...patch, action_token: actionToken });
             refresh();
@@ -232,7 +231,7 @@ export function InvitationsPage({ actor }: { actor: AdminActor }) {
   const [created, setCreated] = useState<{ code: string; expires_at: number } | null>(null);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
-  const token = useActionToken();
+  const token = useActionToken(actor);
   const toast = useAppToast();
   const canWrite = actor.is_root || can(actor.role,'invitations.write');
 
@@ -337,7 +336,7 @@ export function GrantsPage({ actor }: { actor: AdminActor }) {
   const [target,setTarget] = useState<AccountChoice|null>(null);
   const [confirmation,setConfirmation] = useState('');
   const invalid = !/^[0-9]{1,3}$/.test(days) || Number(days) > 365;
-  const token = useActionToken();
+  const token = useActionToken(actor);
   const toast = useAppToast();
   const canWrite = actor.is_root || can(actor.role,'grants.write');
 
@@ -510,7 +509,7 @@ export function AuditPage() {
             options={[{value:'',label:'全部操作'}, ...adminAuditActions.map(value=>({value,label:auditActionLabel(value)}))]}
             onChange={setAction}/></Field>
           <Button type="submit" disabled={exporting}>筛选</Button>
-          <Button type="button" appearance="subtle" disabled={exporting} onClick={()=>filter(true)}>重置</Button>
+          <Button type="button" appearance="secondary" disabled={exporting} onClick={()=>filter(true)}>重置</Button>
         </form>
       </SettingsGroup>
       <SettingsGroup title="事件记录">

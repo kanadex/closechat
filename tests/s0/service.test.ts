@@ -51,7 +51,7 @@ test('login requires a fresh TOTP code and records the decision', async () => {
   assert.equal(context.audit.events.at(-1)?.action, 'admin.login.denied');
 });
 
-test('an invitation asks only for the current code, privilege changes still need the password', async () => {
+test('signed-in actions require a fresh code, the server can still select both factors', async () => {
   const context = await setup();
   const session = await context.service.login({ username: 'alice', password, totp: codeFor(context.secret), ip: '127.0.0.1' });
   assert.ok('token' in session);
@@ -61,9 +61,14 @@ test('an invitation asks only for the current code, privilege changes still need
   });
   assert.equal(created.action, 'invitation.create');
 
-  await expectFailure(context.service.reauth(session.actor, {
-    password: '', totp: codeFor(context.secret, 2), action: 'user.status.change', target_id: null,
-  }), 401, 'invalid_credentials');
+  assert.equal(session.actor.reauth_method, 'totp');
+  const action = { totp: codeFor(context.secret, 1), action: 'user.status.change', target_id: null };
+  await expectFailure(context.service.reauth(session.actor, action), 401, 'invalid_credentials');
+  const next = { ...action, totp: codeFor(context.secret, 2) };
+  const strict = new AdminService({ ...context, adminSecret, kek, now: () => fixedNow + 30_000, reauthMethod: 'password_totp' });
+  assert.equal((await strict.actorFor(context.accountId)).reauth_method, 'password_totp');
+  await expectFailure(strict.reauth(session.actor, next), 401, 'invalid_credentials');
+  assert.ok((await strict.reauth(session.actor, { ...next, password })).token);
 });
 
 test('an active admin session slides forward instead of expiring on a fixed date', async () => {
@@ -392,8 +397,8 @@ test('configuration permissions, token binding, outbox pressure and audit errors
   const {target} = service.previewEnvironment(actor,draft);
   const auth = {action:'configuration.apply',target_id:target,password,totp:codeFor(secret)};
   await expectFailure(service.reauth(reader,auth),403);
-  await expectFailure(service.reauth(actor,{...auth,password:''}),401);
-  const proof = await service.reauth(actor,auth);
+  await expectFailure(service.reauth(actor,{...auth,totp:''}),401);
+  const proof = await service.reauth(actor,{...auth,password:undefined});
   const body = {draft,target,action_token:proof.token};
   const request = randomUUID();
   await expectFailure(service.applyEnvironment(actor,{...body,target:randomUUID()},request),409);

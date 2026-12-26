@@ -1,0 +1,41 @@
+---
+name: clct-uiux-design
+description: >-
+  在 CloseChat 中新增或调整界面，且需要自行决定布局、控件组合、视觉样式或交互时使用。
+  已有部分设计参考时，仅对尚未规定的部分应用此技能。
+---
+
+# CloseChat（clct）项目级 UI/UX 设计规范
+
+CloseChat 的界面基于 Fluent 2，使用 React、TypeScript 和 Fluent UI React v9。用户提供的设计参考优先。
+
+## 遵循 Fluent 2 规范
+
+按当前任务选择参考资料。
+
+- [设计原则](references/design/design-principles.md)涵盖颜色、层级、形状、材质、排版和图标。
+- 调整页面或容器布局时，参阅[响应式布局与断点](references/design/layout/responsive-design.md)和[列表与滚动](references/design/layout/lists.md)。
+- 设计状态变化、页面切换或浮层时，参阅[动效](references/design/motion.md)与[无障碍交互](references/design/accessibility.md)。
+
+采用示例中的控件、属性或主题资源前，核对[项目当前引用的版本](../../../packages/frontend/package.json)。
+
+## 复用现有组件
+
+先找应用中最接近的页面或控件，沿用其 TSX 结构、样式和主题资源。例如，[消息设置页](../../../packages/frontend/src/pages/message-settings.tsx)用 `SettingsGroup` 组合相关设置，用 `SettingRow` 呈现单项设置。
+
+优先使用项目或 Fluent UI 已有的[控件](references/design/controls.md)。单个控件无法满足需求时，先尝试组合已有控件。仅在组合仍无法表达所需行为时实现新控件。
+
+- 设置页沿用[设置列表与导航](references/design/layout.md)的分组、按下反馈和返回行为。
+- 菜单、气泡弹窗和对话框分别使用 `AppMenu`、`AppPopover` 和 `AppDialog`。**禁止在退场动画结束前手动清空或卸载弹窗内容。**
+- 聊天、媒体与插件界面复用[宿主提供的能力](references/design/host.md)。精简界面时保留已有功能和交互。
+
+## 少即是多
+
+界面上仅应该包含用户真正关心的内容。遵循以下原则：
+
+- 界面文案应该面向用户，不应出现用户无需关心的内部细节和实现注释。
+- 当且仅当界面的操作方法和预期效果不能直接从界面内容看出时，才添加说明文本。如果说明内容仅作为补充，优先添加到 ToolTip 中。
+- 除非用户明确要求，不要添加标语。
+- 不要添加只有装饰作用的文字。
+
+CloseChat 禁止使用 `·` 分隔界面信息。字段间的关系由布局和控件语义表达。有关 ToolTip 的用法，参见[文案、提示与表单](references/design/content.md)。

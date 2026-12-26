@@ -4,8 +4,6 @@
 
 一个只给亲近朋友用的加密聊天站，只留给彼此信任愿意和我好好说话的人
 
-不待见我的人也不会用我的东西（压扁）
-
 <p align="center">
   <img src="assets/shot.png" alt="CloseChat 聊天界面" />
 </p>

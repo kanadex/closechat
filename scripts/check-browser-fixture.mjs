@@ -812,7 +812,7 @@ check('admin console holds account identity, config drafts and responsive routes
     let authTime = Date.now();
     const service = new AdminService({environment:command,store,audit,kek,now:()=>authTime,
       adminSecret:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
-    const actor = {account_id:operator,username:'operator',role:'superadmin',is_root:true,mfa_enrolled:true};
+    const actor = await service.actorFor(operator);
     const avatar = 'data:image/png;base64,'+(await sharp({create:{width:16,height:16,channels:3,background:'blue'}}).png().toBuffer()).toString('base64');
     const user = {account_id:store.addAccount({username:'member',passwordHash}),username:'member',nickname:'成员',status:'active',
       avatar,is_root:false,roles:['moderator'],joined_at:Date.now()};
@@ -841,6 +841,12 @@ check('admin console holds account identity, config drafts and responsive routes
       }
     };
     const unexpected = [];
+    let devicesSocket;
+    const devices=[
+      {id:'phone',model:'iPhone',platform:'iOS',online:'online',loginAt:now-86400000,lastSeen:now,ip:'2001:db8:ab12:3456:7890:1111:2222:3333',location:'测试地区'},
+      {id:'desktop',model:'Windows',platform:'Windows',online:'offline',loginAt:now-5000,lastSeen:now-3000,ip:'192.0.2.1',location:null},
+    ];
+    await page.routeWebSocket('**/users/*/devices/events', socket => { devicesSocket=socket; });
     await openHost(page,'/admin/',async route=>{
       const request = route.request();
       const url = new URL(request.url());
@@ -851,10 +857,10 @@ check('admin console holds account identity, config drafts and responsive routes
       else if (path === '/overview') data = {observedAt:now,management:sample,chat,accounts:2,registrations:1,active:2,invitations:3,remaining:6,grants:1,
         pending:0,backlogLimit:500,uptime:8123,memory:90000000,limiter:'redis',plugins:{installed:2,enabled:1},activity};
       else if (path === '/activity') {
-        const start=Math.floor(now/86400000)*86400000;
+        const start=Math.floor((now+8*3600000)/86400000)*86400000-8*3600000;
         const days=Array.from({length:30},(_,i)=>({start:start-(29-i)*86400000,active:i?3:0,readers:i?2:0,senders:i?2:0,
           text:i*4,media:i,inbound:i*1200,outbound:i*6000,minutes:i===0?0:i===29?1:1440,incomplete:!i||i===29}));
-        data={observedAt:now,lastSample:now,weekly:null,monthly:12,days};
+        data={timeZone:'Asia/Shanghai',observedAt:now,lastSample:now,weekly:null,monthly:12,days};
       }
       else if (path === '/environment/document') {
         try { data = command.document(body.draft,true); }
@@ -873,6 +879,7 @@ check('admin console holds account identity, config drafts and responsive routes
           : [user,{...user,account_id:actor.account_id,username:actor.username,is_root:true}];
         data = {users: off ? [{...user,username:'last'}] : available,total:query.get('limit')==='10'?21:available.length};
       }
+      else if (path === '/users/'+user.account_id+'/devices') data={devices};
       else if (path === '/grants' && request.method()==='GET') {
         data = await service.listGrants(actor,{
           limit:Number(url.searchParams.get('limit')),offset:Number(url.searchParams.get('offset')),
@@ -881,8 +888,10 @@ check('admin console holds account identity, config drafts and responsive routes
         data = await write(path,()=>service.createGrant(actor,{
           username:body.username,role:body.role,expiresInDays:body.expires_in_days,actionToken:body.action_token,
         }));
-      } else if (path === '/reauth' && request.method()==='POST')
+      } else if (path === '/reauth' && request.method()==='POST') {
+        assert(!Object.hasOwn(body,'password'),'unexpected action password');
         data = await write(path,()=>service.reauth(actor,body));
+      }
       else if (path === '/audit' && url.searchParams.get('outcome')==='denied') data={events:[],total:0};
       else if (path === '/audit') data={events:[{event_id:'example',request_id:'example-request',action:'configuration.apply',
         outcome:'success',actor_username:actor.username,target_type:'configuration',metadata:{version:'z'.repeat(100)},occurred_at:now}],total:1};
@@ -920,9 +929,10 @@ check('admin console holds account identity, config drafts and responsive routes
       assert(await trigger.evaluate(el=>Math.abs(el.clientWidth-el.parentElement.clientWidth)<4),name+' compact width');
     };
     const confirm = async (path, title) => {
-      const dialog = page.getByRole('dialog').filter({hasText:'再认证'});
+      const dialog = page.getByRole('dialog').filter({hasText:'验证器动态码'});
       authTime += 30_000;
-      await dialog.getByLabel(/^口令/).filter({visible:true}).fill('fixture-password');
+      await dialog.waitFor();
+      assert(await dialog.getByLabel(/^口令/).count()===0,'action requested an extra password');
       await dialog.getByLabel(/^验证器动态码/).fill(totpCode(secret,totpStep(authTime)));
       const start = writes.length;
       const success = page.locator('.fui-ToastTitle').filter({hasText:title});
@@ -979,7 +989,7 @@ check('admin console holds account identity, config drafts and responsive routes
     await button('导出 CSV').click();
     const download=await recording;
     const lines=(await import('node:fs')).readFileSync(await download.path(),'utf8').trim().split(/\r?\n/);
-    assert(lines.length===31 && lines[1].includes(',,,,,,,,0,未采集') && lines.at(-1).includes(',3,2,2,'),'activity export mismatch');
+    assert(lines[0].includes('日期 Asia/Shanghai') && lines.length===31 && lines[1].includes(',,,,,,,,0,未采集') && lines.at(-1).includes(',3,2,2,'),'activity export mismatch');
     await download.delete();
     await responsive(320);
     const records=page.getByRole('region',{name:'逐日活跃记录横向滚动'});
@@ -1079,7 +1089,7 @@ check('admin console holds account identity, config drafts and responsive routes
     await page.getByText('17883 → 18087').waitFor();
     assert(!(await page.getByRole('dialog').innerText()).includes('changed #example'),'secret in preview');
     assert(!command.snapshot().history.length,'preview wrote the file');
-    await button('确认并再认证').click();
+    await button('验证并发布').click();
     await confirm('/environment','已保存配置');
     assert(audit.events.some(event=>event.action==='configuration.apply' && event.outcome==='success'),'missing configuration audit');
     assert(command.snapshot().history.length===1,'unexpected publication count');
@@ -1129,6 +1139,21 @@ check('admin console holds account identity, config drafts and responsive routes
     await button('管理 member').click();
     await page.getByText('账号详情',{exact:true}).click();
     await page.getByRole('dialog').locator('img').first().evaluate(image=>image.decode());
+    await page.getByRole('tab',{name:'登录设备'}).click();
+    const dialog=page.getByRole('dialog');
+    const devicesShown=dialog.getByRole('article');
+    await devicesShown.first().getByText('iPhone',{exact:true}).waitFor();
+    await dialog.getByText('1 台在线',{exact:true}).waitFor();
+    await dialog.getByRole('button',{name:'设备排序'}).click();
+    await page.getByRole('menuitemradio',{name:'按登录时间'}).click();
+    await devicesShown.first().getByText('Windows',{exact:true}).waitFor();
+    await responsive(320);
+    assert(await devicesShown.evaluateAll(cards=>cards.length===2 && cards.every(card=>
+      card.querySelector('svg') && card.scrollWidth<=card.clientWidth+1)), 'device cards overflow');
+    devices.shift();
+    devicesSocket.send('changed');
+    await dialog.getByText('已登录 1 台',{exact:true}).waitFor();
+    assert(await devicesShown.count()===1,'device refresh retained removed rows');
     assert(!styleErrors.length,'unsupported password reveal rule');
     assert(!unexpected.length,JSON.stringify(unexpected));
   } finally { rmSync(dir,{recursive:true,force:true}); }

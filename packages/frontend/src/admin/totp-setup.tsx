@@ -1,9 +1,4 @@
-/*
- * First-run TOTP key display. The key is shown without spaces because authenticator apps
- * treat spaces inconsistently, and the otpauth URI lets desktop apps import it directly.
- * The server clock is shown because a TOTP code is only valid inside a 30-second window:
- * a device two minutes behind rejects every code its owner can produce.
- */
+/** Keep manual enrollment available without displaying the secret twice. */
 import { useEffect, useRef, useState } from 'react';
 import { Text, makeStyles, tokens } from '@fluentui/react-components';
 import { otpauthUri } from './totp.ts';
@@ -16,34 +11,25 @@ const useStyles = makeStyles({
   },
   group: { display: 'flex', flexDirection: 'column', gap: '6px' },
   hint: { color: tokens.colorNeutralForeground3 },
-  clock: { color: tokens.colorNeutralForeground2, fontVariantNumeric: 'tabular-nums' },
-  warn: { color: tokens.colorPaletteRedForeground1 },
+  clock: { display: 'flex', flexWrap: 'wrap', gap: '4px 16px', color: tokens.colorNeutralForeground2, fontVariantNumeric: 'tabular-nums' },
 });
 
 export function TotpSetup({ secret, account, serverTimeMs }: { secret: string; account: string; serverTimeMs?: number | undefined }) {
   const styles = useStyles();
-  const anchor = useRef({ browser: Date.now(), server: serverTimeMs ?? Date.now() });
-  const [tick, setTick] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setTick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
   if (!secret) {
     return <Text size={200} className={styles.hint}>正在生成验证器密钥…</Text>;
   }
-  const serverNow = anchor.current.server + (tick - anchor.current.browser);
-  const remaining = 30 - (Math.floor(serverNow / 1000) % 30);
-  const clock = new Date(serverNow).toLocaleTimeString('zh-CN', { hour12: false });
   return (
     <div className={styles.group}>
-      <Text size={200}>验证器密钥（无空格，复制这一串）</Text>
+      <Text size={200}>在验证器中添加账号，输入以下密钥。</Text>
       <div className={styles.block}>{secret}</div>
-      <Text size={100} className={styles.hint}>验证器参数固定为 6 位、30 秒、SHA-1；分组空格只用于阅读。</Text>
-      <Text size={100} className={styles.hint} style={{ wordBreak: 'break-all' }}>{otpauthUri(secret, account || 'admin')}</Text>
-      <Text size={200} className={styles.clock}>服务器时间 {clock} · 当前验证码窗口剩余 {remaining} 秒</Text>
-      <Text size={100} className={styles.hint}>
-        验证码由验证器所在设备按键自己的时钟生成；设备与服务器相差超过 30 秒时，任何验证码都会被拒绝。
-      </Text>
+      <details>
+        <summary>手动设置与导入链接</summary>
+        <Text size={200}>按时间生成，6 位数字，每 30 秒更新，使用 SHA-1。</Text>
+        <div className={styles.block}>{otpauthUri(secret, account || 'admin')}</div>
+      </details>
+      <ServerClock serverTimeMs={serverTimeMs} />
+      <Text size={200} className={styles.hint}>如果动态码一直无效，请检查设备是否已开启自动设置时间。</Text>
     </div>
   );
 }
@@ -59,8 +45,9 @@ export function ServerClock({ serverTimeMs }: { serverTimeMs?: number | undefine
   const now = anchor.current.server + (tick - anchor.current.browser);
   const remaining = 30 - (Math.floor(now / 1000) % 30);
   return (
-    <Text size={100} className={styles.clock}>
-      服务器时间 {new Date(now).toLocaleTimeString('zh-CN', { hour12: false })} · 验证码窗口剩余 {remaining} 秒
+    <Text size={200} className={styles.clock}>
+      <span>服务器时间 {new Date(now).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+      <span>动态码将在 {remaining} 秒后更新</span>
     </Text>
   );
 }

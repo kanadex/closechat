@@ -57,9 +57,9 @@ const uptime = (s:number) => s < 60 ? s+' 秒' :
 
 export interface SeriesRow { start:number; values:number[]; minutes:number; total:number }
 
-export function SeriesChart({rows,legend,colors,title,date,format=number,hourly=false,showMinutes=true}:{
+export function SeriesChart({rows,legend,colors,title,date,format=number,stamp=formatDateTime,showMinutes=true}:{
   rows:SeriesRow[]; legend:string[]; colors:string[]; title:string; date:(start:number)=>string;
-  format?:(value:number)=>string; hourly?:boolean; showMinutes?:boolean;
+  format?:(value:number)=>string; stamp?:(at:number)=>string; showMinutes?:boolean;
 }) {
   const styles = useStatsStyles();
   const [cursor,setCursor] = useState<number|null>(null);
@@ -69,7 +69,6 @@ export function SeriesChart({rows,legend,colors,title,date,format=number,hourly=
   const width = 792/rows.length;
   const selected = Math.min(cursor ?? rows.length-1,rows.length-1);
   const row = rows[selected];
-  const stamp = (at:number) => hourly ? formatDateTime(at) : new Date(at).toISOString().slice(0,10)+' UTC';
   const label = (i:number) => date(rows[i]!.start);
   const description = !row ? '' : stamp(row.start)+'，'+ (!row.minutes && !row.total ? '没有采样' :
     legend.map((name,n)=>name+' '+format(row.values[n]!)).join('，')+(!showMinutes?'':'，已采样 '+row.minutes+' 分钟'));
@@ -168,7 +167,7 @@ function Trend({data}: {data:ConsoleOverview}) {
     </div>
     <Text size={200} className={styles.muted}>{chat?'首次提交的消息，含媒体的消息只计一次。':'已投递的审计事件。'}
       每 {step} 小时汇总，末段尚未结束。{chat && '灰底表示没有采样。'}</Text>
-    <SeriesChart key={kind+days+data.observedAt} rows={rows} legend={legend} colors={colors} hourly showMinutes={chat}
+    <SeriesChart key={kind+days+data.observedAt} rows={rows} legend={legend} colors={colors} showMinutes={chat}
       title={chat?'消息发送趋势':'审计事件趋势'}
       date={at=>formatDateTime(at).slice(days===1?11:5,days===1?16:10)}/>
     </>}
@@ -188,10 +187,17 @@ function ProcessDetails({title,sample}:{title:string;sample:ProcessSample | Chat
       媒体策略　{{idle:'尚无媒体请求',file:'已读取文件',retained:'读取失败，沿用最近有效策略',override:'含进程环境覆盖'}[sample.media.state]}
       {sample.media.version && '，读取版本 '+sample.media.version.slice(0,8)}
     </Text>}
-    <Text size={200}>常驻 {bytes(sample.rss)}　堆已用 {bytes(sample.heap)}　系统内存 {bytes(sample.hostMemory)}</Text>
-    <Text size={200} className={styles.muted}>
-      {formatDateTime(sample.at)}　{sample.capacity} 个可用逻辑核，{sample.cpu===null?'等待采样':(sample.interval/1000).toFixed(1)+' 秒均值'}
-    </Text>
+    <div className={styles.row}>
+      <Text size={200}>常驻 {bytes(sample.rss)}</Text>
+      <Text size={200}>堆已用 {bytes(sample.heap)}</Text>
+      <Text size={200}>系统内存 {bytes(sample.hostMemory)}</Text>
+    </div>
+    <div className={styles.row}>
+      <Text size={200} className={styles.muted}>{formatDateTime(sample.at)}</Text>
+      <Text size={200} className={styles.muted}>
+        {sample.capacity} 个可用逻辑核，{sample.cpu===null?'等待采样':(sample.interval/1000).toFixed(1)+' 秒均值'}
+      </Text>
+    </div>
   </div>;
 }
 export function useReport<T>(read:()=>Promise<T>) {
@@ -229,7 +235,7 @@ export function OverviewPage({actor,base}: {actor:AdminActor; base:string}) {
       : <div className={styles.metric}>{content}</div>;
   };
   return <>
-    <PageHeader title="仪表盘" actions={<Button appearance="subtle" disabled={busy} icon={<ArrowClockwiseRegular/>}
+    <PageHeader title="仪表盘" actions={<Button appearance="secondary" disabled={busy} icon={<ArrowClockwiseRegular/>}
       onClick={()=>void refresh()}>刷新</Button>}/>
     <SettingsBody className={styles.body} loading={busy && !data}>
       {problem && <ErrorState message={problem} onRetry={()=>void refresh()}/>}

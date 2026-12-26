@@ -6,21 +6,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createAdmissionRedis } from '../src/rate-limit.ts';
-import { AccountActivity, activityReport } from '../src/activity/accounts.ts';
+import { AccountActivity, activityReport, activityNamespace } from '../src/activity/accounts.ts';
 import { ChatReporter, chatMonitor } from '../src/activity/telemetry.ts';
 
-const day = 86_400_000;
+import { localDayStart } from '@closechat/shared/time-format';
 const address = process.env.CLOSECHAT_TEST_REDIS_URL;
 test('daily activity merges nodes and retries, preserves earlier days and limits storage',async t=>{
   const redis=await openFixture();
   const prefix='usage-fixture:'+randomUUID();
-  const base=prefix+':activity:v1:';
+  const base=activityNamespace(prefix);
   const now=Date.now();
-  const today=Math.floor(now/day)*day;
-  const yesterday=today-day;
+  const today=localDayStart(now);
+  const yesterday=localDayStart(today,-1);
   const keys=[base+'last',...[today,yesterday].flatMap(d=>[base+'day:'+d,base+'members:'+d])];
   t.after(async()=>{
-    try { await redis.del(...keys,base+'day:'+(today-7*day)); } finally { redis.disconnect(); }
+    try { await redis.del(...keys,base+'day:'+(localDayStart(today,-7))); } finally { redis.disconnect(); }
   });
   const secret=randomUUID(), account=randomUUID(), peer=randomUUID();
   const a=new AccountActivity(secret,prefix);
@@ -61,7 +61,7 @@ test('daily activity merges nodes and retries, preserves earlier days and limits
   const members=await redis.hkeys(base+'members:'+today);
   assert.equal(members.length,2);
   for (const key of keys) assert.ok(await redis.pttl(key)>0,key);
-  assert.ok(await redis.ttl(base+'members:'+today)<=172800);
+  assert.ok(await redis.ttl(base+'members:'+today)<=(localDayStart(today,2)-today)/1000);
   for (const value of [account,peer,secret]) assert.ok(!JSON.stringify(members).includes(value));
   for (const id of members) assert.ok(!JSON.stringify(result).includes(id));
   const overflow=new AccountActivity(secret,prefix,1);
@@ -70,8 +70,8 @@ test('daily activity merges nodes and retries, preserves earlier days and limits
   await overflow.flush(redis,'limited',now,[]);
   assert.equal(await redis.hget(base+'day:'+today,'loss'),'1');
   assert.equal((await read()).days.at(-1)!.active,2);
-  await redis.zadd(base+'last',today-7*day,'week',today-30*day,'expired');
-  await redis.hset(base+'day:'+(today-7*day),'active','1','senders','1');
+  await redis.zadd(base+'last',localDayStart(today,-7),'week',localDayStart(today,-30),'expired');
+  await redis.hset(base+'day:'+(localDayStart(today,-7)),'active','1','senders','1');
   await a.flush(redis,'a',now,[]);
   assert.equal(await redis.zscore(base+'last','expired'),null);
   assert.equal((await read()).monthly,4);
@@ -100,9 +100,9 @@ test('a malformed hourly key and a broken process sample leave daily counts and 
   const redis=await openFixture();
   const prefix='monitor-fixture:'+randomUUID();
   const live=prefix+':telemetry:v1:';
-  const daily=prefix+':activity:v1:';
+  const daily=activityNamespace(prefix);
   const now=Date.now();
-  const today=Math.floor(now/day)*day;
+  const today=localDayStart(now);
   const start=Math.floor(now/3600000)*3600000;
   const badId=randomUUID();
   const failed=live+'hour:'+start;
@@ -116,7 +116,7 @@ test('a malformed hourly key and a broken process sample leave daily counts and 
       await redis.del(failed);
       await node.close();
       await redis.del(live+'live',live+badId,failed,previous,daily+'last',daily+'members:'+today,
-        daily+'day:'+today,daily+'day:'+(today+day));
+        daily+'day:'+today,daily+'day:'+(localDayStart(today,1)));
     } finally { redis.disconnect(); }
   });
   await redis.set(failed,'wrong-type','EX',60);
