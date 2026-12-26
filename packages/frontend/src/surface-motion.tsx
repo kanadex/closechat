@@ -1,5 +1,5 @@
 /* Fluent presence animations retain placement, dismissal and keyboard behavior. */
-import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject, type ComponentProps } from "react";
 import { resolvePositioningShorthand, type PositioningProps } from "@fluentui/react-positioning";
 import {
   Button, Dialog, Menu, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Popover,
@@ -108,9 +108,10 @@ export function frameAnchor(frame:HTMLIFrameElement|null,value:unknown):Anchor|n
   return left>=0&&top>=0&&left<=innerWidth&&top<=innerHeight?{x:left,y:top}:null;
 }
 
-export function setFlyoutStart(surface: HTMLElement, trigger: DOMRect | null) {
+export function setFlyoutStart(surface: HTMLElement, trigger: DOMRect | null, anchorExit = false) {
   const style = surface.style;
   if (!trigger || !trigger.width || !trigger.height) {
+    if (anchorExit) style.removeProperty("--closechat-flyout-origin");
     style.removeProperty("--closechat-flyout-start-transform");
     style.removeProperty("--closechat-flyout-start-opacity");
     return;
@@ -125,6 +126,8 @@ export function setFlyoutStart(surface: HTMLElement, trigger: DOMRect | null) {
   const width = rect.width / matrix.a;
   const height = rect.height / matrix.d;
   if (!width || !height) return;
+  if (anchorExit) style.setProperty("--closechat-flyout-origin",
+    `${trigger.left + trigger.width / 2 - left}px ${trigger.top + trigger.height / 2 - top}px`);
   style.setProperty("--closechat-flyout-start-transform",
     `translate(${trigger.left - left}px, ${trigger.top - top}px) scale(${trigger.width / width}, ${trigger.height / height})`
   );
@@ -174,15 +177,15 @@ const flyout = {
 
 const FlyoutMotion = popoverMotion;
 
-function useFlyoutAnchor(positioning: ComponentProps<typeof Menu>["positioning"]) {
+function useFlyoutAnchor(positioning: ComponentProps<typeof Menu>["positioning"], anchorRef?: RefObject<HTMLElement>) {
   const anchor = useRef<DOMRect | null>(null);
   const options = resolvePositioningShorthand(positioning);
   const onPositioningEnd: PositioningProps["onPositioningEnd"] = (event) => {
     options.onPositioningEnd?.(event);
     if (!(event.target instanceof HTMLElement)) return;
-    setFlyoutStart(event.target, anchor.current);
+    setFlyoutStart(event.target, anchorRef?.current?.getBoundingClientRect() ?? anchor.current, !!anchorRef);
   };
-  return { anchor, positioning: { ...options, onPositioningEnd } };
+  return { anchor, positioning: { ...options, ...(anchorRef ? {target:anchorRef.current} : {}), onPositioningEnd } };
 }
 
 export function AppMenu(props: ComponentProps<typeof Menu>) {
@@ -193,10 +196,11 @@ export function AppMenu(props: ComponentProps<typeof Menu>) {
   }} />;
 }
 
-export function AppPopover(props: ComponentProps<typeof Popover>) {
-  const { anchor, positioning } = useFlyoutAnchor(props.positioning);
+// A row can own activation and focus while its trailing icon owns placement and motion.
+export function AppPopover({anchorRef, ...props}: ComponentProps<typeof Popover> & {anchorRef?: RefObject<HTMLElement>}) {
+  const { anchor, positioning } = useFlyoutAnchor(props.positioning, anchorRef);
   return <Popover {...props} positioning={positioning} surfaceMotion={flyout} onOpenChange={(event, data) => {
-    if (data.open) anchor.current = triggerRect(event.target);
+    if (data.open && !anchorRef) anchor.current = triggerRect(event.target);
     props.onOpenChange?.(event, data);
   }} />;
 }
@@ -218,12 +222,12 @@ export function useDialogContent<T>(current: T | null) {
   };
 }
 
-export function AppDialog({ onExited, ...props }: ComponentProps<typeof Dialog> & { onExited?: () => void }) {
+export function AppDialog({ onEntered, onExited, ...props }: ComponentProps<typeof Dialog> & { onEntered?: () => void; onExited?: () => void }) {
   return (
     <Dialog {...props} surfaceMotion={{
       children: (_, { children, visible, appear, unmountOnExit }) => (
         <DialogMotion visible={visible ?? false} appear={appear ?? false} unmountOnExit={unmountOnExit ?? false}
-          onMotionFinish={(_, { direction }) => { if (direction === "exit") onExited?.(); }}>
+          onMotionFinish={(_, { direction }) => { if (direction === "exit") onExited?.(); else onEntered?.(); }}>
           {children}
         </DialogMotion>
       )

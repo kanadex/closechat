@@ -1629,10 +1629,10 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await waitForNumber(async () => (await faceState()).opacity, value => value === 0, 'reset button hides again while dragging after it appeared');
   await settingsPage.mouse.up();
   await waitForNumber(async () => (await faceState()).opacity, value => value === 1, 'reset button reappears after the second inertia stops');
-  const repositoryLink = settingsPage.getByRole('link', { name: '打开 CloseChat 仓库' });
+  const repositoryLink = settingsPage.getByRole('link', { name: '项目主页', exact: true });
   assert.equal(await repositoryLink.getAttribute('href'), 'https://github.com/kanadex/closechat', 'about page exposes the repository link');
   assert.equal(await repositoryLink.getAttribute('target'), '_blank', 'repository link opens separately');
-  await settingsPage.getByRole('button', { name: '复制地址' }).waitFor();
+  await settingsPage.getByRole('button', { name: '复制仓库地址', exact: true }).waitFor();
   await settingsPage.setViewportSize({ width: 390, height: 780 });
   await settingsPage.goto(base + '/settings');
   const mobileRoot = settingsPage.locator('[data-settings-mobile-root]');

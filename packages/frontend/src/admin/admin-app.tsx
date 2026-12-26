@@ -10,15 +10,18 @@ import {
   type AdminActor, type AdminRole, type SensitiveAction,
 } from '@closechat/shared/admin';
 import { PluginCenter, LogPanel } from '../plugins/center.tsx';
+import { appReady, reactMounted } from '../telemetry.ts';
+import { AboutPage } from '../pages/about.tsx';
+import { TelemetrySettings } from '../telemetry-settings.tsx';
 import { EnvironmentPage, type ConfigSession } from './environment.tsx';
 import { ActivityPage } from './activity.tsx';
 import { OverviewPage } from './overview.tsx';
-import { BoardRegular, DataTrendingRegular, SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
+import { InfoRegular, ShieldLockRegular, BoardRegular, DataTrendingRegular, SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
 import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
 import { ServerClock, TotpSetup } from './totp-setup.tsx';
-import { PageHeader, AuthLayout, ThemeToggle, CredentialInput, FormError } from '../ui.tsx';
+import { PageHeader, SettingsBody, AuthLayout, ThemeToggle, CredentialInput, FormError } from '../ui.tsx';
 import { PluginDatabasePage } from './plugin-storage.tsx';
 import { useActionToken } from './reauth.tsx';
 import { navigate, tabResume, useDocumentTitle, usePath } from '../router.tsx';
@@ -37,6 +40,8 @@ const NAV_ITEMS: AdminNavItem[] = [
   { key: 'grants', label: '授权', title: '授权管理', icon: <ShieldCheckmarkRegular /> },
   { key: 'audit', label: '审计', title: '审计查看', icon: <DocumentSearchRegular /> },
   { key: 'plugins', label:'插件', title:'插件管理', icon:<PuzzlePieceRegular /> },
+  { key:'privacy', label:'隐私与遥测', title:'隐私与遥测', icon:<ShieldLockRegular/> },
+  { key:'about', label:'关于 CloseChat', title:'关于 CloseChat', icon:<InfoRegular/> },
   { key: 'logs', label:'日志', title:'运行日志', icon:<TextBulletListSquareRegular /> },
 ];
 
@@ -46,6 +51,7 @@ interface BootstrapState { initialized: boolean; bootstrapAvailable: boolean; ro
 
 export function AdminApp() {
   const [phase, setPhase] = useState<Phase>('loading');
+  useEffect(() => { reactMounted(); if (phase !== 'loading') appReady(); },[phase]);
   const [actor, setActor] = useState<AdminActor | null>(null);
   const [state, setState] = useState<BootstrapState | null>(null);
   const [problem, setProblem] = useState('');
@@ -112,6 +118,8 @@ export function AdminApp() {
     return (
       <AdminShell actor={actor} items={items} tab={tab} onSignOut={() => void signOut()}>
         <PageTransition path={tab}>
+          {tab === 'about' && <AboutPage admin={adminApi}/>}
+          {tab === 'privacy' && <><PageHeader title="隐私与遥测"/><SettingsBody><TelemetrySettings/></SettingsBody></>}
           {tab === 'activity' && <ActivityPage/>}
           {tab === 'overview' && <OverviewPage actor={actor} base={adminBasePath(pathname)}/>}
           {tab === 'environment' && <EnvironmentPage actor={actor} session={configSession}/>}

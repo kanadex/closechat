@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { sessionStore, useStore, conversationsStore, friendsStore, totalUnread } from './stores.ts';
 import { api } from './api.ts';
+import { appReady, reactMounted } from './telemetry.ts';
 import { bootSession, signOut } from './session.ts';
 import { SocketProvider } from './socket-context.tsx';
 import { AppShell, ConfirmDialog, type Section } from './ui.tsx';
@@ -74,7 +75,8 @@ export function App() {
   const toast = useAppToast();
   const shownProblem = useRef('');
 
-  useEffect(() => { void bootSession(); }, []);
+  useEffect(() => { reactMounted(); void bootSession(); }, []);
+  useEffect(() => { if (session.phase !== 'booting') appReady(); },[session.phase]);
 
   useEffect(() => {
     if (!session.problem || shownProblem.current === session.problem) return;

@@ -118,6 +118,9 @@ importers:
       react-dom:
         specifier: ^18.3.1
         version: 18.3.1(react@18.3.1)
+      web-vitals:
+        specifier: ^5.3.0
+        version: 5.3.0
     devDependencies:
       '@types/react':
         specifier: ^18.3.12
@@ -137,6 +140,9 @@ importers:
 
   packages/shared:
     dependencies:
+      '@sentry/core':
+        specifier: ^10.78.2
+        version: 10.78.2
       zod:
         specifier: ^3.25.0
         version: 3.25.76
@@ -1446,6 +1452,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@sentry/conventions@0.16.0':
+    resolution: {integrity: sha512-fO9PLmHdVURcSPUpWCItWAtgKiMwGdJHbovoSEyLplX5sxs2ugvI4CBPTrkkgqhObnZOD0CnWBKDzSVQYBKEyQ==}
+    engines: {node: '>=14'}
+
+  '@sentry/core@10.78.2':
+    resolution: {integrity: sha512-UPFVVa58zPFkvKgjW/GfE1oEHLKyp+BX2O61nD3TCr/JJXkjcZjYGrWE6ukhenyiA0OjhXL5zh9rZ/Nrpnom5g==}
+    engines: {node: '>=18'}
+
   '@smithy/core@3.42.0':
     resolution: {integrity: sha512-qyh3zXvxCWOLWa6cyQEsyEDDIwUoBExz6cp5Aj2LOwbO3mgrFB8POL0wggbCXRrUt7gRDkgmVH3w2TP/UBiuFA==}
     engines: {node: '>=18.0.0'}
@@ -2241,6 +2255,9 @@ packages:
 
   wasm-feature-detect@1.10.1:
     resolution: {integrity: sha512-+wz9+WpMKgQ7H1tm41nJbFwAvwX4DqY0jNY8Blw5Qe6hHg1yhCJ+AqU0R4lgX7p3pyo8irYIl1+mMNoBwSj2Zg==}
+
+  web-vitals@5.3.0:
+    resolution: {integrity: sha512-q6LWsLatGYZp5VGBIOvbTj6JBV2nOmC8KvWztXBmwJcfFAzhwKwbOxhUH306XY3CcaZDUlSmSuNPBsCn0bFu+g==}
 
   ws@8.23.1:
     resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
@@ -3982,6 +3999,12 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.70.0':
     optional: true
 
+  '@sentry/conventions@0.16.0': {}
+
+  '@sentry/core@10.78.2':
+    dependencies:
+      '@sentry/conventions': 0.16.0
+
   '@smithy/core@3.42.0':
     dependencies:
       '@smithy/types': 4.21.0
@@ -4826,6 +4849,8 @@ snapshots:
       fsevents: 2.3.3
 
   wasm-feature-detect@1.10.1: {}
+
+  web-vitals@5.3.0: {}
 
   ws@8.23.1: {}
 

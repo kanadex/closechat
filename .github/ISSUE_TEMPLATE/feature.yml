@@ -1,0 +1,14 @@
+name: 功能建议
+description: 提出新的使用场景或改进现有操作
+body:
+  - type: textarea
+    attributes:
+      label: 使用场景
+      description: 希望完成什么操作？目前遇到了什么限制？
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 期望的行为
+    validations:
+      required: true

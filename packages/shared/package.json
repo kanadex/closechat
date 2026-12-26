@@ -1,10 +1,11 @@
 {
   "name": "@closechat/shared",
   "license": "LGPL-3.0-only",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "exports": {
+    "./sentry": "./src/sentry.ts",
     "./plugins": "./src/plugins.ts",
     "./profile": "./src/profile.ts",
     "./endpoints": "./src/endpoints.ts",
@@ -19,6 +20,7 @@
     "./time-format": "./src/time-format.ts"
   },
   "dependencies": {
+    "@sentry/core": "^10.78.2",
     "zod": "^3.25.0"
   }
 }

@@ -30,6 +30,8 @@ import { usePluginEntries, useContribution, clientBindings } from '../plugins/ru
 import { PluginSurface, PluginSettingsEntry } from '../plugins/surface.tsx';
 import { useThemeMode, type ThemeMode } from '../theme.tsx';
 import { cacheIssue, cacheSource, historyCacheLimitBytes, mediaCache, mediaCacheLimits, type CacheIssue, type MediaCacheEntry } from '../media-cache.ts';
+import { TelemetrySettings } from '../telemetry-settings.tsx';
+import { socketStore } from '../socket.ts';
 import { AboutPage } from './about.tsx';
 import { PageTransition } from '../motion.tsx';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
@@ -72,8 +74,7 @@ const useStyles = makeStyles({
   desktopRoot: { display: 'flex', flexDirection: 'column', minHeight: 0, flexGrow: 1,
     '@media (max-width: 767px)': { display: 'none' } },
   mobileRoot: { display: 'flex', flexDirection: 'column', minHeight: 0, flexGrow: 1, [desktop]: { display: 'none' } },
-  body: { flexGrow: 1, overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px',
-    maxWidth: '960px', width: '100%', margin: '0 auto', boxSizing: 'border-box' },
+  overview: { padding: '20px', gap: '18px' },
   card: { display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px', minWidth: 0,
     border: '1px solid ' + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge,
     backgroundColor: tokens.colorNeutralBackground1 },
@@ -139,12 +140,6 @@ const useStyles = makeStyles({
     '@container setting-group (max-width: 480px)': { '& .fui-Badge': { display: 'none' }, '& .fui-Text': { fontSize: tokens.fontSizeBase200 } } },
   input: { width: '100%', maxWidth: '420px' },
 });
-
-function PageBody({ children }: { children: ReactNode }) {
-  const styles = useStyles();
-  const bodyRef = useRouteScroll();
-  return <div ref={bodyRef} className={styles.body} data-settings-body="">{children}</div>;
-}
 
 const navItems: Array<{ key: Exclude<SettingsSection, 'root' | 'profile/devices' | 'profile/edit' | 'security/fingerprint' | 'data/cache-content' | 'data/history' | 'messages/trash' | `messages/stickers${string}`>;
   label: string; icon: ReactNode }> = [
@@ -277,6 +272,7 @@ function PrivacyPage() {
         </Button>
         <Button appearance="secondary" onClick={() => setPrivacy(profile.privacy)}>撤销修改</Button>
       </div>
+      <TelemetrySettings/>
     </SettingsBody>
   </>;
 }
@@ -743,7 +739,7 @@ function RootOverview() {
   const profile = useStore(sessionStore).profile!;
   return <>
     <PageHeader title="设置" subtitle="账户、隐私、安全、本地缓存与外观" />
-    <PageBody>
+    <SettingsBody className={styles.overview}>
       <section className={styles.card} aria-label="当前账户">
         <div className={styles.row}>
           <AvatarView name={profile.nickname || profile.username} src={profile.avatar} size={56} />
@@ -757,7 +753,7 @@ function RootOverview() {
           <span className={styles.navIcon}>{item.icon}</span><span className={styles.quickText}><Text weight="semibold">{item.label}</Text></span><ChevronRightRegular />
         </Link>)}
       </div>
-    </PageBody>
+    </SettingsBody>
   </>;
 }
 
@@ -856,7 +852,7 @@ export function SettingsPage({ projectionRevision }: { projectionRevision: numbe
                             : section.startsWith('messages/stickers') ? <StickerSettings section={section} />
                               : section.startsWith('plugins/') ? <PluginSettingsEntry key={section} section={section} />
                               : section === 'appearance' ? <AppearancePage />
-                            : <AboutPage />}
+                            : <AboutPage socket={socketStore.get} />}
         </PageTransition>
       </div>
     </div>

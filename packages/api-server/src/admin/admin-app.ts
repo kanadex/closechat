@@ -15,6 +15,7 @@ import type { AdminSessionRecord } from './admin-store.ts';
 import type { DevPage } from '../dev-page.ts';
 
 export interface AdminAppDependencies {
+  diagnostics?: import('../sentry.ts').ServiceDiagnostics;
   service: AdminService;
   adminPath: string;
   webRoot?: string;
@@ -125,6 +126,10 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
 
   route('GET', ADMIN_EP.engagement, wrap(async ({ session }) =>
     service.engagement(await service.actorFor(session!.accountId))));
+  route('GET', ADMIN_EP.diagnostics, wrap(async ({session}) => {
+    await service.actorFor(session!.accountId);
+    return dependencies.diagnostics?.snapshot() ?? null;
+  }));
   route('GET', ADMIN_EP.overview, wrap(async ({ session }) =>
     service.overview(await service.actorFor(session!.accountId))));
   route('GET', ADMIN_EP.environment, wrap(async ({ session }) =>
@@ -275,6 +280,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
 
   const app = new Koa();
   app.proxy = false;
+  if (dependencies.diagnostics) app.use(dependencies.diagnostics.middleware);
   app.use(async (ctx, next) => {
     ctx.state.requestId = randomUUID();
     ctx.set('x-request-id', ctx.state.requestId);
@@ -298,6 +304,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
         ctx.body = { code: 'invalid_request', message: '请求格式不正确', data: null, request_id: ctx.state.requestId };
         return;
       }
+      dependencies.diagnostics?.reporter.fault('http',error);
       console.error(new Date().toISOString() + ' [admin] request failed · request_id=' + ctx.state.requestId);
       ctx.status = 503;
       ctx.body = { code: 'service_unavailable', message: '管理服务暂时不可用', data: null, request_id: ctx.state.requestId };

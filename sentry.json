@@ -1,0 +1,9 @@
+{
+  "dsn": "https://29b2ce576fb207466965c7ac25cea4c5@o4512667746828288.ingest.us.sentry.io/4512667770617856",
+  "serverDsn": "https://da3bf2238fcd4ed26ddc1d2a44df7cd9@o4512667746828288.ingest.us.sentry.io/4512667815247872",
+  "enabled": true,
+  "errors": true,
+  "performance": true,
+  "sessions": true,
+  "tracesSampleRate": 0.1
+}

@@ -57,7 +57,7 @@ redis.call('EXPIRE', KEYS[1], ARGV[5])
 return 1
 `;
 
-type Traffic = {connections:number; media?:ChatSample['media']; hours:(Omit<MessageHour,'minutes'> & {inbound:number;outbound:number})[]};
+type Traffic = {connections:number; media?:ChatSample['media']; sentry?:ChatSample['sentry']; hours:(Omit<MessageHour,'minutes'> & {inbound:number;outbound:number})[]};
 function completed(results: [Error | null,unknown][] | null) {
   if (!results || results.some(([error])=>error)) throw Error('telemetry_unavailable');
   return results.map(([,result])=>result);
@@ -72,10 +72,14 @@ function validPercent(value:unknown): value is number | null {
 export function parseSample(raw:string, now:number): ChatSample | null {
   if (raw.length > 1024) return null;
   try {
-    const { at, uptime, capacity, rss, heap, hostMemory, interval, cpu, loop, connections, media } = JSON.parse(raw);
+    const { at, uptime, capacity, rss, heap, hostMemory, interval, cpu, loop, connections, media, sentry } = JSON.parse(raw);
     if (![at,uptime,capacity,rss,heap,hostMemory,interval,connections].every(validCount)
         || capacity < 1 || !validPercent(cpu) || !validPercent(loop) || at <= now-liveMs || at > now+5000) return null;
     const result: ChatSample = {at,uptime,capacity,rss,heap,hostMemory,interval,cpu,loop,connections};
+    if (sentry && typeof sentry.active === 'boolean' && [sentry.accepted,sentry.failed,sentry.dropped].every(validCount)) {
+      const {active,accepted,failed,dropped} = sentry;
+      result.sentry = {active,accepted,failed,dropped};
+    }
     if (media && ['idle','file','override','retained'].includes(media.state) &&
       (media.version===null || typeof media.version==='string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(media.version)))
       result.media = {state:media.state,version:media.version};
@@ -103,14 +107,14 @@ export class ChatReporter {
   async publish() {
     if (this.redis.status !== 'ready') return;
     const process = this.meter.read();
-    const {connections,hours,media} = this.snapshot();
+    const {connections,hours,media,sentry} = this.snapshot();
     const now = process.at;
     const index = this.base+'live';
     const batch = this.redis.pipeline();
     batch.zremrangebyscore(index,'-inf',now-liveMs);
     batch.zadd(index,now,this.id);
     batch.expire(index,80);
-    batch.set(this.base+this.id,JSON.stringify({...process,connections,media}),'PX',liveMs);
+    batch.set(this.base+this.id,JSON.stringify({...process,connections,media,sentry}),'PX',liveMs);
     for (const bucket of hours) {
       const start = Math.floor(bucket.start/hour)*hour;
       const minute = Math.floor((now-start)/60000);

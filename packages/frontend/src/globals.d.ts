@@ -1,1 +1,1 @@
-declare const __APP_VERSION__: string;
+declare const __CLCT_BUILD__: import('../../../scripts/build/revision.ts').BuildInfo;

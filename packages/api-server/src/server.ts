@@ -38,12 +38,19 @@ import { log } from './log.ts';
 import { join } from 'node:path';
 import { originFor, hostForUrl, readListenerConfig, readOriginList, readRequiredEnv } from './listener.ts';
 
+import { ServiceDiagnostics } from './sentry.ts';
+import { EP as endpoints } from '@closechat/shared/endpoints';
+
+let diagnostics: ServiceDiagnostics | undefined;
+
 async function main(): Promise<void> {
   const inherited = runtimeOverrides(process.env);
   loadEnvironment();
   // Any interface may be bound: a self-hosted install often listens on 0.0.0.0 behind its own
   // proxy. What is not optional is TLS in front of it, which the public URL rule enforces.
   const development = process.env.NODE_ENV === 'development';
+  const monitor = diagnostics = new ServiceDiagnostics(workspaceRoot,'chat',development,endpoints.telemetry);
+  process.on('uncaughtExceptionMonitor',error => monitor.reporter.fault('unhandled',error,true));
   const { host, port: listenPort } = readListenerConfig('chat', development);
   // dev:build keeps the development settings but serves the built tree, for a production-like check.
   const serveBuilt = !development || process.env.CLOSECHAT_DEV_SERVE_BUILT === '1';
@@ -83,6 +90,7 @@ async function main(): Promise<void> {
     process.env.CLOSECHAT_LOGIN_XFF_PROXIES,
   );
   const gateway:ChatGateway = new ChatGateway({
+    diagnostics:monitor.reporter,
     logins:loginEvents(business,store,account=>bus.notify(account),trustedLoginProxies),
     store, keys: store, presence,
     auth: {
@@ -99,7 +107,7 @@ async function main(): Promise<void> {
   const activity = new AccountActivity(readRequiredEnv('CLOSECHAT_RATE_LIMIT_HMAC_KEY'),readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   store.onActivity = (account,event) => activity.record(account,event);
   const reporter = new ChatReporter(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), () => ({
-    ...gateway.trafficSnapshot(), media:runMedia.observation(),
+    ...gateway.trafficSnapshot(), media:runMedia.observation(), sentry:monitor.reporter.counters(),
   }),activity);
   const catalog=catalogBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const bus=deviceBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),account=>gateway.refreshDevices(account));
@@ -135,6 +143,7 @@ async function main(): Promise<void> {
   let mediaReady = false;
   let anchorReady = false;
   const ingress = createChatIngress({
+    diagnostics:monitor,
     pool: business, deviceChange,loginLimit:(ip,name)=>limiter.chatLogin(ip,name),registrationLimiter: limiter, sessions, sessionPorts: store,
     verifyCredentials,
     ensureDevice: (accountId, deviceId, label) => store.ensureDevice(accountId, deviceId, label),
@@ -174,6 +183,7 @@ async function main(): Promise<void> {
 
   let changes: ReturnType<typeof setInterval> | undefined;
   let pluginScheduler: ReturnType<typeof startPluginScheduler> | undefined;
+  let ready = false;
   let stopping: Promise<void> | undefined;
   function stop(): Promise<void> {
     stopping ??= (async () => {
@@ -184,6 +194,7 @@ async function main(): Promise<void> {
       bus.close();
       stickerBus.close();
       await reporter.close();
+      if (ready) await monitor.reporter.close();
       redis.disconnect();
       await devPage.current?.close().catch(() => undefined);
       await gateway.close();
@@ -238,6 +249,7 @@ async function main(): Promise<void> {
     // Never run the historical cursor repair against a rejected schema.
     const repairedReads = await store.repairReadCursors().catch(() => 0);
     if (repairedReads) log('db', '已修正越界的已读位', { rows: repairedReads });
+    monitor.stage('database');
     await redis.connect().then(() => redis.ping()).catch(async () => {
       // 除了注册准入必须失败关闭，其余 Redis 用途都有明确降级：限速退回进程内计数，在线状态显示未知。
       redis.disconnect();
@@ -249,6 +261,7 @@ async function main(): Promise<void> {
       });
     });
     redisJudged = true;
+    monitor.stage('redis');
     if(redis.status==='ready')await bus.start(()=>gateway.recoverDevices());
     if (redis.status === 'ready') await stickerBus.start(() => { void gateway.refreshStickers(); });
     if (mediaReady) {
@@ -257,6 +270,7 @@ async function main(): Promise<void> {
     }
     if (limiter.currentMode === 'redis') log('redis', '← 连接正常', { address: redisHost });
     if (stopping) return;
+    monitor.stage('media');
     if (store.plugins.ready) {
       let revision = await store.plugins.reportServerEntries();
       let trust=store.plugins.store.trustRevision();
@@ -311,7 +325,10 @@ async function main(): Promise<void> {
       devPage.current = page;
     }
     if (stopping) return;
+    monitor.stage('plugins');
     await once(ingress.listen(listenPort, host), 'listening');
+    ready = true;
+    monitor.ready();
     reporter.start(() => log('warn', '聊天运行指标暂时无法上报'));
     log('boot', '聊天 ↑', {
       address: hostForUrl(host) + ':' + listenPort, pid: process.pid,
@@ -326,7 +343,8 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
+  await diagnostics?.failed(error);
   log('error', 'startup failed', { reason: error instanceof Error ? error.message : 'unknown error' });
   process.exitCode = error instanceof SchemaReviewRequired ? SchemaReviewRequired.exitCode : 1;
 });

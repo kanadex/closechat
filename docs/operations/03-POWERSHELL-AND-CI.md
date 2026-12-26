@@ -123,7 +123,7 @@ Invoke-WebRequest http://127.0.0.1:17883/health/live
 
 ## 构建与发布包
 
-CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 安装 Chromium 和 WebKit 后跑发布门禁，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`package.yml` 验证平台归档，`release.yml` 在标签发布时重新打包并验证，同一职责不在两个 workflow 里重复。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
+CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 安装 Chromium 和 WebKit 后跑发布门禁，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`package.yml` 验证平台归档，`release.yml` 校验标签后复用 CI，重新打包并验证三个平台的归档，生成[发行草稿](RELEASING.md)。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
 
 本地构建：
 
@@ -153,7 +153,7 @@ release/closechat-<版本>-<平台>.zip         windows
   scripts/                                    配置、密钥工具与建库 SQL
 ```
 
-归档里不再套一层同版本目录：解压后在该目录配置并启动，不会出现 `closechat-0.0.0-linux/closechat-0.0.0-linux` 这种多一层的路径。
+归档里不再套一层同版本目录：解压后在该目录配置并启动，不会出现 `closechat-0.1.0-linux/closechat-0.1.0-linux` 这种多一层的路径。
 
 后端在打包时由 esbuild 编译为 ESM 包：`@closechat/shared` 与 `@closechat/ws-server` 内联进产物，
 npm 依赖（含原生 `argon2`、`sharp`）保持外部，由目标机安装。开发环境仍直接运行 TypeScript 源码。

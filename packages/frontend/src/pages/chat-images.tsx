@@ -1,4 +1,5 @@
 /* Chat image frames reserve space before loading. The full-screen viewer fetches and scales the uncropped image. */
+import { observeTransition } from '../telemetry.ts';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Button, DialogSurface, Spinner, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { AddRegular, ArrowDownloadRegular, DismissRegular, StickerAddRegular, SubtractRegular } from '@fluentui/react-icons';
@@ -305,7 +306,20 @@ type ViewerProps = {
 // image decode, ResizeObserver, pan and zoom updates.
 export function ImageViewer({ onExited, ...props }: ViewerProps) {
   const styles = useStyles();
-  return <AppDialog open={props.open} onOpenChange={(_, data) => { if (!data.open) props.onClose(); }} onExited={onExited}>
+  const finish = useRef<ReturnType<typeof observeTransition>>();
+  const wasOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (!props.open && !wasOpen.current) return;
+    wasOpen.current = props.open;
+    const stop = observeTransition(props.sticker
+      ? (props.open ? 'viewer.sticker.open' : 'viewer.sticker.close')
+      : (props.open ? 'viewer.image.open' : 'viewer.image.close'));
+    finish.current = stop;
+    return () => { stop(false); finish.current = undefined; };
+  },[props.open,props.sticker]);
+  return <AppDialog open={props.open} onOpenChange={(_, data) => { if (!data.open) props.onClose(); }}
+    onEntered={() => finish.current?.(true)}
+    onExited={() => { finish.current?.(true); onExited(); }}>
     <DialogSurface className={styles.surface} data-viewport-dialog="" aria-label={props.sticker ? '动画表情' : '聊天图片'}>
       <ViewerContents {...props}/>
     </DialogSurface>

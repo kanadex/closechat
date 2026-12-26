@@ -109,6 +109,7 @@ function listParams(limit: number, offset: number, filters: object): string {
 
 export const adminApi = {
   engagement: () => call<DeploymentActivity>(ADMIN_EP.engagement, { cache:'no-store' }),
+  diagnostics: () => call<import('@closechat/shared/admin').AdminDiagnostics | null>(ADMIN_EP.diagnostics, {cache:'no-store'}),
   overview: () => call<ConsoleOverview>(ADMIN_EP.overview, { cache: 'no-store' }),
   environment: () => call<ConfigSnapshot>(ADMIN_EP.environment, { cache: 'no-store' }),
   environmentDocument: (draft:ConfigDraft) => post<ConfigDocument>(ADMIN_EP.environmentDocument,{draft}),

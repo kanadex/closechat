@@ -23,6 +23,7 @@ export interface Authenticator {
 }
 
 export interface GatewayOptions {
+  diagnostics?: Pick<import('@closechat/shared/sentry').SentryReporter,'fault'|'trace'>;
   store: MessageStore;
   keys: DeviceKeyStore;
   auth: Authenticator;
@@ -157,7 +158,10 @@ export class ChatGateway {
       if (queuedFrames >= 40) { socket.close(1013, 'frame_backlog'); return; }
       queuedFrames++;
       receiving = receiving.then(() => socket.readyState === socket.OPEN ? this.receive(socket, data.toString(), request) : undefined)
-        .catch(() => this.send(socket, { type: 'error', request_id: null, code: 'internal', message: 'Request could not be processed' }))
+        .catch(error => {
+          this.options.diagnostics?.fault('websocket',error);
+          this.send(socket, { type: 'error', request_id: null, code: 'internal', message: 'Request could not be processed' });
+        })
         .finally(() => { queuedFrames--; });
     });
     socket.on('error', () => socket.terminate());
@@ -491,6 +495,7 @@ export class ChatGateway {
       this.fail(session.socket, 'secret_unsupported', frame.request_id, 'Secret chats are not available yet');
       return;
     }
+    const started = performance.now();
     const participants = await this.options.store.participants(frame.conversation_id);
     if (!participants.includes(session.accountId)) {
       this.fail(session.socket, 'not_a_member', frame.request_id, 'Conversation is not available');
@@ -502,6 +507,7 @@ export class ChatGateway {
       this.fail(session.socket, 'invalid_frame', frame.request_id, 'Message body is invalid');
       return;
     }
+    const validated = performance.now();
     let appended;
     try {
       appended = await this.options.store.append({
@@ -527,6 +533,7 @@ export class ChatGateway {
       this.fail(session.socket, code, frame.request_id, code);
       return;
     }
+    const written = performance.now();
     if (!appended.duplicate) {
       const counts = this.counters(this.now());
       if (decoded.media_id || decoded.inline_media?.length) counts.media++;
@@ -536,6 +543,14 @@ export class ChatGateway {
       type: 'message.ack', request_id: frame.request_id, client_msg_id: frame.client_msg_id,
       server_msg_id: appended.stored.server_msg_id, seq: appended.stored.seq, duplicate: appended.duplicate,
     });
+    if (this.options.diagnostics) {
+      const end = performance.now();
+      this.options.diagnostics.trace('message.send',started,end,[
+        {stage:'validation',start:started,end:validated},
+        {stage:'write',start:validated,end:written},
+        {stage:'ack',start:written,end},
+      ]);
+    }
     if (!appended.duplicate) await this.publishCommitted(appended.stored, participants);
   }
 

@@ -23,10 +23,14 @@ CloseChat 的界面基于 Fluent 2，使用 React、TypeScript 和 Fluent UI Rea
 
 先找应用中最接近的页面或控件，沿用其 TSX 结构、样式和主题资源。例如，[消息设置页](../../../packages/frontend/src/pages/message-settings.tsx)用 `SettingsGroup` 组合相关设置，用 `SettingRow` 呈现单项设置。
 
+已有界面只调整需求涉及的部分。改动专用列表前，对照现有实现和维护者给出的效果，确认头像、文字层级、行尾标志与可点击范围。**禁止用通用图标代替有明确身份的项目、作者或模型标志。** 详见[图标与命令](references/design/style/icons.md)。
+
 优先使用项目或 Fluent UI 已有的[控件](references/design/controls.md)。单个控件无法满足需求时，先尝试组合已有控件。仅在组合仍无法表达所需行为时实现新控件。
 
 - 设置页沿用[设置列表与导航](references/design/layout.md)的分组、按下反馈和返回行为。
+- **页面滚动条必须贴合所属窗格的右边界。严禁用内容列的最大宽度限制页面滚动区。** 分栏、窄屏和局部滚动的判据见[列表与滚动](references/design/layout/lists.md)。
 - 菜单、气泡弹窗和对话框分别使用 `AppMenu`、`AppPopover` 和 `AppDialog`。**禁止在退场动画结束前手动清空或卸载弹窗内容。**
+- **严禁把整行列表、整张卡片或整条工具栏当作局部浮层的锚点。** 整行可以响应操作，浮层仍须从指示该操作的图标或按钮展开。参见[触发范围与锚点](references/design/motion/flyouts.md)。
 - 聊天、媒体与插件界面复用[宿主提供的能力](references/design/host.md)。精简界面时保留已有功能和交互。
 
 ## 少即是多

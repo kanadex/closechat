@@ -8,6 +8,10 @@ import { AppThemeProvider } from '../theme.tsx';
 import { AdminApp } from './admin-app.tsx';
 import { AppToastProvider } from '../feedback.tsx';
 import '../styles.css';
+import { ADMIN_EP } from '@closechat/shared/admin';
+import { initializeTelemetry } from '../telemetry.ts';
+
+initializeTelemetry('admin-web',ADMIN_EP.telemetry);
 
 const container = document.getElementById('root');
 if (!container) throw new Error('Root element missing');

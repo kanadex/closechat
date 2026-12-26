@@ -19,6 +19,7 @@ export function isPluginPage(path: string, mount = ''): boolean {
 }
 
 export const EP = {
+  telemetry: API_BASE_PATH + '/telemetry',
   auth: {
     register: API_BASE_PATH + '/auth/register',
     login: API_BASE_PATH + '/auth/login',

@@ -3,6 +3,7 @@
  * reconnect. Only connection.ready opens the send gate; the caller additionally waits
  * for its first sync.response before treating the session as ready.
  */
+import { measure } from './telemetry.ts';
 import { PROTOCOL_VERSION, type ClientFrame, type SendMessageBody, type ServerFrame } from '@closechat/shared/protocol';
 import { base64ToBytes, bytesToBase64, sealMessage, type DeviceSession } from '@closechat/shared/client-crypto';
 import { createStore } from './stores.ts';
@@ -197,7 +198,12 @@ export class ChatSocket {
     this.options.status({ state, attempt: this.attempt, problem, synced: state === 'ready' && this.synced });
   }
 
+  private connectingAt = 0;
+  private openedAt = 0;
+  private authenticatedAt = 0;
+
   private connect(): void {
+    this.connectingAt = performance.now();
     globalThis.clearTimeout(this.receiptTimer);
     this.receiptTimer = undefined;
     this.receipts.clear();
@@ -221,6 +227,7 @@ export class ChatSocket {
     },30_000);
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      this.openedAt = performance.now();
       this.setState('authenticating');
       socket.send(JSON.stringify({
         type: 'auth', request_id: 'auth-' + randomUuid(), inline_stickers: true,
@@ -255,6 +262,7 @@ export class ChatSocket {
       const wire: WireContext = {
         salt: BigInt(frame.server_salt), sessionId: BigInt(frame.session_id), seqNo: 0, lastMsgId: 0n,
       };
+      this.authenticatedAt = performance.now();
       this.wire = wire;
       this.lastPong = Date.now();
       // Keep the handshake deadline until the first sync response.
@@ -264,6 +272,14 @@ export class ChatSocket {
       return;
     }
     if (frame.type === 'sync.response') {
+      if (!this.synced) {
+        const end = performance.now();
+        measure('ws.connect',this.connectingAt,end,[
+          {stage:'handshake',start:this.connectingAt,end:this.openedAt},
+          {stage:'authentication',start:this.openedAt,end:this.authenticatedAt},
+          {stage:'sync',start:this.authenticatedAt,end},
+        ]);
+      }
       this.synced = true;
       this.startHeartbeat();
       this.attempt = 1;

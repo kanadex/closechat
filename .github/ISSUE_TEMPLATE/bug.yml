@@ -1,0 +1,19 @@
+name: 反馈 Bug
+description: 报告可以复现的异常或版本回归
+body:
+  - type: textarea
+    attributes:
+      label: 复现过程
+      description: 请写明所在页面、操作顺序和复现频率。若是版本回归，请注明上一次正常的版本。
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 预期与实际结果
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 诊断信息
+      description: 可从「关于 → 查看诊断信息」复制。公开前请检查标识、环境信息及截图。请勿提交私聊、密钥和配置文件。
+      render: text

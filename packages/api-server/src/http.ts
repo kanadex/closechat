@@ -26,6 +26,7 @@ import {loginAddress,deviceLabel,type LoginProxies} from './devices.ts';
 import { log } from './log.ts';
 
 export interface ChatApiDependencies {
+  diagnostics?: import('./sentry.ts').ServiceDiagnostics;
   pool: Pick<Pool, 'getConnection'>;
   registrationLimiter: Pick<AdmissionLimiter, 'registration'>;
   deviceChange?:(account:string)=>Promise<void>;
@@ -86,6 +87,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
   let activeRegistrations = 0;
   const app = new Koa();
   app.proxy = false;
+  if (dependencies.diagnostics) app.use(dependencies.diagnostics.middleware);
   app.use(async (ctx, next) => {
     ctx.state.requestId = randomUUID();
     ctx.set('x-request-id', ctx.state.requestId);
@@ -106,6 +108,7 @@ export function createChatApi(dependencies: ChatApiDependencies): Koa {
         return;
       }
       const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'unhandled';
+      dependencies.diagnostics?.reporter.fault('http',error);
       log('http', '请求失败', { request: String(ctx.state.requestId), code });
       writeError(ctx, 503, 'service_unavailable', 'The service is temporarily unavailable');
     }

@@ -33,12 +33,19 @@ import type { DevPage } from '../dev-page.ts';
 import { log } from '../log.ts';
 import { hostForUrl, readListenerConfig, readRequiredEnv } from '../listener.ts';
 
+import { ServiceDiagnostics } from '../sentry.ts';
+import { ADMIN_EP as endpoints } from '@closechat/shared/admin';
+
+let diagnostics: ServiceDiagnostics | undefined;
+
 async function main(): Promise<void> {
   const inherited = {...process.env};
   loadEnvironment();
   // The console may be bound to any interface; keeping it off the public internet is a
   // deployment decision (separate port, firewall, TLS proxy), not a hard rule in code.
   const development = process.env.NODE_ENV === 'development';
+  const monitor = diagnostics = new ServiceDiagnostics(workspaceRoot,'admin',development,endpoints.telemetry);
+  process.on('uncaughtExceptionMonitor',error => monitor.reporter.fault('unhandled',error,true));
   const { host, port: listenPort } = readListenerConfig('admin', development);
 
   const adminPath = readRequiredEnv('CLOSECHAT_ADMIN_PATH');
@@ -145,6 +152,7 @@ async function main(): Promise<void> {
     }
   }
 
+  monitor.stage('database');
   await redis.connect().then(() => redis.ping()).catch(() => {
     // 管理端登录限速退回进程内预算，其余能力不依赖 Redis。
     redis.disconnect();
@@ -156,10 +164,12 @@ async function main(): Promise<void> {
     });
   });
   redisJudged = true;
+  monitor.stage('redis');
   if (limiter.currentMode === 'redis') log('redis', '← 连接正常', { address: redisHost });
 
   const devPage: { current?: DevPage } = {};
   const app = createAdminApp({
+    diagnostics:monitor,
     service, adminPath, isProduction: !development,
     ...(webRoot ? { webRoot } : {}),
     ...(adminOrigins ? { adminOrigins } : {}) ,
@@ -186,6 +196,7 @@ async function main(): Promise<void> {
     });
   }
   await once(server.listen(listenPort, host), 'listening');
+  monitor.ready();
   log('boot', '管理 ↑', {
     address: hostForUrl(host) + ':' + listenPort, pid: process.pid, path: adminPath,
     page: serveBuilt ? 'built' : 'dev',
@@ -213,13 +224,15 @@ async function main(): Promise<void> {
     await new Promise<void>(resolve => server.close(() => resolve()));
     redis.disconnect();
     await Promise.allSettled([business.end(), audit.end()]);
+    await monitor.reporter.close();
   };
   const signal = () => { void stop().catch(() => { process.exitCode = 1; }); };
   process.once('SIGINT', signal);
   process.once('SIGTERM', signal);
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
+  await diagnostics?.failed(error);
   log('error', '管理端启动失败', { reason: error instanceof Error ? error.message : 'unknown error' });
   process.exitCode = error instanceof SchemaReviewRequired ? SchemaReviewRequired.exitCode : 1;
 });

@@ -3,20 +3,25 @@
  * application so the page works offline and does not request public profiles at runtime.
  */
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { Button, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ArrowClockwiseRegular, CopyRegular } from '@fluentui/react-icons';
+import { Button, Link, Text, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { ArrowClockwiseRegular, Copy16Regular, BugRegular, LightbulbRegular } from '@fluentui/react-icons';
+import { project } from '../project.ts';
+import { DiagnosticsRow, type AdminReports, type SocketSnapshot } from '../diagnostics.tsx';
+import { DeepSeekMark, OpenAIMark } from '../assets/brand/model-marks.tsx';
+import classIsland from '../assets/brand/classisland.png';
+import mcsManager from '../assets/brand/mcsmanager.ico';
 import { prefersReducedMotion } from '../motion.tsx';
 import logoUrl from '../assets/brand/closechat-logo.svg';
 import avatarXfy from '../assets/developers/xfy2412.jpg';
 import avatarDddd from '../assets/developers/ddddqe2.png';
 import avatarKanadex from '../assets/developers/kanadex.jpg';
-import { PageHeader, SettingsGroup } from '../ui.tsx';
+import { PageHeader, SettingsGroup, SettingRow, SettingsBody, useSettingsStyles } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
 
 const useStyles = makeStyles({
   page: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: tokens.colorNeutralBackground1 },
-  scroll: { overflowY: 'auto', padding: '28px 20px 56px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '34px' },
-  hero: { width: '100%', maxWidth: '880px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', textAlign: 'center' },
+  scroll: { maxWidth:'920px', paddingBlock:'28px 56px', gap:'34px' },
+  hero: { width: '100%', alignSelf:'center', maxWidth: '880px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', textAlign: 'center' },
   modelStage: { position: 'relative', width: 'min(380px, 80vw)', height: '200px', display: 'grid', placeItems: 'center',
     perspective: '1100px', touchAction: 'none', cursor: 'grab', outline: 'none', userSelect: 'none',
     ':focus-visible': { filter: 'brightness(1.04)' },
@@ -38,20 +43,16 @@ const useStyles = makeStyles({
     color: tokens.colorNeutralForeground1 },
   version: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: tokens.fontSizeBase300,
     color: tokens.colorBrandForeground1, backgroundColor: tokens.colorBrandBackground2, borderRadius: tokens.borderRadiusCircular,
-    padding: '4px 12px' },
-  repoWrap: { width: '100%', maxWidth: '880px', display: 'flex', justifyContent: 'center' },
-  repoCard: { display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0, width: '100%', maxWidth: '620px',
-    padding: '10px 12px', border: '1px solid ' + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge,
-    backgroundColor: tokens.colorNeutralBackground2 },
-  repoLink: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flexGrow: 1, color: 'inherit', textDecoration: 'none',
-    borderRadius: tokens.borderRadiusMedium, ':hover': { textDecoration: 'underline' }, ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1 } },
-  repoIcon: { width: '20px', height: '20px', flexShrink: 0, color: tokens.colorNeutralForeground2, display: 'block' },
-  repoText: { display: 'flex', flexDirection: 'column', minWidth: 0, gap: '2px', flexGrow: 1 },
-  repoLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  repoAddress: { display: 'block', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: tokens.fontSizeBase200,
-    color: tokens.colorNeutralForeground1, overflowWrap: 'anywhere' },
-  repoCopy: { flexShrink: 0 },
-  section: { width: '100%', maxWidth: '880px', display: 'flex', flexDirection: 'column', gap: '12px' },
+    padding: '4px 12px', overflowWrap:'anywhere' },
+  summary: {display:'flex', alignItems:'center', justifyContent:'space-between', flexWrap:'wrap', gap:'8px 16px',
+    padding:'12px var(--setting-inset)', minHeight:'52px', boxSizing:'border-box',
+    '& + &':{borderTop:'1px solid '+tokens.colorNeutralStroke2}},
+  copyright:{display:'flex',flexDirection:'column',gap:'2px'},
+  links:{display:'flex',alignItems:'center',flexWrap:'wrap',columnGap:'16px',rowGap:'4px',
+    '& a':{minHeight:'28px',display:'inline-flex',alignItems:'center',whiteSpace:'nowrap'},
+    '@container setting-group (max-width: 340px)':{columnGap:'12px'}},
+  pair:{display:'flex',gap:'2px',alignItems:'center'},
+  mark: {width:'22px',height:'22px',objectFit:'contain'},
   stack: { display: 'flex', flexWrap: 'wrap', gap: '8px' },
   chip: { padding: '6px 12px', borderRadius: tokens.borderRadiusMedium, border: '1px solid ' + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground2, fontSize: tokens.fontSizeBase200 },
@@ -87,7 +88,6 @@ function MusicNote() {
   </svg>;
 }
 
-const repository = 'https://github.com/kanadex/closechat';
 
 const developers = [
   { login: 'xfy2412', url: 'https://github.com/xfy2412', avatar: avatarXfy, label: 'GitHub',
@@ -253,80 +253,111 @@ function Logo3D() {
       </span>
     </div>
     <h1 className={styles.name}>CloseChat</h1>
-    <span className={styles.version}>版本 {__APP_VERSION__}</span>
+    <span className={styles.version}>版本 {__CLCT_BUILD__.display}</span>
   </div>;
 }
 
-export function AboutPage() {
+export function AboutPage({admin,socket}:{admin?:AdminReports;socket?:SocketSnapshot}) {
   const styles = useStyles();
   const toast = useAppToast();
-  const copyRepository = () => {
+  const copy = (value:string,label:string) => {
     void (async () => {
       try {
         if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-        await navigator.clipboard.writeText(repository);
-        toast.success('已复制仓库地址');
+        await navigator.clipboard.writeText(value);
+        toast.success('已复制'+label);
       } catch {
         const area = document.createElement('textarea');
-        area.value = repository;
+        area.value = value;
         area.style.position = 'fixed';
         area.style.opacity = '0';
         document.body.appendChild(area);
         area.select();
         const copied = document.execCommand('copy');
         area.remove();
-        if (copied) toast.success('已复制仓库地址');
+        if (copied) toast.success('已复制'+label);
         else toast.error('复制失败', '浏览器未授予剪贴板权限');
       }
     })();
   };
+  const group = useSettingsStyles();
+  const copyAction = (value:string, label:string) =>
+    <Tooltip relationship="label" content={'复制'+label}>
+      <Button size="small" appearance="subtle" icon={<Copy16Regular/>} aria-label={'复制'+label} onClick={()=>copy(value,label)}/>
+    </Tooltip>;
   return <div className={styles.page}>
-    <PageHeader title="关于" ancestors={[{ label: '设置', to: '/settings' }]} />
-    <div className={styles.scroll}>
+    <PageHeader title="关于" {...(!admin ? {ancestors:[{label:'设置',to:'/settings'}]} : {})}/>
+    <SettingsBody className={styles.scroll}>
       <Logo3D />
-      <div className={styles.repoWrap}>
-        <div className={styles.repoCard}>
-          <a className={styles.repoLink} href={repository} target="_blank" rel="noreferrer noopener" aria-label="打开 CloseChat 仓库">
-            <GitHubMark className={styles.repoIcon} />
-            <span className={styles.repoText}>
-              <Text size={200} className={styles.repoLabel}>仓库</Text>
-              <Text className={styles.repoAddress}>{repository}</Text>
-            </span>
-          </a>
-          <Button appearance="secondary" size="small" icon={<CopyRegular />} className={styles.repoCopy}
-            onClick={copyRepository}>复制地址</Button>
-        </div>
-      </div>
-      <div className={styles.section}>
-        <SettingsGroup title="技术栈">
-          <div className={styles.stack}>{stack.map(item => <span key={item} className={styles.chip}>{item}</span>)}</div>
-        </SettingsGroup>
-      </div>
-      <div className={styles.section}>
-        <SettingsGroup title="开发者" rows>
-          <div className={styles.developers}>
-            {developers.map(developer => <a key={developer.login} className={styles.developer} href={developer.url}
-              target="_blank" rel="noreferrer noopener" aria-label={developer.ariaLabel}>
-              <img className={styles.avatar} src={developer.avatar} alt={developer.login + ' 的头像'} />
-              <span className={styles.developerText}>
-                <Text weight="semibold">{developer.login}</Text>
-                <Text size={200} className={styles.hint}>{developer.label}</Text>
-              </span>
-              {developer.icon === 'github' ? <GitHubMark /> : <MusicNote />}
-            </a>)}
+      <section className={group.group} aria-label="项目信息" data-settings-group="项目信息">
+        <div className={group.panel}>
+          <div className={styles.summary}>
+            <div className={styles.copyright}>
+              <Text>Copyright © 2026 kanadex</Text>
+              <Text size={200} className={styles.hint}>主程序采用 GNU GPLv3，插件 SDK 和共享库采用 GNU LGPLv3。</Text>
+            </div>
+            <div className={styles.links}>
+              <Link href={project.license} target="_blank" rel="noreferrer">开源许可</Link>
+              <Link href={project.terms} target="_blank" rel="noreferrer">软件使用协议</Link>
+              <Link href={project.privacy} target="_blank" rel="noreferrer">隐私政策</Link>
+            </div>
           </div>
-        </SettingsGroup>
-      </div>
-      <div className={styles.section}>
-        <SettingsGroup title="贴纸美术">
-          <Text size={200} className={styles.hint}>
-            部分图形基于 <a href="https://github.com/jdecked/twemoji" target="_blank" rel="noreferrer noopener">Twemoji</a>
-            {' '}© Twitter, Inc. and other contributors，按{' '}
-            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer noopener">CC BY 4.0</a>
-            {' '}使用。调整了颜色、轮廓与图层，并制作了动画。
-          </Text>
-        </SettingsGroup>
-      </div>
-    </div>
+          <div className={styles.summary}>
+            <Text>常用链接</Text>
+            <div className={styles.links}>
+              <span className={styles.pair}>
+                <Tooltip content={project.repository} relationship="description">
+                  <Link href={project.repository} target="_blank" rel="noreferrer">项目主页</Link>
+                </Tooltip>
+                {copyAction(project.repository,'仓库地址')}
+              </span>
+              <span className={styles.pair}>
+                <Tooltip content={project.groupNumber} relationship="description">
+                  <Link href={project.group} target="_blank" rel="noreferrer">QQ 群</Link>
+                </Tooltip>
+                {copyAction(project.groupNumber,'群号')}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <SettingsGroup title="遇到问题？" rows>
+        <SettingRow title="反馈 Bug" hint="提交前可在下方查看并复制诊断信息。" href={project.bug} icon={<BugRegular/>}/>
+        <SettingRow title="功能建议" href={project.feature} icon={<LightbulbRegular/>}/>
+        <DiagnosticsRow admin={admin} socket={socket} copy={copy}/>
+      </SettingsGroup>
+      <SettingsGroup title="技术栈">
+        <div className={styles.stack}>{stack.map(item => <span key={item} className={styles.chip}>{item}</span>)}</div>
+      </SettingsGroup>
+      <SettingsGroup title="开发者" rows>
+        <div className={styles.developers}>
+          {developers.map(developer => <a key={developer.login} className={styles.developer} href={developer.url}
+            target="_blank" rel="noreferrer noopener" aria-label={developer.ariaLabel}>
+            <img className={styles.avatar} src={developer.avatar} alt={developer.login + ' 的头像'} />
+            <span className={styles.developerText}>
+              <Text weight="semibold">{developer.login}</Text>
+              <Text size={200} className={styles.hint}>{developer.label}</Text>
+            </span>
+            {developer.icon === 'github' ? <GitHubMark /> : <MusicNote />}
+          </a>)}
+        </div>
+      </SettingsGroup>
+      <SettingsGroup title="贴纸美术">
+        <Text size={200} className={styles.hint}>
+          部分图形基于 <a href="https://github.com/jdecked/twemoji" target="_blank" rel="noreferrer noopener">Twemoji</a>
+          {' '}© Twitter, Inc. and other contributors，按{' '}
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer noopener">CC BY 4.0</a>
+          {' '}使用。调整了颜色、轮廓与图层，并制作了动画。<a href={project.credits} target="_blank" rel="noreferrer noopener">来源与署名</a>
+        </Text>
+      </SettingsGroup>
+      <SettingsGroup title="鸣谢" rows>
+        <SettingRow title="ClassIsland" href={project.classIsland} icon={<img className={styles.mark} src={classIsland} alt=""/>}
+          hint="插件生命周期、扩展点与宿主服务的设计借鉴了 ClassIsland 的插件体系。"/>
+        <SettingRow title="MCSManager" href={project.mcsManager} icon={<img className={styles.mark} src={mcsManager} alt=""/>}
+          hint="管理面板与服务进程的职责划分、实例运维流程借鉴了 MCSManager 的设计。"/>
+        <SettingRow title="DeepSeek" icon={<DeepSeekMark/>} hint="参与早期 MTProto 2.0 封包方案设计、协议改进与漏洞排查。"/>
+        <SettingRow title="GPT 6.x Astra" icon={<OpenAIMark/>} hint="协助改进前端组件架构、交互动效与渲染性能。"/>
+      </SettingsGroup>
+    </SettingsBody>
   </div>;
 }

@@ -3,13 +3,14 @@
  * state views, confirmation dialog and presence indicator. Every page composes these
  * instead of defining one-off chrome, so width, spacing and theme stay consistent.
  */
-import { LockClosedRegular, PaintBrushRegular, PuzzlePieceRegular, ShieldRegular, TextBulletListSquareRegular, WrenchRegular } from '@fluentui/react-icons';
+import { project } from './project.ts';
+import { OpenRegular, LockClosedRegular, PaintBrushRegular, PuzzlePieceRegular, ShieldRegular, TextBulletListSquareRegular, WrenchRegular } from '@fluentui/react-icons';
 import { AppDialog, AppMenu, useDialogContent, pendingAccentStyle } from './surface-motion.tsx';
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import type { AvatarSize } from '@fluentui/react-components';
 import {
   Avatar, Badge, Button, Input, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  MenuItem, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, ProgressBar, Spinner, Text, Title2, Tooltip, makeStyles, mergeClasses, tokens,
+  PopoverTrigger, MenuItem, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, ProgressBar, Spinner, Text, Title2, Tooltip, makeStyles, mergeClasses, tokens,
   useFieldControlProps_unstable,
 } from '@fluentui/react-components';
 import { EyeRegular, EyeOffRegular, WeatherMoonRegular, WeatherSunnyRegular, ChatRegular, PeopleRegular, SettingsRegular, SignOutRegular, ChevronLeftRegular, ChevronRightRegular, ArrowUploadRegular } from '@fluentui/react-icons';
@@ -23,7 +24,8 @@ import { pendingAttachmentCount } from './queue-model.ts';
 import { useContribution } from './plugins/runtime.ts';
 
 export const useSettingsStyles = makeStyles({
-  body: { flexGrow: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '24px',
+  viewport: { flexGrow: 1, minHeight: 0, minWidth: 0, width: '100%', overflowY: 'auto' },
+  body: { minHeight: '100%', display: 'flex', flexDirection: 'column', gap: '24px',
     padding: '20px 24px 32px', width: '100%', maxWidth: '960px', margin: '0 auto', boxSizing: 'border-box',
     '@media (max-width: 600px)': { padding: '16px 12px 24px', gap: '20px' } },
   group: { minWidth: 0, flexShrink: 0, width: '100%', containerType: 'inline-size', containerName: 'setting-group' },
@@ -38,6 +40,8 @@ export const useSettingsStyles = makeStyles({
     '& + &::before': { content: '""', position:'absolute', top:0, left:'var(--setting-inset)', right:'var(--setting-inset)',
       height:'1px', backgroundColor:tokens.colorNeutralStroke2, pointerEvents:'none' },
     '@container setting-group (max-width: 400px)': { gap: '8px' } },
+  rowAnchor:{display:'inline-flex',flexShrink:0},
+  dialogRow: {width:'100%', backgroundColor:'transparent', border:0, font:'inherit', textAlign:'start', cursor:'pointer'},
   link: { position:'relative',
     ':first-child': { borderTopLeftRadius:tokens.borderRadiusXLarge, borderTopRightRadius:tokens.borderRadiusXLarge },
     ':last-child': { borderBottomLeftRadius:tokens.borderRadiusXLarge, borderBottomRightRadius:tokens.borderRadiusXLarge },
@@ -71,7 +75,9 @@ export function SettingsBody({ children, bodyRef, className, loading, scrollRead
 }) {
   const styles = useSettingsStyles();
   const scroll = useRouteScroll({ anchor: 'data-settings-group', ready: !loading && scrollReady });
-  return <div {...attributes} ref={bodyRef ?? scroll} className={mergeClasses(styles.body, className)} data-settings-body="">{loading ? <PageSpinner/> : children}</div>;
+  return <div {...attributes} ref={bodyRef ?? scroll} className={styles.viewport} data-settings-body="">
+    <div className={mergeClasses(styles.body, className)} data-settings-content="">{loading ? <PageSpinner/> : children}</div>
+  </div>;
 }
 
 export function PageSpinner() {
@@ -88,9 +94,10 @@ export function SettingsGroup({ title, rows, children }: { title: string; rows?:
   </section>;
 }
 
-export function SettingRow({ name, title, hint, icon, to, children, stack, onPreview }: {
+export function SettingRow({ name, title, hint, icon, to, href, children, stack, onPreview, popover }: {
   onPreview?: (()=>void) | undefined;
-  name?: string; title: string; hint?: ReactNode; icon?: ReactNode; to?: string; children?: ReactNode; stack?: boolean;
+  popover?: {trigger:RefObject<HTMLButtonElement>; anchor:RefObject<HTMLSpanElement>};
+  name?: string; title: string; hint?: ReactNode; icon?: ReactNode; to?: string; href?: string; children?: ReactNode; stack?: boolean;
 }) {
   const styles = useSettingsStyles();
   const copy = <span className={styles.copy}>
@@ -101,6 +108,13 @@ export function SettingRow({ name, title, hint, icon, to, children, stack, onPre
     {icon ? <span className={styles.icon} aria-hidden="true">{icon}</span> : null}
     {copy}
   </>;
+  if (popover) return <PopoverTrigger disableButtonEnhancement>
+    <button ref={popover.trigger} type="button" aria-haspopup="dialog" aria-label={title} className={mergeClasses(styles.row, styles.link, styles.dialogRow)}>
+      {contents}<span ref={popover.anchor} className={styles.rowAnchor} aria-hidden="true"><ChevronRightRegular/></span>
+    </button>
+  </PopoverTrigger>;
+  if (href) return <a href={href} target="_blank" rel="noopener noreferrer"
+    className={mergeClasses(styles.row,styles.link)}>{contents}<OpenRegular aria-hidden="true"/></a>;
   if (to) return <Link to={to} className={mergeClasses(styles.row, styles.link)}>
     {contents}<ChevronRightRegular aria-hidden="true" />
   </Link>;
@@ -149,6 +163,10 @@ export function AuthLayout({ title, subtitle, children, footer }: {
           </div>
           <div className={styles.body}>{children}</div>
           {footer ? <div className={styles.footer}>{footer}</div> : null}
+          <div style={{display:'flex',gap:16,justifyContent:'center',fontSize:tokens.fontSizeBase200}}>
+            <a href={project.terms} target="_blank" rel="noreferrer">软件使用协议</a>
+            <a href={project.privacy} target="_blank" rel="noreferrer">隐私政策</a>
+          </div>
         </div>
       </div>
     </div>

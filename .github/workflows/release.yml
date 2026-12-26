@@ -1,5 +1,4 @@
-# 打 tag 即发布：三个平台各构建一次归档，汇总后附到同名 GitHub Release，并带 SHA256SUMS。
-# 标签必须与 package.json 的版本一致，避免同一个 tag 发出两个不同的包。
+# 仅从与版本一致的标签构建。三个平台的归档和校验清单随发行草稿交由维护者核对。
 name: release
 
 on:
@@ -8,10 +7,27 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run release:check -- --tagged
+
+  verify:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
   archive:
+    needs: preflight
     name: archive (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -47,21 +63,17 @@ jobs:
 
   publish:
     name: publish
-    needs: archive
+    needs: [archive, verify]
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: closechat-@(linux|windows|macos)
           merge-multiple: true
-      - name: 标签与版本一致
-        run: |
-          version="v$(node -p 'require("./package.json").version')"
-          if [ "$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME 与版本 $version 不一致" >&2
-            exit 1
-          fi
       - name: 三个平台齐全并生成摘要
         run: |
           set -e
@@ -76,12 +88,18 @@ jobs:
           done
           (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
           cat dist/SHA256SUMS
-      - name: 附到 Release
+      - name: 生成待审核的发行草稿
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --title "$tag" --notes-from-tag
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "已有同名发行记录。请核实原有草稿或发布新版本。" >&2
+            exit 1
           fi
-          gh release upload "$tag" dist/*.tar.gz dist/*.zip dist/SHA256SUMS --clobber
+          codename="$(node -p 'require("./package.json").codename')"
+          flags=(--draft --verify-tag --notes-file "docs/changelogs/$tag.md")
+          if [[ "$tag" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" "${flags[@]}" --title "CloseChat $tag ($codename)" \
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS

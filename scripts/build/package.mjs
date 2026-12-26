@@ -2,6 +2,7 @@
  * --skip-build reuses the frontend and server bundles; configuration CLIs
  * are always bundled from the same schema as the shipped template.
  */
+import { readBuild } from './revision.ts';
 import { build } from 'esbuild';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -75,7 +76,7 @@ for (const key of Object.keys(sourceManifest.scripts)) {
     throw Error('发布包缺少运维命令 ' + key);
   }
 }
-const manifest = {...sourceManifest, scripts:deployScripts};
+const manifest = {...sourceManifest, clctBuild:readBuild(root), scripts:deployScripts};
 writeFileSync(join(releaseRoot, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 // Manifests keep their original dependency fields: pnpm --frozen-lockfile compares them
 // with the lockfile, so only scripts may be rewritten. Workspace packages ship as
@@ -95,6 +96,9 @@ for (const dir of ['shared', 'ws-server', 'api-server', 'frontend']) {
 const { loadPacks } = await import('../../packages/api-server/src/media/sticker-archive.ts');
 const { catalog } = loadPacks(join(root, 'stickers/dist'));
 copy('stickers/dist/index.json', 'stickers/dist/index.json');
+copy('packages/shared/node_modules/@sentry/core/LICENSE', 'licenses/sentry-core.txt');
+copy('packages/frontend/node_modules/web-vitals/LICENSE', 'licenses/web-vitals.txt');
+copy('packages/frontend/src/assets/brand/lobe-icons.LICENSE', 'licenses/lobe-icons.txt');
 copy('packages/frontend/node_modules/lottie-web/LICENSE.md', 'licenses/lottie-web.md');
 for (const { revision } of catalog.values()) {
   const path = 'stickers/dist/' + revision + '.ccpack';
@@ -132,7 +136,7 @@ copy('packages/frontend/index.html', 'packages/frontend/index.html');
 copy('packages/frontend/admin.html', 'packages/frontend/admin.html');
 copy('packages/frontend/dist', 'packages/frontend/dist');
 copy('packages/frontend/dist-admin', 'packages/frontend/dist-admin');
-for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.env.example', 'scripts/init-secrets.mjs', 'scripts/provision-databases.sql']) {
+for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md', 'sentry.json', 'docs/PRIVACY.md', 'docs/TERMS.md', 'docs/operations/SENTRY.md', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.env.example', 'scripts/init-secrets.mjs', 'scripts/provision-databases.sql']) {
   mkdirSync(dirname(join(releaseRoot, file)), { recursive: true });
   copy(file, file);
 }
@@ -157,8 +161,9 @@ execFileSync(process.execPath,['scripts/build-env-example.mjs','--check'],{
 });
 
 writeFileSync(join(releaseRoot, 'README.txt'), [
-  'CloseChat ' + version,
+  'CloseChat ' + manifest.clctBuild.display,
   '',
+  '启动前请阅读 docs/PRIVACY.md 和 docs/TERMS.md。遥测默认开启，接收方与本机覆盖见 docs/operations/SENTRY.md。',
   '1. 使用 Node.js >=22.18 且 <25 和 pnpm 10。在发布根运行 pnpm run env:init，填写 .env。首次运行 pnpm run secrets:init，保留 .local。',
   '2. 首次安装和升级建议先停聊天及管理进程，运行 pnpm run deps:ensure，再用 pnpm run deps:check 核对。按需审阅 pnpm run db:plan。',
   '3. 聊天使用 pnpm start 或 start.sh / start.command / start.cmd。管理端使用 pnpm run admin 或 admin.sh / admin.command / admin.cmd。',

@@ -1,8 +1,8 @@
+import { readBuild } from '../../scripts/build/revision.ts';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
 
 // Build-only configuration: in development the API process hosts Vite in middleware mode,
 // so this file never starts a listener and needs no proxy or port.
@@ -14,16 +14,16 @@ function byPackage(id: string): string | undefined {
   if (!match) return 'vendor';
   const name = match[1]!.replace(/^@/, '').replace(/[\\/]/g, '-');
   if (name === 'lottie-web' || name.startsWith('lottie-web@')) return 'lottie';
+  if (name.startsWith('sentry')) return 'sentry';
   return name.startsWith('fluentui') ? 'fluentui' : 'vendor';
 }
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(import.meta.url);
-const packageVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version as string;
 
 export default defineConfig({
   envDir: root,
-  define: { __APP_VERSION__: JSON.stringify(packageVersion) },
+  define: { __CLCT_BUILD__: JSON.stringify(readBuild(root)) },
   plugins: [react()],
   worker: { format:'es' },
   resolve: {

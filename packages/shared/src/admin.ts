@@ -18,6 +18,8 @@ export const ADMIN_EP = {
   me: ADMIN_API_BASE + '/me',
   mfaEnroll: ADMIN_API_BASE + '/mfa/enroll',
   reauth: ADMIN_API_BASE + '/reauth',
+  telemetry: ADMIN_API_BASE + '/telemetry',
+  diagnostics: ADMIN_API_BASE + '/diagnostics',
   overview: ADMIN_API_BASE + '/overview',
   engagement: ADMIN_API_BASE + '/activity',
   environment: ADMIN_API_BASE + '/environment',
@@ -280,6 +282,7 @@ export interface MediaObservation {
 export interface ChatSample extends ProcessSample {
   instance?: string;
   media?: MediaObservation;
+  sentry?: {active:boolean; accepted:number; failed:number; dropped:number};
   connections: number;
 }
 export interface MessageHour {
@@ -316,6 +319,30 @@ export interface DeploymentActivity {
   days: ActivityDay[];
   weekly: number | null;
   monthly: number | null;
+}
+
+export interface AdminDiagnostics {
+  version:string;
+  release:string;
+  environment:string;
+  runtime:string;
+  platform:string;
+  osRelease:string;
+  arch:string;
+  uptime:number;
+  memory:{rss:number;heapUsed:number;heapTotal:number;external:number};
+  startupDurationMs:number;
+  stages:{stage:string;ms:number}[];
+  sdkVersion:string;
+  enabled:boolean;
+  configured:boolean;
+  active:boolean;
+  uid?:string;
+  errors:boolean;
+  performance:boolean;
+  sessions:boolean;
+  tracesSampleRate:number;
+  delivery:{accepted:number;failed:number;dropped:number;lastEvent:string;lastResult:string;lastAttemptAt:number};
 }
 
 export interface ConsoleOverview {

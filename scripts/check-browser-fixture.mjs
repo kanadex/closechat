@@ -11,6 +11,8 @@ import { parseEnv } from 'node:util';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { strictEqual } from 'node:assert/strict';
+import { readBuild } from './build/revision.ts';
 import { build } from 'esbuild';
 import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
@@ -676,8 +678,9 @@ async function openHost(page, path, adminRoute) {
     'closechat.menu.onAction(()=>document.getElementById("action").textContent="menu")}' +
     'const a=document.getElementById("action");a.textContent="ready";a.onclick=()=>a.textContent="pressed"})</script></body></html>';
   hostBundle ??= build({
-    write: false, bundle: true, format: 'esm', jsx: 'automatic', define: { 'import.meta.env': '{}' },
-    external: ['module'], loader: { '.svg':'dataurl', '.jpg':'dataurl', '.png':'dataurl' },
+    write: false, bundle: true, format: 'esm', jsx: 'automatic',
+    define: { 'import.meta.env': '{}', __CLCT_BUILD__: JSON.stringify(readBuild(fileURLToPath(new URL('..',import.meta.url)))) },
+    external: ['module'], loader: { '.svg':'dataurl', '.jpg':'dataurl', '.png':'dataurl', '.ico':'dataurl' },
     // 仅隔离 App 启动时的三个联网入口。保留正式路由树、授权失效监听和设置页挂载边界。
     plugins: [{name:'offline-workspace', setup(builder) {
       builder.onResolve({filter:/^\.\/(session\.ts|socket-context\.tsx|plugins\/runtime\.ts)$/}, args => {
@@ -710,6 +713,11 @@ async function openHost(page, path, adminRoute) {
       import { pluginState } from './plugins/runtime.ts';
       import { conversationsStore, sessionStore, invalidateStickers } from './stores.ts';
       import { navigate, usePath } from './router.tsx';
+      import { initializeTelemetry } from './telemetry.ts';
+      import { ADMIN_EP } from '@closechat/shared/admin';
+      import { EP } from '@closechat/shared/endpoints';
+      if(location.pathname.startsWith('/admin/')) initializeTelemetry('admin-web',ADMIN_EP.telemetry);
+      if(location.pathname === '/settings/about') initializeTelemetry('chat-web',EP.telemetry);
       window.go = navigate;
       if (location.pathname === '/media-cache') window.fixtureMedia = { api, conversationsStore, cacheSource, mediaCache, prepareAndUploadImage, prepareAndUploadSticker,
         invalidateStickers, openLibrary: async () => {
@@ -719,7 +727,7 @@ async function openHost(page, path, adminRoute) {
             device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}});
           navigate('/library');
         } };
-      sessionStore.set(s => ({...s,profile:{account_id:'fixture',username:'fixture',nickname:'Fixture'}}));
+      sessionStore.set(s => ({...s,profile:{account_id:'fixture',username:'fixture',nickname:'Fixture',privacy:{}}}));
       const workspace = location.pathname === '/settings/data';
       if (location.pathname === '/reading') {
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
@@ -775,6 +783,11 @@ async function openHost(page, path, adminRoute) {
   const url = 'https://fixture.test' + path;
   await page.route('**/*', route => {
     const target = route.request().url();
+    if (target === 'https://fixture.test/admin/api/v1/telemetry' || target === 'https://fixture.test/api/v1/telemetry') {
+      return route.fulfill({json:{enabled:true,environment:'development',dsn:'https://publickey@fixture.test/42',
+        errors:true,sessions:true,performance:true,tracesSampleRate:1}});
+    }
+    if (target.startsWith('https://fixture.test/api/42/envelope/')) return route.fulfill({json:{}});
     if (adminRoute && target.startsWith('https://fixture.test/admin/api/v1/')) return adminRoute(route);
     // WebKit 也会把页面自产的 blob: 交给路由。让浏览器解析，不能按外部网络请求拦截。
     if (target.startsWith('blob:https://fixture.test/')) return route.continue();
@@ -794,6 +807,152 @@ async function openHost(page, path, adminRoute) {
   await page.goto(url, {timeout:12000});
   page.setDefaultTimeout(5000);
 }
+
+async function assertDiagnosticAnchor(page) {
+  const dialog=page.getByRole('dialog',{name:'诊断信息'});
+  await dialog.evaluate(async el=>{ await Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{}))); });
+  const delta=await dialog.evaluate(el=>{
+    const icon=document.querySelector('button[aria-label="查看诊断信息"] > span:last-child').getBoundingClientRect();
+    const box=el.getBoundingClientRect();
+    const transform=el.style.getPropertyValue('--closechat-flyout-start-transform');
+    const start=new DOMMatrixReadOnly(transform);
+    const [ox,oy]=el.style.getPropertyValue('--closechat-flyout-origin').split(' ').map(parseFloat);
+    const end=Math.min(innerWidth-12,Math.max(12+box.width,icon.right));
+    return [box.left+start.e-icon.left,box.top+start.f-icon.top,
+      box.width*start.a-icon.width,box.height*start.d-icon.height,box.right-end,
+      box.left+ox-icon.left-icon.width/2,box.top+oy-icon.top-icon.height/2];
+  });
+  assert(delta.every(d=>Math.abs(d)<2),'diagnostics must open from the chevron and align to its end '+JSON.stringify(delta));
+}
+
+check('chat about and settings keep the viewport at the pane edge and deliver Web Vitals on pagehide', async page=>{
+  await openHost(page,'/settings/about');
+  for (const [path, selector, width] of [
+    ['/settings/about','[data-settings-group="项目信息"]',920],
+    ['/settings','section[aria-label="当前账户"]',960],
+    ['/settings/profile','[data-settings-group="账户资料"]',960],
+    ['/settings/privacy','[data-settings-group="Sentry 遥测"]',960],
+    ['/settings/security','[data-settings-group="服务器验证"]',960],
+    ['/settings/appearance','[data-settings-group="外观模式"]',960],
+  ]) {
+    if (path!=='/settings/about') await page.evaluate(path=>window.go(path),path);
+    const column=page.locator('[data-settings-content]').filter({has:page.locator(selector)});
+    await column.waitFor();
+    const bounds=await column.evaluate(el=>{
+      const pane=el.parentElement;
+      const rect=el.getBoundingClientRect();
+      const viewport=pane.getBoundingClientRect();
+      return {edge:pane.parentElement.getBoundingClientRect().right-viewport.right,
+        width:rect.width, left:rect.left-viewport.left, right:viewport.left+pane.clientWidth-rect.right,
+        overflow:pane.scrollWidth-pane.clientWidth};
+    });
+    assert(Math.abs(bounds.edge)<1 && bounds.width===width && bounds.left>100 &&
+      Math.abs(bounds.left-bounds.right)<1 && bounds.overflow<2,path+' '+JSON.stringify(bounds));
+  }
+  const request=page.waitForRequest(req=>req.url().includes('/api/42/envelope/') &&
+    req.postData()?.includes('"transaction":"web.vitals"'));
+  const {fcp,ttfb}=await page.evaluate(()=>{
+    const fcp=performance.getEntriesByName('first-contentful-paint','paint')[0]?.startTime;
+    const ttfb=performance.getEntriesByType('navigation')[0]?.responseStart;
+    window.dispatchEvent(new Event('pagehide'));
+    return {fcp,ttfb};
+  });
+  const raw=(await request).postData();
+  const event=JSON.parse(raw.split('\n')[2]);
+  strictEqual(event.tags.surface,'chat-web');
+  assert(fcp>0 && !raw.includes('https://fixture.test/'));
+  strictEqual(event.measurements.fcp.value,fcp);
+  // A routed document can have responseStart=0 in WebKit. web-vitals excludes that sample.
+  strictEqual(event.measurements.ttfb?.value,ttfb>0 ? ttfb : undefined);
+}, {viewport:{width:1800,height:580}});
+
+check('chat about identifies the build and respects local Sentry choices across reloads', async page=>{
+  const envelopes = [];
+  page.on('request',req=>{
+    if (req.url().startsWith('https://fixture.test/api/42/envelope/')) envelopes.push(req.postData());
+  });
+  await openHost(page,'/settings/about');
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const build=readBuild(fileURLToPath(new URL('..',import.meta.url)));
+  await page.getByText('版本 '+build.display,{exact:true}).waitFor();
+  strictEqual(await page.getByRole('link',{name:'QQ 群'}).getAttribute('href'),'https://qm.qq.com/q/n3qfQcibia');
+  strictEqual(await page.getByRole('link',{name:'项目主页'}).getAttribute('href'),'https://github.com/kanadex/closechat');
+  const developers=page.locator('[data-settings-group="开发者"] a');
+  strictEqual(await developers.count(),3);
+  const aligned=await developers.evaluateAll(links=>links.every(link=>{
+    const [avatar,text,mark]=Array.from(link.children).map(el=>el.getBoundingClientRect());
+    return avatar.width===48 && avatar.right<text.left && mark.left>text.right &&
+      Math.abs(avatar.y+avatar.height/2-mark.y-mark.height/2)<1 && Math.abs(mark.right-link.getBoundingClientRect().right)<1;
+  }));
+  assert(aligned,'developer avatar, label and service mark must share one row');
+  strictEqual(await page.locator('[data-settings-group="贴纸美术"] a').count(),3);
+  await button('查看诊断信息').click({position:{x:20,y:20}});
+  const dialog=page.getByRole('dialog');
+  await page.getByText('Copyright © 2026 kanadex',{exact:true}).waitFor();
+  const area=dialog.getByRole('textbox',{name:'诊断文本'});
+  await page.waitForFunction(()=>document.querySelector('textarea[aria-label="诊断文本"]')?.value.includes('SentryUid: '));
+  const visible=await area.inputValue();
+  assert(visible.includes('ReactVersion: ') && !/^App/m.test(visible));
+  assert(visible.startsWith('WebVersion: '+build.display+'\nPackageVersion: '+build.version));
+  assert(visible.includes('SentrySdkEnabled: True') && visible.includes('WebSurface: chat-web'));
+  assert(!visible.includes('AdminServer.') && !visible.includes('publickey'));
+  assert(await area.evaluate(el=>el.readOnly && el.wrap==='off' && el.scrollHeight>el.clientHeight));
+  const buttons=await dialog.getByRole('button').evaluateAll(items=>items.map(el=>el.getBoundingClientRect().top));
+  assert(buttons.length===3 && Math.max(...buttons)-Math.min(...buttons)<1,'diagnostic toolbar must stay aligned');
+  await assertDiagnosticAnchor(page);
+  if (process.argv.includes('--about-only')) await page.screenshot({path:'.local/diagnosis-mobile.png',scale:'css'});
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+    writeText: async text => { window.reportText=text; },
+  }}));
+  await button('复制诊断信息').click();
+  const report=await page.evaluate(()=>window.reportText);
+  strictEqual(report,visible,'clipboard and read-only report must be identical');
+  const errorRequest=page.waitForRequest(req=>req.url().includes('/api/42/envelope/') &&
+    req.postData()?.includes('"type":"event"'));
+  await page.evaluate(()=>window.dispatchEvent(new ErrorEvent('error',{error:new TypeError('do-not-upload-fixture-body')})));
+  const raw=(await errorRequest).postData();
+  const errorPayload=JSON.parse(raw.split('\n')[2]);
+  assert(!raw.includes('do-not-upload-fixture-body') && !raw.includes('https://fixture.test/'));
+  strictEqual(errorPayload.tags.surface,'chat-web');
+  strictEqual(errorPayload.release,build.release);
+  strictEqual(errorPayload.exception.values[0].type,'TypeError');
+  await button('刷新').click();
+  await page.waitForFunction(value=>document.querySelector('textarea[aria-label="诊断文本"]')?.value!==value,visible);
+  await page.waitForFunction(id=>document.querySelector('textarea[aria-label="诊断文本"]')?.value.includes('SentryLastErrorEventId: '+id),errorPayload.event_id);
+  assert(envelopes.some(s=>s.includes('"type":"session"')));
+  assert(envelopes.every(s=>!s.includes('Fixture') && !s.includes('publickey')));
+  await button('关闭').click();
+  await dialog.waitFor({state:'hidden'});
+  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='查看诊断信息',null,{timeout:1500});
+  await button('查看诊断信息').locator(':scope > span:last-child').click();
+  await area.waitFor();
+  await assertDiagnosticAnchor(page);
+  await button('关闭').click();
+  await dialog.waitFor({state:'hidden'});
+  await button('查看诊断信息').press('Enter');
+  await area.waitFor();
+  await assertDiagnosticAnchor(page);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  await button('复制群号').click();
+  strictEqual(await page.evaluate(()=>window.reportText),'957371760');
+  await page.evaluate(()=>window.go('/settings/privacy'));
+  for(const label of ['错误报告','性能追踪','会话健康度']) {
+    const control=page.getByRole('switch',{name:label,exact:true});
+    await control.waitFor();
+    assert(await control.isChecked());
+    await control.press('Space');
+    assert(!(await control.isChecked()));
+  }
+  strictEqual(await page.evaluate(()=>localStorage.getItem('closechat.telemetry.chat-web.uid')),null);
+  const count=envelopes.length;
+  await page.goto('https://fixture.test/settings/about');
+  await button('查看诊断信息').click();
+  await page.waitForFunction(()=>document.querySelector('textarea[aria-label="诊断文本"]')?.value.includes('SentryConfigStatus: ready'));
+  const disabled=await area.inputValue();
+  assert(disabled.includes('SentryTelemetryEnabled: False') && disabled.includes('SentrySdkEnabled: False') && !disabled.includes('SentryUid:'));
+  strictEqual(envelopes.length,count);
+}, phone);
 
 check('admin console holds account identity, config drafts and responsive routes', async page => {
   const dir = mkdtempSync(join(tmpdir(),'closechat-console-'));
@@ -854,6 +1013,11 @@ check('admin console holds account identity, config drafts and responsive routes
       const body = request.postDataJSON() ?? {};
       let data;
       if (path === '/me') data = {actor};
+      else if (path === '/diagnostics') data={version:'0.1.0-Soule',release:'clct-fixture',runtime:'v24',platform:'linux',osRelease:'6',arch:'x64',
+        uptime:121,memory:{rss:83886080,heapUsed:1024,heapTotal:2048,external:4096},startupDurationMs:32,stages:[{stage:'listener',ms:32}],
+        environment:'development',sdkVersion:'10',enabled:true,configured:true,active:true,uid:'service-fixture',
+        errors:true,performance:true,sessions:true,tracesSampleRate:0.1,
+        delivery:{accepted:2,failed:0,dropped:0,lastEvent:'',lastResult:'HTTP 200',lastAttemptAt:now}};
       else if (path === '/overview') data = {observedAt:now,management:sample,chat,accounts:2,registrations:1,active:2,invitations:3,remaining:6,grants:1,
         pending:0,backlogLimit:500,uptime:8123,memory:90000000,limiter:'redis',plugins:{installed:2,enabled:1},activity};
       else if (path === '/activity') {
@@ -910,6 +1074,9 @@ check('admin console holds account identity, config drafts and responsive routes
       const overflow = await page.locator('html,main,[data-settings-body],[data-settings-group], [role="dialog"]').evaluateAll(
         nodes=>nodes.filter(node=>node.scrollWidth>node.clientWidth+2).map(node=>[node.tagName,node.getAttribute('aria-label'),node.clientWidth,node.scrollWidth]));
       assert(!overflow.length,'admin overflow at '+width+' '+JSON.stringify(overflow));
+      const insets=await page.locator('[data-settings-body]').evaluateAll(nodes=>nodes.filter(el=>el.clientWidth>0).map(el=>
+        el.parentElement.getBoundingClientRect().right-el.getBoundingClientRect().right));
+      assert(insets.every(inset=>Math.abs(inset)<1),'settings scroll edge at '+width+' '+JSON.stringify(insets));
     };
     const checkFilters = async (name, paired) => {
       const trigger = button(name);
@@ -975,6 +1142,47 @@ check('admin console holds account identity, config drafts and responsive routes
     });
     assert(insets.length===7 && insets.slice(2).every(x=>x.left===insets[0].left && x.top===insets[0].top &&
       x.rounded==='0px' && x.icons===2),'grouped settings geometry '+JSON.stringify(insets));
+    await link('关于 CloseChat').click();
+    await page.getByText('常用链接',{exact:true}).waitFor();
+    await responsive(1680);
+    const geometry=await page.locator('[data-settings-group="项目信息"]').evaluate(el=>{
+      const pane=el.closest('[data-settings-body]');
+      const frame=pane.getBoundingClientRect();
+      const content=el.getBoundingClientRect();
+      return {right:frame.right,edge:pane.parentElement.getBoundingClientRect().right,
+        width:content.width,center:(content.left+content.right)/2-frame.left-pane.clientWidth/2,
+        overflow:pane.scrollHeight>pane.clientHeight,margin:frame.right-content.right};
+    });
+    assert(Math.abs(geometry.right-geometry.edge)<1 && geometry.overflow && geometry.margin>100 &&
+      Math.abs(geometry.center)<1 && Math.abs(geometry.width-872)<1,'full-width settings scroller and centered content '+JSON.stringify(geometry));
+    if (process.argv.includes('--about-only')) {
+      await page.screenshot({path:'.local/project-desktop.png'});
+      await page.locator('[data-settings-group="鸣谢"]').scrollIntoViewIfNeeded();
+      await page.screenshot({path:'.local/about-desktop.png'});
+    }
+    const pane=page.locator('[data-settings-group="项目信息"]').locator('xpath=ancestor::*[@data-settings-body]');
+    await pane.evaluate(el=>el.scrollTop=0);
+    const bounds=await pane.boundingBox();
+    await page.mouse.move(bounds.x+bounds.width-36,bounds.y+120);
+    await page.mouse.wheel(0,200);
+    await page.waitForFunction(()=>document.querySelector('[data-settings-group="项目信息"]').closest('[data-settings-body]').scrollTop>0);
+    await button('查看诊断信息').click();
+    await page.waitForFunction(()=>document.querySelector('textarea[aria-label="诊断文本"]')?.value.includes('AdminServer.SentryUid: service-fixture'));
+    const text=await page.getByRole('textbox',{name:'诊断文本'}).inputValue();
+    assert(text.includes('WebSurface: admin-web') && text.includes('AdminServer.SentryLastResult: HTTP 200'));
+    assert(text.includes('ChatServer[0].Connections: 12') && text.includes('AdminServer.ResidentMemory: 80.00 MiB (83886080 Bytes)'));
+    assert(!text.includes('never-display') && !text.includes('WebSocketState:'));
+    await assertDiagnosticAnchor(page);
+    if (process.argv.includes('--about-only')) await page.screenshot({path:'.local/diagnosis-admin.png'});
+    await responsive(320);
+    await button('关闭').click();
+    await page.getByRole('dialog').waitFor({state:'hidden'});
+    await responsive(1260);
+    await link('隐私与遥测').click();
+    const reportErrors=page.getByRole('switch',{name:'错误报告',exact:true});
+    await reportErrors.press('Space');
+    assert(!(await reportErrors.isChecked()));
+    strictEqual(await page.evaluate(()=>localStorage.getItem('closechat.telemetry.chat-web')),null);
     await link('用户活跃').click();
     await page.getByText('≥ 3',{exact:true}).waitFor();
     await page.getByRole('slider',{name:'活跃账号每日趋势'}).press('Home');
@@ -3102,6 +3310,7 @@ let contractsRun = 0;
 
 async function runEngine(engine, browser) {
   for (const { name, run, options } of checks) {
+    if (process.argv.includes('--about-only') && !/^(chat about|admin console)/.test(name)) continue;
     if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;
     const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
     const page = await context.newPage();
@@ -3139,4 +3348,4 @@ try {
   console.log('skip webkit · ' + (error instanceof Error ? error.message.split('\n')[0] : String(error)));
 }
 if (failures.length) { console.error('\n' + failures.join('\n')); process.exitCode = 1; }
-else console.log('\n' + contractsRun + ' fixture contracts hold (' + checks.length + ' per engine)');
+else console.log('\n' + contractsRun + ' fixture contracts hold (' + (process.argv.some(arg=>arg.endsWith('-only')) ? 'filtered' : checks.length+' per engine') + ')');

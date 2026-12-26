@@ -82,8 +82,9 @@ export async function prepare({survivor,base,mark}) {
       const layout=await survivor.locator(target).evaluate(async frame=>{
         await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
         const body=frame.closest('[data-settings-body]');
-        const css=getComputedStyle(body);
-        return {available:body.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight),
+        const column=frame.closest('[data-settings-content]');
+        const css=getComputedStyle(column);
+        return {viewport:body.clientWidth,available:column.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight),
           width:frame.parentElement.clientWidth,height:frame.parentElement.clientHeight};
       });
       const inside=await veilSurface.locator('body').evaluate(node=>({
@@ -92,6 +93,7 @@ export async function prepare({survivor,base,mark}) {
       }));
       const sizes=JSON.stringify({width,layout,inside});
       mark('mobile credential page '+sizes);
+      assert.ok(Math.abs(layout.viewport-width)<=1 && Math.abs(layout.available-(width-24))<=1,sizes);
       assert.ok(Math.abs(layout.width-layout.available)<=1 && Math.abs(inside.width-layout.width)<=1,sizes);
       assert.ok(inside.right<=inside.width+1 && inside.content<=inside.height+1 && inside.bottom<=inside.height+1,sizes);
       // In a clipped remote frame a button can pass hit testing without being
@@ -241,7 +243,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
         const end=frame.getBoundingClientRect();
         const gap=body.getBoundingClientRect().bottom-end.bottom;
         body.scrollTop=0;
-        return {moved:start-end.top,gap,padding:parseFloat(getComputedStyle(body).paddingBottom)};
+        return {moved:start-end.top,gap,padding:parseFloat(getComputedStyle(frame.closest('[data-settings-content]')).paddingBottom)};
       });
       assert.ok(bounds.moved>0 && Math.abs(bounds.gap-bounds.padding)<=1,'settings body scrolls through both insets');
       assert.ok(await passkeySurface.locator('body').evaluate(node=>node.getBoundingClientRect().height<=innerHeight+1));

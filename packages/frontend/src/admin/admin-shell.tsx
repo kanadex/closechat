@@ -20,7 +20,7 @@ export const SIDEBAR_WIDTH = 260;
 export const SIDEBAR_COLLAPSED_WIDTH = 62;
 const COLLAPSE_KEY = 'closechat-admin-nav-collapsed';
 const DESKTOP_QUERY = '(min-width: 721px)';
-const TAB_SEGMENTS = ['overview', 'activity', 'environment', 'users', 'invitations', 'grants', 'audit', 'plugins', 'logs'] as const;
+const TAB_SEGMENTS = ['overview', 'activity', 'environment', 'users', 'invitations', 'grants', 'audit', 'plugins', 'logs', 'privacy', 'about'] as const;
 
 export type AdminTab = (typeof TAB_SEGMENTS)[number];
 
@@ -136,6 +136,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
   </AppMenu>;
   const sections: [string, AdminTab[]][] = [
     ['工作台', ['overview','activity']], ['账号与访问', ['users', 'invitations', 'grants']], ['服务与运维', ['environment', 'plugins', 'logs', 'audit']],
+    ['设置', ['privacy','about']],
   ];
   const navigation = <nav className={styles.nav} aria-label="管理导航">
     {sections.map(([label, keys], index) => <div key={label} role="group" aria-label={label} style={{display:'grid',gap:2}}>

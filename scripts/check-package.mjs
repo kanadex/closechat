@@ -2,7 +2,7 @@
 // operator's CLOSECHAT_ROOT, endpoints, .env or keys. No database is opened.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -47,10 +47,22 @@ async function refusedBoot(file) {
 try {
   extract();
   for (const path of ['.env','.local','node_modules','packages/api-server/src']) assert.ok(!existsSync(join(root,path)),path);
-  for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md']) {
+  for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md', 'sentry.json', 'docs/PRIVACY.md', 'docs/TERMS.md', 'docs/operations/SENTRY.md']) {
     assert.equal(read(file), readFileSync(new URL('../' + file, import.meta.url), 'utf8'), file);
   }
   const releaseManifest = JSON.parse(read('package.json'));
+  assert.equal(releaseManifest.clctBuild.version, version);
+  assert.ok(releaseManifest.clctBuild.release.startsWith('closechat@' + version));
+  assert.ok(read('licenses/sentry-core.txt').includes('MIT'));
+  assert.ok(read('licenses/web-vitals.txt').includes('Apache License'));
+  assert.ok(read('licenses/lobe-icons.txt').includes('LobeHub'));
+  for (const output of ['dist','dist-admin']) {
+    const assets = 'packages/frontend/' + output + '/assets';
+    const scripts = readdirSync(join(root,assets)).filter(name=>name.endsWith('.js'));
+    for (const value of [releaseManifest.clctBuild.display,releaseManifest.clctBuild.release]) {
+      assert.ok(scripts.some(name=>read(assets+'/'+name).includes(value)),output+' 版本不一致 '+value);
+    }
+  }
   assert.equal(releaseManifest.license, 'GPL-3.0-only');
   assert.equal(JSON.parse(read('packages/shared/package.json')).license, 'LGPL-3.0-only');
   const commands = Object.keys(releaseManifest.scripts).sort();
