@@ -8,7 +8,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import type { Redis } from 'ioredis';
 import { calendarDay, localDayStart, resolveTimeZone } from '@closechat/shared/time-format';
-import type { ActivityCalendar } from '@closechat/shared/profile';
+import type { ActivityCalendar, ConversationActivity } from '@closechat/shared/profile';
 import { DirectoryError } from '../clct.notices.ts';
 import { readableBy } from '../plugins/loader.ts';
 
@@ -422,15 +422,21 @@ export function activitySummary(values: Counts, minutes: number, flags: number) 
   return { count, level, historical, partial:historical>0 };
 }
 
-async function visibleConversations(db: PoolConnection, pool: Pool, viewer: string, account: string, start: number) {
+async function visibleConversations(db: PoolConnection, pool: Pool, viewer: string, account: string,
+  start: number): Promise<ConversationActivity[]> {
   const own = viewer===account;
-  // Aggregate before looking up a display identity. A multi-member room must
-  // never be named after one of its members or multiply message counts.
+  // The current store creates direct conversations only. Reject broken pairs before
+  // aggregation. The viewer controls access, the subject determines the counterpart.
   const [items] = await db.execute<RowDataPacket[]>(`WITH eligible AS (
-      SELECT c.conversation_id,me.account_id
+      SELECT c.conversation_id,me.account_id,partner.account_id counterpart_id
       FROM conversation_members me JOIN conversation_members subject USING(conversation_id)
       JOIN conversations c USING(conversation_id)
+      JOIN conversation_members partner ON partner.conversation_id=c.conversation_id
+        AND partner.account_id<>subject.account_id
       WHERE me.account_id=UUID_TO_BIN(?) AND subject.account_id=UUID_TO_BIN(?) AND c.chat_type='cloud'
+        AND NOT EXISTS (SELECT 1 FROM conversation_members extra
+          WHERE extra.conversation_id=c.conversation_id
+            AND extra.account_id NOT IN (subject.account_id,partner.account_id))
     ), visible AS (
       SELECT m.conversation_id,
         COUNT(DISTINCT IF(m.system_kind IS NULL,m.seq,NULL)) messages,
@@ -446,20 +452,25 @@ async function visibleConversations(db: PoolConnection, pool: Pool, viewer: stri
         ${readableBy(pool,'me.account_id')}
       GROUP BY m.conversation_id
     )
-    SELECT BIN_TO_UUID(e.conversation_id) id,
-      IF(COUNT(*)=1,MAX(u.username),'') peer,MAX(v.messages) messages,MAX(v.attachments) attachments,
-      MAX(v.friendships) friendships,MAX(a.read_count) reads_total,MAX(a.added) added,MAX(a.removed) removed
+    SELECT BIN_TO_UUID(e.conversation_id) id, BIN_TO_UUID(u.account_id) counterpart_id, u.username,
+      v.messages,v.attachments,v.friendships,a.read_count reads_total,a.added,a.removed
     FROM eligible e
     LEFT JOIN visible v USING(conversation_id)
     LEFT JOIN activity_context a ON a.conversation_id=e.conversation_id AND a.account_id=UUID_TO_BIN(?)
       AND a.zone=? AND a.day_ms=? AND ?=1
-    JOIN conversation_members other ON other.conversation_id=e.conversation_id AND other.account_id<>UUID_TO_BIN(?)
-    LEFT JOIN users u ON u.account_id=other.account_id AND u.status='active'
+    LEFT JOIN users u ON u.account_id=e.counterpart_id AND u.account_id<>e.account_id AND u.status='active'
     WHERE v.conversation_id IS NOT NULL OR a.conversation_id IS NOT NULL
-    GROUP BY e.conversation_id ORDER BY messages DESC,id`,
-  [viewer,account,viewer,start,localDayStart(start,1),account,viewer,account,zone,start,Number(own),viewer]);
-  return items.map(row=>({
-    id:String(row.id), peer:String(row.peer??''), messages:Number(row.messages), attachments:Number(row.attachments),
+    ORDER BY messages DESC,id`,
+  [viewer,account,viewer,start,localDayStart(start,1),account,viewer,account,zone,start,Number(own)]);
+  return items.map((row): ConversationActivity => ({
+    id: String(row.id),
+    target: {
+      kind: 'direct',
+      counterpart: !own ? 'viewer' : row.counterpart_id
+        ? {accountId: String(row.counterpart_id), username: String(row.username)}
+        : null,
+    },
+    messages:Number(row.messages), attachments:Number(row.attachments),
     added:Math.max(Number(row.friendships),Number(row.added)), removed:Number(row.removed), reads:Number(row.reads_total),
   }));
 }

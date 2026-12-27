@@ -544,7 +544,10 @@ test('schema source is replayable and supports registration transactions', async
         assert.equal(visible.conversations.length,1);
         assert.equal(visible.conversations[0]?.id,shared);
         assert.equal(visible.conversations[0]?.messages,1);
-        assert.equal(visible.conversations[0]?.peer,alias+'0');
+        const recipient = {kind:'direct',counterpart:'viewer'};
+        assert.deepEqual(visible.conversations[0]?.target,recipient);
+        assert.equal(JSON.stringify(visible).includes(alias),false);
+        assert.equal(JSON.stringify(visible).includes('Fixture'),false);
         assert.equal(JSON.stringify(visible).includes(other),false);
         assert.equal(JSON.stringify(visible).includes(alias+'2'),false);
         const db = await business.getConnection();
@@ -553,9 +556,18 @@ test('schema source is replayable and supports registration transactions', async
           await recordDelta(db,target,at,{removed:1},other);
           await drainActivity(business,randomUUID(),now);
           const ownDay = (await readCalendar(business,target,target,year,date)).detail!;
-          assert.equal(ownDay.conversations.find(row=>row.id===shared)?.reads,4);
-          assert.equal(ownDay.conversations.find(row=>row.id===other)?.removed,1);
+          const direct = ownDay.conversations.find(row=>row.id===shared)!;
+          assert.deepEqual(direct.target,{kind:'direct',counterpart:{accountId:viewer,username:alias+'1'}});
+          assert.equal(direct.reads,4);
+          const removed = ownDay.conversations.find(row=>row.id===other)!;
+          assert.deepEqual(removed.target,{kind:'direct',counterpart:{accountId:hidden,username:alias+'2'}});
+          assert.equal(removed.removed,1);
           assert.equal((await calendar()).detail?.conversations[0]?.reads,0);
+          await db.execute('INSERT INTO conversation_members(conversation_id,account_id) VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?))',
+            [shared,hidden]);
+          assert.deepEqual((await calendar()).detail?.conversations,[]);
+          await db.execute('DELETE FROM conversation_members WHERE conversation_id=UUID_TO_BIN(?) AND account_id=UUID_TO_BIN(?)',
+            [shared,hidden]);
           await db.execute(`INSERT INTO plugin_guards(account_id,conversation_id,seq,plugin_id)
             VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),1,'fixture.calendar')`,[viewer,shared]);
           assert.deepEqual((await calendar()).detail?.conversations,[]);

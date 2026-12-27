@@ -799,12 +799,20 @@ async function openHost(page, path, adminRoute) {
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
           device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}}));
         api.directory = async () => window.communityData;
+        window.activityPeople = (viewer, peer) => {
+          sessionStore.set(s=>({...s,profile:{...s.profile,avatar:viewer}}));
+          conversationsStore.set(s=>({...s,conversations:[{
+            conversation_id:'one',peer_account_id:'peer-id',peer_username:'peer',
+            peer_nickname:'聊天列表里的名字',peer_avatar:peer
+          }]}));
+        };
         if (location.pathname === '/fixture-search') {
           tabResume.visit(sessionStore.get().identity.session_id,location.pathname);
           api.search = async () => window.searchData;
         }
-        api.profileOf = async () => ({username:'peer', nickname:'星野', bio:'在这里记录生活。', presence:'offline',
-          joinedAt:'2025-12-18T12:00:00Z',relationship:'friend',avatar:null,homepageAvailable:true,display:window.displayPacket});
+        api.profileOf = async username => ({username, nickname:'星野', bio:'在这里记录生活。', presence:'offline',
+          joinedAt:'2025-12-18T12:00:00Z',relationship:username==='fixture'?'self':'friend',avatar:null,
+          homepageAvailable:true,display:window.displayPacket});
         adminApi.pluginSchema = async () => ({
           version:'1.0.0',digest:'fixture-plan',packageHash:'fixture-package',blockers:[],
           actions:[{table:'records',sql:'CREATE TABLE fixture_records (id INTEGER)'}],
@@ -821,6 +829,8 @@ async function openHost(page, path, adminRoute) {
         if (path==='/fixture-table') return <PluginDatabasePage ready actor={{is_root:true}} bundle={{...bundle,
           storage:{tables:[{name:'records',scope:'account',columns:[{name:'id',type:'string'}],primary:['id']}]}}}/>;
         if (path==='/fixture-profile') return <ProfilePage authenticated username="peer"/>;
+        if (path==='/fixture-owner') return <ProfilePage authenticated username="fixture"/>;
+        if (path.startsWith('/messages/')) return null;
         if (path.startsWith('/friends')) return <main style={{height:'100dvh',display:'flex',flexDirection:'column'}}>
           <FriendsPage path={path}/></main>;
         if(path === '/reading') return <Reading/>;
@@ -1215,10 +1225,17 @@ check('community views use the shared panel, birthday chooser, activity calendar
     if(count && i%5) days.push({date:new Date(Date.UTC(year,0,i+1)).toISOString().slice(0,10),count,
       level:count<4?1:count<12?2:3,partial:i===2});
   }
+  const viewerImage = 'data:image/png;base64,'+(await sharp({create:{
+    width:24,height:24,channels:3,background:'#1274ac',
+  }}).png().toBuffer()).toString('base64');
+  const peerImage = 'data:image/png;base64,'+(await sharp({create:{
+    width:24,height:24,channels:3,background:'#964423',
+  }}).png().toBuffer()).toString('base64');
+  await page.evaluate(([viewer,peer])=>window.activityPeople(viewer,peer),[viewerImage,peerImage]);
+  const direct = {id:'one',target:{kind:'direct',counterpart:'viewer'},messages:3,attachments:1,added:1,reads:0,removed:0};
+  const group = {id:'two',target:{kind:'group',title:'开发交流群'},messages:1,attachments:0,added:0,reads:0,removed:0};
   const calendar={year,firstYear:year-1,today:year+'-12-31',days,
-    detail:{date,private:true,privateCount:3,conversations:[
-      {id:'one',peer:'fixture',messages:3,attachments:1,added:1,reads:0,removed:0},
-      {id:'two',peer:'misty',messages:1,attachments:0,added:0,reads:0,removed:0}]}};
+    detail:{date,private:true,privateCount:3,conversations:[direct,group]}};
   const display=sealMessage(Buffer.alloc(256,5),encodePlaintext({
     salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0,
   },Buffer.from(JSON.stringify({gender:'female',monthDay:'02-29',zodiac:'双鱼座',region:'星河'}))),'server-to-client').toString('base64');
@@ -1246,15 +1263,34 @@ check('community views use the shared panel, birthday chooser, activity calendar
   await checkProfile(192);
   if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-profile.png',animations:'disabled'});
   await page.setViewportSize({width:320,height:780});
-  const tile=button(date+' · 9 次活动');
+  const total = days.reduce((sum,day)=>sum+day.count,0);
+  await page.getByText(year+' 年活跃 '+days.length+' 天，至少有 '+total+' 次活动',{exact:true}).waitFor();
+  const tile=button(year+'年1月1日有 9 次活动');
   await tile.hover();
   await page.getByRole('tooltip').filter({hasText:'9 次活动'}).waitFor();
   assert(await tile.getAttribute('title')===null,'calendar used browser tooltip');
   await tile.click();
   await page.getByText('3 次私有活动',{exact:true}).waitFor();
-  await page.getByText('发送消息 · 4 条',{exact:true}).waitFor();
-  await button('打开会话 misty').waitFor();
+  await page.getByText('发送了 4 条消息',{exact:true}).waitFor();
+  const action = (kind,label) => page.locator('[data-activity-kind="'+kind+'"]')
+    .getByRole('button',{name:label+'，打开会话',exact:true});
+  const expectAvatar = async (kind,label,src) => {
+    const destination = action(kind,label);
+    await destination.waitFor();
+    if (src) {
+      const avatar=destination.locator('img');
+      await avatar.waitFor();
+      strictEqual(await avatar.getAttribute('src'),src);
+    } else strictEqual(await destination.locator('img').count(),0);
+  };
+  await expectAvatar('messages','发给你',viewerImage);
+  await expectAvatar('attachments','发给你',viewerImage);
+  await expectAvatar('added','与你成为好友',viewerImage);
+  await expectAvatar('messages','发送至 开发交流群',null);
+  assert(!(await page.locator('ol').innerText()).includes('聊天列表里的名字'),'viewer-relative label in activity');
+  assert(!(await page.locator('[data-settings-group="年度活动"]').innerText()).includes('·'),'unexpected separator');
   if (process.argv.includes('--navigation-preview')) {
+    await page.locator('[data-settings-group="年度活动"]').evaluate(node=>node.scrollIntoView({block:'start'}));
     await page.screenshot({path:'.local/diagnosis-activity-mobile.png',animations:'disabled'});
     await page.setViewportSize({width:1120,height:1000});
     await tile.hover();
@@ -1262,18 +1298,47 @@ check('community views use the shared panel, birthday chooser, activity calendar
     await page.screenshot({path:'.local/diagnosis-activity.png',animations:'disabled'});
     await page.setViewportSize({width:320,height:780});
   }
-  assert(await button('打开会话 fixture').count()===3 && !(await page.locator('[data-activity-kind="reads"]').count()),
-    'conversation activity omitted attribution or showed a zero action');
+  assert(!await page.locator('[data-activity-kind="reads"],[data-activity-kind="removed"]').count(),
+    'private reading or friendship removal appeared on visitor timeline');
   await tile.focus();
   await page.keyboard.press('ArrowDown');
-  await page.getByRole('tooltip').filter({hasText:year+'-01-02 · 没有活动'}).waitFor();
+  await page.getByRole('tooltip').filter({hasText:year+'年1月2日没有活动'}).waitFor();
   assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth+1),'activity page overflow');
   const count=await page.locator('[data-activity-calendar] button').count();
   assert(count===(Date.UTC(year+1,0,1)-Date.UTC(year,0,1))/86400000,'calendar date count');
-  await visit('/fixture-profile',{year,firstYear:year,today:year+'-12-31',hidden:true,days:[]});
-  await button(year+'-01-02 · 没有活动').click();
+  await action('messages','发给你').click();
+  await page.waitForURL(url=>url.pathname==='/messages/one');
+  const owner = {...calendar,detail:{date,private:false,privateCount:0,
+    own:{messages:3,attachments:1,added:1,removed:1,reads:3,minutes:0,historical:0},
+    conversations:[{...direct,target:{kind:'direct',counterpart:{accountId:'peer-id',username:'peer'}},
+      removed:1,reads:3}]}};
+  await visit('/fixture-owner',owner);
+  await tile.click();
+  await expectAvatar('messages','发给 peer',peerImage);
+  await expectAvatar('attachments','发给 peer',peerImage);
+  await expectAvatar('reads','来自 peer',peerImage);
+  await expectAvatar('added','与 peer 成为好友',peerImage);
+  await expectAvatar('removed','与 peer 解除好友关系',peerImage);
+  if (process.argv.includes('--navigation-preview')) {
+    await page.locator('[data-settings-group="年度活动"]').evaluate(node=>node.scrollIntoView({block:'start'}));
+    await page.screenshot({path:'.local/diagnosis-activity-owner.png',animations:'disabled'});
+  }
+  const nextDay=year+'-01-03';
+  const fallback={...calendar,detail:{...calendar.detail,date:nextDay,conversations:[
+    {...direct,target:{kind:'direct',counterpart:{accountId:'different',username:'other'}}},
+    {...group,target:undefined,peer:'legacy-peer'},
+    {...direct,id:'gone',target:{kind:'direct',counterpart:null},messages:0,added:0},
+  ]}};
+  await visit('/fixture-owner',fallback);
+  await button(year+'年1月3日至少有 16 次活动').click();
+  await expectAvatar('messages','发给 other',null);
+  await expectAvatar('messages','查看会话',null);
+  await expectAvatar('attachments','查看会话',null);
+  assert(!(await page.locator('ol').innerText()).includes('legacy-peer'));
+  await visit('/fixture-owner',{year,firstYear:year,today:year+'-12-31',hidden:true,days:[]});
+  await tile.click();
   await page.locator('[data-activity-calendar]').waitFor({state:'detached'});
-  assert(!await button('打开会话 fixture').count(),'hidden heatmap retained the previous activity');
+  assert(!await action('messages','发给 other').count(),'hidden heatmap retained the previous activity');
   const long = '我们之前在开源社区见过。'.repeat(10);
   const entries = Array.from({length:28},(_,i)=>({
     username:i ? 'peer'+i : 'very-long-name-for-a-narrow-screen',account_id:'u'+i,

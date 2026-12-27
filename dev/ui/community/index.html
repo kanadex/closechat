@@ -256,6 +256,7 @@
     if(full){
       const years=document.createElement('select');
       for(let y=2026;y>=2021;y--) years.add(new Option(y,y));
+      const summary=document.createElement('p');
       const cal=document.createElement('div');
       cal.className='calendar';
       const detail=document.createElement('section');
@@ -267,22 +268,27 @@
       access.setAttribute('aria-label','查看身份');
       for(const label of ['本人','共享会话','其他访客','关闭热力图']) access.add(new Option(label,label));
       access.selectedIndex=name==='Me'?0:1;
-      body.append(years,access,cal,detail,hint);
+      body.append(years,access,summary,cal,detail,hint);
       access.onchange=()=>{
         const hidden=access.selectedIndex===3 || (!switches[3] && access.selectedIndex!==0);
         showDetails(access.selectedIndex===0?2:access.selectedIndex===1 && state.value!=='非好友'?1:0);
-        years.hidden=cal.hidden=detail.hidden=hidden;
+        years.hidden=summary.hidden=cal.hidden=detail.hidden=hidden;
+        hint.hidden=true;
         if(!hidden)years.onchange();
       };
       years.onchange=()=>{
         const grid=document.createElement('div');
         grid.className='grid';
         const year=Number(years.value);
+        let activeDays=0, annualCount=0;
+        const contacts=['Aster','Mira','June'].filter(peer=>peer!==name);
         for(let d=new Date(year,0,1);d.getFullYear()===year;d.setDate(d.getDate()+1)){
-          const day=d.toLocaleDateString();
+          const day=d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日';
           const value=(d.getMonth()*13+d.getDate())%5;
           const total=value*4;
-          const label=day+' · '+(total ? total+' 次活动' : '没有活动');
+          if(total)activeDays++;
+          annualCount+=total;
+          const label=day+(total ? '有 '+total+' 次活动' : '没有活动');
           const cell=button(grid,'',()=>{
             for(const tile of grid.querySelectorAll('[aria-pressed]'))tile.removeAttribute('aria-pressed');
             cell.setAttribute('aria-pressed','true');
@@ -294,11 +300,12 @@
             const events=document.createElement('div');
             events.className='events';
             const own=access.selectedIndex===0;
-            const peers=own?[['Aster',value*2],['Mira',value]]:access.selectedIndex===1?[['Aster',value*2]]:[];
-            if(peers.length)events.append('发送消息');
+            const peers=own?[[contacts[0],value*2],[contacts[1],value]]:access.selectedIndex===1?[[name,value*2]]:[];
+            const sent=peers.reduce((sum,x)=>sum+x[1],0);
+            if(sent)events.append('发送了 '+sent+' 条消息');
             for(const [peer,n] of peers){
               const item=document.createElement('div');
-              button(item,peer,()=>card(peer,true));
+              button(item,own?'发给 '+peer:'发给你',()=>card(peer,true));
               item.append(n+' 条');
               const meter=document.createElement('meter');
               meter.max=total;
@@ -307,7 +314,7 @@
               events.append(item);
             }
             const more=document.createElement('div');
-            more.textContent=own?'发送附件 · '+value+' 个':(total-peers.reduce((sum,x)=>sum+x[1],0))+' 次私有活动';
+            more.textContent=own?'发送了 '+value+' 个附件':(total-sent)+' 次私有活动';
             events.append(more);
             detail.append(events);
           });
@@ -323,6 +330,7 @@
           if(!grid.firstElementChild)cell.style.gridRow=String(d.getDay()+1);
           if(value){cell.dataset.active='';cell.style.setProperty('--heat',value*25+'%')}
         }
+        summary.textContent=year+' 年活跃 '+activeDays+' 天，共有 '+annualCount+' 次活动';
         cal.replaceChildren(grid);
         detail.replaceChildren();
         grid.querySelector('[data-active]')?.click();

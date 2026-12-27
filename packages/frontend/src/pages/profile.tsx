@@ -11,11 +11,11 @@ import {
   AttachRegular, BookOpenRegular, CalendarLtrRegular, ChatRegular, ClockRegular, DeleteRegular, HistoryRegular,
   LockClosedRegular, LocationRegular, MoreHorizontalRegular, PersonAddRegular, PersonDeleteRegular, PersonRegular,
 } from '@fluentui/react-icons';
-import { requestDays, verificationLimit, type ActivityCalendar, type FriendAction } from '@closechat/shared/profile';
+import { requestDays, verificationLimit, type ActivityCalendar, type ActivityTarget, type FriendAction } from '@closechat/shared/profile';
 import { useDocumentTitle, navigate, currentPath, tabResume } from '../router.tsx';
-import { api, describeError, type ProfileView } from '../api.ts';
+import { api, describeError, type Conversation, type ProfileView, type UserProfile } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
-import { conversationsStore, friendsStore, upsertConversation, useStore } from '../stores.ts';
+import { conversationsStore, friendsStore, sessionStore, upsertConversation, useStore } from '../stores.ts';
 import { currentDeviceKey, directory, friendAction, openConversation, openProfileView } from '../secure-projection.ts';
 import { AppDialog, AppDisclosure, AppPopover, AppMenu, ChoiceMenu } from '../surface-motion.tsx';
 import { AvatarView, ConfirmDialog, ErrorState, LoadingState, PageHeader, PresenceBadge, SettingsBody, SettingsGroup } from '../ui.tsx';
@@ -109,32 +109,64 @@ function useProfile(username: string, card: boolean, authenticated: boolean) {
 }
 
 const activityKinds = [
-  { field:'messages', label:'发送消息', unit:'条', Icon:ChatRegular },
-  { field:'attachments', label:'发送附件', unit:'个', Icon:AttachRegular },
-  { field:'reads', label:'阅读消息', unit:'条', Icon:BookOpenRegular },
-  { field:'added', label:'添加好友', unit:'次', Icon:PersonAddRegular },
-  { field:'removed', label:'解除好友关系', unit:'次', Icon:PersonDeleteRegular },
+  { field:'messages', title:(n: number) => `发送了 ${n} 条消息`, unit:'条', Icon:ChatRegular },
+  { field:'attachments', title:(n: number) => `发送了 ${n} 个附件`, unit:'个', Icon:AttachRegular },
+  { field:'reads', title:(n: number) => `阅读了 ${n} 条消息`, unit:'条', Icon:BookOpenRegular },
+  { field:'added', title:(n: number) => `建立了 ${n} 次好友关系`, unit:'次', Icon:PersonAddRegular },
+  { field:'removed', title:(n: number) => `解除了 ${n} 次好友关系`, unit:'次', Icon:PersonDeleteRegular },
 ] as const;
+
+function activityIdentity(target: ActivityTarget | undefined, viewer: UserProfile | null, conversation?: Conversation) {
+  // Older servers sent a viewer-relative peer, which cannot identify the recipient.
+  if (target?.kind === 'group') return {name:target.title || '群聊', avatar:null};
+  if (target?.kind !== 'direct' || !target.counterpart) return {name:'', avatar:null};
+  if (target.counterpart === 'viewer') {
+    return {name:'你', avatar:viewer?.avatar ?? null, initials:viewer?.nickname || viewer?.username};
+  }
+  const { accountId, username } = target.counterpart;
+  const local = conversation?.peer_account_id === accountId ? conversation : undefined;
+  return {name:username, avatar:local?.peer_avatar ?? null};
+}
+
+function activityLabel(field: typeof activityKinds[number]['field'], name: string, target?: ActivityTarget) {
+  if (!name) return '查看会话';
+  if (target?.kind === 'group') {
+    if (field === 'reads') return '在 ' + name + ' 中阅读';
+    return '发送至 ' + name;
+  }
+  const self = target?.kind === 'direct' && target.counterpart === 'viewer';
+  const person = self ? '你' : ' ' + name;
+  switch (field) {
+    case 'messages':
+    case 'attachments': return '发给' + person;
+    case 'reads': return '来自' + person;
+    case 'added': return self ? '与你成为好友' : `与 ${name} 成为好友`;
+    case 'removed': return self ? '与你解除好友关系' : `与 ${name} 解除好友关系`;
+  }
+}
 
 function ActivityTimeline({ detail }: { detail: NonNullable<ActivityCalendar['detail']> }) {
   const styles = useStyles();
   const conversations = useStore(conversationsStore).conversations;
+  const {identity, profile} = useStore(sessionStore);
+  const viewer = profile?.account_id === identity?.account_id ? profile : null;
   const byId = new Map(conversations.map(row=>[row.conversation_id,row]));
   const { own } = detail;
-  const blocks = activityKinds.map(({field,label,unit,Icon})=>{
+  const blocks = activityKinds.map(({field,title,unit,Icon})=>{
     const rows = detail.conversations.filter(item=>item[field]>0).sort((a,b)=>b[field]-a[field]);
     const visible = rows.reduce((total,row)=>total+row[field],0);
     const total = Math.max(own?.[field] ?? 0,visible);
     if (!total) return null;
     const limit = 6;
     const entries = rows.map(row=>{
-      const local = byId.get(row.id);
-      const name = row.peer || '共同会话';
+      const person = activityIdentity(row.target, viewer, byId.get(row.id));
+      const label = activityLabel(field, person.name, row.target);
       const count = row[field];
       return <div className={styles.entry} key={row.id}>
         <Button appearance="transparent" className={styles.peer} onClick={()=>navigate('/messages/'+row.id)}
-          aria-label={'打开会话 '+name} icon={<AvatarView size={24} name={name} src={local?.peer_avatar ?? null}/>}>
-          <span className={styles.peerName}>{name}</span>
+          aria-label={label+'，打开会话'}
+          icon={<AvatarView size={24} name={person.initials || person.name || '会话'} src={person.avatar}/>}>
+          <span className={styles.peerName}>{label}</span>
         </Button>
         <Text size={200} className={styles.handle}>{count} {unit}</Text>
         <span className={styles.track} aria-hidden="true"><span style={{width:(100*count/rows[0]![field])+'%'}}/></span>
@@ -143,7 +175,7 @@ function ActivityTimeline({ detail }: { detail: NonNullable<ActivityCalendar['de
     return <li key={field} data-activity-kind={field}>
       <span className={styles.marker}><Icon/></span>
       <div className={styles.line}>
-        <Text weight="semibold">{label} · {total} {unit}</Text>
+        <Text weight="semibold">{title(total)}</Text>
         {rows.length>1 && <Text className={styles.handle} size={200}>{rows.length} 个会话</Text>}
       </div>
       {entries.slice(0,limit)}
@@ -168,6 +200,11 @@ function ActivityTimeline({ detail }: { detail: NonNullable<ActivityCalendar['de
   </li>);
   return blocks.length ? <ol className={styles.timeline}>{blocks}</ol>
     : <Text className={styles.handle}>当天暂无活动记录</Text>;
+}
+
+function activityDate(date: string) {
+  const [year, month, day] = date.split('-').map(Number);
+  return `${year}年${month}月${day}日`;
 }
 
 function Contributions({ username }: { username: string }) {
@@ -218,7 +255,7 @@ function Contributions({ username }: { username: string }) {
     if (date.endsWith('-01')) cells.push(<Text size={200} key={'month'+date} className={styles.handle}
       style={{gridColumn: column+' / span 3',gridRow: 1}}>{Number(date.slice(5,7))} 月</Text>);
     if (date>data.today) continue;
-    const tip = date+' · '+(item ? (item.partial ? '至少 ' : '')+item.count+' 次活动' : '没有活动');
+    const tip = activityDate(date) + (item ? (item.partial ? '至少有 ' : '有 ') + item.count + ' 次活动' : '没有活动');
     cells.push(<Tooltip key={date} content={tip} relationship="description" positioning="above" withArrow>
       <button type="button" className={styles.tile} aria-pressed={chosen===date} aria-label={tip}
         tabIndex={chosen===date ? 0 : -1} data-day={i}
@@ -234,7 +271,9 @@ function Contributions({ username }: { username: string }) {
   }
   return <SettingsGroup title="年度活动">
     <div className={styles.line}>
-      <Text weight="semibold">{data.days.some(d=>d.partial) && '至少 '}{total} 次活动 · {data.days.length} 天</Text>
+      <Text weight="semibold">{total
+        ? `${year} 年活跃 ${data.days.length} 天，${data.days.some(day=>day.partial) ? '至少有' : '共有'} ${total} 次活动`
+        : `${year} 年没有活动`}</Text>
       <ChoiceMenu label="活动年份" value={String(year)} options={years} onChange={value => { setYear(Number(value)); select(undefined); }}/>
     </div>
     <div ref={grid} className={styles.heat}>
@@ -244,7 +283,7 @@ function Contributions({ username }: { username: string }) {
       <Text size={200} className={styles.handle}>选择日期查看活动</Text>
       <span className={styles.line}>少 {colors.map((backgroundColor,i) => <span key={i} className={styles.tile} style={{backgroundColor}}/>)} 多</span>
     </div>
-    <div className={styles.dayTitle}><Text weight="semibold">{chosen}</Text></div>
+    <div className={styles.dayTitle}><Text weight="semibold">{activityDate(chosen)}</Text></div>
     <div aria-live="polite">
       {detail ? <ActivityTimeline key={chosen} detail={detail}/> :
         !days.has(chosen) && !selected ? <Text className={styles.handle}>当天暂无活动记录</Text> :

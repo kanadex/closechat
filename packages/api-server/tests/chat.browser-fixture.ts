@@ -2249,7 +2249,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     const {today} = await readCalendar(pool,sender.id,sender.id,year);
     const shared = await readCalendar(pool,receiver.id,sender.id,year,today);
     await assert.rejects(readCalendar(pool,applicant,sender.id,year,today),/not_found/);
-    assert.ok(shared.detail?.conversations.some(row => row.id === conversationId && row.messages > 0));
+    const incomingActivity = shared.detail?.conversations.find(row => row.id === conversationId);
+    assert.ok(incomingActivity && incomingActivity.messages > 0);
+    assert.deepEqual(incomingActivity.target,{kind:'direct',counterpart:'viewer'});
+    const outgoingActivity = await readCalendar(pool,sender.id,sender.id,year,today);
+    assert.deepEqual(outgoingActivity.detail?.conversations.find(row=>row.id===conversationId)?.target,
+      {kind:'direct',counterpart:{accountId:receiver.id,username:receiver.name}});
     assert.equal(shared.detail?.own,undefined);
     const [original] = await pool.execute('SELECT profile_visibility FROM users WHERE account_id=UUID_TO_BIN(?)',[sender.id]);
     const visibility = (original as {profile_visibility:string}[])[0]!.profile_visibility;

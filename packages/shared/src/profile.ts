@@ -448,15 +448,20 @@ export interface ActivityDayCell {
   count: number;
   partial: boolean;
 }
-export interface ConversationActivity {
+/** A direct counterpart is relative to the profile owner. Only the viewer resolves local names. */
+export type ActivityTarget =
+  | { kind: 'direct'; counterpart: 'viewer' | { accountId: string; username: string } | null }
+  | { kind: 'group'; title: string };
+
+export type ConversationActivity = {
   id: string;
-  peer: string;
   messages: number;
   attachments: number;
   reads: number;
-  added: number;
-  removed: number;
-}
+} & (
+  | { target: Extract<ActivityTarget, {kind:'direct'}>; added: number; removed: number }
+  | { target: Extract<ActivityTarget, {kind:'group'}>; added: 0; removed: 0 }
+);
 export interface ActivityCalendar {
   year: number;
   firstYear: number;
