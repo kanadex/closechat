@@ -114,6 +114,8 @@ export const adminApi = {
   schema: () => call<import('@closechat/shared/admin').CommunityPlan>(ADMIN_EP.communitySchema,{cache:'no-store'}),
   syncSchema: (digest:string,action_token:string) => post<import('@closechat/shared/admin').CommunityPlan>(
     ADMIN_EP.communitySchema,{digest,action_token}),
+  clearDetails: (account:string,action_token:string) => post<null>(
+    ADMIN_EP.users+'/'+encodeURIComponent(account)+'/details/clear',{action_token}),
   environment: () => call<ConfigSnapshot>(ADMIN_EP.environment, { cache: 'no-store' }),
   environmentDocument: (draft:ConfigDraft) => post<ConfigDocument>(ADMIN_EP.environmentDocument,{draft}),
   testEnvironment: (draft: ConfigDraft,trial:ConfigTrial) => post<ConfigTest>(ADMIN_EP.testEnvironment, { draft,trial }),

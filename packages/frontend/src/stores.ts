@@ -178,6 +178,8 @@ export function useStickerLibrary(enabled: boolean) {
 }
 
 export interface FriendsState {
+  summary?: import('@closechat/shared/profile').DirectorySummary;
+  revision?: number;
   phase: LoadPhase;
   friends: Friend[];
   requests: FriendRequest[];
@@ -202,8 +204,12 @@ export function totalUnread(conversations: readonly Conversation[]): number {
   return conversations.reduce((sum, conversation) => sum + conversation.unread, 0);
 }
 
+export function incomingRequests(state: FriendsState): number {
+  return state.summary?.incoming ?? state.requests.length;
+}
+
 export function setFriends(next: Friend[], requests: FriendRequest[]): void {
-  friendsStore.set({ phase: 'ready', friends: next, requests, error: '' });
+  friendsStore.set(state => ({ ...state, phase: 'ready', friends: next, requests }));
 }
 
 export function upsertFriend(friend: Friend): void {

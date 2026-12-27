@@ -6,22 +6,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { ImageAttachment } from '@closechat/shared/protocol';
 import {
-  Badge, Button, Checkbox, Field, Input, MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, Text, makeStyles, mergeClasses, tokens,
+  Badge, Switch, Button, Checkbox, Field, Input, MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, Text, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
 import { LoginDevices } from './devices.tsx';
 import { PhoneLaptopRegular, ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
   ArrowClockwiseRegular, ArrowDownRegular, ArrowUpRegular, ChevronDownRegular, DeleteRegular, ImageRegular, MoreHorizontalRegular,
   ShieldCheckmarkRegular, SignOutRegular, WeatherSunnyRegular } from '@fluentui/react-icons';
-import { ApiError, api, type PrivacySettings, type UserProfile } from '../api.ts';
+import { ApiError, api, type UserProfile } from '../api.ts';
+import { privacySettings, type PersonalOptions, type PrivacySettings, type NoticeState } from '@closechat/shared/profile';
 import { useAppToast } from '../feedback.tsx';
 import { forgetFingerprint, rememberedFingerprint, saveProfile, signOut } from '../session.ts';
-import { conversationsStore, sessionStore, useStore } from '../stores.ts';
-import { currentDeviceKey, openProfile } from '../secure-projection.ts';
+import { conversationsStore, friendsStore, sessionStore, useStore } from '../stores.ts';
+import { currentDeviceKey, openProfile, personalPacket, refreshDirectory } from '../secure-projection.ts';
 import { formatBytes, formatDateTime, formatJoined } from '../format.ts';
 import { StickerSettings } from './sticker-settings.tsx';
 import { Link, navigate, tabResume, usePath, useRouteKey, useRouteScroll } from '../router.tsx';
 import { settingsDocument, type SettingsSection } from '../route-path.ts';
-import { AvatarField, BioField, NicknameField, PrivacyFields, draftFrom, type ProfileDraft } from '../profile-fields.tsx';
+import { AvatarField, PrivacyGroups, PersonalFields, BioField, NicknameField, PrivacyFields, draftFrom, type ProfileDraft } from '../profile-fields.tsx';
 import { AppMenu, ChoiceMenu } from '../surface-motion.tsx';
 import { SettingsBody, SettingsGroup, SettingRow, AvatarView, ConfirmDialog, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
 import { accountBarHeight, desktopLayout, settingsPaneWidthBounds, useLayoutPreference } from '../ui-preferences/layout.ts';
@@ -177,16 +178,34 @@ function ProfileSummary() {
       </SettingsGroup>
       <SettingsGroup title="隐私" rows>
         <SettingRow to="/settings/privacy" title="管理可见范围" icon={<ShieldCheckmarkRegular />}
-          hint="分别设置主页、昵称、简介和加入时间的可见范围" />
+          hint="管理主页、资料展示、陌生人搜索和在线状态" />
       </SettingsGroup>
     </SettingsBody>
   </>;
 }
 
+function AccountSettingsBody({ children }: { children: (options: PersonalOptions) => ReactNode }) {
+  const { summary, error } = useStore(friendsStore);
+  const options = summary?.options;
+  const issue = error || (summary && !options?.profile ? '隐私设置不可用，请检查服务版本。' : '');
+  return <SettingsBody loading={!options && !issue}>
+    {issue && <ErrorState message={issue} onRetry={refreshDirectory}/>}
+    {options?.profile && children(options)}
+  </SettingsBody>;
+}
+
 function ProfileEditor() {
+  return <>
+    <PageHeader title="编辑资料" ancestors={[{ label: '设置', to: '/settings' }, { label: '资料与账户', to: '/settings/profile' }]} />
+    <AccountSettingsBody>{options => <ProfileForm options={options}/>}</AccountSettingsBody>
+  </>;
+}
+
+function ProfileForm({ options }: { options: PersonalOptions }) {
   const styles = useStyles();
   const profile = useStore(sessionStore).profile!;
   const [draft, setDraft] = useState<ProfileDraft>(() => draftFrom(profile));
+  const [privateDraft,edit] = useState<Pick<PersonalOptions,'revision'|'details'>>();
   const [username, setUsername] = useState(profile.username);
   const [renamesLeft, setRenamesLeft] = useState(profile.username_changes_remaining ?? 3);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -198,12 +217,14 @@ function ProfileEditor() {
     try {
       const renaming = username.trim() !== profile.username;
       const wire = await api.updateProfile({
+        ...(privateDraft ? {extension:await personalPacket(privateDraft)} : {}),
         ...(renaming ? { username: username.trim() } : {}),
         nickname: draft.nickname, bio: draft.bio, avatar: draft.avatar,
       });
       const key = currentDeviceKey();
       const updated = key ? await openProfile(key, wire) : { ...wire, avatar: null } as UserProfile;
       saveProfile(updated);
+      if (privateDraft) { edit(undefined); refreshDirectory(); }
       setDraft(draftFrom(updated)); setUsername(updated.username);
       if (typeof updated.username_changes_remaining === 'number') setRenamesLeft(updated.username_changes_remaining);
       toast.success(renaming ? '用户名与资料已更新' : '资料已保存');
@@ -219,8 +240,6 @@ function ProfileEditor() {
   };
 
   return <>
-    <PageHeader title="编辑资料" ancestors={[{ label: '设置', to: '/settings' }, { label: '资料与账户', to: '/settings/profile' }]} />
-    <SettingsBody>
       <SettingsGroup title="个人资料">
         <div className={styles.row}><AvatarField value={draft.avatar} error={errors.avatar ?? ''}
           onChange={avatar => setDraft(previous => ({ ...previous, avatar }))} /></div>
@@ -232,48 +251,88 @@ function ProfileEditor() {
           onChange={nickname => setDraft(previous => ({ ...previous, nickname }))} />
         <BioField value={draft.bio} error={errors.bio ?? ''} onChange={bio => setDraft(previous => ({ ...previous, bio }))} />
       </SettingsGroup>
+      {options.available.scopes && <PersonalFields scopes={options.scopes} value={privateDraft?.details ?? options.details}
+        change={details => edit({revision:privateDraft?.revision ?? options.revision,details})}/>}
+      {!options.available.scopes && <Text>更多资料暂不可用，请检查连接或联系管理员确认数据库已同步。</Text>}
       <div className={styles.actions}>
         <Button appearance="primary" disabled={busy} onClick={() => void save()} icon={busy ? <Spinner size="tiny" /> : null}>
           {busy ? '保存中…' : '保存资料'}
         </Button>
         <Button appearance="secondary" onClick={() => {
           const current = sessionStore.get().profile!;
+          edit(undefined);
           setDraft(draftFrom(current)); setUsername(current.username); setErrors({});
         }}>撤销修改</Button>
       </div>
-    </SettingsBody>
   </>;
 }
 
 function PrivacyPage() {
+  return <>
+    <PageHeader title="隐私与可见范围" ancestors={[{ label: '设置', to: '/settings' }]} />
+    <AccountSettingsBody>{options => <>
+      <PrivacyForm options={options}/>
+      <TelemetrySettings/>
+    </>}</AccountSettingsBody>
+  </>;
+}
+
+type PrivacyDraft = Partial<PrivacySettings & NoticeState> & {revision: number};
+
+function PrivacyForm({ options }: { options: PersonalOptions }) {
   const styles = useStyles();
-  const profile = useStore(sessionStore).profile!;
-  const [privacy, setPrivacy] = useState<PrivacySettings>(profile.privacy);
-  const [busy, setBusy] = useState(false);
   const toast = useAppToast();
-  const save = async () => {
+  const [busy, setBusy] = useState(false);
+  const [draft, edit] = useState<PrivacyDraft>();
+  const { available } = options;
+  const current = { ...options, ...draft };
+  const missing = [
+    !available.discovery && '模糊匹配和昵称搜索', !available.scopes && '资料展示',
+    (!available.heatmap || !available.activity) && '主页活动', !available.notices && '隐私通知',
+  ].filter(Boolean);
+
+  function change(patch: Partial<PrivacyDraft>) {
+    edit(previous => ({revision: options.revision, ...previous, ...patch}));
+  }
+
+  async function save() {
+    if (!draft || busy) return;
     setBusy(true);
     try {
-      const wire = await api.updateProfile({ privacy });
+      const fuzzy = available.discovery ? draft.fuzzy : undefined;
+      const { revision, scopes, heatmap } = draft;
+      const extension = fuzzy !== undefined || scopes !== undefined || heatmap !== undefined
+        ? await personalPacket({revision, fuzzy, nicknameSearch:available.discovery ? draft.nicknameSearch : undefined, scopes, heatmap})
+        : undefined;
+      const wire = await api.updateProfile({ privacy: privacySettings(current), ...(extension && {extension}) });
       const key = currentDeviceKey();
       const updated = key ? await openProfile(key, wire) : { ...wire, avatar: null } as UserProfile;
-      saveProfile(updated); setPrivacy(updated.privacy);
+      saveProfile(updated);
+      edit(undefined);
+      refreshDirectory();
       toast.success('可见范围已更新');
     } catch (error) { toast.error('可见范围保存失败', error); }
     finally { setBusy(false); }
-  };
+  }
+
   return <>
-    <PageHeader title="隐私与可见范围" ancestors={[{ label: '设置', to: '/settings' }]} />
-    <SettingsBody>
-      <PrivacyFields grouped privacy={privacy} onChange={setPrivacy} />
-      <div className={styles.actions}>
-        <Button appearance="primary" disabled={busy} onClick={() => void save()} icon={busy ? <Spinner size="tiny" /> : null}>
-          {busy ? '保存中…' : '保存可见范围'}
-        </Button>
-        <Button appearance="secondary" onClick={() => setPrivacy(profile.privacy)}>撤销修改</Button>
-      </div>
-      <TelemetrySettings/>
-    </SettingsBody>
+    {missing.length > 0 && <Text role="status">{missing.join('、')}尚不可用，请联系管理员检查数据库同步状态。</Text>}
+    <PrivacyFields grouped privacy={privacySettings(current)} onChange={change} />
+    <PrivacyGroups disabled={busy} change={change} searchReady={available.discovery} discovery={current}
+      scopes={available.scopes ? current.scopes : undefined}
+      heatmap={available.heatmap ? current.heatmap : undefined}/>
+    <SettingsGroup title="在线状态" rows>
+      <SettingRow title="向好友显示在线状态">
+        <Switch aria-label="向好友显示在线状态" checked={current.sharesPresence} disabled={busy}
+          onChange={(_,data) => change({sharesPresence:data.checked})}/>
+      </SettingRow>
+    </SettingsGroup>
+    <div className={styles.actions}>
+      <Button appearance="primary" disabled={busy || !draft} onClick={() => void save()} icon={busy ? <Spinner size="tiny" /> : null}>
+        {busy ? '保存中…' : '保存可见范围'}
+      </Button>
+      <Button appearance="secondary" disabled={busy || !draft} onClick={() => edit(undefined)}>撤销修改</Button>
+    </div>
   </>;
 }
 

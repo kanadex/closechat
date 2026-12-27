@@ -26,7 +26,7 @@ import { AppDialog, AppMenu } from '../surface-motion.tsx';
 import { ConversationPicker } from './conversation-list.tsx';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
-import { ProfileDialog } from './profile.tsx';
+import { useFriendRequest, useProfileCard } from './profile.tsx';
 import { replyPreview, useChatTimeline, type TimelineMessage } from './chat-timeline.ts';
 import { sharedChat, subscribeOutbox, subscribeOutboxAck } from '../session-channel.ts';
 import { MessageListView, type MessageListHandle } from './message-list.tsx';
@@ -90,7 +90,8 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const replyFocus = useRef<() => void>(null);
   const [returnTo, setReturnTo] = useState<number>();
   const [blocking, setBlocking] = useState<string | null>(null);
-  const [profileName, setProfileName] = useState<string | null>(null);
+  const { card, show: openProfile } = useProfileCard();
+  const request = useFriendRequest();
   const [selecting, setSelecting] = useState(false);
   const [selectedSeqs, setSelectedSeqs] = useState<Set<number>>(new Set());
   const [forwardRequest, setForwardRequest] = useState<{ mode: 'single' | 'group'; seqs: number[] } | null>(null);
@@ -216,7 +217,6 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     replyFocus.current?.();
   }, [accountId, conversation.peer_account_id]);
 
-  const openProfile = useCallback((username: string) => { if (username) setProfileName(username); }, []);
   const quoteJump = useCallback((sourceSeq: number) => setReturnTo(sourceSeq), []);
   const deleteMessage = useCallback((seq: number) => { timelineRef.current.requestDelete(seq); }, []);
   const forwardMessage = useCallback((seq: number) => { setForwardRequest({ mode: 'single', seqs: [seq] }); }, []);
@@ -276,7 +276,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
           style={{ color: tokens.colorNeutralForeground1, textDecoration: 'none' }}
           onClick={() => navigate(back, { intent: 'back' })}>返回</Button>
         <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + peerName + ' 的资料'}
-          onClick={() => setProfileName(peerName)}>
+          onClick={event => openProfile(peerName,event.currentTarget)}>
           <AvatarView name={peerName} src={conversation.peer_avatar} size={32} />
         </Button>
         <span className={styles.ellipsis}>{peerName}</span>
@@ -287,12 +287,12 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
     {conversation.is_friend ? null : (
       <div className={styles.notice} role="status">
         <Text size={200}>你们已不是好友，历史消息仍然保留。</Text>
-        <Button size="small" appearance="secondary" onClick={async () => {
-          try { await api.friendAction('request', peerName); toast.success('好友请求已发送'); }
-          catch (error) { toast.error('好友请求发送失败', error); }
-        }}>重新添加</Button>
+        <Button size="small" appearance="secondary" onClick={() => request.start({
+          username: peerName, portrait: <AvatarView name={peerName} src={conversation.peer_avatar} size={48} />,
+        })}>重新添加</Button>
       </div>
     )}
+    {request.dialog}
     <div className={styles.listArea} data-chat-history-area>
       <MessageListView ref={listRef} timeline={timeline} conversation={conversation} accountId={accountId}
         selfName={selfName} selfAvatar={self?.avatar ?? null} peerName={peerName} peerAvatar={conversation.peer_avatar}
@@ -327,7 +327,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         </Tooltip> : null}
       </div> : null}
     </div>
-    {profileName ? <ProfileDialog key={profileName} username={profileName} onClose={() => setProfileName(null)} /> : null}
+    {card}
     <BlockingErrorDialog open={blocking !== null} title="无法完成操作" message={blocking ?? ''} onClose={() => setBlocking(null)} />
     <ChatComposer conversationId={conversationId} isFriend={conversation.is_friend} canSend={canSend}
       blockedReason={blockedReason} accountId={accountId} selfName={selfName} peerName={peerName}

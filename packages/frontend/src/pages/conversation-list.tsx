@@ -48,7 +48,7 @@ export function summaryOf(conversation: Conversation, accountId: string, placeho
 import {usePluginRuntime} from '../plugins/runtime.ts';
 
 function ConversationIdentity({ conversation, accountId, now, avatarButton, onProfile }: {
-  conversation: Conversation; accountId: string; now: number; avatarButton: boolean; onProfile?: (name: string) => void;
+  conversation: Conversation; accountId: string; now: number; avatarButton: boolean; onProfile?: (name: string, anchor: HTMLElement) => void;
 }) {
   const styles = useConversationListStyles();
   const binding=usePluginRuntime(conversation.last_message?.protected_by ?? '');
@@ -56,7 +56,7 @@ function ConversationIdentity({ conversation, accountId, now, avatarButton, onPr
   return <>
     {avatarButton
       ? <button type="button" className={styles.rowAvatar} aria-label={'查看 ' + conversation.peer_username + ' 的资料'}
-        onClick={event => { event.stopPropagation(); onProfile?.(conversation.peer_username); }}>{avatar}</button>
+        onClick={event => { event.stopPropagation(); onProfile?.(conversation.peer_username,event.currentTarget); }}>{avatar}</button>
       : <span className={styles.rowAvatarStatic} aria-hidden="true">{avatar}</span>}
     <span className={mergeClasses(styles.rowMain, styles.rowMainNarrow)}>
       <span className={mergeClasses(styles.rowTitle, styles.rowTitleNarrow)}>
@@ -83,7 +83,7 @@ function ConversationIdentity({ conversation, accountId, now, avatarButton, onPr
 
 export const ConversationRow = memo(function ConversationRow({ conversation, accountId, now, active, onOpen, onProfile }: {
   conversation: Conversation; accountId: string; now: number; active: boolean;
-  onOpen: (conversationId: string) => void; onProfile: (name: string) => void;
+  onOpen: (conversationId: string) => void; onProfile: (name: string, anchor: HTMLElement) => void;
 }) {
   const rowRenderProbe = typeof window === 'undefined' ? undefined
     : (window as Window & { __closechatRowRenderProbe?: (seq: number) => void }).__closechatRowRenderProbe;

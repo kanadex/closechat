@@ -230,7 +230,7 @@ interface MessageRowProps {
   selfAvatar: string | null;
   peerName: string;
   peerAvatar: string | null;
-  onProfile?: (username: string) => void;
+  onProfile?: (username: string, anchor: HTMLElement) => void;
   onReply?: (message: TimelineMessage) => void;
   onRecall?: (seq: number) => void;
   onDelete?: (seq: number) => void;
@@ -291,7 +291,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     : props.readOnly || props.selecting || !props.onProfile
       ? <span className={styles.avatarStatic} aria-hidden="true">{avatarContent}</span>
       : <Button appearance="subtle" className={styles.avatarButton} aria-label={'查看 ' + name + ' 的资料'}
-        disabled={!name} onClick={() => props.onProfile?.(name)}>
+        disabled={!name} onClick={event => props.onProfile?.(name,event.currentTarget)}>
         {avatarContent}
       </Button>;
   const quote = message.reply_to;
@@ -676,7 +676,7 @@ interface NoticeRowProps {
   row: Extract<DisplayRow, { kind: 'notice' }>;
   selfName: string;
   peerName: string;
-  onProfile: (username: string) => void;
+  onProfile: (username: string, anchor: HTMLElement) => void;
 }
 
 const NoticeRow = memo(function NoticeRow({ row, selfName, peerName, onProfile }: NoticeRowProps) {
@@ -690,7 +690,7 @@ const NoticeRow = memo(function NoticeRow({ row, selfName, peerName, onProfile }
   </div>;
   return <div className={styles.divider} data-row-key={row.key} data-seq={row.seq} tabIndex={-1}>
     <span className={styles.dividerText}>
-      <button className={styles.systemActor} type="button" onClick={() => onProfile(name)}>{row.own ? '你' : name}</button>撤回了一条消息
+      <button className={styles.systemActor} type="button" onClick={event => onProfile(name,event.currentTarget)}>{row.own ? '你' : name}</button>撤回了一条消息
     </span>
   </div>;
 });
@@ -708,7 +708,7 @@ export interface MessageListViewProps {
   selfAvatar: string | null;
   peerName: string;
   peerAvatar: string | null;
-  onProfile: (username: string) => void;
+  onProfile: (username: string, anchor: HTMLElement) => void;
   onReply: (message: TimelineMessage) => void;
   onQuoteJump: (sourceSeq: number) => void;
   onRetrySend?: (clientMsgId: string) => void;

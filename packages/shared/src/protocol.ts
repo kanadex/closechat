@@ -431,6 +431,7 @@ export type ServerFrame =
   | { type: 'message.batch'; messages: DeliveredMessage[] }
   | { type: 'conversation.update'; conversation: ConversationState }
   | { type: 'presence.update'; account_id: string; status: Presence; devices: number }
+  | { type: 'directory.changed'; data: DeviceCiphertext }
   | { type: 'friend.request'; request: FriendRequestState }
   | { type: 'friend.accepted'; friend: FriendState }
   | { type: 'friend.rejected'; account_id: string }

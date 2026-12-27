@@ -4,7 +4,7 @@
  * Writes are delegated to the parent so permission, reauthentication and toast handling
  * stay in the existing page flow.
  */
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { LoginDeviceList, type DeviceOrder } from '../login-device-list.tsx';
 import { AppDialog, useDialogContent } from '../surface-motion.tsx';
 import { Avatar, Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Tab, TabList, Text } from '@fluentui/react-components';
@@ -12,14 +12,16 @@ import { DeleteRegular, ImageAddRegular } from '@fluentui/react-icons';
 import { ADMIN_EP } from '@closechat/shared/admin';
 import { adminApi, type AdminUserRow } from './admin-api.ts';
 
-export function UserDetailDialog({ user: activeUser, readOnly, manageDevices: allowed, onRevoke, onClose, busy, onChangeStatus, onSaveProfile, statusLabels, formatDateTime }: {
+export function UserDetailDialog({ user: activeUser, approval, readOnly, manageDevices: allowed, onRevoke, onClose, busy, onChangeStatus, onClear, onSaveProfile, statusLabels, formatDateTime }: {
   user: AdminUserRow | null;
+  approval: ReactNode;
   manageDevices:boolean;
   readOnly:boolean;
   onRevoke:(user:AdminUserRow,login:string)=>Promise<void>;
   onClose: () => void;
   busy: boolean;
   onChangeStatus: (user: AdminUserRow, status: 'active' | 'suspended') => void;
+  onClear: (user: AdminUserRow) => Promise<void>;
   onSaveProfile: (user: AdminUserRow, patch: { nickname: string; avatar: string | null }) => Promise<boolean>;
   statusLabels: Record<string, string>;
   formatDateTime: (value: number) => string;
@@ -100,6 +102,11 @@ export function UserDetailDialog({ user: activeUser, readOnly, manageDevices: al
               <Text size={200}>{'加入时间 ' + formatDateTime(user.joined_at)}</Text>
               {problem ? <Text role="alert" size={200} style={{ color: 'var(--colorPaletteRedForeground1)' }}>{problem}</Text> : null}
               {!readOnly && <div><Button appearance="primary" disabled={busy} onClick={() => void save()}>保存资料</Button></div>}
+              {!readOnly && <>
+                <Text size={200}>管理端无法查看性别、生日和地区。清除后年龄和星座也会消失，原值无法恢复。</Text>
+                <div><Button icon={<DeleteRegular color="var(--colorPaletteRedForeground1)" />} disabled={busy}
+                  onClick={() => void onClear(user)}>清除扩展资料</Button></div>
+              </>}
             </div> : null}
             {tab==='devices'&&manageDevices?<AdminDevices key={user.account_id} user={user} busy={busy} revoke={onRevoke}/>:null}
             {tab === 'status' ? <div style={{ paddingTop: '12px' }}>
@@ -121,6 +128,7 @@ export function UserDetailDialog({ user: activeUser, readOnly, manageDevices: al
             <Button appearance="secondary" onClick={onClose}>关闭</Button>
           </DialogActions>
         </DialogBody>
+        {approval}
       </DialogSurface>
     </AppDialog>
   );

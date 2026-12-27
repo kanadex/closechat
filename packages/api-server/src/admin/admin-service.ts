@@ -76,6 +76,7 @@ export function serviceChecks(probes:Record<string,()=>Promise<boolean>>,timeout
 
 export interface AdminServiceDeps {
   community?: (expected?: string) => Promise<import('@closechat/shared/admin').CommunityPlan>;
+  clearDetails?: (account: string) => Promise<number>;
   reauthMethod?: ReauthMethod;
   checkServices?: ReturnType<typeof serviceChecks>;
   environment?: EnvironmentCommand;
@@ -112,6 +113,7 @@ export interface IssuedSession {
 
 const sensitivePermission: Record<SensitiveAction, AdminPermission> = {
   'community.sync':'configuration.write',
+  'user.details.clear':'users.status',
   'user.device.revoke':'users.devices',
   'user.status.change': 'users.status',
   'user.profile.update': 'users.status',
@@ -322,7 +324,7 @@ export class AdminService {
     if (!action) throw new AdminError('invalid_action', 400, '未知的敏感操作');
     const targetId = typeof input.target_id === 'string' && input.target_id.length > 0 ? input.target_id : null;
     this.requirePermission(actor, sensitivePermission[action]);
-    if (['configuration.apply', 'community.sync', 'grant.create', 'root.transfer'].includes(action)
+    if (['configuration.apply', 'community.sync', 'user.details.clear', 'grant.create', 'root.transfer'].includes(action)
         && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetId ?? ''))
       throw new AdminError('invalid_target', 400, '请重新选择目标或预览变更');
     if(action==='plugin.schema.apply' && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(targetId??''))
@@ -488,6 +490,24 @@ export class AdminService {
       await this.record({...base,action:'community.sync',outcome:error instanceof AdminError?'denied':'failure'});
       if (error instanceof AdminError) throw error;
       throw new AdminError('schema_incomplete',409,'同步未完成。已执行的步骤可能已生效，请核对授权并重新预览差异。');
+    }
+  }
+
+  async clearDetails(actor: AdminActor, account: string, token: string) {
+    this.requirePermission(actor,'users.status');
+    if (!this.deps.clearDetails || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(account))
+      throw new AdminError('invalid_target',400,'请重新选择账号');
+    if (!actor.is_root && (await this.store.readRootState()).rootAccountId === account)
+      throw new AdminError('root_protected',403,'根管理员账号受保护');
+    const base = {actorId:actor.account_id,action:'user.details.clear',targetType:'account',targetId:account,metadata:{}};
+    try {
+      await this.requireActionToken(actor,'user.details.clear',account,token);
+      await this.deps.clearDetails(account);
+      await this.record({...base,outcome:'success'});
+    } catch (error) {
+      await this.record({...base,outcome:error instanceof AdminError?'denied':'failure'});
+      if (error instanceof AdminError) throw error;
+      throw new AdminError('clear_failed',409,'清除失败，请检查数据库结构与授权');
     }
   }
 

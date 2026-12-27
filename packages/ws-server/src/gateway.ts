@@ -394,15 +394,18 @@ export class ChatGateway {
     return [...new Set([...this.sessions.values()].map(session => session.accountId))];
   }
 
-  async refreshStickers(account?: string) {
+  refreshDirectory(account?: string) { return this.invalidate('directory.changed', account); }
+  refreshStickers(account?: string) { return this.invalidate('stickers.changed', account); }
+
+  private async invalidate(type: 'stickers.changed' | 'directory.changed', account?: string) {
     const recipients = [...this.sessions.values()].filter(session => !account || session.accountId === account);
     await Promise.all(recipients.map(async session => {
       try {
         if (!await this.authorizedRecipient(session)) return;
-        const packet = await this.sealValue(session.deviceId, { type:'stickers.changed', account:session.accountId });
+        const packet = await this.sealValue(session.deviceId, { type, account: session.accountId });
         if (this.byDevice.get(session.deviceId) === session && await this.authorizedRecipient(session))
-          this.send(session.socket, {type:'stickers.changed', packet});
-      } catch { session.socket.close(1013, 'sticker_sync_unavailable'); }
+          this.send(session.socket, type === 'directory.changed' ? { type, data: packet } : { type, packet });
+      } catch { session.socket.close(1013, 'snapshot_unavailable'); }
     }));
   }
   async deviceStatus(account:string,device:string):Promise<Presence>{
@@ -811,7 +814,6 @@ export class ChatGateway {
     } else delete session.syncBatch;
     messages.sort((a, b) => a.seq - b.seq);
     const friends = await this.options.store.friendsOf(session.accountId).catch(() => []);
-    const requests = await this.options.store.pendingRequests(session.accountId).catch(() => []);
     const shared = friends.filter(friend => friend.shares_presence).map(friend => friend.account_id);
     const observed: Record<string, Presence> = await this.presence.statusOfMany(shared).catch(() => ({}));
     // The client applies the presence map after the friend and conversation rows.
@@ -835,11 +837,7 @@ export class ChatGateway {
       ...(checkpoint ? { checkpoint } : {}),
       ...(visibility ? { visibility } : {}),
       ...(session.syncBatch ? { more_pending: true as const } : {}),
-      conversations, friends: friendStates, requests: await Promise.all(requests.map(async request => ({
-        account_id: request.account_id, username: request.username, nickname: request.nickname,
-        avatar: await projectAvatar(this.sealBytes, request.avatar, session.deviceId),
-        requested_at: request.requested_at,
-      }))), presence: statuses, cursor: messages.at(-1)?.seq ?? 0,
+      conversations, friends: friendStates, requests: [], presence: statuses, cursor: messages.at(-1)?.seq ?? 0,
     });
   }
 

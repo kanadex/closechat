@@ -10,7 +10,7 @@ import { useAppToast } from '../feedback.tsx';
 import { formatClock, formatDayDivider, startOfDay } from '../format.ts';
 import { currentDeviceKey, openDeviceValue } from '../secure-projection.ts';
 import { conversationsStore, useStore } from '../stores.ts';
-import { ConfirmDialog, EmptyState, ErrorState, LoadingState, PageHeader } from '../ui.tsx';
+import { ConfirmDialog, DayHeading, EmptyState, ErrorState, LoadingState, PageHeader } from '../ui.tsx';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
 import { captureScroll, restoreScroll, type ScrollSnapshot } from '../scroll-resume.ts';
 
@@ -28,12 +28,6 @@ const useStyles = makeStyles({
   controls: { display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'end', '& > div': { flex: '1 1 155px', minWidth: 0 } },
   control: { width: '100%', minWidth: 0, '& select': { width: '100%', minWidth: 0, textOverflow: 'ellipsis' } },
   usage: { display: 'grid', gap: '8px' },
-  day: { position: 'sticky', top: 0, zIndex: 2, margin: '0 -16px', padding: '10px 16px', textAlign: 'start',
-    // 滚动裁剪和吸顶图层在非整数缩放下可能向相反方向取整。
-    '::before': { content: '""', position: 'absolute', insetInline: 0, top: '-2px', height: '3px',
-      backgroundColor: tokens.colorNeutralBackground1, pointerEvents: 'none' },
-    fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
-    backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground1 },
   cards: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 410px), 1fr))', gap: '12px', paddingBottom: '12px' },
   row: { display: 'grid', gridTemplateColumns: 'clamp(60px, 20%, 84px) minmax(0, 1fr) auto', alignItems: 'center', gap: '8px', padding: '10px',
     backgroundColor: tokens.colorNeutralBackground1, borderRadius: tokens.borderRadiusLarge,
@@ -208,7 +202,7 @@ export function FilesPage({ related }: { related?: string }) {
       {error && <ErrorState message={error} onRetry={() => void load(filter)} />}
       {page && !page.items.length && <EmptyState title="没有匹配的文件" description="调整筛选条件，或在聊天中发送图片。" />}
       <div>{Array.from(days, ([day, items]) => <section key={day} data-file-day={day}>
-        <h3 className={styles.day}>{formatDayDivider(day, now)}</h3>
+        <DayHeading>{formatDayDivider(day, now)}</DayHeading>
         <div className={styles.cards}>
           {items.map(item => <article key={item.image.id} className={styles.row} data-file-id={item.image.id}
             data-file-direction={item.sent ? 'sent' : 'received'}>

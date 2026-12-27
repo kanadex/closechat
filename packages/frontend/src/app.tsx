@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
-import { sessionStore, useStore, conversationsStore, friendsStore, totalUnread } from './stores.ts';
+import { sessionStore, useStore, conversationsStore, friendsStore, incomingRequests, totalUnread } from './stores.ts';
 import { api } from './api.ts';
 import { appReady, reactMounted } from './telemetry.ts';
 import { bootSession, signOut } from './session.ts';
@@ -17,7 +17,8 @@ import { LoginPage, RegisterPage } from './pages/auth.tsx';
 import { OnboardingPage, hasFinishedOnboarding } from './pages/onboarding.tsx';
 import { pluginSettingsTarget, searchRoute } from './route-path.ts';
 import { MessagesPage } from './pages/messages.tsx';
-import { FriendsPage } from './pages/friends.tsx';
+import { FriendsPage, ClctNotices, DirectorySearch, directoryScope } from './pages/friends.tsx';
+import { desktopLayout } from './ui-preferences/layout.ts';
 import { invalidateImageReads } from './pages/chat-images.tsx';
 import { attachPlugins } from './plugins/runtime.ts';
 import { PluginConsent, PluginCenter, LogPanel } from './plugins/center.tsx';
@@ -25,7 +26,7 @@ import { PluginPrimaryPage, PluginSettingsEntry } from './plugins/surface.tsx';
 import { SettingsPage } from './pages/settings.tsx';
 import { QueuePage } from './pages/queue.tsx';
 import { FilesPage } from './pages/files.tsx';
-import { ProfilePage, profileUsername } from './pages/profile.tsx';
+import { ProfileCardPage, ProfilePage, profileUsername } from './pages/profile.tsx';
 import { BlockingErrorDialog, useAppToast } from './feedback.tsx';
 
 const useStyles = makeStyles({
@@ -53,6 +54,15 @@ function queryValue(search: string, key: string): string {
 
 export function App() {
   const path = usePath();
+  const [wide, setWide] = useState(() => matchMedia(desktopLayout).matches);
+  useEffect(() => {
+    const media = matchMedia(desktopLayout);
+    const changed = () => setWide(media.matches);
+    media.addEventListener('change',changed);
+    return () => media.removeEventListener('change',changed);
+  }, []);
+  const overlay = wide ? directoryScope(path) : undefined;
+  const background = overlay ? tabResume.read<string>('directory:origin') ?? '/friends' : path;
   const session = useStore(sessionStore);
   useEffect(() => {
     if (session.phase === 'authenticated' && session.identity) return attachPlugins(session.identity.account_id, api.plugins);
@@ -120,7 +130,7 @@ export function App() {
     : session.phase !== 'authenticated' || !session.identity || !session.profile ? (username ? 'public-profile:' + username : authPath)
       : path.startsWith('/welcome') ? 'welcome' : 'workspace';
 
-  function renderPage() {
+  function renderPage(path: string) {
     if (session.phase === 'booting') return <BootScreen label="正在恢复会话" />;
 
     if (session.phase !== 'authenticated' || !session.identity || !session.profile) {
@@ -147,14 +157,16 @@ export function App() {
     const origin = search ? tabResume.read<string>('search:origin') ?? '/messages' : path;
     const forwardRecordMatch = matchRoute('/messages/:id/forward/:groupId', origin);
     const conversationMatch = matchRoute('/messages/:id', origin);
-    const page = username ? <ProfilePage key={username} username={username} authenticated />
+    const card = matchRoute('/profiles/card/:username', path);
+    const page = card?.username ? <ProfileCardPage username={card.username} />
+      : username ? <ProfilePage key={username} username={username} authenticated />
       : chatPlugin ? <PluginSettingsEntry section={'plugins/' + chatPlugin.id} conversation={chatPlugin.conversation!} />
       : pluginPage ? <PluginPrimaryPage key={path.split('?')[0]} pluginId={pluginPage.id!} surfaceId={pluginPage.surface!} />
       : section === 'plugins' ? <PluginCenter base="/plugins" path={path} />
       : section === 'logs' ? <LogPanel />
       : section === 'queue' ? <QueuePage />
       : section === 'files' ? (related ? <FilesPage key={related+projectionRevision} related={related} /> : <FilesPage key={'files'+projectionRevision} />)
-      : section === 'friends' ? <FriendsPage add={path === '/friends/add'} />
+      : section === 'friends' ? <FriendsPage path={path} />
       : section === 'settings' ? <SettingsPage projectionRevision={projectionRevision} />
         : search ? <MessagesPage key={'search'+projectionRevision} search={search} {...(conversationMatch?.id ? { conversationId: conversationMatch.id } : {})} />
         : forwardRecordMatch ? <MessagesPage key={'record'+projectionRevision} conversationId={forwardRecordMatch.id!} forwardGroupId={forwardRecordMatch.groupId!} />
@@ -165,13 +177,15 @@ export function App() {
         <AppShell
           section={section}
           unread={totalUnread(conversations.conversations)}
-          pendingRequests={friends.requests.length}
+          pendingRequests={incomingRequests(friends)}
           account={{ username: session.profile.username, nickname: session.profile.nickname, avatar: session.profile.avatar }}
           onSignOut={() => setSignOutOpen(true)}
         >
           <PageTransition path={chatPlugin || pluginPage ? path.split('?')[0]! : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
         </AppShell>
-        <PluginConsent/>
+        {overlay && <DirectorySearch key={overlay} scope={overlay} wide/>}
+        <ClctNotices />
+        {(friends.summary || friends.error) && !friends.summary?.options?.pending.length && <PluginConsent/>}
         <ConfirmDialog
           open={signOutOpen}
           options={{ title: '退出登录', message: '退出后需要重新登录才能收发消息。', confirmLabel: '退出', busy: signOutBusy }}
@@ -186,7 +200,7 @@ export function App() {
     <>
       <RouteProgress path={/^(?:\/settings\/|\/plugins\/[^/]+\/view\/|\/messages\/[^/]+\/plugins\/)/.test(path)
         ? path : path.split('?')[0] ?? path} />
-      <PageTransition path={outerPath}>{renderPage()}</PageTransition>
+      <PageTransition path={outerPath}>{renderPage(background)}</PageTransition>
       <BlockingErrorDialog open={sessionDialogOpen} title="登录已失效"
         message={session.problem || '请重新登录后继续。'} actionLabel="重新登录"
         onClose={() => setSessionDialogOpen(false)}

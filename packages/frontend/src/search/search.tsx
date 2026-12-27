@@ -39,7 +39,7 @@ const useStyles = makeStyles({
   compactField: { marginBottom: '6px' },
   heading: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', minHeight: '36px',
     paddingInline: '8px', color: tokens.colorNeutralForeground2, flexShrink: 0 },
-  section: { '& + &': { borderTop: '1px solid ' + tokens.colorNeutralStroke2, marginTop: '6px', paddingTop: '6px' } },
+  separator: { borderTop: '1px solid ' + tokens.colorNeutralStroke2, marginTop: '6px', paddingTop: '6px' },
   item: { display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 },
   peer: { width: '100%', display: 'flex', alignItems: 'center', gap: '12px', textAlign: 'start',
     padding: '9px 10px', backgroundColor: 'transparent', border: 'none', color: 'inherit',
@@ -47,6 +47,10 @@ const useStyles = makeStyles({
     ':focus-visible': { outline: '2px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' },
     '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
     ':active': { backgroundColor: tokens.colorNeutralBackground2Pressed } },
+  lookup: { boxSizing: 'border-box', minHeight: '38px', gap: tokens.spacingHorizontalM,
+    '& > svg': { flexShrink: 0, fontSize: '20px', color: tokens.colorNeutralForeground2 } },
+  recentIcon: { boxSizing: 'border-box', width: '40px', height: '24px', paddingInline: '8px' },
+  query: { color: tokens.colorBrandForegroundLink },
   selected: { backgroundColor: tokens.colorNeutralBackground3Selected },
   details: { display: 'flex', flexDirection: 'column', minWidth: 0, gap: '2px' },
   line: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
@@ -194,7 +198,7 @@ function useOpenChat() {
   };
 }
 
-function SearchField({ value, change, label, focus = false, onFocus, onEscape, onEnter }: {
+export function SearchField({ value, change, label, focus = false, onFocus, onEscape, onEnter }: {
   value: string; change: (value: string) => void; label: string; focus?: boolean;
   onFocus?: () => void; onEscape?: () => void; onEnter?: () => void;
 }) {
@@ -274,7 +278,8 @@ export function SearchBox({ active }: { active: boolean }) {
           const peers = scope === 'contacts' ? contacts : records;
           if (!peers.length) return null;
           const title = scope === 'contacts' ? '联系人' : '聊天记录';
-          return <section key={scope} data-search-section={scope} className={styles.section}>
+          return <section key={scope} data-search-section={scope}
+            className={scope === 'records' && contacts.length ? styles.separator : undefined}>
             {!recent ? <div className={styles.heading}>{title}
               <Button icon={<ChevronRightRegular />} iconPosition="after" appearance="subtle" size="small"
                 aria-label={'更多' + title} onClick={() => expand(scope)}>更多</Button>
@@ -286,13 +291,37 @@ export function SearchBox({ active }: { active: boolean }) {
           </section>;
         })}
         <PageStatus page={page} empty={contacts.length || records.length ? '' : recent ? '暂无最近搜索' : '没有匹配结果，试试更短的关键词'} />
+        <section data-search-section="people" className={styles.separator} aria-label={recent ? '综合搜索' : '搜索用户'}>
+          {!recent && <div className={styles.heading}>搜索用户</div>}
+          <button type="button" className={mergeClasses(styles.peer, styles.lookup)}
+            aria-label={recent ? '进入综合搜索' : '搜索用户 ' + text.trim()} onClick={() => {
+              tabResume.save('directory:query', text);
+              tabResume.save('directory:origin', currentPath());
+              setOpen(false);
+              navigate('/friends/add');
+            }}>
+            <SearchRegular className={mergeClasses(recent && styles.recentIcon)} aria-hidden="true" />
+            {recent ? (
+              <span className={styles.details}>
+                <Text weight="semibold">进入综合搜索</Text>
+                <Text size={200} className={styles.muted}>按用户名或昵称查找</Text>
+              </span>
+            ) : (
+              <Text dir="auto" className={mergeClasses(styles.line, styles.query)}>{text.trim()}</Text>
+            )}
+          </button>
+        </section>
       </PopoverSurface>
     </AppPopover>
     <AppMenu>
       <MenuTrigger disableButtonEnhancement>
         <Button icon={<AddRegular />} aria-label="添加" title="添加" onClick={() => setOpen(false)} />
       </MenuTrigger>
-      <MenuPopover><MenuList><MenuItem icon={<PersonAddRegular />} onClick={() => navigate('/friends/add')}>添加好友</MenuItem></MenuList></MenuPopover>
+      <MenuPopover><MenuList><MenuItem icon={<PersonAddRegular />} onClick={() => {
+        tabResume.save('directory:origin',currentPath());
+        tabResume.drop('directory:query');
+        navigate('/friends/add');
+      }}>添加好友</MenuItem></MenuList></MenuPopover>
     </AppMenu>
   </div>;
 }

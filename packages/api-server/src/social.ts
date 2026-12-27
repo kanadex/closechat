@@ -4,7 +4,11 @@
  * for whether a conversation may accept new messages. Friend changes are pushed to the
  * peer's live devices and recovered from the sync snapshot after a reconnect.
  */
-import type { Pool, PoolConnection, ResultSetHeader } from 'mysql2/promise';
+import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { directoryCommand, friendCommand, optionPatch, type FriendAction } from '@closechat/shared/profile';
+import { DirectoryError, profilePrivacy } from './clct.notices.ts';
+import { liveRequest } from './directory.ts';
+import { readCalendar, recordDelta } from './activity/persistence.ts';
 import type { MySqlChatStore } from './mysql-store.ts';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
@@ -28,11 +32,12 @@ export interface SocialEvents {
 export interface SocialDeps {
   stickerSettingAvailable?: boolean;
   pool: Pool;
-  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice' | 'plugins'>>;
+  store: MessageStore & Pick<MySqlChatStore, 'hasMessageExtension' | 'appendSystem'> & Partial<Pick<MySqlChatStore, 'search' | 'openFromDevice' | 'plugins' | 'directory' | 'options'>>;
   passkeyOrigins?:readonly string[] | undefined;
   pluginOperationLimit?: (address: string, account: string, passkey?: boolean) => Promise<boolean>;
   pluginTraffic?: (address:string,account:string,traffic:boolean|'collection')=>Promise<boolean>;
   deviceStatus?:DeviceStatus;
+  directoryChange?: (account: string) => Promise<void>;
   deviceChange?:(account:string)=>Promise<void>;
   presenceChanged?: (account: string) => Promise<void>;
   pluginLimit?: (address: string, account: string, packet: string) => Promise<boolean>;
@@ -51,11 +56,6 @@ export interface SocialDeps {
 type Friendship = 'none' | 'pending_out' | 'pending_in' | 'accepted';
 
 const HISTORY_PAGE = 50;
-
-function profilePrivacy(row: Record<string, any>) {
-  return { profile: row.profile_visibility, nickname: row.nickname_visibility, bio: row.bio_visibility,
-    joinedAt: row.joined_at_visibility, isSearchable: Boolean(row.searchable), sharesPresence: Boolean(row.shares_presence) };
-}
 
 function profileFromRow(row: Record<string, any>): ProfileRecord {
   const parsed = row.avatar_base64 ? parseAvatarDataUrl(row.avatar_base64) : { ok: true as const, avatar: null };
@@ -80,7 +80,8 @@ async function normalizeAvatar(input: unknown): Promise<{ ok: true; avatar: stri
 
 async function friendship(pool: Pool, accountId: string, peerId: string): Promise<Friendship> {
   const [rows] = await pool.execute(
-    'SELECT status, BIN_TO_UUID(requested_by) AS requested_by FROM friends WHERE account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)',
+    `SELECT f.status, BIN_TO_UUID(f.requested_by) AS requested_by FROM friends f
+      WHERE f.account_id=UUID_TO_BIN(?) AND f.friend_id=UUID_TO_BIN(?) AND (f.status='accepted' OR ${liveRequest})`,
     [accountId, peerId],
   );
   const row = (rows as Array<{ status: string; requested_by: string }>)[0];
@@ -135,10 +136,12 @@ export async function handleProfileRead(ctx: any, deps: SocialDeps, reader: { su
   const profile = row ? profileFromRow(row) : null;
   const card = ctx.query.view === 'card';
   const homepage = projectProfile(profile, viewer);
-  // The friend card keeps basic identity visible even when the full homepage is private.
-  const view = card && relationship === 'friend' && profile
-    ? { ...projectProfile({ ...profile, privacy: { ...profile.privacy, profile: 'friends' } }, viewer)!, nickname: profile.nickname }
-    : homepage;
+  // A card can show the directory identity without granting access to a private homepage.
+  const identity = card && viewer && profile && (relation !== 'none' || profile.privacy.isSearchable)
+    ? { username: profile.username, avatar: profile.avatar } : null;
+  const view: ReturnType<typeof projectProfile> = homepage ?? (card && relationship === 'friend' && profile
+    ? projectProfile({ ...profile, privacy: { ...profile.privacy, profile: 'friends' } }, viewer)
+    : identity);
   if (!view) {
     ctx.status = 404;
     ctx.body = { code: 'not_found', message: '资料不可访问', data: null, request_id: ctx.state.requestId };
@@ -148,7 +151,31 @@ export async function handleProfileRead(ctx: any, deps: SocialDeps, reader: { su
     const statuses = await deps.presence([row.account_id]).catch((): Record<string, Presence> => ({}));
     view.presence = statuses[row.account_id] ?? 'unknown';
   }
-  ctx.body = { code: 0, message: 'ok', data: { ...view, avatar: reader ? await deps.projectAvatar(view.avatar?.base64 ?? null, reader.deviceId) : null, relationship, homepageAvailable: Boolean(homepage) } };
+  ctx.set('cache-control', 'private, no-store');
+  const fields = reader && homepage && profile && deps.store.options?.available.scopes
+    ? await deps.store.options.display(profile.accountId, reader.sub) : null;
+  const display = reader && fields && Object.keys(fields).length
+    ? await sealValue((id, bytes) => deps.sealForDevice(id, Buffer.from(bytes)), reader.deviceId, fields) : null;
+  ctx.body = { code: 0, message: 'ok', data: {
+    ...view, avatar: reader ? await deps.projectAvatar(view.avatar?.base64 ?? null, reader.deviceId) : null,
+    relationship, homepageAvailable: Boolean(homepage), ...(display ? { display } : {}),
+  } };
+}
+
+async function verifiedCommand(deps: SocialDeps, claims: { deviceId: string; sessionId?: string },
+  type: string, ciphertext: unknown) {
+  if (!deps.store.openFromDevice || !claims.sessionId) throw new DirectoryError('device_unknown', 401);
+  try {
+    if (typeof ciphertext !== 'string' || ciphertext.length > 8192) throw Error();
+    const packet = await deps.store.openFromDevice(claims.deviceId, Buffer.from(ciphertext, 'base64'));
+    const envelope = JSON.parse(packet.payload.toString('utf8'));
+    if (envelope.login !== claims.sessionId || envelope.type !== type ||
+        Math.abs(Date.now() / 1000 - packet.header.timestamp) > 300) throw Error();
+    return envelope.command;
+  } catch (error) {
+    if (error instanceof Error && ('errno' in error || error.message === 'device_unknown')) throw error;
+    throw new DirectoryError('invalid_request');
+  }
 }
 
 export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: string; deviceId: string; sessionId?: string }): Promise<boolean> {
@@ -374,7 +401,20 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const record = profileFromRow(row);
     const patch = { ...body };
     delete patch.avatar;
-
+    let extension;
+    if (Object.hasOwn(patch, 'extension')) {
+      if (!deps.store.options) { write(503, 'community_pending', 'Upgrade required'); return true; }
+      try {
+        const parsed = optionPatch.safeParse(await verifiedCommand(deps, claims, 'profile.options', patch.extension));
+        if (!parsed.success) throw new DirectoryError('invalid_request');
+        extension = parsed.data;
+      } catch (error) {
+        if (!(error instanceof DirectoryError)) throw error;
+        write(400, 'invalid_request', 'Invalid profile options');
+        return true;
+      }
+      delete patch.extension;
+    }
     // A rename is identity, not a profile field: it needs a budget and a uniqueness check
     // the pure profile patch cannot do, and it keeps the case the owner typed.
     let renamed: string | null = null;
@@ -405,7 +445,6 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
           write(409, 'username_unavailable', 'Username is unavailable', { fields: { username: 'username_unavailable' } });
           return true;
         }
-        await deps.pool.execute('UPDATE users SET username = ?, updated_at = NOW(3) WHERE account_id = UUID_TO_BIN(?)', [candidate, claims.sub]);
         renamed = candidate;
       } else if (deps.renameLimit) {
         remaining = (await deps.renameLimit(claims.sub, false).catch(() => ({ allowed: true, remaining: 0 }))).remaining;
@@ -415,11 +454,26 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     const result = updateProfile(record, claims.sub, patch);
     if (!result.ok) { write(400, result.error, 'Profile fields are invalid', { fields: { [fieldOf(result.error)]: result.error } }); return true; }
     const normalized = avatarInput.avatar;
-    await deps.pool.execute(
-      'UPDATE users SET nickname = ?, bio = ?, avatar_base64 = ?, profile_visibility = ?, nickname_visibility = ?, bio_visibility = ?, joined_at_visibility = ?, searchable = ?, shares_presence = ?, updated_at = NOW(3) WHERE account_id = UUID_TO_BIN(?)',
-      [result.profile.nickname, result.profile.bio, normalized, result.profile.privacy.profile, result.profile.privacy.nickname,
-        result.profile.privacy.bio, result.profile.privacy.joinedAt, result.profile.privacy.isSearchable, result.profile.privacy.sharesPresence, claims.sub],
-    );
+    const db = await deps.pool.getConnection();
+    try {
+      await db.beginTransaction();
+      await db.execute(
+        'UPDATE users SET username = COALESCE(?,username), nickname = ?, bio = ?, avatar_base64 = ?, profile_visibility = ?, nickname_visibility = ?, bio_visibility = ?, joined_at_visibility = ?, searchable = ?, shares_presence = ?, updated_at = NOW(3) WHERE account_id = UUID_TO_BIN(?)',
+        [renamed, result.profile.nickname, result.profile.bio, normalized, result.profile.privacy.profile, result.profile.privacy.nickname,
+          result.profile.privacy.bio, result.profile.privacy.joinedAt, result.profile.privacy.isSearchable, result.profile.privacy.sharesPresence, claims.sub],
+      );
+      if (extension) {
+        if (extension.fuzzy && !result.profile.privacy.isSearchable) throw new DirectoryError('invalid_request');
+        await deps.store.options!.save(db, claims.sub, extension);
+      }
+      await db.commit();
+    } catch (error) {
+      await db.rollback();
+      if (error instanceof DirectoryError) { write(error.status, error.message, 'Preferences changed'); return true; }
+      if ((error as { code?: string }).code === 'ER_DUP_ENTRY') { write(409, 'username_unavailable', 'Username taken'); return true; }
+      throw error;
+    } finally { db.release(); }
+    if (extension || patch.privacy) await deps.directoryChange?.(claims.sub);
     if (record.privacy.sharesPresence !== result.profile.privacy.sharesPresence) await deps.presenceChanged?.(claims.sub);
     ctx.body = { code: 0, message: 'Profile updated', data: { account_id: result.profile.accountId,
       username: renamed ?? result.profile.username, nickname: result.profile.nickname, bio: result.profile.bio,
@@ -443,7 +497,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
   const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
 
   if (path === EP.friends.list && method === 'GET') {
-    const friends = await deps.store.friendsOf(claims.sub);
+    const friends = await deps.store.friendsOf(claims.sub, true);
     const statuses = await deps.presence(friends.map(friend => friend.account_id)).catch((): Record<string, Presence> => ({}));
     const data: FriendState[] = await Promise.all(friends.map(async friend => ({
       account_id: friend.account_id, username: friend.username, nickname: friend.nickname, avatar: await deps.projectAvatar(friend.avatar, claims.deviceId),
@@ -453,71 +507,72 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
     return true;
   }
 
-  if (path === EP.friends.requests && method === 'GET') {
-    const requests = await deps.store.pendingRequests(claims.sub);
-    ctx.body = { code: 0, message: 'ok', data: { requests: await Promise.all(requests.map(async request => ({
-      account_id: request.account_id, username: request.username, nickname: request.nickname,
-      avatar: await deps.projectAvatar(request.avatar, claims.deviceId), requested_at: request.requested_at,
-    }))) } };
-    return true;
-  }
-
-  if ([EP.friends.request, EP.friends.accept, EP.friends.reject, EP.friends.remove].includes(path) && method === 'POST') {
-    if (!username) { write(400, 'invalid_request', 'Username is required', { fields: { username: 'username_required' } }); return true; }
-    const peer = await findByUsername(deps.pool, username);
-    if (!peer) { write(404, 'not_found', 'Account is unavailable'); return true; }
-    if (peer.account_id === claims.sub) { write(400, 'invalid_request', 'Cannot target your own account', { fields: { username: 'self' } }); return true; }
-    const current = await friendship(deps.pool, claims.sub, peer.account_id);
-
-    if (path === EP.friends.request) {
-      if (current === 'accepted') { write(409, 'already_friends', 'Already friends'); return true; }
-      if (current === 'pending_out') { write(409, 'already_requested', 'Request already sent'); return true; }
-      if (current === 'pending_in') {
-        await acceptPair(deps, claims, peer.account_id);
-        await pushAccepted(deps, claims.sub, peer.account_id);
-        ctx.body = { code: 0, message: 'accepted', data: { status: 'accepted' } };
-        return true;
+  const action = (['request','accept','reject','cancel','remove'] as const).find(key => EP.friends[key] === path);
+  const firstPage = path === EP.friends.requests && method === 'GET';
+  if (firstPage || (path === EP.friends.directory || action) && method === 'POST') {
+    ctx.set('Cache-Control', 'private, no-store');
+    try {
+      const { directory, options } = deps.store;
+      if (!directory || !options) throw new DirectoryError('community_pending', 503);
+      const { discovery: discoveryReady, activity, heatmap } = options.available;
+      if (!firstPage && Object.keys(body).length !== 1) throw new DirectoryError('invalid_request');
+      const raw = firstPage ? { action: 'requests', text: '' } :
+        await verifiedCommand(deps, claims, action ? 'friend.' + action : 'directory', body.ciphertext);
+      let result: unknown;
+      if ((action || raw?.action === 'people' || raw?.action === 'activity' || raw?.text && raw.action !== 'avatar') && deps.searchLimit) {
+        const limit = await deps.searchLimit(ctx.request.ip, claims.sub);
+        if (!limit.allowed) {
+          ctx.set('retry-after', String(limit.retryAfterSeconds ?? 60));
+          throw new DirectoryError('rate_limited', 429);
+        }
       }
-      await deps.pool.execute(
-        'INSERT INTO friends (account_id, friend_id, status, requested_by) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), \'pending\', UUID_TO_BIN(?)) ON DUPLICATE KEY UPDATE status = \'pending\', requested_by = VALUES(requested_by), updated_at = NOW(3)',
-        [claims.sub, peer.account_id, claims.sub],
-      );
-      await deps.pool.execute(
-        'INSERT IGNORE INTO friends (account_id, friend_id, status, requested_by) VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), \'pending\', UUID_TO_BIN(?))',
-        [peer.account_id, claims.sub, claims.sub],
-      );
-      const requester = await deps.pool.execute('SELECT username, nickname, avatar_base64 FROM users WHERE account_id = UUID_TO_BIN(?) LIMIT 1', [claims.sub]);
-      const info = (requester[0] as Array<{ username: string; nickname: string; avatar_base64: string | null }>)[0];
-      // The request carries the same sealed avatar as the list; plaintext would leak it again.
-      const avatar = info?.avatar_base64 ?? null;
-      await deps.events.toAccountDevices(peer.account_id, async deviceId => ({
-        type: 'friend.request', request: {
-          account_id: claims.sub, username: info?.username ?? '', nickname: info?.nickname ?? '',
-          avatar: await deps.projectAvatar(avatar, deviceId), requested_at: Date.now(),
-        },
-      }));
-      ctx.body = { code: 0, message: 'requested', data: { status: 'pending_out' } };
-      return true;
+      if (action) {
+        const parsed = friendCommand.safeParse(raw);
+        if (!parsed.success || (action !== 'request' && parsed.data.verification !== undefined)) {
+          throw new DirectoryError('invalid_request');
+        }
+        const target = normalizeUsername(parsed.data.username);
+        if (!target) throw new DirectoryError('invalid_request');
+        result = await changePair(deps, claims, action, target, parsed.data.verification);
+      } else {
+        const parsed = directoryCommand.safeParse(raw);
+        if (!parsed.success) throw new DirectoryError('invalid_request');
+        const command = parsed.data;
+        switch (command.action) {
+          case 'summary':
+            result = { ...await directory.requestSummary(claims.sub),
+              options: await options.read(claims.sub) };
+            break;
+          case 'avatar':
+            result = await directory.avatar(claims.sub, command, discoveryReady);
+            break;
+          case 'acknowledgePrivacy':
+          case 'acknowledge':
+            await options.acknowledge(claims.sub, command);
+            await deps.directoryChange?.(claims.sub);
+            result = { confirmed: true };
+            break;
+          case 'activity': {
+            if (!activity || !heatmap || !deps.store.hasMessageExtension) throw new DirectoryError('community_pending', 503);
+            const target = normalizeUsername(command.username);
+            const row = target && await findByUsername(deps.pool, target);
+            if (!row || !projectProfile(profileFromRow(row), { accountId: claims.sub,
+              friendship: await friendship(deps.pool, claims.sub, row.account_id) === 'accepted' ? 'friend' : 'available' })) {
+              throw new DirectoryError('not_found', 404);
+            }
+            result = await readCalendar(deps.pool, claims.sub, row.account_id, command.year, command.day);
+            break;
+          }
+          default:
+            result = await directory.page(claims.sub, { ...command, scope: command.action }, discoveryReady, deps.presence);
+        }
+      }
+      const data = await sealValue((id, bytes) => deps.sealForDevice(id, Buffer.from(bytes)), claims.deviceId, result);
+      ctx.body = { code: 0, message: 'ok', data };
+    } catch (error) {
+      if (!(error instanceof DirectoryError)) throw error;
+      write(error.status, error.message, 'Directory request failed');
     }
-
-    if (path === EP.friends.accept) {
-      if (current !== 'pending_in') { write(409, 'no_request', 'No incoming request'); return true; }
-      await acceptPair(deps, claims, peer.account_id);
-      await pushAccepted(deps, claims.sub, peer.account_id);
-      ctx.body = { code: 0, message: 'accepted', data: { status: 'accepted' } };
-      return true;
-    }
-
-    if (current === 'none') { write(409, 'not_friends', 'Not friends'); return true; }
-    await deps.pool.execute(
-      'UPDATE friends SET status = \'removed\', updated_at = NOW(3) WHERE (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)) OR (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?))',
-      [claims.sub, peer.account_id, peer.account_id, claims.sub],
-    );
-    deps.events.toAccount(peer.account_id, {
-      type: path === EP.friends.reject ? 'friend.rejected' : 'friend.removed', account_id: claims.sub,
-    });
-    await pushConversations(deps, claims.sub, peer.account_id);
-    ctx.body = { code: 0, message: path === EP.friends.reject ? 'rejected' : 'removed', data: { status: 'none' } };
     return true;
   }
 
@@ -772,24 +827,6 @@ export async function decorate(deps: SocialDeps, viewerId: string, conversations
   });
 }
 
-async function pushAccepted(deps: SocialDeps, accountId: string, peerId: string): Promise<void> {
-  await pushConversations(deps, accountId, peerId);
-  for (const [owner, other] of [[accountId, peerId], [peerId, accountId]] as const) {
-    const [rows] = await deps.pool.execute(
-      'SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.avatar_base64, u.shares_presence FROM users u WHERE u.account_id = UUID_TO_BIN(?) LIMIT 1',
-      [other],
-    );
-    const info = (rows as Array<{ account_id: string; username: string; nickname: string; avatar_base64: string | null; shares_presence: number }>)[0];
-    if (!info) continue;
-    const avatar = info.avatar_base64;
-    const statuses: Record<string, Presence> = info.shares_presence ? await deps.presence([other]).catch(() => ({})) : {};
-    await deps.events.toAccountDevices(owner, async deviceId => ({ type: 'friend.accepted', friend: {
-      account_id: info.account_id, username: info.username, nickname: info.nickname,
-      avatar: await deps.projectAvatar(avatar, deviceId), presence: statuses[other] ?? 'unknown',
-    } }));
-  }
-}
-
 /** Both sides see the retained conversation flip to the non-friend state. */
 async function pushConversations(deps: SocialDeps, accountId: string, peerId: string): Promise<void> {
   for (const owner of [accountId, peerId]) {
@@ -801,28 +838,69 @@ async function pushConversations(deps: SocialDeps, accountId: string, peerId: st
   }
 }
 
-async function acceptPair(deps: SocialDeps, claims: { sub: string; deviceId: string }, peerId: string): Promise<void> {
+export function nextFriendship(current: Friendship, action: FriendAction): Friendship {
+  if (action === 'request') {
+    if (current === 'accepted') throw new DirectoryError('already_friends', 409);
+    return current === 'pending_in' ? 'accepted' : 'pending_out';
+  }
+  const expected = { accept: 'pending_in', reject: 'pending_in', cancel: 'pending_out', remove: 'accepted' };
+  if (current !== expected[action]) throw new DirectoryError(action === 'remove' ? 'not_friends' : 'no_request', 409);
+  return action === 'accept' ? 'accepted' : 'none';
+}
+
+async function changePair(deps: SocialDeps, claims: { sub: string; deviceId: string },
+  action: FriendAction, name: string, verification = '') {
+  const actor = claims.sub;
+  const peer = await findByUsername(deps.pool, name);
+  if (!peer || peer.account_id === actor) throw new DirectoryError('not_found', 404);
+  const other: string = peer.account_id;
   const connection = await deps.pool.getConnection();
   let message: StoredMessage | null = null;
+  let next: Friendship;
   try {
     await connection.beginTransaction();
-    const [changed] = await connection.execute<ResultSetHeader>(
-      "UPDATE friends SET status = 'accepted', updated_at = NOW(3) WHERE status = 'pending' AND requested_by = UUID_TO_BIN(?) AND ((account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)) OR (account_id = UUID_TO_BIN(?) AND friend_id = UUID_TO_BIN(?)))",
-      [peerId, claims.sub, peerId, peerId, claims.sub],
-    );
-    if (changed.affectedRows && deps.store.hasMessageExtension) {
-      const conversationId = await findOrCreateConversation(connection, claims.sub, peerId);
-      message = await deps.store.appendSystem({ conversationId, senderAccountId: claims.sub, senderDeviceId: claims.deviceId,
+    const [users] = await connection.execute<RowDataPacket[]>(`SELECT BIN_TO_UUID(account_id) id, username FROM users
+      WHERE account_id IN (UUID_TO_BIN(?),UUID_TO_BIN(?)) AND status='active' ORDER BY account_id FOR UPDATE`, [actor, other]);
+    if (users.length !== 2 || !users.some(u => u.id === other && u.username === peer.username)) throw new DirectoryError('not_found', 404);
+    const [rows] = await connection.execute<RowDataPacket[]>(`SELECT f.status, BIN_TO_UUID(f.requested_by) requester FROM friends f
+      WHERE f.requested_by=f.account_id AND (f.status='accepted' OR ${liveRequest})
+      AND ((f.account_id=UUID_TO_BIN(?) AND f.friend_id=UUID_TO_BIN(?))
+      OR (f.account_id=UUID_TO_BIN(?) AND f.friend_id=UUID_TO_BIN(?)))`, [actor,other,other,actor]);
+    const row = rows.find(r => r.status === 'accepted') ?? rows.find(r => r.status === 'pending');
+    const current = !row ? 'none' : row.status === 'accepted' ? 'accepted' : row.requester === actor ? 'pending_out' : 'pending_in';
+    next = nextFriendship(current, action);
+    const status = next === 'none' ? 'removed' : next === 'accepted' ? 'accepted' : 'pending';
+    const requester = next === 'pending_out' ? actor : row!.requester;
+    await connection.execute(`INSERT INTO friends (account_id,friend_id,status,requested_by) VALUES
+      (UUID_TO_BIN(?),UUID_TO_BIN(?),?,UUID_TO_BIN(?)),(UUID_TO_BIN(?),UUID_TO_BIN(?),?,UUID_TO_BIN(?))
+      ON DUPLICATE KEY UPDATE status=VALUES(status),requested_by=VALUES(requested_by),
+      updated_at=GREATEST(NOW(3),updated_at+INTERVAL 1000 MICROSECOND)`,
+    [actor,other,status,requester,other,actor,status,requester]);
+    if (next !== 'accepted') {
+      await deps.store.directory!.replaceApplication(connection, actor, other, next === 'pending_out' ? verification : undefined);
+    }
+    let conversationId: string | undefined;
+    if (next === 'accepted' && deps.store.hasMessageExtension) {
+      conversationId = await findOrCreateConversation(connection, actor, other);
+      message = await deps.store.appendSystem({ conversationId, senderAccountId: actor, senderDeviceId: claims.deviceId,
         system: { kind: 'friend_added' }, now: Date.now() }, connection);
+    }
+    if (deps.store.options?.available.activity && (next === 'accepted' || action === 'remove')) {
+      const now = Date.now();
+      conversationId ??= await findConversation(connection, actor, other);
+      for (const id of [actor, other]) {
+        await recordDelta(connection, id, now, next === 'accepted' ? { added: 1 } : { removed: 1 }, conversationId);
+      }
     }
     await connection.commit();
   } catch (error) {
     await connection.rollback().catch(() => undefined);
     throw error;
-  } finally {
-    connection.release();
-  }
+  } finally { connection.release(); }
+  await Promise.all([deps.directoryChange?.(actor), deps.directoryChange?.(other)]);
   if (message) await deps.events.publishMessage(message);
+  if (next === 'accepted' || action === 'remove') await pushConversations(deps, actor, other);
+  return { status: next };
 }
 
 export async function openConversation(pool: Pool, a: string, b: string): Promise<string> {
@@ -840,8 +918,7 @@ export async function openConversation(pool: Pool, a: string, b: string): Promis
   }
 }
 
-async function findOrCreateConversation(connection: PoolConnection, a: string, b: string): Promise<string> {
-  await connection.execute('SELECT account_id FROM users WHERE account_id IN (UUID_TO_BIN(?), UUID_TO_BIN(?)) ORDER BY account_id FOR UPDATE', [a, b]);
+async function findConversation(connection: PoolConnection, a: string, b: string) {
   const [rows] = await connection.execute(
     "SELECT BIN_TO_UUID(c.conversation_id) AS conversation_id FROM conversations c " +
     "JOIN conversation_members m1 ON m1.conversation_id = c.conversation_id AND m1.account_id = UUID_TO_BIN(?) " +
@@ -849,8 +926,13 @@ async function findOrCreateConversation(connection: PoolConnection, a: string, b
     "WHERE c.chat_type = 'cloud' LIMIT 1",
     [a, b],
   );
-  const existing = (rows as Array<{ conversation_id: string }>)[0];
-  if (existing) return existing.conversation_id;
+  return (rows as Array<{ conversation_id: string }>)[0]?.conversation_id;
+}
+
+async function findOrCreateConversation(connection: PoolConnection, a: string, b: string): Promise<string> {
+  await connection.execute('SELECT account_id FROM users WHERE account_id IN (UUID_TO_BIN(?), UUID_TO_BIN(?)) ORDER BY account_id FOR UPDATE', [a, b]);
+  const existing = await findConversation(connection, a, b);
+  if (existing) return existing;
   const conversationId = randomUUID();
   await connection.execute("INSERT INTO conversations (conversation_id, chat_type) VALUES (UUID_TO_BIN(?), 'cloud')", [conversationId]);
   await connection.execute(

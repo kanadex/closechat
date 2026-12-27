@@ -17,6 +17,10 @@ export interface PrivacySettings {
   sharesPresence: boolean;
 }
 
+export function privacySettings({ profile, nickname, bio, joinedAt, isSearchable, sharesPresence }: PrivacySettings): PrivacySettings {
+  return { profile, nickname, bio, joinedAt, isSearchable, sharesPresence };
+}
+
 export interface ProfileRecord {
   accountId: string;
   username: string;
@@ -238,11 +242,235 @@ export function projectExactDiscovery(
   const asked = normalizeUsername(query);
   if (!profile || !viewer || !asked || asked.toLowerCase() !== profile.username.toLowerCase()) return null;
   const isSelf = profile.accountId === viewer.accountId;
-  if (!profile.privacy.isSearchable && !isSelf) return null;
+  if (!profile.privacy.isSearchable && !isSelf && viewer.friendship !== 'friend') return null;
   return { ...projectIdentity(profile), relationship: isSelf ? 'self' : viewer.friendship };
 }
+
+export function ageOn(birthday: string, day: string) {
+  return Number(day.slice(0,4))-Number(birthday.slice(0,4))-Number(day.slice(5)<birthday.slice(5));
+}
+
+export const personalDetails = z.object({
+  gender: z.enum(['', 'female', 'male', 'other']),
+  birthday: z.string().refine(value => {
+    if (!value) return true;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(value + 'T00:00:00Z');
+    return Number.isFinite(+date) && date.toISOString().startsWith(value)
+      && value >= '1900-01-01' && value <= new Date().toISOString().slice(0, 10);
+  }),
+  region: z.string().trim().max(64),
+}).strict();
+export type PersonalDetails = z.infer<typeof personalDetails>;
+export const blankDetails: PersonalDetails = { gender: '', birthday: '', region: '' };
+
+const audience = z.enum(['public', 'friends', 'self']);
+export const detailScopes = z.object({
+  gender: audience, age: audience, birthday: audience, zodiac: audience, region: audience,
+}).strict();
+export type DetailScopes = z.infer<typeof detailScopes>;
+export function initialScopes(scope: Visibility = 'public'): DetailScopes {
+  return { gender: scope, age: scope, birthday: scope, zodiac: scope, region: scope };
+}
+
+// A viewer never needs the birth year. Each derived value has its own audience.
+export interface DisplayDetails {
+  gender?: Exclude<PersonalDetails['gender'], ''>;
+  age?: number;
+  monthDay?: string;
+  zodiac?: string;
+  region?: string;
+}
+
+function zodiacName(date: string): string {
+  const month = Number(date.slice(5, 7));
+  const start = [20, 19, 21, 20, 21, 22, 23, 23, 23, 24, 23, 22][month - 1]!;
+  const signs = ['摩羯', '水瓶', '双鱼', '白羊', '金牛', '双子', '巨蟹', '狮子', '处女', '天秤', '天蝎', '射手'];
+  return signs[(month - Number(Number(date.slice(8)) < start)) % 12] + '座';
+}
+
+export function projectDetails(details: PersonalDetails, scopes: DetailScopes, homepage: Visibility,
+  viewer: 'self' | 'friend' | 'other', today = new Date().toISOString().slice(0, 10)): DisplayDetails {
+  const allowed = (value: Visibility) => isVisible(value, viewer === 'self', viewer === 'friend');
+  const result: DisplayDetails = {};
+  if (!allowed(homepage)) return result;
+  if (details.gender && allowed(scopes.gender)) result.gender = details.gender;
+  if (details.region && allowed(scopes.region)) result.region = details.region;
+  if (details.birthday) {
+    if (allowed(scopes.age)) result.age = ageOn(details.birthday, today);
+    if (allowed(scopes.birthday)) result.monthDay = details.birthday.slice(5);
+    if (allowed(scopes.zodiac)) result.zodiac = zodiacName(details.birthday);
+  }
+  return result;
+}
+
+export interface DiscoverySettings {
+  isSearchable: boolean;
+  fuzzy: boolean;
+  nicknameSearch: boolean;
+}
+
+export function effectiveDiscovery({isSearchable, fuzzy, nicknameSearch}: DiscoverySettings): DiscoverySettings {
+  return { isSearchable, fuzzy: isSearchable && fuzzy, nicknameSearch: isSearchable && fuzzy && nicknameSearch };
+}
+
+const discoverySettings = z.object({
+  isSearchable: z.boolean(), fuzzy: z.boolean(), nicknameSearch: z.boolean(),
+}).strict().refine(value => (!value.fuzzy || value.isSearchable) && (!value.nicknameSearch || value.fuzzy));
 
 export const discoveryFields = {
   fuzzy: { label: '模糊匹配', default: true },
   nicknameSearch: { label: '昵称搜索', default: true },
 } as const;
+
+export function discoveryDefaultSummary() {
+  const fields = Object.values(discoveryFields);
+  const defaults = [true, false].map(enabled => {
+    const names = fields.filter(field => field.default === enabled).map(field => field.label);
+    return names.length ? names.join('和') + (enabled ? '，默认开启' : '，默认关闭') : '';
+  }).filter(Boolean);
+  return '陌生人搜索新增了' + defaults.join('。') + '。';
+}
+
+export const detailFields = [
+  ['gender','性别'], ['age','年龄'], ['birthday','生日'], ['zodiac','星座'], ['region','地区'],
+] as const satisfies readonly (readonly [keyof DetailScopes,string])[];
+export const audienceLabels: Record<Visibility, string> = {public:'公开', friends:'仅好友可见', self:'仅自己可见'};
+
+export type NoticeState = DiscoverySettings & Pick<PersonalOptions, 'heatmap' | 'scopes'>;
+
+// Only display choices take part in the summary. Never interpolate personal values.
+export function privacySummary(setting: NonNullable<ServiceNotice['setting']>, state: NoticeState, previous?: NoticeState) {
+  switch (setting) {
+    case 'discovery': {
+      const {isSearchable, fuzzy, nicknameSearch} = effectiveDiscovery(state);
+      if (!isSearchable) return previous?.isSearchable
+        ? '陌生人无法通过搜索找到你。'
+        : '你已关闭陌生人搜索，本次更新不会重新开启。';
+      if (!fuzzy) return '陌生人需要输入完整的用户名才能找到你。';
+      const names = nicknameSearch ? '用户名或昵称' : '用户名';
+      return '陌生人只需输入'+names+'的一部分就能找到你。';
+    }
+    case 'heatmap':
+      return state.heatmap ? '能查看你主页的登录用户也能看到活动热力图。' : '活动热力图仅自己可见。';
+    case 'scopes': {
+      const groups = (['public','friends','self'] as const).map(range => {
+        const fields = detailFields.filter(([key]) => state.scopes[key] === range).map(([,name]) => name);
+        if (!fields.length) return '';
+        return fields.join('、') + (range === 'public' ? '对能查看主页的登录用户公开' : audienceLabels[range]);
+      });
+      return groups.filter(Boolean).join('。')+'。';
+    }
+  }
+}
+
+export const privacyUpdateTitle = '隐私设置有更新';
+
+export interface ServiceNotice {
+  id: string;
+  version: number;
+  kind: 'privacy' | 'terms' | 'announcement';
+  title: string;
+  description: string;
+  introduction?: string;
+  note?: string;
+  setting?: 'discovery' | 'heatmap' | 'scopes';
+}
+export interface PersonalOptions extends DiscoverySettings, PrivacySettings {
+  available: { discovery: boolean; scopes: boolean; heatmap: boolean; notices: boolean; activity: boolean; applications: boolean };
+  heatmap: boolean;
+  scopes: DetailScopes;
+  details: PersonalDetails;
+  pending: ServiceNotice[];
+  revision: number;
+}
+export const optionPatch = z.object({
+  revision: z.number().int().nonnegative(),
+  fuzzy: z.boolean().optional(), nicknameSearch: z.boolean().optional(), heatmap: z.boolean().optional(),
+  details: personalDetails.optional(), scopes: detailScopes.optional(),
+}).strict();
+export type OptionPatch = z.infer<typeof optionPatch>;
+const receiptChoice = z.object({
+  id: z.string().min(1).max(64), version: z.number().int().positive(),
+  enabled: z.boolean().optional(), scopes: detailScopes.optional(), discovery: discoverySettings.optional(),
+}).strict();
+export type ReceiptChoice = z.infer<typeof receiptChoice>;
+
+export const directoryCommand = z.discriminatedUnion('action', [
+  z.object({
+    action: z.enum(['people', 'requests', 'contacts']),
+    text: z.string().trim().max(64),
+    cursor: z.string().max(512).optional(),
+  }).strict(),
+  z.object({ action: z.literal('avatar'), username: z.string().max(39), tag: z.string().regex(/^[a-f0-9]{64}$/),
+    scope: z.enum(['people', 'requests', 'contacts']), text: z.string().max(64) }).strict(),
+  z.object({ action: z.literal('summary') }).strict(),
+  receiptChoice.extend({ action: z.literal('acknowledge'), revision: z.number().int().nonnegative() }),
+  z.object({
+    action: z.literal('acknowledgePrivacy'), revision: z.number().int().nonnegative(),
+    items: z.array(receiptChoice).min(1).max(32),
+  }).strict(),
+  z.object({ action: z.literal('activity'), username: z.string().max(39),
+    year: z.number().int().min(1900).max(9999), day: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional() }).strict(),
+]);
+export type DirectoryCommand = z.infer<typeof directoryCommand>;
+export type DirectoryScope = 'people' | 'requests' | 'contacts';
+export type FriendAction = 'request' | 'accept' | 'reject' | 'cancel' | 'remove';
+export const requestDays = 30;
+export const verificationLimit = 200;
+export const friendCommand = z.object({
+  username: z.string(),
+  verification: z.string().max(verificationLimit).trim().optional(),
+}).strict();
+export interface DirectoryEntry {
+  account_id: string;
+  username: string;
+  nickname: string;
+  tag: string | null;
+  relationship: 'self' | 'friend' | 'available' | 'pending_out' | 'pending_in';
+  requested_at: number;
+  request?: { outgoing: boolean; expired: boolean; verification: string };
+  presence: Presence;
+}
+export interface DirectoryPage {
+  items: DirectoryEntry[];
+  next: string | null;
+  total: number;
+}
+export interface DirectorySummary {
+  incoming: number;
+  expiresInMs?: number;
+  options?: PersonalOptions;
+}
+export interface ActivityDayCell {
+  date: string;
+  level: number;
+  count: number;
+  partial: boolean;
+}
+export interface ConversationActivity {
+  id: string;
+  peer: string;
+  messages: number;
+  attachments: number;
+  reads: number;
+  added: number;
+  removed: number;
+}
+export interface ActivityCalendar {
+  year: number;
+  firstYear: number;
+  today: string;
+  hidden?: true;
+  days: ActivityDayCell[];
+  detail?: {
+    date: string;
+    private: boolean;
+    privateCount: number;
+    conversations: ConversationActivity[];
+    own?: {
+      messages: number; attachments: number; added: number; removed: number; minutes: number; reads: number;
+      historical: number;
+    };
+  };
+}

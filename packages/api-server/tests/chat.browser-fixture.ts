@@ -12,6 +12,7 @@ import { chromium, type Page } from 'playwright';
 import { preparePlugins } from './plugins.browser-fixture.ts';
 import { projectAvatar } from '@closechat/shared/projection';
 import type { PresenceStore } from '@closechat/ws-server/src/presence.ts';
+import { readCalendar } from '../src/activity/persistence.ts';
 import { EP } from '@closechat/shared/endpoints';
 import { loginEvents } from '../src/devices.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
@@ -24,17 +25,19 @@ import type { AdmissionLimiter } from '../src/rate-limit.ts';
 import type { ChatSessions } from '../src/session.ts';
 import { handleProfileRead, handleSocial, type SocialDeps } from '../src/social.ts';
 
+type BrowserUser = { name: string; id: string; deviceId: string };
+
 export async function verifyChatBrowser(t: TestContext, fixture: {
   presence: PresenceStore;
   catalog:ReturnType<typeof import('../src/plugins/loader.ts').catalogBus>;
   upgradeHosted:(reprompt?:boolean)=>Promise<void>;
   pool: Pool; store: MySqlChatStore; sessions: ChatSessions; limiter: AdmissionLimiter; media: ChatImages;
-  conversationId: string; users: [{ name: string; id: string; deviceId: string }, { name: string; id: string; deviceId: string }];
+  conversationId: string; users: [BrowserUser, BrowserUser, BrowserUser];
   stickers: import('../src/media/stickers.ts').ChatStickers;
   image: Buffer;
 }): Promise<void> {
   const { pool, store, sessions, limiter, media, conversationId, users } = fixture;
-  const [sender, receiver] = users;
+  const [sender, receiver, outsider] = users;
   const password = 'fixture chat login only';
   // 每步一行，带序号与累计耗时：卡住时最后一行就是停点，且能看出停了多久。
   const startedAt = Date.now();
@@ -101,6 +104,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const deviceChange=async(account:string)=>{await gateway.refreshDevices(account);};
   store.onReplay=deviceChange;
   const social: SocialDeps = {
+    directoryChange: account => gateway.refreshDirectory(account),
     deviceChange,deviceStatus:(account,device)=>gateway.deviceStatus(account,device),
     pool, store, presence: ids => fixture.presence.statusOfMany(ids),
     presenceChanged: account => gateway.broadcastPresence(account),
@@ -160,7 +164,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   server.on('upgrade',(_request,transport)=>{lastTransport=transport;});
   // SharedWorker traffic is not reliably observable from a Page. Keep only
   // fixed endpoint names and status codes, never bodies, cookies or query strings.
-  const stages = new Set([EP.auth.login, EP.auth.handshake, ...['start','dh','complete'].map(s => EP.auth.handshake + '/' + s), EP.profile.self]);
+  const stages = new Set([EP.auth.login, EP.auth.refresh, EP.auth.handshake, ...['start','dh','complete'].map(s => EP.auth.handshake + '/' + s), EP.profile.self]);
   const responses: string[] = [];
   server.on('request', (req, res) => {
     const path = req.url?.split('?')[0];
@@ -201,8 +205,10 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     await form.getByLabel(/^密码\s*\*?$/u).fill(credential);
     await form.getByRole('button', { name: '登录', exact: true }).click();
   };
+  const confirmedAccounts = new Set<string>();
   const login = async (user: typeof sender, width: number): Promise<Page> => {
-    const context = await browser.newContext({ viewport: { width, height: 780 }, reducedMotion: 'reduce' });
+    const context = await browser.newContext({ viewport: { width, height: 780 }, reducedMotion: 'reduce',
+      colorScheme: user === outsider ? 'dark' : 'light' });
     await context.addInitScript(() => {
       const state = { renders: 0 };
       Object.assign(window, {
@@ -216,6 +222,54 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
       mark('onboarding timeout, viewport ' + width + ', recent server responses across contexts: ' + responses.join(', '));
       throw error;
     });
+    if (!confirmedAccounts.has(user.id)) {
+      const notice = page.getByRole('alertdialog',{name:'隐私设置有更新'});
+      await notice.waitFor();
+      assert.deepEqual(await notice.locator('[data-settings-group]').evaluateAll(rows =>
+        rows.map(row=>row.getAttribute('data-settings-group'))),['陌生人搜索','资料展示','主页活动']);
+      const fuzzy = notice.getByRole('switch',{name:'模糊匹配'});
+      const nickname = notice.getByRole('switch',{name:'昵称搜索'});
+      assert.ok(await fuzzy.isChecked() && await nickname.isChecked());
+      await notice.locator('[aria-live="polite"]').filter({hasText:'用户名或昵称'}).waitFor();
+      const body = notice.locator('[data-notice-summary]');
+      assert.match(await body.innerText(), /^陌生人搜索新增了模糊匹配和昵称搜索，默认开启。陌生人只需/);
+      const flow = await body.evaluate(node => {
+        const line = Number.parseFloat(getComputedStyle(node).lineHeight);
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const tops = [...new Set(Array.from(range.getClientRects(), r=>Math.round(r.top)))];
+        return node.clientWidth >= node.scrollWidth && tops.every((y,i) => !i || y - tops[i-1]! <= line + 2);
+      });
+      assert.ok(flow, 'notice summary and context must flow without paragraph gaps');
+      await fuzzy.click();
+      await notice.locator('[aria-live="polite"]').filter({hasText:'完整的用户名'}).waitFor();
+      assert.ok(await nickname.isDisabled() && !await nickname.isChecked());
+      await fuzzy.click();
+      assert.ok(await nickname.isEnabled() && !await nickname.isChecked());
+      await nickname.click();
+      assert.equal(await notice.getByRole('switch',{name:'显示活动热力图'}).isChecked(),true);
+      const choices = notice.locator('[data-choice-trigger="public"]');
+      assert.equal(await choices.count(),5);
+      await notice.getByRole('button',{name:'生日可见范围'}).click();
+      await page.getByRole('menuitemradio',{name:'仅好友',exact:true}).click();
+      await notice.getByRole('button',{name:'生日可见范围'}).getByText('仅好友').waitFor();
+      await notice.locator('[data-notice-summary]').filter({hasText:'生日仅好友可见'}).waitFor();
+      const response = page.waitForResponse(result => new URL(result.url()).pathname === EP.friends.directory);
+      await notice.getByRole('button',{name:'确认设置'}).click();
+      const receipt = await response;
+      if (!receipt.ok()) throw Error('notice '+width+' failed '+receipt.status()+' '+(await receipt.json()).code);
+      await notice.waitFor({state:'hidden'}).catch(async error => {
+        const options = await store.options.read(user.id);
+        mark('notice '+width+', server pending '+options.pending.length+', preference revision '+options.revision);
+        throw error;
+      });
+      const {scopes,pending} = await store.options.read(user.id);
+      assert.equal(pending.length,0);
+      assert.equal(scopes.birthday,'friends');
+      assert.equal(scopes.age,'public');
+      confirmedAccounts.add(user.id);
+    }
+    if (user === outsider) return page;
     const name = users.find(entry => entry.id !== user.id)!.name;
     // 窄轨道里行中心落在头像上，点头像会打开资料卡；点昵称才是进入会话。
     await page.getByRole('region', { name: '会话列表' }).getByRole('button', { name, exact: true }).getByText(name, { exact: true }).click();
@@ -224,6 +278,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   };
   const bad = await browser.newPage({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce' });
   await submitLogin(bad, sender.name, 'wrong password');
+  assert.ok(responses.includes(EP.auth.refresh + ' 400'),'fresh browser has no refresh cookie');
+  assert.equal(await bad.getByText('连接失败',{exact:true}).count(),0,'anonymous boot reported a connection failure');
   await bad.getByText('登录失败', { exact: true }).waitFor();
   await bad.getByText('用户名或密码不正确', { exact: true }).waitFor();
   rejectLoginOnce = true;
@@ -1350,7 +1406,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await waitForNumber(async () => Number((await totalBadge.getAttribute('data-unread-total')) ?? 0), value => value === 3,
     'messages tab reports the total unread count (server ' + JSON.stringify(await serverRow()) + ')');
   assert.ok((await totalBadge.boundingBox())!.width > 8, 'messages tab badge is visible');
-  if (process.env.CLOSECHAT_TEST_SCREENSHOTS && process.env.CLOSECHAT_TEST_SCREENSHOTS !== 'motion') {
+  if (process.env.CLOSECHAT_TEST_SCREENSHOTS && !['motion','requests'].includes(process.env.CLOSECHAT_TEST_SCREENSHOTS)) {
     for (const width of [960, 390]) {
       await mobile.setViewportSize({ width, height: 780 });
       await mobile.screenshot({ path: '.local/unread-' + width + '.png' });
@@ -1649,6 +1705,16 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await settingsPage.waitForTimeout(60);
   assert.equal(await settingsPage.locator('[data-settings-desktop-root]').isVisible(), false, 'mobile subpage transition never flashes the desktop root');
   await settingsPage.getByRole('button', { name: '保存可见范围' }).waitFor();
+  await settingsPage.getByRole('button',{ name:'生日可见范围' }).getByText('仅好友').waitFor();
+  const searchSwitch = (name: string) => settingsPage.getByRole('switch',{name,exact:true});
+  const headings = await settingsPage.locator('[data-settings-group]').evaluateAll(rows =>
+    rows.filter(row => row.getBoundingClientRect().width > 0).map(row=>row.getAttribute('data-settings-group')));
+  assert.equal(headings[headings.indexOf('可见范围')+1],'陌生人搜索');
+  await searchSwitch('通过用户名找到我').click();
+  assert.ok(await searchSwitch('模糊匹配').isDisabled() && await searchSwitch('昵称搜索').isDisabled());
+  await settingsPage.getByRole('button',{ name:'撤销修改',exact:true }).click();
+  assert.ok(await searchSwitch('模糊匹配').isChecked() && await searchSwitch('昵称搜索').isChecked());
+  await settingsPage.getByRole('button',{ name:'星座可见范围' }).getByText('公开').waitFor();
   await settingsPage.getByRole('navigation', { name: '页面层级' }).getByRole('link', { name: '设置', exact: true }).click();
   await mobileRoot.waitFor();
   mark('mobile touch: menu triggers do not keep a pressed state');
@@ -2104,7 +2170,101 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const box = searchPage.locator('[data-search-box]');
   await box.getByRole('button', { name: '添加', exact: true }).click();
   await searchPage.getByRole('menuitem', { name: '添加好友' }).click();
-  await searchPage.getByRole('dialog', { name: '添加好友' }).getByRole('textbox', { name: '精确用户名' }).waitFor();
+  const discovery = searchPage.getByRole('dialog',{name:'添加好友'});
+  await discovery.getByRole('textbox',{name:'用户名或昵称'}).fill(receiver.name.slice(0,-1));
+  await discovery.locator('[data-friend="'+receiver.id+'"]').getByRole('button',{name:'发消息'}).waitFor();
+  assert.equal(await discovery.locator('[data-friend="'+receiver.id+'"]').count(),1);
+  mark('sealed requests replace the pending entry and cancel clears the recipient badge');
+  const {id:applicant, name:directoryHandle} = outsider;
+  const inbox = await login(outsider, 1280);
+  const navigation = inbox.getByRole('navigation',{name:'主导航'});
+  await inbox.getByRole('button',{name:'展开侧栏'}).click();
+  await navigation.getByRole('link',{name:'好友',exact:true}).click();
+  await inbox.locator('[data-friend-actions]').waitFor();
+  const inboxBadge = inbox.locator('[data-friend-actions] [data-navigation-badge]');
+  const friendsBadge = navigation.locator('[data-request-total]');
+  const messageBadge = navigation.locator('[data-unread-total]');
+  const verifyBadges = async (incoming: number) => {
+    for (const badge of [friendsBadge,inboxBadge]) {
+      await badge.waitFor({state:incoming ? 'visible' : 'detached'});
+      if (!incoming) continue;
+      assert.equal(await badge.innerText(),String(incoming));
+      assert.ok(await badge.evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        return rect.width>=12 && rect.height>=12 && rect.left>=0 && rect.top>=0 &&
+          rect.right<=innerWidth && rect.bottom<=innerHeight;
+      }),'request count must be inside the viewport');
+    }
+    assert.equal(await messageBadge.count(),0,'friend requests must not count as unread messages');
+    assert.equal(await inbox.getByText('连接失败',{exact:true}).count(),0,'recipient shows a connection failure');
+  };
+  await verifyBadges(0);
+  const captureBadges = process.env.CLOSECHAT_TEST_SCREENSHOTS === 'requests';
+  try {
+    await discovery.getByRole('textbox',{name:'用户名或昵称'}).fill(directoryHandle);
+    const person = discovery.locator('[data-friend="'+applicant+'"]');
+    for (const [name,path,count] of [
+      ['发送申请',EP.friends.request,1], ['重新申请',EP.friends.request,1], ['撤销申请',EP.friends.cancel,0],
+    ] as const) {
+      const note = name === '重新申请' ? '这次重新填写验证信息' : '你好，来自读书会。';
+      let confirm = person.getByRole('button',{name});
+      if (path === EP.friends.request) {
+        await confirm.click();
+        const dialog = searchPage.getByRole('dialog',{name:'申请添加好友'});
+        const field = dialog.getByRole('textbox',{name:'验证信息'});
+        await field.fill(note);
+        assert.equal(await store.directory.incoming(applicant),name === '发送申请' ? 0 : 1);
+        confirm = dialog.getByRole('button',{name:'发送',exact:true});
+      }
+      const [reply] = await Promise.all([
+        searchPage.waitForResponse(response => new URL(response.url()).pathname === path),
+        confirm.click(),
+      ]);
+      assert(!reply.request().postData()?.includes(note));
+      assert(!(await reply.text()).includes(note));
+      assert.equal(reply.status(),200,name);
+      assert.equal(await store.directory.incoming(applicant),count,name);
+      await verifyBadges(count);
+      if (captureBadges && name !== '重新申请') {
+        await inbox.mouse.move(720,360);
+        const stage = count ? 'received' : 'cancelled';
+        await inbox.screenshot({path:'.local/friend-requests-'+stage+'.png',animations:'disabled'});
+        if (count) {
+          await inbox.setViewportSize({width:390,height:780});
+          await verifyBadges(count);
+          await inbox.screenshot({path:'.local/friend-requests-mobile.png',animations:'disabled'});
+          await inbox.setViewportSize({width:1280,height:780});
+        }
+      }
+      const received = await store.directory.page(applicant,{scope:'requests',text:''},true,async()=>({}));
+      assert.equal(received.total,count);
+      if (count) {
+        assert.deepEqual(received.items[0]?.request,{outgoing:false,expired:false,verification:note});
+        const sent = await store.directory.page(sender.id,{scope:'requests',text:directoryHandle},true,async()=>({}));
+        assert.deepEqual(sent.items[0]?.request,{outgoing:true,expired:false,verification:note});
+      }
+    }
+    await person.getByRole('button',{name:'发送申请'}).waitFor();
+    const year = new Date().getFullYear();
+    const {today} = await readCalendar(pool,sender.id,sender.id,year);
+    const shared = await readCalendar(pool,receiver.id,sender.id,year,today);
+    await assert.rejects(readCalendar(pool,applicant,sender.id,year,today),/not_found/);
+    assert.ok(shared.detail?.conversations.some(row => row.id === conversationId && row.messages > 0));
+    assert.equal(shared.detail?.own,undefined);
+    const [original] = await pool.execute('SELECT profile_visibility FROM users WHERE account_id=UUID_TO_BIN(?)',[sender.id]);
+    const visibility = (original as {profile_visibility:string}[])[0]!.profile_visibility;
+    try {
+      await pool.execute("UPDATE users SET profile_visibility='public' WHERE account_id=UUID_TO_BIN(?)",[sender.id]);
+      const unrelated = await readCalendar(pool,applicant,sender.id,year,today);
+      assert.deepEqual(unrelated.detail?.conversations,[]);
+      assert.equal(unrelated.detail?.own,undefined);
+      assert.equal(JSON.stringify(unrelated).includes(conversationId),false);
+    } finally {
+      await pool.execute('UPDATE users SET profile_visibility=? WHERE account_id=UUID_TO_BIN(?)',[visibility,sender.id]);
+    }
+  } finally {
+    await inbox.context().close();
+  }
   await searchPage.goBack();
   await box.waitFor();
   async function enterSearch(word: string) {

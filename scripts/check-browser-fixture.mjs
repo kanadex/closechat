@@ -18,6 +18,7 @@ import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 import { encodePlaintext, sealMessage } from '../packages/shared/src/crypto.ts';
 import { AdminService, serviceChecks } from '../packages/api-server/src/admin/admin-service.ts';
+import { notices } from '../packages/api-server/src/clct.notices.ts';
 import { generateTotpSecret, sealMfaCredential, totpCode, totpStep } from '../packages/api-server/src/admin/mfa.ts';
 import { hashPassword } from '../packages/api-server/src/password.ts';
 import { FakeAdminStore, FakeAuditStore } from '../tests/s0/admin-fixtures.ts';
@@ -690,10 +691,16 @@ async function openHost(page, path, adminRoute) {
         'export const bootSession=()=>{}, signOut=()=>{}, attachPlugins=()=>{}, SocketProvider=({children})=>children;'}));
     }}],
     stdin: { loader: 'tsx', resolveDir: fileURLToPath(new URL('../packages/frontend/src/', import.meta.url)), contents: `
-      import { StrictMode } from 'react';
+      import { StrictMode, useState } from 'react';
       import { createRoot } from 'react-dom/client';
       import { App } from './app.tsx';
       import { AdminApp } from './admin/admin-app.tsx';
+      import { PluginDatabasePage } from './admin/plugin-storage.tsx';
+      import { adminApi } from './admin/admin-api.ts';
+      import { PersonalFields, DetailVisibility, DiscoveryFields } from './profile-fields.tsx';
+      import { initialScopes, privacySummary } from '@closechat/shared/profile';
+      import { ProfilePage } from './pages/profile.tsx';
+      import { DirectorySearch, FriendsPage, ClctNotices } from './pages/friends.tsx';
       import { AppThemeProvider } from './theme.tsx';
       import { AppToastProvider } from './feedback.tsx';
       import { PageTransition } from './motion.tsx';
@@ -703,6 +710,7 @@ async function openHost(page, path, adminRoute) {
       import { ConversationRow } from './pages/conversation-list.tsx';
       import { SocketProvider } from './socket-context.tsx';
       import { sharedChat } from './session-channel.ts';
+      import { SearchBox } from './search/search.tsx';
       import { socketStore } from './socket.ts';
       import { useStore } from './stores.ts';
       import { StickerPicker } from './pages/sticker-panel.tsx';
@@ -711,8 +719,8 @@ async function openHost(page, path, adminRoute) {
       import { prepareAndUploadImage, prepareAndUploadSticker } from './image-upload.ts';
       import { api } from './api.ts';
       import { pluginState } from './plugins/runtime.ts';
-      import { conversationsStore, sessionStore, invalidateStickers } from './stores.ts';
-      import { navigate, usePath } from './router.tsx';
+      import { conversationsStore, friendsStore, sessionStore, invalidateStickers } from './stores.ts';
+      import { navigate, tabResume, usePath } from './router.tsx';
       import { initializeTelemetry } from './telemetry.ts';
       import { ADMIN_EP } from '@closechat/shared/admin';
       import { EP } from '@closechat/shared/endpoints';
@@ -728,6 +736,16 @@ async function openHost(page, path, adminRoute) {
           navigate('/library');
         } };
       sessionStore.set(s => ({...s,profile:{account_id:'fixture',username:'fixture',nickname:'Fixture',privacy:{}}}));
+      if (location.pathname.startsWith('/settings')) {
+        const options = {profile:'public',nickname:'friends',bio:'self',joinedAt:'friends',
+          isSearchable:true,fuzzy:true,nicknameSearch:true,sharesPresence:true,
+          revision:1,scopes:initialScopes(),heatmap:true,pending:[],details:{gender:'',birthday:'',region:''},
+          available:{discovery:true,scopes:true,heatmap:true,activity:true,notices:true,applications:true}};
+        window.deliverPreferences = (error='') => friendsStore.set(s => ({
+          ...s, error, summary:error ? undefined : {incoming:0,options}
+        }));
+        if (location.pathname !== '/settings/privacy') window.deliverPreferences();
+      }
       const workspace = location.pathname === '/settings/data';
       if (location.pathname === '/reading') {
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
@@ -758,8 +776,53 @@ async function openHost(page, path, adminRoute) {
         client:{slots,colors:[['blue','Blue','#1166aa']],surfaces:slots.map((slot,i)=>({
           slot,id:i?'accent':'settings',title:'Fixture',html:${JSON.stringify(html)}}))}};
       pluginState.set(s => ({...s,pending:false,ready:true,entries:[{bundle,active:true}]}));
+      function PersonalFixture() {
+        const [value,change] = useState({gender:'',birthday:'2000-02-28',region:''});
+        const [scopes,setScopes] = useState(initialScopes());
+        const [discovery,edit] = useState({isSearchable:true,fuzzy:true,nicknameSearch:true});
+        return <><PersonalFields value={value} change={change} scopes={scopes}/>
+          <DetailVisibility scopes={scopes} change={setScopes}/>
+          <DiscoveryFields value={discovery} change={edit}/></>;
+      }
+      if (location.pathname === '/fixture-notices') {
+        const notices = ${JSON.stringify(notices.filter(n => n.kind === 'privacy' && n.setting))};
+        window.showNotice = (isSearchable, groups = ['discovery','scopes','heatmap']) => {
+          const prefs = {revision:isSearchable ? 1 : 2,isSearchable,fuzzy:isSearchable,
+            nicknameSearch:isSearchable,scopes:initialScopes(),heatmap:true};
+          const pending = notices.filter(n=>groups.includes(n.setting)).map(notice =>
+            ({...notice,description:privacySummary(notice.setting,prefs)}));
+          friendsStore.set(s=>({...s,summary:{options:{...prefs,pending}}}));
+        };
+        window.showNotice(true);
+      }
+      if (location.pathname === '/community' || location.pathname === '/fixture-search') {
+        sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
+          device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}}));
+        api.directory = async () => window.communityData;
+        if (location.pathname === '/fixture-search') {
+          tabResume.visit(sessionStore.get().identity.session_id,location.pathname);
+          api.search = async () => window.searchData;
+        }
+        api.profileOf = async () => ({username:'peer', nickname:'星野', bio:'在这里记录生活。', presence:'offline',
+          joinedAt:'2025-12-18T12:00:00Z',relationship:'friend',avatar:null,homepageAvailable:true,display:window.displayPacket});
+        adminApi.pluginSchema = async () => ({
+          version:'1.0.0',digest:'fixture-plan',packageHash:'fixture-package',blockers:[],
+          actions:[{table:'records',sql:'CREATE TABLE fixture_records (id INTEGER)'}],
+        });
+      }
       function Screen() {
         const path = usePath();
+        if (path==='/fixture-notices') return <ClctNotices/>;
+        if (path==='/fixture-search') return <div style={{width:'min(360px,100vw)', container:'conversation-list / inline-size'}}>
+          <SearchBox active={false}/>
+        </div>;
+        if (path==='/fixture-requests') return <DirectorySearch scope="requests" wide/>;
+        if (path==='/community') return <PersonalFixture/>;
+        if (path==='/fixture-table') return <PluginDatabasePage ready actor={{is_root:true}} bundle={{...bundle,
+          storage:{tables:[{name:'records',scope:'account',columns:[{name:'id',type:'string'}],primary:['id']}]}}}/>;
+        if (path==='/fixture-profile') return <ProfilePage authenticated username="peer"/>;
+        if (path.startsWith('/friends')) return <main style={{height:'100dvh',display:'flex',flexDirection:'column'}}>
+          <FriendsPage path={path}/></main>;
         if(path === '/reading') return <Reading/>;
         if(path === '/media-cache') return null;
         if(path === '/library') return <div style={{width:360,height:390}}>
@@ -953,6 +1016,378 @@ check('chat about identifies the build and respects local Sentry choices across 
   assert(disabled.includes('SentryTelemetryEnabled: False') && disabled.includes('SentrySdkEnabled: False') && !disabled.includes('SentryUid:'));
   strictEqual(envelopes.length,count);
 }, phone);
+function communityPacket(value) {
+  const ciphertext = sealMessage(Buffer.alloc(256,5),encodePlaintext({
+    salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0,
+  },Buffer.from(JSON.stringify(value))),'server-to-client').toString('base64');
+  return {ciphertext};
+}
+
+check('community views keep user lookup aligned with search results and carry the query into the directory', async page => {
+  await openHost(page,'/fixture-search');
+  const peer = {id:'peer',username:'fy',nickname:'fy',usernameRanges:[],nicknameRanges:[],count:1};
+  await page.evaluate(({search,directory}) => {
+    window.searchData = search;
+    window.communityData = directory;
+  },{search:communityPacket({contacts:[peer],records:[{...peer,id:'other',username:'book'}]}),
+    directory:communityPacket({items:[],total:0,next:null})});
+  const input = page.getByRole('textbox',{name:'搜索联系人和聊天记录'});
+  const panel = page.locator('[data-search-results]');
+  const lookup = panel.getByRole('region',{name:'搜索用户'});
+  const row = lookup.getByRole('button');
+  await input.click();
+  const recent = panel.getByRole('button',{name:'进入综合搜索'});
+  await recent.getByText('按用户名或昵称查找').waitFor();
+  await panel.getByRole('button',{name:'清空最近搜索'}).waitFor();
+  strictEqual(await panel.getByText('搜索用户',{exact:true}).count(),0);
+  strictEqual(await recent.locator('.fui-Avatar').count(),0);
+  const searchIcon = await recent.locator(':scope > svg').boundingBox();
+  const recentName = await recent.getByText('进入综合搜索').boundingBox();
+  const peerAvatar = await panel.locator('[data-search-peer="peer"] .fui-Avatar').first().boundingBox();
+  assert(Math.abs(searchIcon.x+searchIcon.width/2-peerAvatar.x-peerAvatar.width/2)<1 &&
+    Math.abs(recentName.x-peerAvatar.x-peerAvatar.width-12)<1,'search command alignment');
+  if(process.argv.includes('--navigation-preview')) await panel.screenshot({path:'.local/diagnosis-search-recent.png',animations:'disabled'});
+  await input.fill('fy');
+  await panel.getByRole('button',{name:'更多聊天记录'}).waitFor();
+  strictEqual(await panel.locator('[data-search-section]').evaluateAll(sections=>
+    sections.map(section=>section.dataset.searchSection).join(',')),'contacts,records,people');
+  strictEqual(await row.innerText(),'fy');
+  const bounds = await row.boundingBox();
+  const contact = await panel.locator('[data-search-peer="peer"]').boundingBox();
+  assert(Math.abs(bounds.x-contact.x)<1 && Math.abs(bounds.width-contact.width)<1 && bounds.height>=36);
+  strictEqual(await lookup.evaluate(el=>getComputedStyle(el).borderTopWidth),'1px');
+  const background = () => row.evaluate(el=>getComputedStyle(el).backgroundColor);
+  const idle = await background();
+  await row.hover({position:{x:bounds.width-12,y:bounds.height/2}});
+  assert(await background() !== idle);
+  if(process.argv.includes('--navigation-preview')) await panel.screenshot({path:'.local/diagnosis-search.png',animations:'disabled'});
+  await page.setViewportSize({width:320,height:640});
+  const term = 'longkey'.repeat(7);
+  await input.fill(term);
+  await row.getByText(term).waitFor();
+  assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().right<=innerWidth));
+  assert(await row.locator('span').evaluate(el=>el.scrollWidth>el.clientWidth && getComputedStyle(el).textOverflow==='ellipsis'));
+  await row.press('Enter');
+  const target = page.getByRole('textbox',{name:'用户名或昵称'});
+  strictEqual(await target.inputValue(),term);
+  assert(!page.url().includes(term));
+  await page.evaluate(()=>window.go('/fixture-search'));
+  await input.click();
+  await panel.getByRole('button',{name:'清空最近搜索'}).waitFor();
+  await input.pressSequentially('fy');
+  await panel.getByRole('button',{name:'更多聊天记录'}).waitFor();
+  strictEqual(await row.innerText(),'fy');
+  const narrow = await row.boundingBox();
+  await row.click({position:{x:narrow.width-12,y:narrow.height/2}});
+  strictEqual(await target.inputValue(),'fy');
+});
+
+check('community views load one complete settings form and only offer retry after failure', async page => {
+  await openHost(page,'/settings/privacy');
+  const panel = page.locator('[data-settings-content]');
+  await panel.locator('.fui-Spinner').waitFor();
+  strictEqual(await panel.locator('[data-settings-group],button').count(),0);
+  await page.evaluate(()=>window.deliverPreferences('隐私设置读取失败'));
+  await panel.getByRole('button',{name:'重试'}).waitFor();
+  strictEqual(await panel.locator('[data-settings-group]').count(),0);
+  await page.evaluate(()=>window.deliverPreferences());
+  await panel.getByRole('button',{name:'生日可见范围'}).waitFor();
+  const order = await panel.locator('[data-settings-group]').evaluateAll(rows=>rows.map(row=>row.dataset.settingsGroup));
+  strictEqual(order.join(','),'可见范围,陌生人搜索,资料展示,主页活动,在线状态,Sentry 遥测');
+  assert(await panel.getByRole('switch',{name:'昵称搜索'}).isChecked());
+  assert(await panel.getByRole('switch',{name:'向好友显示在线状态'}).isChecked());
+  strictEqual(await panel.getByRole('button',{name:'重试'}).count(),0);
+  if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-privacy.png',animations:'disabled'});
+  await panel.getByRole('switch',{name:'模糊匹配'}).click();
+  assert(await panel.getByRole('switch',{name:'昵称搜索'}).isDisabled());
+  await panel.getByRole('button',{name:'撤销修改'}).click();
+  assert(await panel.getByRole('switch',{name:'昵称搜索'}).isChecked());
+});
+
+
+
+check('community views show effective privacy changes in one flowing paragraph', async page => {
+  await openHost(page,'/fixture-notices');
+  const dialog = page.getByRole('alertdialog',{name:'隐私设置有更新'});
+  const summary = dialog.locator('[data-notice-summary]');
+  await summary.waitFor();
+  assert((await summary.innerText()).startsWith('陌生人搜索新增了模糊匹配和昵称搜索，默认开启。陌生人只需'));
+  const groups = dialog.locator('[data-settings-group]');
+  strictEqual(await groups.count(),3);
+  const birthday = dialog.getByRole('button',{name:'生日可见范围'});
+  await birthday.waitFor();
+  for (const width of [960,390,320]) {
+    await page.setViewportSize({width,height:800});
+    await page.evaluate(()=>document.fonts.ready);
+    const geometry = await summary.evaluate(el=>{
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const tops = Array.from(range.getClientRects(),rect=>Math.round(rect.top));
+      const line = Number.parseFloat(getComputedStyle(el).lineHeight);
+      return {flow:tops.every((y,i)=>!i || y-tops[i-1]<=line+2), overflow:el.scrollWidth>el.clientWidth};
+    });
+    assert(geometry.flow && !geometry.overflow,'notice text must reflow at '+width);
+    assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().bottom <= innerHeight+1),
+      'notice must fit the viewport at '+width);
+    if (process.argv.includes('--navigation-preview') && width!==320)
+      await dialog.screenshot({path:'.local/diagnosis-notice-'+width+'.png',animations:'disabled'});
+  }
+  await dialog.getByRole('switch',{name:'模糊匹配'}).click();
+  assert((await summary.innerText()).includes('保存后，陌生人需要输入完整的用户名'));
+  await dialog.getByRole('switch',{name:'通过用户名找到我'}).click();
+  assert((await summary.innerText()).includes('保存后，陌生人无法'));
+  await birthday.click();
+  await page.getByRole('menuitemradio',{name:'仅好友',exact:true}).click();
+  assert((await summary.innerText()).includes('生日仅好友可见'));
+  assert(!(await dialog.getByRole('switch',{name:'通过用户名找到我'}).isChecked()));
+  await page.evaluate(()=>window.showNotice(false,['discovery','scopes']));
+  await summary.filter({hasText:'本次更新不会重新开启'}).waitFor();
+  assert(!(await summary.innerText()).includes('保存后'));
+  strictEqual(await groups.count(),2);
+  await page.evaluate(()=>window.showNotice(false,['scopes']));
+  await groups.filter({hasText:'生日'}).waitFor();
+  strictEqual(await groups.count(),1);
+  assert(!(await summary.innerText()).includes('陌生人'));
+  await page.evaluate(()=>window.showNotice(true,['discovery']));
+  await dialog.getByRole('switch',{name:'模糊匹配'}).waitFor();
+  strictEqual(await birthday.count(),0);
+});
+
+
+check('community views use the shared panel, birthday chooser, activity calendar and mobile requests', async page => {
+  await openHost(page,'/community');
+  const button = name => page.getByRole('button',{name,exact:true});
+  await page.setViewportSize({width:320,height:780});
+  const age=button('年龄可见范围');
+  await age.getByText('公开').waitFor();
+  await age.click();
+  await page.getByRole('menuitemradio',{name:'仅自己'}).click();
+  await age.getByText('仅自己').waitFor();
+  await button('生日可见范围').getByText('公开').waitFor();
+  await page.locator('[data-settings-group="更多资料"]').getByText('仅自己可见',{exact:true}).waitFor();
+  const align = await page.locator('[data-settings-group="更多资料"]').evaluate(el =>
+    Array.from(el.querySelectorAll('button[aria-label="性别"],button[aria-label="生日"],.fui-Input'),
+      item => item.getBoundingClientRect().width));
+  assert(align.length===3 && Math.max(...align)-Math.min(...align)<2,'personal field widths '+align);
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth+1),'personal fields overflow');
+  if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-display.png',animations:'disabled'});
+  const search = name=>page.getByRole('switch',{name,exact:true});
+  const fuzzy = search('模糊匹配'), nick = search('昵称搜索'), master = search('通过用户名找到我');
+  assert(await master.isChecked() && await fuzzy.isChecked() && await nick.isChecked(),'discovery defaults');
+  await fuzzy.click();
+  assert(!await nick.isChecked() && await nick.isDisabled(),'exact lookup must disable nickname matching');
+  await fuzzy.click();
+  assert(!await nick.isChecked() && await nick.isEnabled(),'nickname matching needs its own choice');
+  await nick.click();
+  await master.click();
+  assert(await nick.isDisabled() && await fuzzy.isDisabled() && !await fuzzy.isChecked(),'master off');
+  await master.click();
+  assert(!await fuzzy.isChecked() && await nick.isDisabled(),'initial reactivation must be exact');
+  assert(!(await page.locator('[data-settings-group="陌生人搜索"]').innerText()).includes('·'),'search copy');
+  await button('生日').click();
+  await button('2000-02-28').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='2000-02-29');
+  await page.keyboard.press('Enter');
+  await button('生日').getByText('2000-02-29').waitFor();
+  await button('生日').click();
+  await button('清除生日').click();
+  await button('生日').getByText('选择生日').waitFor();
+  await page.evaluate(()=>window.go('/fixture-table'));
+  await page.getByText('plugin_account_id',{exact:true}).waitFor();
+  await button('字段与约束').click();
+  await page.getByText('plugin_account_id',{exact:true}).waitFor({state:'hidden'});
+  await button('待执行语句（1）').click();
+  await page.getByText('CREATE TABLE fixture_records (id INTEGER)',{exact:true}).waitFor();
+  await button('核对计划摘要与安装包摘要').click();
+  await page.getByText('fixture-package',{exact:true}).waitFor();
+  const visit = async (path,value) => {
+    await page.evaluate(({path,packet}) => {
+      window.communityData=packet;
+      window.go(path);
+    },{path,packet:communityPacket(value)});
+  };
+  const year=new Date().getFullYear();
+  const date=year+'-01-01';
+  const days=[{date,count:9,level:2,partial:false}];
+  for(let i=2;i<355;i++){
+    const count=(i*7+i%11)%22;
+    if(count && i%5) days.push({date:new Date(Date.UTC(year,0,i+1)).toISOString().slice(0,10),count,
+      level:count<4?1:count<12?2:3,partial:i===2});
+  }
+  const calendar={year,firstYear:year-1,today:year+'-12-31',days,
+    detail:{date,private:true,privateCount:3,conversations:[
+      {id:'one',peer:'fixture',messages:3,attachments:1,added:1,reads:0,removed:0},
+      {id:'two',peer:'misty',messages:1,attachments:0,added:0,reads:0,removed:0}]}};
+  const display=sealMessage(Buffer.alloc(256,5),encodePlaintext({
+    salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0,
+  },Buffer.from(JSON.stringify({gender:'female',monthDay:'02-29',zodiac:'双鱼座',region:'星河'}))),'server-to-client').toString('base64');
+  await page.evaluate(ciphertext=>{window.displayPacket={ciphertext};},display);
+  await visit('/fixture-profile',calendar);
+  await page.getByText('2 月 29 日',{exact:true}).waitFor();
+  await page.getByText('双鱼座',{exact:true}).waitFor();
+  await page.getByText('星河',{exact:true}).waitFor();
+  assert(!(await page.locator('[aria-label="基本资料"]').innerText()).includes('岁'),'hidden age on profile');
+  const identity = page.locator('article').filter({has:page.getByRole('heading',{name:'星野'})});
+  await identity.getByText('@peer',{exact:true}).waitFor();
+  const checkProfile = async minimum => {
+    assert(await identity.evaluate((el,min)=>{
+      const avatar=el.querySelector('.fui-Avatar').getBoundingClientRect();
+      const heading=el.querySelector('h1').getBoundingClientRect();
+      const style=getComputedStyle(el);
+      return style.borderTopWidth==='0px' && style.backgroundColor==='rgba(0, 0, 0, 0)' &&
+        avatar.width>=min && Math.abs(avatar.width-avatar.height)<1 && heading.top>avatar.bottom &&
+        Math.abs(avatar.left+avatar.width/2-heading.left-heading.width/2)<1 && el.scrollWidth<=el.clientWidth;
+    },minimum),'profile portrait, heading or panel');
+  };
+  await checkProfile(128);
+  if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-profile-mobile.png',animations:'disabled'});
+  await page.setViewportSize({width:1120,height:1000});
+  await checkProfile(192);
+  if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-profile.png',animations:'disabled'});
+  await page.setViewportSize({width:320,height:780});
+  const tile=button(date+' · 9 次活动');
+  await tile.hover();
+  await page.getByRole('tooltip').filter({hasText:'9 次活动'}).waitFor();
+  assert(await tile.getAttribute('title')===null,'calendar used browser tooltip');
+  await tile.click();
+  await page.getByText('3 次私有活动',{exact:true}).waitFor();
+  await page.getByText('发送消息 · 4 条',{exact:true}).waitFor();
+  await button('打开会话 misty').waitFor();
+  if (process.argv.includes('--navigation-preview')) {
+    await page.screenshot({path:'.local/diagnosis-activity-mobile.png',animations:'disabled'});
+    await page.setViewportSize({width:1120,height:1000});
+    await tile.hover();
+    await page.getByRole('tooltip').filter({hasText:'9 次活动'}).waitFor();
+    await page.screenshot({path:'.local/diagnosis-activity.png',animations:'disabled'});
+    await page.setViewportSize({width:320,height:780});
+  }
+  assert(await button('打开会话 fixture').count()===3 && !(await page.locator('[data-activity-kind="reads"]').count()),
+    'conversation activity omitted attribution or showed a zero action');
+  await tile.focus();
+  await page.keyboard.press('ArrowDown');
+  await page.getByRole('tooltip').filter({hasText:year+'-01-02 · 没有活动'}).waitFor();
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth+1),'activity page overflow');
+  const count=await page.locator('[data-activity-calendar] button').count();
+  assert(count===(Date.UTC(year+1,0,1)-Date.UTC(year,0,1))/86400000,'calendar date count');
+  await visit('/fixture-profile',{year,firstYear:year,today:year+'-12-31',hidden:true,days:[]});
+  await button(year+'-01-02 · 没有活动').click();
+  await page.locator('[data-activity-calendar]').waitFor({state:'detached'});
+  assert(!await button('打开会话 fixture').count(),'hidden heatmap retained the previous activity');
+  const long = '我们之前在开源社区见过。'.repeat(10);
+  const entries = Array.from({length:28},(_,i)=>({
+    username:i ? 'peer'+i : 'very-long-name-for-a-narrow-screen',account_id:'u'+i,
+    relationship:i<12?'pending_in':i<24?'pending_out':i===24?'available':'friend',
+    request:{outgoing:i>=12,expired:i===24,verification:i===0?long:i===12?'你好，想和你聊聊项目。':''},
+    requested_at:Date.now()-(i<12?0:i<24?1:i===24?31:32)*86400000,tag:null}));
+  await visit('/friends',{total:0,items:[],next:null});
+  const toolbar=page.locator('[data-friend-actions]');
+  await toolbar.waitFor();
+  const actions=await toolbar.locator('button').evaluateAll(nodes=>nodes.map(n=>{
+    const r=n.getBoundingClientRect();return {x:r.x,w:r.width,h:r.height};
+  }));
+  strictEqual(actions.length,3);
+  assert(actions.every(({w,h},i)=>w===h && w===actions[0].w && (i===0 || actions[i].x-actions[i-1].x===w)),
+    'friend shortcuts have unequal hit areas '+JSON.stringify(actions));
+  await visit('/friends/requests',{total:entries.length,items:entries,next:null});
+  const dividers=page.locator('[data-day-heading]');
+  await dividers.first().waitFor();
+  strictEqual(await dividers.first().innerText(),'今天');
+  strictEqual(await dividers.nth(1).innerText(),'昨天');
+  strictEqual(await dividers.count(),4);
+  assert(await dividers.evaluateAll(nodes=>nodes.every(node=>{
+    const last=node.parentElement.lastElementChild;
+    return getComputedStyle(node).borderBottomWidth==='0px' && last.hasAttribute('data-friend') &&
+      getComputedStyle(last).borderBottomStyle==='solid' && parseFloat(getComputedStyle(last).borderBottomWidth)>0;
+  })),'day heading or last request border');
+  assert(await page.locator('[data-friend="u1"] [data-request-body]').evaluate(el=>getComputedStyle(el).borderTopStyle==='solid'));
+  const firstRow=page.locator('[data-friend="u0"]');
+  const menu = name=>page.getByRole('menuitem',{name,exact:true});
+  if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-requests.png',animations:'disabled'});
+  await firstRow.getByRole('button',{name:'待处理，申请操作'}).click();
+  await menu('接受').waitFor();
+  await menu('拒绝').waitFor();
+  await page.keyboard.press('Escape');
+  await menu('接受').waitFor({state:'hidden'});
+  assert(await page.getByRole('dialog').count()===0,'mobile directory must be a route');
+  const pending = page.getByRole('button',{name:'待处理，申请操作'});
+  assert(await pending.evaluateAll(nodes=>{
+    const first=nodes[0].getBoundingClientRect();
+    return nodes.length===12 && nodes.every(node=>{
+      const box=node.getBoundingClientRect();
+      const name=node.previousElementSibling.getBoundingClientRect();
+      return box.height<=28 && box.right<=innerWidth && name.right<=box.left &&
+        Math.abs(box.top+box.height/2-name.top-name.height/2)<1 &&
+        Math.abs(box.left-first.left)<1 && Math.abs(box.right-first.right)<1;
+    });
+  }),'pending button wraps, overlaps the name or drifts between rows');
+  await firstRow.getByRole('button',{name:'展开'}).click();
+  await firstRow.getByRole('region').getByText(long,{exact:true}).waitFor();
+  await firstRow.getByRole('button',{name:'收起'}).click();
+  await page.getByText('已过期',{exact:true}).waitFor();
+  strictEqual(await page.getByText('已添加',{exact:true}).count(),3);
+  assert(await page.locator('[data-friends-list]').evaluate(node => {
+    node.scrollTop=180;
+    const first=node.querySelector('[data-day-heading]');
+    return node.scrollTop>0 && Math.abs(first.getBoundingClientRect().top-node.getBoundingClientRect().top)<1 &&
+      node.scrollWidth<=node.clientWidth+1;
+  }),'request divider or scroll viewport');
+  const reapply = async () => {
+    await button('已发送，申请操作').first().click();
+    await menu('撤销申请').waitFor();
+    await menu('重新申请').click();
+  };
+  await reapply();
+  const application=page.getByRole('dialog',{name:'申请添加好友'});
+  const message=application.getByRole('textbox',{name:'验证信息'});
+  strictEqual(await message.inputValue(),entries[12].request.verification);
+  await message.fill('只修改草稿');
+  if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-application.png',animations:'disabled'});
+  await application.getByRole('button',{name:'取消'}).click();
+  await application.waitFor({state:'hidden'});
+  await reapply();
+  strictEqual(await message.inputValue(),entries[12].request.verification);
+  await page.keyboard.press('Escape');
+  await application.waitFor({state:'hidden'});
+  await button('已过期，申请操作').click();
+  await menu('重新申请').waitFor();
+  strictEqual(await menu('撤销申请').count(),0);
+  await page.keyboard.press('Escape');
+  await menu('重新申请').waitFor({state:'hidden'});
+  await page.setViewportSize({width:1120,height:820});
+  const history=[entries[12],entries[24],entries[25]];
+  await visit('/fixture-requests',{total:3,items:history,next:null});
+  const requests=page.getByRole('dialog',{name:'好友申请'});
+  await requests.getByText('已添加',{exact:true}).waitFor();
+  strictEqual(await requests.locator('[data-day-heading]').count(),3);
+  assert(await requests.locator('[data-friend]').evaluateAll(rows=>rows.length===3 && rows.every(row=>{
+    const avatar=row.firstElementChild.getBoundingClientRect();
+    const main=row.querySelector('[data-request-body]').getBoundingClientRect();
+    const start=row.closest('[data-friends-list]').querySelector('[data-day-heading]').getBoundingClientRect();
+    return Math.abs(avatar.top+avatar.height/2-main.top-main.height/2)<1 &&
+      avatar.left>=start.left && getComputedStyle(row).borderBottomStyle==='solid';
+  })),'standalone date groups must each end with a rule, with a centered avatar');
+  // A sticky heading can cover a real border. Check the painted line in the empty gutter below each avatar.
+  const snapshot = await requests.screenshot({animations:'disabled'});
+  if(process.argv.includes('--navigation-preview')) writeFileSync('.local/diagnosis-requests-desktop.png',snapshot);
+  const {data,info} = await sharp(snapshot).greyscale().raw().toBuffer({resolveWithObject:true});
+  const bottomEdges = await requests.evaluate(dialog=>{
+    const box = dialog.getBoundingClientRect();
+    return Array.from(dialog.querySelectorAll('[data-friend]'),row=>{
+      const rect = row.getBoundingClientRect();
+      return {x:Math.round(rect.left-box.left+6), y:Math.round(rect.bottom-box.top-1)};
+    });
+  });
+  for(const {x,y} of bottomEdges){
+    const background = data[(y-4)*info.width+x];
+    assert([-1,0,1].some(offset=>Math.abs(data[(y+offset)*info.width+x]-background)>5),
+      'date group border covered at '+y);
+  }
+  await reapply();
+  await application.getByRole('button',{name:'取消'}).click();
+  await application.waitFor({state:'hidden'});
+  await requests.getByText('已添加',{exact:true}).waitFor();
+});
 
 async function exerciseSidebar(page, linkName) {
   const sidebar = page.locator('aside[data-sidebar-collapsed]');
@@ -1046,8 +1481,9 @@ check('admin console holds account identity, config drafts and responsive routes
         applied:expected===undefined?0:1,
       };
     };
+    let clearTarget;
     const service = new AdminService({environment:command,store,audit,kek,now:()=>authTime,
-      community:schemaPlan,
+      community:schemaPlan,clearDetails:async account=>{clearTarget=account;return 1;},
       adminSecret:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
     const actor = await service.actorFor(operator);
     const avatar = 'data:image/png;base64,'+(await sharp({create:{width:16,height:16,channels:3,background:'blue'}}).png().toBuffer()).toString('base64');
@@ -1107,6 +1543,10 @@ check('admin console holds account identity, config drafts and responsive routes
       }
       else if (path === '/environment/schema') data = request.method()==='GET' ? await service.communitySchema(actor)
         : await write(path,()=>service.communitySchema(actor,body));
+      else if (path === '/users/'+user.account_id+'/details/clear') data = await write(path,async()=>{
+        await service.clearDetails(actor,user.account_id,body.action_token);
+        return {cleared:true};
+      });
       else if (path === '/environment/document') {
         try { data = command.document(body.draft,true); }
         catch (error) {return route.fulfill({status:400,json:{code:error.message,message:'配置校验失败',data:{fields:error.fields}}});}
@@ -1546,7 +1986,15 @@ check('admin console holds account identity, config drafts and responsive routes
     await button('管理 member').click();
     await page.getByText('账号详情',{exact:true}).click();
     await page.getByRole('dialog').locator('img').first().evaluate(image=>image.decode());
-    await page.getByRole('tab',{name:'登录设备'}).click();
+    await button('清除扩展资料').click();
+    await confirm('/users/'+user.account_id+'/details/clear','扩展资料已清除');
+    assert(clearTarget===user.account_id,'detail clear must bind the selected account');
+    const deviceTab = page.getByRole('tab',{name:'登录设备'});
+    await deviceTab.click().catch(async error => {
+      throw new Error(error.message + ' ' + await page.locator('.fui-DialogSurface').evaluateAll(nodes => JSON.stringify(
+        nodes.map(node => [node.getAttribute('aria-hidden'),node.inert,node.querySelectorAll('[role=tab]').length])
+      )));
+    });
     const dialog=page.getByRole('dialog');
     const devicesShown=dialog.getByRole('article');
     await devicesShown.first().getByText('iPhone',{exact:true}).waitFor();
@@ -3510,7 +3958,8 @@ let contractsRun = 0;
 async function runEngine(engine, browser) {
   for (const { name, run, options } of checks) {
     if (process.argv.includes('--about-only') && !/^(chat about|admin console)/.test(name)) continue;
-    if (process.argv.includes('--navigation-only') && !/^(workspace navigation|admin console)/.test(name)) continue;
+    if (process.argv.includes('--navigation-only') && !/^(workspace navigation|admin console|community views)/.test(name)) continue;
+    if (process.argv.includes('--community-only') && !name.startsWith('community views')) continue;
     if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;
     const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
     const page = await context.newPage();

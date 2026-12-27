@@ -53,11 +53,22 @@
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
 | GET | `/friends` | 好友列表 |
-| GET | `/friends/requests` | 待处理请求 |
-| POST | `/friends/request` | 发起申请 |
+| POST | `/friends/directory` | 当前登录会话的设备封包，支持查找、分页、摘要、头像、通知确认及活动日历 |
+| GET | `/friends/requests` | 申请首页的设备封包，翻页改用目录命令 |
+| POST | `/friends/request` | 发起或刷新申请，反向申请仅在原申请未过期时等同接受 |
+| POST | `/friends/cancel` | 撤销本人发出的待处理申请 |
 | POST | `/friends/accept` | 接受 |
 | POST | `/friends/reject` | 拒绝 |
 | POST | `/friends/remove` | 删除好友，保留会话与历史 |
+
+好友变更的内层命令包含 `username`。只有 `friend.request` 允许可选的 `verification` 字符串，长度上限和有效天数见[共享契约](../../packages/shared/src/profile.ts)。服务端按双方身份绑定验证信息密文。申请页条目的 `request` 给出相对查看者的方向 `outgoing`、过期标志 `expired` 和可展开的验证信息。状态取自 `relationship`。过期项允许重新申请。其他目录、普通账号投影、管理端和变更事件均不含验证信息。摘要中的可选 `expiresInMs` 表示下一个未决申请的剩余有效时间。
+
+好友变更命令只接收 `{ ciphertext }`。解包后按路径核对 `friend.request`、`friend.accept`、`friend.cancel`、`friend.reject` 或 `friend.remove`，同时校验当前登录、设备和时间。目录命令的类型为 `directory`。成功响应也使用设备封包，失败无明文回退。旧客户端需同步升级。详见[查找和申请](../chat/GLOBAL-SEARCH.md)。
+
+目录命令 `activity` 接受目标用户名、年份和可选日期。服务端用当前设备身份校验[主页、热力图和会话权限](../settings/PROFILE-ACTIVITY.md)。关闭展示时访客只收到隐藏状态、当前日期与请求年份等公共边界，不含历史年份、活动日和明细。允许展示时年度格子提供日期、数量、等级与下限标志。指定日期后只列当前可读的会话动作，其他部分返回私有合计。
+
+目录命令 `summary` 返回本人设备可读的完整隐私快照和待处理通知。隐私设置变更使用 `acknowledgePrivacy` 提交一个偏好修订号和非空的 `items`。每项包括通知 ID、通知版本及与该项匹配的选项。单条 `acknowledge` 仍可使用。字段由[服务端通知目录](../settings/CLCT-NOTICES.md#多个变更同时到达)绑定。已处理一部分、版本改变或偏好冲突时拒绝整批并重新读取，不会替未展示的通知补写回执。更新时先部署支持合并回执的服务端，再部署对应的前端。
+
 
 ### 2.4 会话与历史
 
@@ -153,7 +164,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 | `message-settings.changed` | 无 | 本账号的消息设置有变化，正在使用该快照的界面重新读取 |
 | `conversation.update` | `conversation` | 摘要、未读、关系变化 |
 | `presence.update` | `account_id`、`status`、`devices` | 仅好友且对方开启共享 |
-| `friend.request` / `friend.accepted` / `friend.rejected` / `friend.removed` | 关系对象或账号 | 关系变化 |
+| `directory.changed` | `data` 设备封包 | 校验账号后重读摘要和打开的列表。同步完成时另读一次，`requests` 保留空数组。旧的 `friend.*` 事件仅留客户端接收兼容 |
 | `pong` | `nonce` | 心跳回应 |
 | `error` | `request_id`、`code`、`message` | 见错误码表 |
 

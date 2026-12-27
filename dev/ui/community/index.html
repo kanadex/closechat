@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>联系人与活动（离线合成数据）</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; color:#242424; background:#fafafa; font:14px/1.5 system-ui;
+    --surface:white; --line:#dedede; --sub:#626262; --accent:#6553a3; --bar:#f0f0f0 }
+  body.dark { background:#1f1f1f; color:white; --surface:#292929; --line:#414141; --sub:#ccc; --accent:#ab99e0; --bar:#333 }
+  main,dialog[open] { display:flex; flex-direction:column; height:100dvh }
+  nav,header,footer,.row,.tools { display:flex; align-items:center; gap:8px; padding:10px 14px; flex-wrap:wrap }
+  header,nav,.row { border-bottom:1px solid var(--line) }
+  header strong { font-size:18px; margin-right:auto }
+  button,input,select { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; min-height:34px; padding:4px 10px }
+  button { cursor:pointer }
+  button:hover { background:var(--bar) }
+  button:disabled { opacity:.55 }
+  button.icon { border-color:transparent; background:transparent; font-size:18px; padding:3px 8px }
+  .row { flex-wrap:nowrap; padding-inline:0 }
+  .label { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  small { color:var(--sub); display:block }
+  b { color:white; background:#bd2424; border-radius:1em; padding:1px 7px; font-size:12px }
+  .viewport { overflow:auto; flex:1 }
+  article { max-width:1000px; margin:auto; padding:0 16px 24px }
+  h3 { font-size:14px; background:var(--bar); margin:0 -16px; padding:6px 16px; position:sticky; top:0; z-index:1 }
+  .avatar { background:var(--bar); color:var(--accent); border-radius:50%; height:40px; width:40px; padding:0 }
+  .hero { text-align:center; padding:24px 0 }
+  .hero .avatar { width:84px; height:84px; font-size:30px }
+  .hero.full .avatar { width:clamp(128px,22vw,208px); height:clamp(128px,22vw,208px); margin-bottom:12px; font-size:48px }
+  .hero.full { font-size:24px; font-weight:600 }
+  .sample { font-size:14px; font-weight:400 }
+  dialog { color:inherit; background:var(--surface); width:min(540px,95vw); border:1px solid var(--line); border-radius:14px; padding:0; box-shadow:0 12px 40px #0003 }
+  dialog[open] { height:min(650px,82dvh) }
+  dialog::backdrop { background:#0005 }
+  dialog.card[open] { height:auto; width:min(360px,95vw) }
+  .tools input { width:100% }
+  .calendar { overflow:auto }
+  .grid { display:grid; grid-template-rows:repeat(7,13px); grid-auto-columns:13px; grid-auto-flow:column; gap:3px; padding:4px }
+  .grid button { min-height:0; padding:0; border-radius:3px; border:0; background:var(--bar) }
+  .grid button[data-active] { background:color-mix(in srgb,var(--accent) var(--heat),var(--bar)) }
+  .hint { position:fixed; z-index:2; padding:5px 9px; color:var(--surface); background:var(--sub); border-radius:5px;
+    font-size:12px; pointer-events:none; box-shadow:0 2px 8px #0002 }
+  .events { border-inline-start:1px solid var(--line); padding-inline-start:18px; margin-inline-start:12px }
+  .events div { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-block:6px }
+  .events meter { margin-inline-start:auto; width:min(90px,24%) }
+  .grid button[aria-pressed=true] { outline:2px solid var(--accent) }
+  footer { justify-content:center }
+  .sample { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; color:var(--sub); margin-top:8px }
+  .row:has(input,select) { justify-content:space-between }
+  .row input { width:18px; accent-color:var(--accent) }
+  .row select { min-width:120px }
+  #changes {font-size:14px;line-height:1.5}
+  #application { width:min(360px,90vw); height:auto; border-radius:12px }
+  #application label { display:grid; gap:8px; padding:16px }
+  #application textarea { box-sizing:border-box; width:100%; font:inherit; color:inherit; background:var(--surface);
+    border:1px solid var(--line); border-radius:6px; padding:10px; resize:vertical }
+  #application footer { justify-content:flex-end }
+  #application button[type=submit] { background:var(--accent); color:var(--surface) }
+  .request { align-items:flex-start; gap:12px }
+  .request small { overflow:hidden; text-overflow:ellipsis }
+  .request .reading { white-space:pre-wrap; overflow-wrap:anywhere }
+  .request .expand { border:0; color:var(--accent); padding:0; min-height:20px }
+  .request select { max-width:110px; color:var(--accent); min-height:28px; padding:2px 4px }
+  .request .avatar { flex-shrink:0 }
+  @media(max-width:767px){dialog[open],dialog.card[open]{width:100%; height:100dvh; max-width:none; max-height:none; border-radius:0}}
+</style>
+<main>
+  <nav aria-label="合成场景"><select id="state" aria-label="场景">
+    <option>默认</option><option>空</option><option>加载</option><option>失败</option><option>断线</option>
+    <option>非好友</option><option>长文本</option><option>禁用</option></select>
+    <button id="theme">深浅色</button><button id="notice">隐私变更</button><button id="home">我的主页</button>
+  </nav>
+  <header><strong>好友</strong><button onclick="list('好友申请')">申请 <b id="count">2</b></button>
+    <button onclick="list('添加好友')">添加好友</button></header>
+  <div class="viewport"><article id="people"></article></div>
+</main>
+<dialog><header><strong></strong><button onclick="panel.close()">关闭</button></header>
+  <div class="tools"><input placeholder="用户名或昵称"></div>
+  <div class="viewport"><article></article></div><footer></footer>
+</dialog>
+<dialog id="application" aria-label="申请添加好友">
+  <form method="dialog">
+    <header><strong>申请添加好友</strong></header>
+    <label>验证信息<textarea rows="4" maxlength="200" placeholder="向对方介绍一下自己"></textarea>
+      <small>可留空，申请有效期为 30 天</small>
+    </label>
+    <footer><button type="button" onclick="application.close()">取消</button><button type="submit">发送</button></footer>
+  </form>
+</dialog>
+<script>
+  const panel = document.querySelector('dialog');
+  const body = panel.querySelector('article');
+  const tools = panel.querySelector('.tools');
+  const field = tools.querySelector('input');
+  const foot = panel.querySelector('footer');
+  const state = document.querySelector('#state');
+  let requests = ['Aster','Mira'];
+  let sent = ['Jun'];
+  const updatedToday=new Set();
+  const application=document.querySelector('#application');
+  const notes=new Map([['Aster','你好，我们上次在读书会上见过。下周要不要一起参加新书讨论？'],['Jun','我是小林。']]);
+  const accepted=['Lake'];
+  const expired=['Winter'];
+  function apply(name) {
+    const note=application.querySelector('textarea');
+    application.querySelector('strong').textContent='添加 '+name+' 为好友';
+    note.value=sent.includes(name)?notes.get(name)??'':'';
+    application.querySelector('form').onsubmit=()=>{
+      notes.set(name,note.value.trim());
+      updatedToday.add(name);
+      if(expired.includes(name)) expired.splice(expired.indexOf(name),1);
+      sent=[name,...sent.filter(item=>item!==name)];
+      list('好友申请');
+    };
+    application.showModal();
+  }
+  const names = Array.from({length:120}, (_,i) => String.fromCharCode(65+Math.floor(i/6))+'lake'+(i%6+1));
+  function openPanel(title, compact=false) {
+    panel.classList.toggle('card',compact);
+    panel.querySelector('strong').textContent = title;
+    body.replaceChildren();
+    foot.replaceChildren();
+    tools.style.display='none';
+    if (!panel.open) panel.showModal();
+  }
+  function button(parent,label,action) {
+    const el=document.createElement('button');
+    el.textContent=label;
+    el.onclick=action;
+    parent.append(el);
+    return el;
+  }
+  function row(parent,name,kind) {
+    const el=document.createElement('div');
+    el.className='row';
+    button(el,name[0],()=>card(name)).className='avatar';
+    const description=document.createElement('div');
+    description.className='label';
+    description.textContent=name;
+    const sub=document.createElement('small');
+    sub.textContent=kind==='好友' ? state.value==='断线'?'未知':'在线' : kind;
+    description.append(sub);
+    el.append(description);
+    if (kind==='好友') {
+      button(el,'✉',()=>card(name,true)).className='icon';
+      button(el,'⋯',()=>card(name)).className='icon';
+    } else if(kind==='用户') {
+      button(el,sent.includes(name)?'重新申请':'添加',()=>apply(name)).disabled=state.value==='禁用';
+    } else {
+      el.classList.add('request');
+      const outgoing=kind==='已发送'||kind==='已过期';
+      const text=notes.get(name)||'请求添加你为好友';
+      sub.textContent=(outgoing?'我：':'')+text;
+      if(text.length>18) {
+        const toggle=button(description,'展开',()=>{
+          toggle.textContent=sub.classList.toggle('reading')?'收起':'展开';
+        });
+        toggle.className='expand';
+      }
+      if(kind==='已添加') {
+        const status=document.createElement('small');
+        status.textContent=kind;
+        el.append(status);
+      } else {
+        const actions=document.createElement('select');
+        actions.setAttribute('aria-label',name+' 的申请操作');
+        const choices=kind==='待处理'?['接受','拒绝']:kind==='已发送'?['重新申请','撤销申请']:['重新申请'];
+        for (const action of [kind,...choices]) actions.add(new Option(action,action));
+        actions.onchange=()=>{
+          const action=actions.value;
+          actions.selectedIndex=0;
+          if(action==='重新申请') return apply(name);
+          if(action===kind) return;
+          requests=requests.filter(item=>item!==name);
+          sent=sent.filter(item=>item!==name);
+          if(action==='接受') { names.unshift(name); accepted.unshift(name); updatedToday.add(name); }
+          else notes.delete(name);
+          render();
+          list('好友申请');
+        };
+        el.append(actions);
+      }
+    }
+    parent.append(el);
+  }
+  function group(parent,title) {
+    const label=document.createElement('h3');
+    label.textContent=title;
+    parent.append(label);
+  }
+  function render(){
+    const people=document.querySelector('#people');
+    people.replaceChildren();
+    const count=document.querySelector('#count');
+    count.textContent=requests.length;
+    count.hidden=!requests.length;
+    if(['空','失败','加载'].includes(state.value)){
+      people.textContent=state.value==='空'?'暂无好友':state.value==='失败'?'列表读取失败':'正在加载好友';
+      if(state.value==='失败') button(people,'重试',()=>{state.selectedIndex=0;render()});
+      return;
+    }
+    let previous='';
+    for(const name of [...names].sort()){
+      if(previous!==name[0]) group(people,previous=name[0]);
+      row(people,state.value==='长文本'?name.repeat(8):name,'好友');
+    }
+  }
+  function list(title){
+    openPanel(title);
+    tools.style.display='flex';
+    field.value='';
+    field.oninput=()=>{
+      body.replaceChildren();
+      const groups=title==='好友申请'?
+        [['今天','待处理',requests],['今天','已发送',sent.filter(name=>updatedToday.has(name))],
+         ['今天','已添加',accepted.filter(name=>updatedToday.has(name))],
+         ['昨天','已发送',sent.filter(name=>!updatedToday.has(name))],
+         ['12-18','已添加',accepted.filter(name=>!updatedToday.has(name))],['10-26','已过期',expired]]:
+        [['搜索用户','用户',['June','Jun','Kite']]];
+      let previous;
+      for(const [date,kind,items] of groups){
+        const matches=items.filter(n=>n.toLowerCase().includes(field.value.toLowerCase()));
+        if(matches.length && date!==previous) { group(body,date); previous=date; }
+        for(const name of matches) row(body,name,kind);
+      }
+      if(!body.children.length) body.textContent='没有匹配的结果';
+    };
+    field.oninput();
+    field.focus();
+  }
+  const extra = [['性别','女'],['年龄','26 岁'],['生日','2 月 29 日'],['星座','双鱼座'],['地区','示例地区']];
+  let audience = extra.map(()=>0);
+  let switches = [true,true,true,true];
+  function card(name,message=false,full=false){
+    openPanel(message?'消息':full?'个人主页':'个人资料',!full);
+    const hero=document.createElement('div');
+    hero.className=full?'hero full':'hero';
+    button(hero,name[0],()=>card(name,false,true)).className='avatar';
+    hero.append(document.createElement('br'),name);
+    body.append(hero);
+    if(message)return;
+    const sample = document.createElement('div');
+    sample.className='sample';
+    hero.append(sample);
+    function showDetails(level) {
+      sample.replaceChildren();
+      extra.forEach(([,text],i)=>{
+        if (audience[i] > level) return;
+        const item=document.createElement('span');
+        item.textContent=text;
+        sample.append(item);
+      });
+    }
+    showDetails(name==='Me'?2:state.value==='非好友'?0:1);
+    if(full){
+      const years=document.createElement('select');
+      for(let y=2026;y>=2021;y--) years.add(new Option(y,y));
+      const cal=document.createElement('div');
+      cal.className='calendar';
+      const detail=document.createElement('section');
+      const hint=document.createElement('span');
+      hint.className='hint';
+      hint.setAttribute('role','tooltip');
+      hint.hidden=true;
+      const access=document.createElement('select');
+      access.setAttribute('aria-label','查看身份');
+      for(const label of ['本人','共享会话','其他访客','关闭热力图']) access.add(new Option(label,label));
+      access.selectedIndex=name==='Me'?0:1;
+      body.append(years,access,cal,detail,hint);
+      access.onchange=()=>{
+        const hidden=access.selectedIndex===3 || (!switches[3] && access.selectedIndex!==0);
+        showDetails(access.selectedIndex===0?2:access.selectedIndex===1 && state.value!=='非好友'?1:0);
+        years.hidden=cal.hidden=detail.hidden=hidden;
+        if(!hidden)years.onchange();
+      };
+      years.onchange=()=>{
+        const grid=document.createElement('div');
+        grid.className='grid';
+        const year=Number(years.value);
+        for(let d=new Date(year,0,1);d.getFullYear()===year;d.setDate(d.getDate()+1)){
+          const day=d.toLocaleDateString();
+          const value=(d.getMonth()*13+d.getDate())%5;
+          const total=value*4;
+          const label=day+' · '+(total ? total+' 次活动' : '没有活动');
+          const cell=button(grid,'',()=>{
+            for(const tile of grid.querySelectorAll('[aria-pressed]'))tile.removeAttribute('aria-pressed');
+            cell.setAttribute('aria-pressed','true');
+            detail.replaceChildren();
+            const heading=document.createElement('h3');
+            heading.textContent=label;
+            detail.append(heading);
+            if(!value)return;
+            const events=document.createElement('div');
+            events.className='events';
+            const own=access.selectedIndex===0;
+            const peers=own?[['Aster',value*2],['Mira',value]]:access.selectedIndex===1?[['Aster',value*2]]:[];
+            if(peers.length)events.append('发送消息');
+            for(const [peer,n] of peers){
+              const item=document.createElement('div');
+              button(item,peer,()=>card(peer,true));
+              item.append(n+' 条');
+              const meter=document.createElement('meter');
+              meter.max=total;
+              meter.value=n;
+              item.append(meter);
+              events.append(item);
+            }
+            const more=document.createElement('div');
+            more.textContent=own?'发送附件 · '+value+' 个':(total-peers.reduce((sum,x)=>sum+x[1],0))+' 次私有活动';
+            events.append(more);
+            detail.append(events);
+          });
+          cell.setAttribute('aria-label',label);
+          cell.onfocus=cell.onmouseenter=()=>{
+            const rect=cell.getBoundingClientRect();
+            hint.textContent=label;
+            hint.hidden=false;
+            hint.style.top=Math.max(5,rect.top-36)+'px';
+            hint.style.left=Math.min(innerWidth-hint.offsetWidth-8,Math.max(8,rect.left-hint.offsetWidth/2))+'px';
+          };
+          cell.onblur=cell.onmouseleave=()=>{hint.hidden=true};
+          if(!grid.firstElementChild)cell.style.gridRow=String(d.getDay()+1);
+          if(value){cell.dataset.active='';cell.style.setProperty('--heat',value*25+'%')}
+        }
+        cal.replaceChildren(grid);
+        detail.replaceChildren();
+        grid.querySelector('[data-active]')?.click();
+      };
+      access.onchange();
+    }
+    button(foot,'个人主页',()=>card(name,false,true));
+    if(state.value==='非好友') button(foot,'添加好友',()=>apply(name));
+    else button(foot,'发消息',()=>card(name,true)).disabled=state.value==='禁用';
+  }
+  state.onchange=render;
+  document.querySelector('#theme').onclick=()=>document.body.classList.toggle('dark');
+  document.querySelector('#home').onclick=()=>card('Me',false,true);
+  document.querySelector('#notice').onclick=()=>{
+    openPanel('隐私设置有更新');
+    const summary=document.createElement('p');
+    summary.id='changes';
+    summary.setAttribute('aria-live','polite');
+    body.append(summary);
+    function control(name,tag){
+      const label=document.createElement('label');
+      label.className='row';
+      const input=document.createElement(tag);
+      label.append(name,input);
+      body.append(label);
+      return input;
+    }
+    function toggle(name,index){
+      const input=control(name,'input');
+      input.type='checkbox';
+      input.checked=switches[index];
+      input.onchange=update;
+      return input;
+    }
+    group(body,'陌生人搜索');
+    const master=toggle('通过用户名找到我',0);
+    const fuzzy=toggle('模糊匹配',1);
+    const nickname=toggle('昵称搜索',2);
+    group(body,'资料展示');
+    const fields=extra.map(([name],i)=>{
+      const input=control(name,'select');
+      for(const label of ['公开','仅好友','仅自己']) input.add(new Option(label,label));
+      input.selectedIndex=audience[i];
+      return input;
+    });
+    group(body,'主页活动');
+    const heatmap=toggle('显示活动热力图',3);
+    function update(){
+      fuzzy.disabled=!master.checked;
+      if(fuzzy.disabled)fuzzy.checked=false;
+      nickname.disabled=!fuzzy.checked;
+      if(nickname.disabled)nickname.checked=false;
+      const effect=!master.checked?'陌生人无法搜到你。':!fuzzy.checked?'须输入完整用户名。':
+        nickname.checked?'输入部分用户名或昵称就能找到你。':'输入部分用户名就能找到你。';
+      summary.textContent='陌生人搜索新增了模糊匹配和昵称搜索，默认开启。'+effect+
+        (heatmap.checked?'主页访客可查看活动热力图。':'活动热力图仅自己可见。');
+    }
+    update();
+    button(foot,'确认设置',()=>{
+      switches=[master.checked,fuzzy.checked,nickname.checked,heatmap.checked];
+      audience=fields.map(field=>field.selectedIndex);
+      panel.close();
+    });
+  };
+  render();
+</script>
+</html>

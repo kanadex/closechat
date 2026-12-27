@@ -178,6 +178,11 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     });
   }));
 
+  route('POST', ADMIN_EP.users + '/:id/details/clear', wrap(async ({ session, body, params }) => {
+    await service.clearDetails(await service.actorFor(session!.accountId),params.id!,String(body.action_token ?? ''));
+    return null;
+  }));
+
   route('PATCH', ADMIN_EP.users + '/:id/profile', wrap(async ({ session, body, params }) => {
     const actor = await service.actorFor(session!.accountId);
     await service.updateUserProfile(actor, {

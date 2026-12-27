@@ -1,3 +1,5 @@
+import { Directory, liveRequest } from './directory.ts';
+import { AccountOptions } from './clct.notices.ts';
 import { recordDelta } from './activity/persistence.ts';
 /*
  * MySQL adapters for the push server contract and chat session bookkeeping.
@@ -106,12 +108,18 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return messageColumns + ', ' + extensionColumns + (this.anchorReady ? ', m.anchor_seq' : '');
   }
 
-  activityReady = false;
+  readonly directory: Directory;
+  readonly options: AccountOptions;
 
   constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string, packageStore?: import('./plugins/store.ts').PluginPackageStore, objectStorage?: import('./media/storage.ts').MediaStorage) {
     this.business = business;
     this.keys = keys;
     this.bodyKey = Buffer.from(messageKey, 'base64url');
+    const cipher = {
+      seal: (data: Buffer) => seal(this.bodyKey, data), open: (data: Buffer) => open(this.bodyKey, data),
+    };
+    this.options = new AccountOptions(business, cipher);
+    this.directory = new Directory(business, this.bodyKey, cipher, () => this.options.available.applications);
     this.mediaKey = deriveMediaKey(messageKey);
     this.kek = Buffer.from(kekKey, 'base64url');
     this.plugins = new PluginHost(business, {
@@ -142,9 +150,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (rows as Array<{ device_id: string }>).map((row) => row.device_id);
   }
 
-  async friendsOf(accountId: string) {
+  async friendsOf(accountId: string, includeAvatar = false) {
     const [rows] = await this.business.execute(
-      `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.avatar_base64, u.shares_presence,
+      `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, IF(u.nickname_visibility='self','',u.nickname) AS nickname, ${includeAvatar ? 'u.avatar_base64' : 'NULL'} AS avatar_base64, u.shares_presence,
               me.shares_presence AS owner_shares_presence
          FROM friends f JOIN users u ON u.account_id = f.friend_id
          JOIN users me ON me.account_id = f.account_id
@@ -164,7 +172,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       `SELECT BIN_TO_UUID(u.account_id) AS account_id, u.username, u.nickname, u.avatar_base64, u.shares_presence,
               UNIX_TIMESTAMP(f.updated_at) * 1000 AS requested_at
          FROM friends f JOIN users u ON u.account_id = f.account_id
-        WHERE f.friend_id = UUID_TO_BIN(?) AND f.requested_by = f.account_id AND f.status = 'pending' AND u.status = 'active'
+        WHERE f.friend_id = UUID_TO_BIN(?) AND f.requested_by = f.account_id AND ${liveRequest} AND u.status = 'active'
         ORDER BY f.updated_at DESC`,
       [accountId],
     );
@@ -228,7 +236,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       }
       const promoted = await promotePacks(connection, input.senderAccountId,
         placed.flatMap(entry => entry.attachment.lottie ? [entry.attachment.lottie.pack] : []));
-      if (this.activityReady) await recordDelta(connection, input.senderAccountId, input.now,
+      if (this.options.available.activity) await recordDelta(connection, input.senderAccountId, input.now,
         { text_count: images.length ? 0 : 1, media_count: images.length ? 1 : 0, attachments: images.length });
       await connection.commit();
       if (promoted) void this.onPacksChanged?.(input.senderAccountId);
@@ -729,7 +737,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         }
         created.push(stored);
       }
-      if (this.activityReady) {
+      if (this.options.available.activity) {
         const mediaCount = pending.filter(item => item.media.created.length > 0).length;
         await recordDelta(connection, input.senderAccountId, input.now, {
           text_count: created.length - mediaCount, media_count: mediaCount, attachments: mediaIds.length,
@@ -1075,7 +1083,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           await connection.execute('DELETE FROM message_seen WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) AND seq<=?', [...pair, end]);
         }
       }
-      if (this.activityReady && newlySeen) await recordDelta(connection, accountId, Date.now(), { read_count: newlySeen }, conversationId);
+      if (this.options.available.activity && newlySeen) await recordDelta(connection, accountId, Date.now(), { read_count: newlySeen }, conversationId);
       await connection.commit();
       if (newlySeen) this.observeActivity(accountId, 'read');
     } catch (error) { await connection.rollback(); throw error; }

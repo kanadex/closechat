@@ -35,6 +35,8 @@ export const EP = {
     byUsername: (username: string) => API_BASE_PATH + '/profiles/by-name/' + encodeURIComponent(username),
   },
   friends: {
+    directory: API_BASE_PATH + '/friends/directory',
+    cancel: API_BASE_PATH + '/friends/cancel',
     list: API_BASE_PATH + '/friends',
     requests: API_BASE_PATH + '/friends/requests',
     request: API_BASE_PATH + '/friends/request',
@@ -80,7 +82,7 @@ export const EP = {
   },
 } as const;
 
-export const FRIEND_ROUTES = [EP.friends.list, EP.friends.requests, EP.friends.request, EP.friends.accept, EP.friends.reject, EP.friends.remove];
+export const FRIEND_ROUTES = [EP.friends.list, EP.friends.directory, EP.friends.cancel, EP.friends.requests, EP.friends.request, EP.friends.accept, EP.friends.reject, EP.friends.remove];
 
 export function pathWithin(path: string, base: string): boolean {
   return path === base || path.startsWith(base + '/');

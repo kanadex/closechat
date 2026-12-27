@@ -8,6 +8,9 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import type { Redis } from 'ioredis';
 import { calendarDay, localDayStart, resolveTimeZone } from '@closechat/shared/time-format';
+import type { ActivityCalendar } from '@closechat/shared/profile';
+import { DirectoryError } from '../clct.notices.ts';
+import { readableBy } from '../plugins/loader.ts';
 
 const zone = resolveTimeZone();
 const fields = ['text_count','media_count','attachments','read_count','added','removed'] as const;
@@ -417,4 +420,97 @@ export function activitySummary(values: Counts, minutes: number, flags: number) 
     historical+Number(minutes>0);
   const level = Math.max(Number(count>0),activityLevel({...values,minutes}));
   return { count, level, historical, partial:historical>0 };
+}
+
+async function visibleConversations(db: PoolConnection, pool: Pool, viewer: string, account: string, start: number) {
+  const own = viewer===account;
+  // Aggregate before looking up a display identity. A multi-member room must
+  // never be named after one of its members or multiply message counts.
+  const [items] = await db.execute<RowDataPacket[]>(`WITH eligible AS (
+      SELECT c.conversation_id,me.account_id
+      FROM conversation_members me JOIN conversation_members subject USING(conversation_id)
+      JOIN conversations c USING(conversation_id)
+      WHERE me.account_id=UUID_TO_BIN(?) AND subject.account_id=UUID_TO_BIN(?) AND c.chat_type='cloud'
+    ), visible AS (
+      SELECT m.conversation_id,
+        COUNT(DISTINCT IF(m.system_kind IS NULL,m.seq,NULL)) messages,
+        COUNT(DISTINCT IF(m.system_kind='friend_added',m.seq,NULL)) friendships,
+        COUNT(IF(m.system_kind IS NULL,o.media_id,NULL)) attachments
+      FROM eligible me JOIN messages m ON m.conversation_id=me.conversation_id
+      LEFT JOIN message_visibility v ON v.conversation_id=m.conversation_id AND v.seq=m.seq AND v.account_id=UUID_TO_BIN(?)
+      LEFT JOIN media_objects o ON o.conversation_id=m.conversation_id AND o.message_seq=m.seq
+      WHERE m.created_at>=FROM_UNIXTIME(?/1000) AND m.created_at<FROM_UNIXTIME(?/1000)
+        AND m.chat_type='cloud' AND m.recalled_at IS NULL AND v.deleted_at IS NULL
+        AND ((m.system_kind IS NULL AND m.sender_account_id=UUID_TO_BIN(?)) OR m.system_kind='friend_added')
+        AND (m.audience_account_id IS NULL OR m.audience_account_id=UUID_TO_BIN(?))
+        ${readableBy(pool,'me.account_id')}
+      GROUP BY m.conversation_id
+    )
+    SELECT BIN_TO_UUID(e.conversation_id) id,
+      IF(COUNT(*)=1,MAX(u.username),'') peer,MAX(v.messages) messages,MAX(v.attachments) attachments,
+      MAX(v.friendships) friendships,MAX(a.read_count) reads_total,MAX(a.added) added,MAX(a.removed) removed
+    FROM eligible e
+    LEFT JOIN visible v USING(conversation_id)
+    LEFT JOIN activity_context a ON a.conversation_id=e.conversation_id AND a.account_id=UUID_TO_BIN(?)
+      AND a.zone=? AND a.day_ms=? AND ?=1
+    JOIN conversation_members other ON other.conversation_id=e.conversation_id AND other.account_id<>UUID_TO_BIN(?)
+    LEFT JOIN users u ON u.account_id=other.account_id AND u.status='active'
+    WHERE v.conversation_id IS NOT NULL OR a.conversation_id IS NOT NULL
+    GROUP BY e.conversation_id ORDER BY messages DESC,id`,
+  [viewer,account,viewer,start,localDayStart(start,1),account,viewer,account,zone,start,Number(own),viewer]);
+  return items.map(row=>({
+    id:String(row.id), peer:String(row.peer??''), messages:Number(row.messages), attachments:Number(row.attachments),
+    added:Math.max(Number(row.friendships),Number(row.added)), removed:Number(row.removed), reads:Number(row.reads_total),
+  }));
+}
+
+export async function readCalendar(pool: Pool, viewer: string, account: string, year: number, day?: string): Promise<ActivityCalendar> {
+  const today = calendarDay(Date.now());
+  const currentYear = Number(today.slice(0,4));
+  const own = viewer===account;
+  if (day && (!day.startsWith(year+'-') || day>today || calendarDay(+new Date(day+'T12:00:00'))!==day)) {
+    throw new DirectoryError('invalid_request');
+  }
+  const db = await pool.getConnection();
+  try {
+    await db.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    if (!own) {
+      const [access] = await db.execute<RowDataPacket[]>(`SELECT COALESCE(o.heatmap,1) enabled FROM users u
+        LEFT JOIN profile_options o ON o.account_id=u.account_id
+        LEFT JOIN friends f ON f.account_id=UUID_TO_BIN(?) AND f.friend_id=u.account_id
+        WHERE u.account_id=UUID_TO_BIN(?) AND u.status='active' AND
+        (u.profile_visibility='public' OR (u.profile_visibility='friends' AND f.status='accepted'))`,[viewer,account]);
+      if (!access.length) throw new DirectoryError('not_found',404);
+      if (!access[0]!.enabled) return {year,today,firstYear:currentYear,days:[],hidden:true};
+    }
+    const [first] = await db.execute<RowDataPacket[]>('SELECT MIN(day_ms) start FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?)',[zone,account]);
+    const [rows] = await db.execute<RowDataPacket[]>(`SELECT * FROM activity_daily
+      WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms>=? AND day_ms<? ORDER BY day_ms`,
+    [zone,account,+new Date(year,0,1),+new Date(year+1,0,1)]);
+    const response: ActivityCalendar = {
+      year,today,firstYear:new Date(Number(first[0]?.start ?? Date.now())).getFullYear(),
+      days: rows.flatMap(row=>{
+        const {count,level,partial} = activitySummary(counts(row),Number(row.minutes),Number(row.legacy_flags));
+        return count ? [{ date:calendarDay(Number(row.day_ms)),count,level,partial }] : [];
+      }),
+    };
+    if (!day) return response;
+    const start = +new Date(day+'T00:00:00');
+    const record = rows.find(row=>Number(row.day_ms)===start);
+    const values = counts(record);
+    const minutes = Number(record?.minutes??0);
+    const { count,historical } = activitySummary(values,minutes,Number(record?.legacy_flags??0));
+    const conversations = await visibleConversations(db,pool,viewer,account,start);
+    const visible = conversations.reduce((total,c)=>total+c.messages+c.attachments+c.added+c.removed+c.reads,0);
+    const privateCount = own ? 0 : Math.max(0,count-visible);
+    response.detail = {
+      date:day, private:privateCount>0, privateCount, conversations,
+      ...(own ? { own: { messages:sent(values),attachments:values.attachments,reads:values.read_count,
+        added:values.added,removed:values.removed,minutes,historical } } : {}),
+    };
+    return response;
+  } finally {
+    await db.rollback().catch(()=>db.destroy());
+    db.release();
+  }
 }

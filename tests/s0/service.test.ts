@@ -73,6 +73,28 @@ test('business schema sync requires the root, an unblocked fresh digest and one 
   assert.deepEqual(writes,[digest]);
 });
 
+test('private detail removal is account-bound and never exposes the record', async () => {
+  const { store, audit, secret, accountId, passwordHash } = await setup();
+  const root = store.addAccount({username:'origin',passwordHash});
+  const target = store.addAccount({username:'member',passwordHash});
+  store.root.rootAccountId = root;
+  const cleared: string[] = [];
+  const service = new AdminService({
+    store, audit, adminSecret, kek, now: () => fixedNow,
+    clearDetails: async id => cleared.push(id),
+  });
+  const actor = await service.actorFor(accountId);
+  await expectFailure(service.clearDetails(actor,root,''),403);
+  await expectFailure(service.clearDetails({...actor,role:'viewer'},target,''),403);
+  await expectFailure(service.clearDetails(actor,target,''),428);
+  const {token} = await service.reauth(actor,{ action:'user.details.clear', target_id:target, totp:codeFor(secret) });
+  await expectFailure(service.clearDetails(actor,accountId,token),401);
+  assert.equal(await service.clearDetails(actor,target,token),undefined);
+  assert.deepEqual(audit.events.at(-1)?.metadata,{});
+  await expectFailure(service.clearDetails(actor,target,token),401);
+  assert.deepEqual(cleared,[target]);
+});
+
 test('login requires a fresh TOTP code and records the decision', async () => {
   const context = await setup();
   const session = await context.service.login({ username: 'alice', password, totp: codeFor(context.secret), ip: '127.0.0.1' });

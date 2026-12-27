@@ -4,11 +4,16 @@
 Start-Process ./dev/ui/chat/index.html
 Start-Process ./dev/ui/stickers/index.html
 Start-Process ./dev/ui/search/index.html
+Start-Process ./dev/ui/community/index.html
 Start-Process ./dev/ui/queue/index.html
 Start-Process ./dev/ui/settings/index.html
 ```
 
 从工作区根目录执行。这是一个独立静态页：不构建、不连接服务端、不读取真实账号，全部数据是页面内的合成夹具。
+
+## 联系人、申请与年度活动
+
+[社区原型](community/index.html)提供合成联系人、申请、名片和年度活动。检查 320、600、960 和 1900 像素宽度下分组标题吸顶、滚动区贴边、可用行宽、重复申请去重和深浅主题。在「申请」展开长留言，在「已发送」中重新申请。先取消一次，再修改留言发送。核对同一人只出现一次、日期组末行保留底线和「已过期」提供重发操作。在「我的主页」切换本人、共享会话、其他访客和关闭热力图，核对日期提示、活动行、私有合计和整块隐藏。打开「隐私变更」检查搜索、资料和主页三组是否连续显示。关闭模糊匹配后昵称搜索一并关闭。将生日设为仅自己，确认后再切换主页的查看身份核对。原型选择仅保留到刷新，实际账号按[通知版本](../../docs/settings/CLCT-NOTICES.md)保存回执。[主页活动日历](../../docs/settings/PROFILE-ACTIVITY.md)解释这些场景各自允许查看的内容。生产组件与数据契约见[全局搜索](../../docs/chat/GLOBAL-SEARCH.md)。原型不验证设备密钥、授权和多端同步。
 
 ## 聊天原型
 

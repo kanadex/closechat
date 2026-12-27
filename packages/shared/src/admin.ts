@@ -120,7 +120,7 @@ export interface CommunityPlan {
 
 /** Sensitive writes require a fresh, single-use action token bound to action and target. */
 export const sensitiveActions = [
-  'community.sync',
+  'community.sync', 'user.details.clear',
   'configuration.apply',
   'user.device.revoke', 'user.status.change', 'user.profile.update', 'invitation.create', 'invitation.revoke',
   'plugin.schema.apply', 'grant.create', 'grant.revoke', 'root.transfer',
@@ -128,7 +128,7 @@ export const sensitiveActions = [
 export type SensitiveAction = (typeof sensitiveActions)[number];
 
 const sensitiveActionLabels: Record<SensitiveAction, string> = {
-  'community.sync': '同步业务扩展表',
+  'community.sync': '同步业务扩展表', 'user.details.clear': '清除私密资料',
   'configuration.apply': '应用环境配置',
   'user.device.revoke':'退出聊天设备', 'user.status.change': '变更账号状态', 'user.profile.update': '修改账号资料',
   'invitation.create': '创建邀请码', 'invitation.revoke': '撤销邀请码',
@@ -144,7 +144,7 @@ export type ReauthMethod = 'totp' | 'password_totp';
 
 export const adminAuditActions = [
   'configuration.prepare', 'configuration.apply',
-  'community.sync', 'community.review',
+  'community.sync', 'community.review', 'user.details.clear',
   'plugin.change', 'plugin.schema', 'plugin.access', 'root.bootstrap', 'admin.login', 'admin.login.denied', 'admin.logout', 'admin.mfa.enroll', 'admin.mfa.reset',
   'admin.reauth', 'admin.reauth.denied', 'user.devices.view', 'user.device.revoke', 'user.status.change', 'invitation.create', 'invitation.revoke',
   'user.profile.update', 'grant.create', 'grant.revoke', 'root.transfer', 'audit.export', 'admin.session.revoked',
@@ -155,7 +155,7 @@ const auditLabels: Record<AdminAuditAction, string> = {
   'configuration.prepare': '核准配置变更',
   'configuration.apply': '应用环境配置',
   'plugin.change': '变更插件',
-  'community.sync': '同步业务扩展表', 'community.review': '核准业务表变更',
+  'community.sync': '同步业务扩展表', 'community.review': '核准业务表变更', 'user.details.clear': '清除私密资料',
   'plugin.schema': '同步插件数据结构',
   'plugin.access': '访问受保护消息',
   'root.bootstrap': '根管理员初始化',

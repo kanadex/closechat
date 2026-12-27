@@ -17,11 +17,11 @@ import { sessionStore } from './stores.ts';
 import { record } from './plugins/runtime.ts';
 import { sharedChat } from './session-channel.ts';
 import {
-  applyPresence, conversationsStore, friendsStore, mergeConversationPage, removeFriend, setConversations, upsertConversation, upsertFriend,
+  applyPresence, conversationsStore, friendsStore, mergeConversationPage, removeFriend, setConversations, setFriends, upsertConversation, upsertFriend,
 } from './stores.ts';
 import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
-import { openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
+import { refreshDirectory, openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
 import { subscribeOutbox } from './session-channel.ts';
 import { startOutboxUploader } from './outbox-uploader.ts';
 import { outboxStore } from './stores.ts';
@@ -46,6 +46,12 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     async function deliver(frame: ServerFrame): Promise<void> {
       const authKey = sessionStore.get().device?.authKey;
       if (!authKey) return;
+      if (frame.type === 'directory.changed') {
+        const hint = await openDeviceValue<{type:string;account:string}>(authKey,frame.data);
+        if (hint.type === frame.type && hint.account === sessionStore.get().identity?.account_id &&
+            sessionStore.get().device?.authKey === authKey) refreshDirectory();
+        return;
+      }
       if (frame.type === 'stickers.changed') {
         const hint = await openDeviceValue<{type:string;account:string}>(authKey,frame.packet);
         if (hint.type === frame.type && sessionStore.get().identity?.account_id === hint.account &&
@@ -98,6 +104,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new Event('closechat:message-settings'));
       }
       if (frame.type === 'sync.response') {
+        if (!frame.more_pending) refreshDirectory();
         await deliverDevices();
         record('连接','会话同步成功');
         window.dispatchEvent(new Event('closechat:invalidate'));
@@ -109,8 +116,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         ]);
         if (sessionStore.get().device?.authKey !== authKey) return;
         mergeConversationPage(conversations, removed);
-        friendsStore.set({ phase: 'ready', friends, requests, error: '' });
-        for (const [accountId, presence] of Object.entries(frame.presence)) applyPresence(accountId, presence);
+        setFriends(friends, requests);
         return;
       }
       if (frame.type === 'sync.slice') {
@@ -129,9 +135,11 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       if (frame.type === 'presence.update') { applyPresence(frame.account_id, frame.status); return; }
       if (frame.type === 'friend.accepted') { upsertFriend(await openFriend(authKey, frame.friend)); removeRequest(frame.friend.account_id); return; }
       if (frame.type === 'friend.request') {
+        const request = await openFriendRequest(authKey, frame.request);
+        if (sessionStore.get().device?.authKey !== authKey) return;
         const state = friendsStore.get();
-        if (!state.requests.some(entry => entry.account_id === frame.request.account_id)) {
-          friendsStore.set({ ...state, requests: [await openFriendRequest(authKey, frame.request), ...state.requests] });
+        if (!state.requests.some(entry => entry.account_id === request.account_id)) {
+          friendsStore.set({ ...state, requests: [request, ...state.requests] });
         }
         return;
       }

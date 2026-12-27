@@ -70,6 +70,22 @@ export const useSettingsStyles = makeStyles({
     '& [data-choice-trigger]': { width: '100%' } } },
 });
 
+const useDayStyles = makeStyles({
+  day: { position: 'sticky', top: 0, zIndex: 2, margin: '0 calc(0px - var(--day-inset, 16px))', padding: '10px var(--day-inset, 16px)', textAlign: 'start',
+    // 滚动裁剪和吸顶图层在非整数缩放下可能向相反方向取整。
+    '::before': { content: '""', position: 'absolute', insetInline: 0, top: '-2px', height: '3px',
+      backgroundColor: tokens.colorNeutralBackground1, pointerEvents: 'none' },
+    fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
+    backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground1 },
+  muted: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200, paddingBlock: '8px 4px' },
+});
+
+export function DayHeading({ children, muted = false }: { children: ReactNode; muted?: boolean }) {
+  const styles = useDayStyles();
+  return <h3 className={mergeClasses(styles.day, muted && styles.muted)} data-day-heading="">{children}</h3>;
+}
+
 export function SettingsBody({ children, bodyRef, className, loading, scrollReady = true, ...attributes }: {
   children: ReactNode; className?: string; bodyRef?: RefObject<HTMLDivElement>; loading?: boolean; scrollReady?: boolean;
 }) {

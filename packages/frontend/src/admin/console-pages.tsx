@@ -193,8 +193,8 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
         ]} /> : null}
       {pager}
       </SettingsGroup>
-      {token.dialog}
-      <UserDetailDialog readOnly={!canManage || !!detail?.is_root && !actor.is_root} user={detail} onClose={() => setDetail(null)} busy={busyId === detail?.account_id}
+      {!detail && token.dialog}
+      <UserDetailDialog approval={detail && token.dialog} readOnly={!canManage || !!detail?.is_root && !actor.is_root} user={detail} onClose={() => setDetail(null)} busy={busyId === detail?.account_id}
         statusLabels={userStatusLabels} formatDateTime={formatDateTime}
         manageDevices={(actor.is_root||can(actor.role,'users.devices'))&&(!detail?.is_root||actor.is_root)}
         onRevoke={async(user,login)=>{
@@ -206,6 +206,16 @@ export function UsersPage({ actor }: { actor: AdminActor }) {
           finally{setBusyId('');}
         }}
         onChangeStatus={(user, status) => { void changeStatus(user, status); }}
+        onClear={async user => {
+          setBusyId(user.account_id);
+          try {
+            const proof = await token.ask('user.details.clear',user.account_id,'永久清除 '+user.username+' 的生日、性别和地区，保留隐私设置。');
+            if (!proof) return;
+            await adminApi.clearDetails(user.account_id,proof);
+            toast.success('扩展资料已清除');
+          } catch (failure) { toast.error('清除失败',errorText(failure)); }
+          finally { setBusyId(''); }
+        }}
         onSaveProfile={async (user, patch) => {
           setBusyId(user.account_id);
           try {

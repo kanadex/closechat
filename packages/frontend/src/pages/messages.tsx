@@ -9,7 +9,7 @@ import { api, describeError, type Conversation } from '../api.ts';
 import { conversationsStore, sessionStore, mergeConversationPage, useStore } from '../stores.ts';
 import { socketStore } from '../socket.ts';
 import { useSocket } from '../socket-context.tsx';
-import { ProfileDialog } from './profile.tsx';
+import { useProfileCard } from './profile.tsx';
 import { navigate, tabResume } from '../router.tsx';
 import { useCalendarClock } from '../calendar-clock.ts';
 import { EmptyState, ErrorState, LoadingState, PageHeader, usePaneResize } from '../ui.tsx';
@@ -130,13 +130,13 @@ export function MessagesPage({ conversationId, forwardGroupId, search }: { searc
   }, [load]);
 
   const active = conversationId ? state.conversations.find(entry => entry.conversation_id === conversationId) ?? null : null;
-  const [listProfile, setListProfile] = useState<string | null>(null);
+  const { card, show } = useProfileCard();
   const openConversation = useCallback((id: string) => navigate('/messages/' + id), []);
 
   return (
     <div ref={root} className={styles.root} style={{ '--list-width': split.value + 'px' } as CSSProperties}>
       {search ? <SearchWorkspace route={search} /> : null}
-      {listProfile ? <ProfileDialog key={listProfile} username={listProfile} onClose={() => setListProfile(null)} /> : null}
+      {card}
       <section ref={listPane} aria-label="会话列表" className={mergeClasses(styles.listPane, conversationId ? styles.hiddenNarrow : '')}>
         <div className={styles.listHeader}><PageHeader title="消息" actions={<ConnectionStatus />} /></div>
         <SearchBox active={!!search} />
@@ -149,7 +149,7 @@ export function MessagesPage({ conversationId, forwardGroupId, search }: { searc
             conversation={conversation} accountId={accountId} now={now}
             active={conversation.conversation_id === conversationId}
             onOpen={openConversation}
-            onProfile={setListProfile} />)}
+            onProfile={show} />)}
         </div>
         <div className={styles.listSplit} role="separator" aria-label="调整会话列表宽度" aria-orientation="vertical" tabIndex={0}
           aria-valuemin={listWidthBounds.min} aria-valuemax={listWidthBounds.max} aria-valuenow={Math.round(split.value)} {...split.handle} />

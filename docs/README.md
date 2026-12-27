@@ -11,6 +11,8 @@
 | 插件装载器 | [架构与运行边界](plugin-loader/README.md)、[包文件与运行原理](plugin-loader/PACKAGE-RUNTIME.md)、[隔离界面、路由与宿主桥](plugin-loader/UI-SURFACES.md)、[管理接口与策略](plugin-loader/PROTOCOL.md)、[消息锁与保护数据](plugin-loader/PROTECTION.md)、[阶段推进与验收](plugin-loader/plan/README.md) |
 | 插件开发 | [独立工程](plugin-development/README.md)、[动态视图与保护实作](plugin-development/VIEW-AND-PROTECTION.md)、[清单和兼容性](plugin-development/MANIFEST.md)、[宿主接口](plugin-development/HOST-API.md)、[入口与调试](plugin-development/DEBUGGING.md)、[发版与验收](plugin-development/RELEASE.md) |
 | 设置 | [设置、个性化与关于页面](settings/SETTINGS-AND-PERSONALIZATION.md)、[登录设备与重连](settings/LOGIN-DEVICES.md) |
+| 账号与服务变更 | [Clct 通知、隐私选项与回执](settings/CLCT-NOTICES.md)、[联系人、双向申请与搜索](chat/GLOBAL-SEARCH.md)、[主页活动日历与会话权限](settings/PROFILE-ACTIVITY.md) |
+| 负载均衡 | [多 Redis 共享业务库、活动持久化与主页热力图](load-balancing/README.md) |
 | 界面 | [消息多选与操作栏](ui/MESSAGE-SELECTION.md)、[用户反馈与错误展示](ui/FEEDBACK-AND-ERROR-DISPLAY.md)、[聊天列表渲染与输入响应](ui/CHAT-LIST-RENDERING.md)、[桌面发送底栏与移动消息操作](ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md) |
 | 媒体 | [动态图片与按需下载](media/ANIMATED-IMAGES.md)、[附件去重、配额与文件页](media/CLOUD-FILES.md)、[加密媒体持久缓存](media/ENCRYPTED-MEDIA-CACHE.md)、[媒体存储与配置](media/MEDIA-STORAGE-AND-CONFIGURATION.md)、[媒体预览布局](media/MEDIA-PREVIEW-LAYOUT.md)、[S3 密文直连下载](media/S3-CIPHERTEXT-DIRECT-DOWNLOAD.md)、[密文中转与浏览器解密](media/CIPHERTEXT-RELAY-AND-BROWSER-DECRYPTION.md)、[表情库](media/STICKERS.md)、[动画贴纸的构建、分发与消息](media/STICKER-PACKS.md) |
 | 计划 | [社区发布与验收](plans/COMMUNITY-RELEASE.md)、 [主设备绑定](plans/PRIMARY-DEVICE.md)、[打包分发与命令行](plans/PACKAGING-AND-CLI.md)（S1，未实现） |

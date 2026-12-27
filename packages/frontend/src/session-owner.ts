@@ -246,7 +246,10 @@ export function createSessionOwner() {
             if (!session) {
               try { await enter(await api.refresh(), message.fingerprint); }
               catch (error) {
-                clear(error instanceof ApiError && error.status === 401 ? undefined : error instanceof Error ? error.message : undefined);
+                // 初次访问没有刷新 Cookie，服务端以 400 invalid_refresh 表示没有可恢复的会话。
+                const noSession = error instanceof ApiError &&
+                  (error.status === 401 || (error.status === 400 && error.code === 'invalid_refresh'));
+                clear(!noSession && error instanceof Error ? error.message : undefined);
               }
             } else {
               if (evaluateFingerprint(message.fingerprint, session.fingerprint) === 'changed') throw new Error('服务器公钥指纹已变化');

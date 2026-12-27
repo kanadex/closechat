@@ -6,8 +6,8 @@ import { test } from 'node:test';
 import { createPool } from 'mysql2/promise';
 import { runSchemaCommand } from '../src/schema-cli.ts';
 import { communityCapabilities, communityCommand, readMySqlSchema } from '../src/schema-reconcile.ts';
-import { drainActivity, mergeSketch, recordDelta } from '../src/activity/persistence.ts';
-import { persistentReport } from '../src/activity/accounts.ts';
+import { drainActivity, mergeSketch, recordDelta, readCalendar, recoverActivity } from '../src/activity/persistence.ts';
+import { AccountActivity, persistentReport } from '../src/activity/accounts.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChatApi } from '../src/http.ts';
 import { EP } from '@closechat/shared/endpoints';
+import { initialScopes, type DetailScopes } from '@closechat/shared/profile';
 import { createAdmissionRedis, AdmissionLimiter } from '../src/rate-limit.ts';
 import { createCredentialVerifier, registerAccount } from '../src/registration.ts';
 import { ChatStickers } from '../src/media/stickers.ts';
@@ -261,13 +262,206 @@ test('schema source is replayable and supports registration transactions', async
       const snapshot = await readMySqlSchema(business, 'closechat_test');
       const full = communityCapabilities(snapshot);
       assert.deepEqual(full, {discovery:true, scopes:true, heatmap:true, notices:true, activity:true, applications:true});
-      store.activityReady = full.activity;
+      store.options.available = full;
+      await mediaTest.test('friend verification stays encrypted, expires after 30 days and survives acceptance',async () => {
+        const db = await business.getConnection();
+        const list = async (viewer: string) =>
+          (await store.directory.page(viewer,{scope:'requests',text:'other-'+suffix},true,async()=>({}))).items;
+        const note = '这段验证信息只有双方可见';
+        try {
+          await db.execute(`INSERT INTO friends(account_id,friend_id,requested_by,status,updated_at)
+            VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),'pending',NOW(3)-INTERVAL 30 DAY)`,[owner,outsider,owner]);
+          await store.directory.replaceApplication(db,owner,outsider,note);
+          const [data] = await db.execute('SELECT verification FROM friend_applications WHERE sender_id=UUID_TO_BIN(?)',[owner]);
+          assert.equal((data as {verification:Buffer}[])[0]!.verification.includes(note),false);
+          assert.equal(await store.directory.incoming(outsider),0);
+          assert.equal((await store.pendingRequests(outsider)).length,0);
+          assert.deepEqual((await list(owner))[0]?.request,{outgoing:true,expired:true,verification:note});
+          assert.equal((await list(peer)).length,0);
+          await db.execute('UPDATE friends SET updated_at=NOW(3) WHERE friend_id=UUID_TO_BIN(?)',[outsider]);
+          await store.directory.replaceApplication(db,owner,outsider,'再申请一次');
+          const active = await list(owner);
+          assert.equal(active.length,1);
+          assert.equal(active[0]?.relationship,'pending_out');
+          const summary = await store.directory.requestSummary(outsider);
+          assert.equal(summary.incoming,1);
+          assert.ok(summary.expiresInMs && summary.expiresInMs>29*86400000 && summary.expiresInMs<=30*86400000);
+          await db.execute(`UPDATE friends SET status='accepted',updated_at=NOW(3) WHERE friend_id=UUID_TO_BIN(?)`,[outsider]);
+          const accepted = (await list(owner))[0]!;
+          assert.equal(accepted.requested_at,active[0]!.requested_at);
+          assert.equal(accepted.relationship,'friend');
+          assert.equal(accepted.request?.verification,'再申请一次');
+          assert.equal(await store.directory.incoming(outsider),0);
+          store.options.available={...full,applications:false};
+          await assert.rejects(store.directory.replaceApplication(db,owner,outsider,'尚未同步'),/community_pending/);
+          assert.equal((await list(owner))[0]?.request?.verification,'');
+        } finally {
+          store.options.available=full;
+          await store.directory.replaceApplication(db,owner,outsider);
+          await db.execute('DELETE FROM friends WHERE friend_id=UUID_TO_BIN(?)',[outsider]);
+          db.release();
+        }
+      });
+      await mediaTest.test('contact pagination, encrypted preferences and discovery scopes',async () => {
+        const prefix = 'list-'+suffix+'-';
+        const ids = Array.from({length:1001},() => randomUUID());
+        const db = await business.getConnection();
+        try {
+          snapshot.get('activity_daily')!.columns.delete('legacy_flags');
+          snapshot.get('profile_options')!.columns.delete('detail_scopes');
+          const partial = communityCapabilities(snapshot);
+          assert.deepEqual(partial,{...full,activity:false,scopes:false});
+          snapshot.delete('notice_receipts');
+          assert.deepEqual(communityCapabilities(snapshot),{...partial,notices:false});
+          snapshot.get('profile_options')!.columns.delete('nickname_search');
+          const limited = communityCapabilities(snapshot);
+          assert.deepEqual(limited,{...partial,notices:false,discovery:false});
+          await db.query('INSERT INTO users(account_id,username,nickname,joined_at,profile_visibility) VALUES ?',[
+            ids.map((id,i) => [Buffer.from(id.replaceAll('-',''),'hex'),prefix+String(i).padStart(4,'0'),'星河'+i,new Date(),'public'])]);
+          await db.query('INSERT INTO friends(account_id,friend_id,status,requested_by) VALUES ?',[
+            ids.map(id => [owner,id,'accepted',owner].map(value => value==='accepted'?value:Buffer.from(value.replaceAll('-',''),'hex')))]);
+          const visited: string[] = [];
+          let cursor: string|undefined;
+          do {
+            const page = await store.directory.page(owner,{scope:'contacts',text:prefix,cursor},true, async () => ({}));
+            assert.equal(page.total,ids.length);
+            assert.ok(page.items.length>0 && page.items.length<=40);
+            visited.push(...page.items.map(row => row.account_id));
+            cursor = page.next ?? undefined;
+          } while (cursor && visited.length<=ids.length);
+          assert.deepEqual(visited,ids);
+          const target = ids[0]!;
+          const search = async (viewer:string) => (await store.directory.page(viewer,{scope:'people',text:'星河0'},true,async () => ({}))).items;
+          assert.equal((await search(outsider))[0]?.nickname,'');
+          const details = {birthday:'2000-02-29',gender:'female' as const,region:'private-region'};
+          await store.options.save(db,target,{revision:0,details,nicknameSearch:false});
+          assert.equal((await search(outsider)).length,0);
+          assert.equal((await search(owner))[0]?.account_id,target);
+          assert.deepEqual((await store.options.read(target)).details,details);
+          const [sealed] = await db.execute('SELECT details FROM profile_options WHERE account_id=UUID_TO_BIN(?)',[target]);
+          assert.equal((sealed as {details:Buffer}[])[0]!.details.includes(details.region),false);
+          await assert.rejects(store.options.save(db,target,{revision:0,fuzzy:true}),/preference_changed/);
+          const match = async (viewer:string,text:string) => (await store.directory.page(viewer,
+            {scope:'people',text}, store.options.available.discovery, async()=>({}))).items.some(item=>item.account_id===target);
+          const name = prefix+'0000';
+          const fragment = name.slice(1);
+          assert.ok(await match(outsider,fragment));
+          store.options.available = partial;
+          const ack = {action:'acknowledge' as const,id:'discovery.fuzzy',version:2,revision:1,
+            discovery:{isSearchable:true,fuzzy:false,nicknameSearch:false}};
+          await assert.rejects(store.options.acknowledge(target,{...ack,version:1}),/notice_changed/);
+          assert.ok(!(await store.options.read(target)).pending.some(item=>item.setting==='scopes'));
+          await Promise.all([store.options.acknowledge(target,ack),store.options.acknowledge(target,ack)]);
+          assert.equal((await store.options.read(target)).revision,2);
+          assert.equal(await match(outsider,fragment),false);
+          assert.equal(await match(outsider,name.toUpperCase()),true);
+          assert.equal(await match(outsider,'星河0'),false);
+          assert.equal(await match(owner,'星河0'),true);
+          store.options.available = full;
+          const options = await store.options.read(target);
+          assert.equal(options.profile,'public');
+          assert.equal(options.isSearchable,true);
+          assert.equal(options.heatmap,true);
+          assert.deepEqual(options.pending.map(item=>item.id),['profile.details','profile.heatmap']);
+          await store.options.acknowledge(target,{action:'acknowledge',id:'profile.heatmap',version:1,revision:2,enabled:false});
+          assert.equal((await store.options.read(target)).heatmap,false);
+          assert.equal((await store.options.read(target)).fuzzy,false);
+          assert.deepEqual(options.scopes,initialScopes());
+          const visible = await store.options.display(target, outsider);
+          assert.equal(visible.monthDay,'02-29');
+          assert.equal(visible.region,details.region);
+          assert.equal(visible.zodiac,'双鱼座');
+          assert.equal(JSON.stringify(visible).includes('2000'),false);
+          const scopes: DetailScopes = { ...initialScopes('self'), birthday:'friends', zodiac:'public' };
+          const receipt = {action:'acknowledge' as const,id:'profile.details',version:1,revision:3,scopes};
+          await assert.rejects(store.options.acknowledge(target,{...receipt,enabled:true}),/notice_changed/);
+          await assert.rejects(store.options.acknowledge(target,{...receipt,revision:2}),/preference_changed/);
+          assert.equal((await store.options.read(target)).pending.length,1);
+          await store.options.acknowledge(target,receipt);
+          await store.options.acknowledge(target,{...receipt,scopes:initialScopes()});
+          assert.equal((await store.options.read(target)).pending.length,0);
+          assert.deepEqual((await store.options.read(target)).scopes,scopes);
+          assert.deepEqual(await store.options.display(target,outsider),{zodiac:'双鱼座'});
+          assert.deepEqual(await store.options.display(target,owner),{monthDay:'02-29',zodiac:'双鱼座'});
+          assert.equal((await store.options.display(target,target)).region,details.region);
+          await db.execute("UPDATE users SET profile_visibility='self' WHERE account_id=UUID_TO_BIN(?)",[target]);
+          assert.deepEqual(await store.options.display(target,owner),{});
+          await db.execute("UPDATE users SET profile_visibility='public' WHERE account_id=UUID_TO_BIN(?)",[target]);
+          await db.execute('UPDATE profile_options SET detail_scopes=NULL WHERE account_id=UUID_TO_BIN(?)',[target]);
+          assert.deepEqual((await store.options.read(target)).scopes,initialScopes('self'));
+          assert.deepEqual(await store.options.display(target,owner),{});
+          await store.options.save(db,target,{revision:4,details});
+          assert.deepEqual(await store.options.display(target,outsider),{});
+          await store.options.save(db,target,{revision:5,fuzzy:true,nicknameSearch:true});
+          assert.ok(await match(outsider,'星河0'));
+          store.options.available = limited;
+          assert.equal(await match(outsider,'星河0'),false);
+          assert.equal(await match(outsider,fragment),false);
+          assert.equal(await match(outsider,name),true);
+          assert.equal((await store.options.read(target)).fuzzy,false);
+          await assert.rejects(store.options.save(db,target,{revision:6,fuzzy:true}),/community_pending/);
+          await db.execute('UPDATE users SET searchable=0 WHERE account_id=UUID_TO_BIN(?)',[target]);
+          assert.equal(await match(outsider,name),false);
+          assert.equal(await match(owner,fragment),true);
+          store.options.available = full;
+          assert.equal(await match(outsider,name),false);
+          assert.equal(await match(outsider,'星河0'),false);
+          assert.equal((await store.options.read(target)).nicknameSearch,false);
+
+          // Search v1 and the heatmap were acknowledged on another device. The details notice is still outstanding.
+          const returning = ids[1]!;
+          await db.execute(`INSERT INTO notice_receipts(account_id,notice_id,revision,confirmed_at)
+            VALUES(UUID_TO_BIN(?),'discovery.fuzzy',1,NOW(3)),(UUID_TO_BIN(?),'profile.heatmap',1,NOW(3))`,
+          [returning,returning]);
+          await store.options.save(db,returning,{revision:0,scopes:initialScopes('friends')});
+          const outstanding = async () => (await store.options.read(returning)).pending.map(n => [n.id,n.version]);
+          assert.deepEqual(await outstanding(),[['discovery.fuzzy',2],['profile.details',1]]);
+          const searchItem = {id:ack.id,version:ack.version,discovery:ack.discovery};
+          const detailItem = {id:receipt.id,version:receipt.version,scopes};
+          const update = {action:'acknowledgePrivacy' as const,revision:1,items:[searchItem,detailItem]};
+          await assert.rejects(store.options.acknowledge(returning,{...update,items:[searchItem,searchItem]}),/notice_changed/);
+          await assert.rejects(store.options.acknowledge(returning,{...update,revision:0}),/preference_changed/);
+          assert.deepEqual(await outstanding(),[['discovery.fuzzy',2],['profile.details',1]]);
+          assert.equal((await store.options.read(returning)).fuzzy,true);
+          await store.options.acknowledge(returning,ack);
+          await assert.rejects(store.options.acknowledge(returning,update),/preference_changed/);
+          assert.deepEqual(await outstanding(),[['profile.details',1]]);
+          store.options.available = partial;
+          assert.deepEqual(await outstanding(),[]);
+          store.options.available = full;
+          assert.deepEqual(await outstanding(),[['profile.details',1]]);
+          assert.deepEqual((await store.options.read(returning)).scopes,initialScopes('friends'));
+          const [receipts] = await db.execute(`SELECT notice_id FROM notice_receipts
+            WHERE account_id=UUID_TO_BIN(?) AND notice_id='profile.details'`,[returning]);
+          assert.deepEqual(receipts,[]);
+          await store.options.acknowledge(returning,{...update,items:[detailItem],revision:2});
+          assert.deepEqual(await outstanding(),[]);
+
+          const fresh = ids[2]!;
+          const combined = {...update, revision:0, items:[searchItem,detailItem,{id:'profile.heatmap',version:1,enabled:false}]};
+          await Promise.all([store.options.acknowledge(fresh,combined),store.options.acknowledge(fresh,combined)]);
+          const saved = await store.options.read(fresh);
+          assert.equal(saved.revision,1);
+          assert.equal(saved.heatmap,false);
+          assert.equal(saved.fuzzy,false);
+          assert.deepEqual(saved.scopes,scopes);
+          assert.deepEqual(saved.pending,[]);
+        } finally {
+          store.options.available = full;
+          await db.execute('DELETE FROM notice_receipts WHERE account_id IN (UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?))',ids.slice(0,3));
+          await db.execute('DELETE FROM profile_options WHERE account_id IN (UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?))',ids.slice(0,3));
+          await db.execute('DELETE f FROM friends f JOIN users u ON f.friend_id=u.account_id WHERE u.username LIKE ?',[prefix+'%']);
+          await db.execute('DELETE FROM users WHERE username LIKE ?',[prefix+'%']);
+          db.release();
+        }
+      });
       await mediaTest.test('durable activity survives independent hot caches, retries and rollback',async () => {
         const db = await business.getConnection();
         const now = Date.now();
         const writer = randomUUID();
         const sample = {hours:[{start:now,inbound:2,outbound:7}],accounts:[owner,peer]};
         const day = new Date(now).setHours(0,0,0,0);
+        const year = new Date(now).getFullYear();
         await drainActivity(business,writer,now);
         const base = (await persistentReport(business,now))?.days.at(-1);
         try {
@@ -291,6 +485,96 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(today.extra?.minutes,(base?.extra?.minutes??0)+2);
           assert.equal(today.extra?.reads,(base?.extra?.reads??0)+3);
           assert.ok(today.extra?.estimate);
+          const date = (await readCalendar(business,owner,owner,year)).days.at(-1)!.date;
+          const own = await readCalendar(business,owner,owner,year,date);
+          await business.execute("UPDATE users SET profile_visibility='public' WHERE account_id=UUID_TO_BIN(?)",[owner]);
+          const hidden = await readCalendar(business,outsider,owner,year,date);
+          await business.execute("UPDATE users SET profile_visibility='friends' WHERE account_id=UUID_TO_BIN(?)",[owner]);
+          assert.equal(own.detail?.own?.messages,2);
+          assert.equal(hidden.detail?.private,true);
+          assert.deepEqual(hidden.detail?.conversations,[]);
+          assert.equal(hidden.detail?.own,undefined);
+        } finally { db.release(); }
+      });
+      await mediaTest.test('legacy activity and calendar details respect current message access and heatmap privacy',async () => {
+        const now = Date.now();
+        const at = now-3*86400000;
+        const prefix = randomUUID();
+        const older = new AccountActivity(key,prefix);
+        const target = randomUUID(), viewer = randomUUID(), hidden = randomUUID();
+        const alias = 'activity-'+suffix;
+        for (const [i,id] of [target,viewer,hidden].entries()) {
+          await business.execute(`INSERT INTO users(account_id,username,nickname,profile_visibility,joined_at)
+            VALUES(UUID_TO_BIN(?),?,'Fixture','public',FROM_UNIXTIME(?/1000))`,[id,alias+i,at-10000]);
+        }
+        const shared = await openConversation(business,target,viewer);
+        const other = await openConversation(business,target,hidden);
+        const device = randomUUID();
+        const insert = async (id: string, seq: number, audience: string|null, recalled=false) => {
+          await business.execute(`INSERT INTO messages(conversation_id,seq,message_id,sender_account_id,sender_device_id,
+            client_msg_id,body_ciphertext,key_version,created_at,audience_account_id,recalled_at)
+            VALUES(UUID_TO_BIN(?),?,UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),?,X'01',1,FROM_UNIXTIME(?/1000),
+              UUID_TO_BIN(?),IF(?,NOW(3),NULL))`,[id,seq,randomUUID(),target,device,randomUUID(),at,audience,recalled]);
+        };
+        await insert(shared,1,null);
+        await insert(shared,2,target);
+        await insert(shared,3,null,true);
+        await insert(other,1,null);
+        older.record(target,'send',at);
+        older.record(viewer,'read',at);
+        await older.flush(redis,'fixture',at,[{start:at,text:4,media:0,inbound:44,outbound:52}]);
+        const restore = () => recoverActivity(business,redis,new AccountActivity(key,prefix),now,()=>false,()=>{});
+        await restore();
+        await restore();
+        const report = (await persistentReport(business,now))!.days.find(day=>day.start<=at && at-day.start<86400000)!;
+        assert.equal(report.historical,true);
+        assert.equal(report.active,2);
+        assert.equal(report.text,4);
+        assert.equal(report.inbound,44);
+        const year = new Date(at).getFullYear();
+        const own = (await readCalendar(business,target,target,year)).days.at(-1)!;
+        assert.equal(own.count,4);
+        const date = own.date;
+        const minimal = (await readCalendar(business,viewer,viewer,year)).days.at(-1)!;
+        assert.equal(minimal.partial,true);
+        assert.equal(minimal.count,1);
+        const calendar = () => readCalendar(business,viewer,target,year,date);
+        const visible = (await calendar()).detail!;
+        assert.equal(visible.privateCount,3);
+        assert.equal(visible.conversations.length,1);
+        assert.equal(visible.conversations[0]?.id,shared);
+        assert.equal(visible.conversations[0]?.messages,1);
+        assert.equal(visible.conversations[0]?.peer,alias+'0');
+        assert.equal(JSON.stringify(visible).includes(other),false);
+        assert.equal(JSON.stringify(visible).includes(alias+'2'),false);
+        const db = await business.getConnection();
+        try {
+          await recordDelta(db,target,at,{read_count:4},shared);
+          await recordDelta(db,target,at,{removed:1},other);
+          await drainActivity(business,randomUUID(),now);
+          const ownDay = (await readCalendar(business,target,target,year,date)).detail!;
+          assert.equal(ownDay.conversations.find(row=>row.id===shared)?.reads,4);
+          assert.equal(ownDay.conversations.find(row=>row.id===other)?.removed,1);
+          assert.equal((await calendar()).detail?.conversations[0]?.reads,0);
+          await db.execute(`INSERT INTO plugin_guards(account_id,conversation_id,seq,plugin_id)
+            VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),1,'fixture.calendar')`,[viewer,shared]);
+          assert.deepEqual((await calendar()).detail?.conversations,[]);
+          await db.execute("DELETE FROM plugin_guards WHERE account_id=UUID_TO_BIN(?) AND plugin_id='fixture.calendar'",[viewer]);
+          assert.equal((await calendar()).detail?.conversations.length,1);
+          await db.execute(`INSERT INTO message_visibility(account_id,conversation_id,seq,deleted_at)
+            VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),1,NOW(3))`,[viewer,shared]);
+          assert.deepEqual((await calendar()).detail?.conversations,[]);
+          await db.execute('DELETE FROM message_visibility WHERE account_id=UUID_TO_BIN(?)',[viewer]);
+          await db.execute('DELETE FROM conversation_members WHERE account_id=UUID_TO_BIN(?)',[viewer]);
+          assert.deepEqual((await calendar()).detail?.conversations,[]);
+          await store.options.save(db,target,{revision:0,heatmap:false});
+          const closed = await calendar();
+          assert.equal(closed.hidden,true);
+          assert.deepEqual(closed.days,[]);
+          assert.equal(closed.detail,undefined);
+          assert.equal((await readCalendar(business,target,target,year,date)).detail?.own?.messages,4);
+          await db.execute("UPDATE users SET profile_visibility='self' WHERE account_id=UUID_TO_BIN(?)",[target]);
+          await assert.rejects(calendar(),/not_found/);
         } finally { db.release(); }
       });
       const sessions = new ChatSessions(key, Buffer.alloc(32, 34).toString('base64url'));
@@ -2163,7 +2447,8 @@ test('schema source is replayable and supports registration transactions', async
               media: new ChatImages(business, store, router, browserBudget, key),
               stickers: new ChatStickers(business, store, router, browserBudget, key),
               users: [{ name: winner.username, id: owner, deviceId: credentials.get(owner)!.deviceId },
-                { name: 'peer-' + suffix, id: peer, deviceId: credentials.get(peer)!.deviceId }],
+                { name: 'peer-' + suffix, id: peer, deviceId: credentials.get(peer)!.deviceId },
+                { name: 'other-' + suffix, id: outsider, deviceId: credentials.get(outsider)!.deviceId }],
             }));
         } finally {
           const snapshot=await formAdmin.read();

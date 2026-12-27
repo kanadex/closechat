@@ -18,14 +18,7 @@ export interface SessionIdentity {
   session_id: string;
 }
 
-export interface PrivacySettings {
-  profile: 'public' | 'friends' | 'self';
-  nickname: 'public' | 'friends' | 'self';
-  bio: 'public' | 'friends' | 'self';
-  joinedAt: 'public' | 'friends' | 'self';
-  isSearchable: boolean;
-  sharesPresence: boolean;
-}
+export type PrivacySettings = import('@closechat/shared/profile').PrivacySettings;
 
 export interface UserProfile {
   account_id: string;
@@ -48,6 +41,7 @@ export interface ProfileView {
   presence?: 'online' | 'offline' | 'unknown';
   relationship: 'guest' | 'self' | 'friend' | 'available' | 'pending_in' | 'pending_out';
   homepageAvailable: boolean;
+  display?: import('@closechat/shared/profile').DisplayDetails;
 }
 
 export interface Friend {
@@ -59,7 +53,7 @@ export interface Friend {
 }
 
 export type WireProfile = Omit<UserProfile, 'avatar'> & { avatar: DeviceCiphertext | null };
-export type WireProfileView = Omit<ProfileView, 'avatar'> & { avatar: DeviceCiphertext | null };
+export type WireProfileView = Omit<ProfileView, 'avatar' | 'display'> & { avatar: DeviceCiphertext | null; display?: DeviceCiphertext };
 export type WireFriend = FriendState;
 export type WireFriendRequest = FriendRequestState;
 export type WireConversation = ConversationState;
@@ -460,13 +454,13 @@ export const api = {
   messageSettings: (signal?: AbortSignal) => call<MessageSettings>(EP.messageSettings, { cache: 'no-store', signal: signal ?? null }),
   updateMessageSettings: (patch: { forward_privacy: boolean } | { desktop_sticker_direct: boolean }) =>
     send<MessageSettings>(EP.messageSettings, patch, 'PUT'),
-  updateProfile: (patch: { username?: string; nickname?: string; bio?: string; avatar?: string | null; privacy?: Partial<PrivacySettings> }) =>
+  updateProfile: (patch: { extension?: string; username?: string; nickname?: string; bio?: string; avatar?: string | null; privacy?: Partial<PrivacySettings> }) =>
     call<WireProfile>(EP.profile.self, { method: 'PATCH', body: JSON.stringify(patch) }),
   lookup: (username: string) => call<{ result: (WireProfileView & { relationship: 'available' | 'friend' | 'pending' | 'self' }) | null }>(EP.profile.lookup + '?username=' + encodeURIComponent(username)),
   profileOf: (username: string, card = false) => call<WireProfileView>(EP.profile.byUsername(username) + (card ? '?view=card' : '')),
   friends: () => call<{ friends: WireFriend[] }>(EP.friends.list),
-  requests: () => call<{ requests: WireFriendRequest[] }>(EP.friends.requests),
-  friendAction: (action: 'request' | 'accept' | 'reject' | 'remove', username: string) => send<{ status: string }>(EP.friends[action], { username }),
+  directory: (action: 'directory' | import('@closechat/shared/profile').FriendAction, ciphertext: string) =>
+    send<DeviceCiphertext>(EP.friends[action], { ciphertext }),
   conversations: (signal?: AbortSignal) => call<{ conversations: WireConversation[] }>(EP.conversations.list, { signal: signal ?? null, cache: 'no-store' }),
   openConversation: (username: string) => send<{ conversation_id: string; conversation: WireConversation | null }>(EP.conversations.open, { username }),
   initImage: (conversationId: string, input: { mime?: ImageAttachment['mime']; width: number; height: number; original: { size: number }; preview: { size: number };
@@ -697,6 +691,9 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       invalid_invitation: '邀请码无效、已过期或已用尽',
       invitation_required: '请输入邀请码',
       username_unavailable: '这个用户名已被占用',
+      preference_changed: '其他设备已修改资料，请重新打开设置后再试',
+      community_pending: '管理员同步数据库结构后即可使用此功能',
+      notice_changed: '通知已更新，请重新查看',
       already_friends: '你们已经是好友',
       already_requested: '好友请求已发送，请等待对方回应',
       no_request: '没有待处理的好友请求',

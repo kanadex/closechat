@@ -5,7 +5,8 @@ import { restoreMessageContent } from '@closechat/shared/projection';
 import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
 import type { Conversation, Friend, FriendRequest, ProfileView, UserProfile, WireConversation, WireFriend, WireFriendRequest, WireProfile, WireProfileView, WireTrashPage } from './api.ts';
-import { sessionStore } from './stores.ts';
+import { friendsStore, sessionStore } from './stores.ts';
+import { privacySettings, type DirectoryCommand, type DirectorySummary, type FriendAction, type optionPatch } from '@closechat/shared/profile';
 
 /** The device key every projection in this tab is sealed with; absent before handshake. */
 export function currentDeviceKey(): Uint8Array | undefined {
@@ -124,7 +125,12 @@ export async function openProfile(authKey: Uint8Array, wire: WireProfile): Promi
 }
 
 export async function openProfileView(authKey: Uint8Array, wire: WireProfileView): Promise<ProfileView> {
-  return { ...wire, avatar: await openAvatar(authKey, wire.avatar) } as ProfileView;
+  const { display, ...identity } = wire;
+  const [avatar, fields] = await Promise.all([
+    openAvatar(authKey, wire.avatar),
+    display ? openDeviceValue<NonNullable<ProfileView['display']>>(authKey, display) : null,
+  ]);
+  return { ...identity, avatar, ...(fields ? {display: fields} : {}) };
 }
 
 export interface TrashMessage {
@@ -182,4 +188,67 @@ export async function deliverDevices(packet?:DeviceCiphertext){
   }catch{
     if(currentDeviceKey()===device.authKey)for(const listener of listeners)listener();
   }
+}
+
+async function devicePacket(type: string, command: unknown) {
+  const { device, identity } = sessionStore.get();
+  if (!device || !identity) throw Error('device_unknown');
+  const bytes = new TextEncoder().encode(JSON.stringify({ type, login: identity.session_id, command }));
+  try {
+    const packet = await sealMessage(device.authKey, bytes, 'client-to-server');
+    if (device.authKey !== currentDeviceKey()) throw Error('device_unknown');
+    return bytesToBase64(packet);
+  } finally { bytes.fill(0); }
+}
+
+export function personalPacket(patch: ReturnType<typeof optionPatch.parse>) {
+  return devicePacket('profile.options', patch);
+}
+
+export async function directory<T>(command: DirectoryCommand): Promise<T> {
+  return openMediaResult<T>(api.directory('directory', await devicePacket('directory',command)));
+}
+
+let generation = 0;
+let scheduled: ReturnType<typeof setTimeout> | undefined;
+let expiry: ReturnType<typeof setTimeout> | undefined;
+export function refreshDirectory() {
+  const key = currentDeviceKey();
+  const serial = ++generation;
+  clearTimeout(scheduled);
+  clearTimeout(expiry);
+  if (!key) return;
+  if (friendsStore.get().error) friendsStore.set(state => ({...state, error:''}));
+  scheduled = setTimeout(() => {
+    void directory<DirectorySummary>({ action: 'summary' }).then(summary => {
+      if (serial !== generation || key !== currentDeviceKey()) return;
+      // The next deadline comes from the same database clock as the badge. Long waits exceed the browser timer range.
+      if (summary.expiresInMs) {
+        const deadline = Date.now() + summary.expiresInMs;
+        const update = () => {
+          if (serial !== generation || key !== currentDeviceKey()) return;
+          const remaining = deadline - Date.now();
+          if (remaining > 0) expiry = setTimeout(update, Math.min(remaining, 2_147_483_647));
+          else refreshDirectory();
+        };
+        update();
+      }
+      const { profile } = sessionStore.get();
+      const options = summary.options;
+      if (profile && options?.profile) {
+        sessionStore.set({ ...sessionStore.get(), profile: { ...profile, privacy: privacySettings(options) } });
+      }
+      friendsStore.set({ ...friendsStore.get(), summary, revision: serial, error: '' });
+    }).catch(() => {
+      if (serial !== generation || key !== currentDeviceKey()) return;
+      friendsStore.set({ ...friendsStore.get(), revision: serial, error: '好友请求和隐私设置暂时无法刷新' });
+    });
+  }, 60);
+}
+
+export async function friendAction(action: FriendAction, username: string, verification?: string) {
+  try {
+    const ciphertext = await devicePacket('friend.' + action, { username, verification });
+    return await openMediaResult<{status: string}>(api.directory(action, ciphertext));
+  } finally { refreshDirectory(); }
 }

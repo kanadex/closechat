@@ -109,16 +109,21 @@ async function main(): Promise<void> {
   const activity = new AccountActivity(readRequiredEnv('CLOSECHAT_RATE_LIMIT_HMAC_KEY'),readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   let lastProbe = 0;
   const worker = activityWorker(business,redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),mediaKey,async () => {
-    if (store.activityReady || Date.now()-lastProbe<5000) return store.activityReady;
+    const previous = store.options.available;
+    if (Object.values(previous).every(Boolean) || Date.now()-lastProbe<5000) return previous.activity;
     lastProbe = Date.now();
     const db = await business.getConnection();
     try {
       const target = targets[0]!;
       if (target.client !== 'mysql') return false;
       const snapshot = await readMySqlSchema(db,target.name);
-      store.activityReady = communityCapabilities(snapshot).activity;
+      store.options.available = communityCapabilities(snapshot);
     } finally { db.release(); }
-    return store.activityReady;
+    const next = store.options.available;
+    if (Object.keys(previous).some(key => previous[key as keyof typeof previous] !== next[key as keyof typeof next])) {
+      await gateway.refreshDirectory();
+    }
+    return next.activity;
   }, () => ({ accounts: gateway.onlineAccounts(), hours: gateway.trafficSnapshot().hours }),
   message => log('activity',message),activity);
   store.onActivity = (account,event) => { activity.record(account,event); worker.wake(); };
@@ -128,6 +133,7 @@ async function main(): Promise<void> {
   const catalog=catalogBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const bus=deviceBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),account=>gateway.refreshDevices(account));
   const stickerBus = deviceBus(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), account => gateway.refreshStickers(account), 'stickers.changed');
+  const directoryBus = deviceBus(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), account => gateway.refreshDirectory(account), 'directory.changed');
   const stickersChanged = async (account: string) => {
     await Promise.all([gateway.refreshStickers(account), stickerBus.notify(account)]);
   };
@@ -135,6 +141,10 @@ async function main(): Promise<void> {
   store.onReplay=deviceChange;
   store.onPacksChanged = account => stickersChanged(account).catch(() => log('sticker', '贴纸排序通知失败'));
   const social: SocialDeps = {
+    directoryChange: async account => {
+      worker.wake();
+      await Promise.all([gateway.refreshDirectory(account),directoryBus.notify(account)]);
+    },
     deviceChange,deviceStatus:(account,device)=>gateway.deviceStatus(account,device),
       pool: business,
       store,
@@ -209,6 +219,7 @@ async function main(): Promise<void> {
       catalog.close();
       bus.close();
       stickerBus.close();
+      directoryBus.close();
       await worker.close();
       await reporter.close();
       if (ready) await monitor.reporter.close();
@@ -249,7 +260,7 @@ async function main(): Promise<void> {
           if (!store.seenReady) log('db', '逐条已读与回复定位待升级，请审阅 pnpm run db:plan');
           stickers.packs.ready = !plan.actions.some(isPendingPacks);
           if (!stickers.packs.ready) log('db', '贴纸包等待结构同步，请审阅 pnpm run db:plan');
-          store.activityReady = communityCapabilities(snapshot).activity;
+          store.options.available = communityCapabilities(snapshot);
           mediaReady = plan.actions.every(action => isPendingCommunity(action) || isPendingPacks(action) || isPendingSeen(action) || isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
           store.search.ready = mediaReady && !plan.actions.some(isPendingSearch);
           if (!store.search.ready) log('db', '搜索待升级，请审阅 pnpm run db:plan');
@@ -283,6 +294,7 @@ async function main(): Promise<void> {
     monitor.stage('redis');
     if(redis.status==='ready')await bus.start(()=>gateway.recoverDevices());
     if (redis.status === 'ready') await stickerBus.start(() => { void gateway.refreshStickers(); });
+    if (redis.status === 'ready') await directoryBus.start(() => { void gateway.refreshDirectory(); });
     if (mediaReady) {
       await media.start();
       await stickers.start();
@@ -345,7 +357,7 @@ async function main(): Promise<void> {
     }
     if (stopping) return;
     monitor.stage('plugins');
-    if (store.activityReady) activity.usePersistentStore();
+    if (store.options.available.activity) activity.usePersistentStore();
     await once(ingress.listen(listenPort, host), 'listening');
     ready = true;
     monitor.ready();

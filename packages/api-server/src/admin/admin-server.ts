@@ -115,8 +115,15 @@ async function main(): Promise<void> {
   let events:ReturnType<typeof adminEvents>;
   const catalog=catalogBus(redis,prefix);
   const bus=deviceBus(redis,prefix,account=>events.notify(account));
+  const directoryBus = deviceBus(redis,prefix,undefined,'directory.changed');
   const service = new AdminService({
     community: digest => communityCommand(business,digest),
+    clearDetails: async account => {
+      const [result] = await business.execute(`UPDATE profile_options SET details=NULL,revision=revision+1
+        WHERE account_id=UUID_TO_BIN(?)`,[account]);
+      await directoryBus.notify(account);
+      return (result as {affectedRows:number}).affectedRows;
+    },
     devices:{
       list:account=>listDevices(business,account,(a,d)=>presence.deviceStatus(a,d)),
       revoke:(account,id)=>terminateDevice(business,account,id),
@@ -219,7 +226,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     clearInterval(drainTimer);
-    events.close();bus.close();
+    events.close();bus.close();directoryBus.close();
     clearInterval(sweepTimer);
     await service.drainAudit().catch(() => undefined);
     await devPage.current?.close().catch(() => undefined);
