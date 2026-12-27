@@ -954,6 +954,68 @@ check('chat about identifies the build and respects local Sentry choices across 
   strictEqual(envelopes.length,count);
 }, phone);
 
+async function exerciseSidebar(page, linkName) {
+  const sidebar = page.locator('aside[data-sidebar-collapsed]');
+  await sidebar.getByRole('link',{name:linkName,exact:true}).waitFor();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const observations = await sidebar.evaluate(async (side, linkName) => {
+    const toggle = side.querySelector('button[aria-label$="侧栏"]');
+    const link = [...side.querySelectorAll('a')].find(node => node.getAttribute('aria-label')===linkName);
+    const icon = link.querySelector('svg');
+    const brand = side.querySelector('[data-brand-actions]').parentElement;
+    const next = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const widths = [];
+    let changedNode = false, wrapped = false, overflow = false, clipped = false;
+    const locations = [], heights = [], iconSizes = [], headerHeights = [];
+    function sample() {
+      const rect = icon.getBoundingClientRect();
+      const outer = side.getBoundingClientRect();
+      const row = link.getBoundingClientRect();
+      widths.push(Math.round(outer.width));
+      locations.push(rect.x-outer.x);
+      heights.push(row.height);
+      iconSizes.push(rect.width);
+      headerHeights.push(brand.getBoundingClientRect().height);
+      changedNode ||= !side.contains(icon) || !side.contains(toggle);
+      clipped ||= rect.left < outer.left || rect.right > outer.right;
+      overflow ||= document.documentElement.scrollWidth>innerWidth+1;
+      for (const label of side.querySelectorAll('nav a > span > span, [data-brand-actions] + span')) {
+        const style=getComputedStyle(label);
+        wrapped ||= label.scrollHeight>parseFloat(style.lineHeight)*1.5+2;
+      }
+    }
+    async function sweep(reverse) {
+      toggle.click();
+      for(let i=0; i<55; i++) {
+        await next();
+        sample();
+        if (reverse && i===3) toggle.click();
+        if (i>5 && !side.parentElement.getAnimations().some(anim=>anim.playState==='running')) break;
+      }
+    }
+    await next(); sample();
+    await sweep(false);
+    const end = widths.at(-1);
+    await sweep(false);
+    await sweep(true);
+    const span = values => Math.max(...values)-Math.min(...values);
+    return {initial:widths[0],end,restored:widths.at(-1),steps:new Set(widths).size,
+      label:linkName,iconTravel:span(locations),iconResize:span(iconSizes),rowResize:span(heights),
+      headerResize:span(headerHeights),changedNode,wrapped,clipped,overflow};
+  },linkName);
+  console.log('sidebar geometry',JSON.stringify(observations));
+  const o=observations;
+  assert(o.initial===o.restored && o.initial+o.end===322 && o.steps>=4 &&
+    o.iconResize<1 && o.rowResize<1 && o.headerResize<1 && o.iconTravel<=21 &&
+    !o.changedNode && !o.wrapped && !o.clipped && !o.overflow, 'sidebar layout '+JSON.stringify(o));
+  await page.emulateMedia({reducedMotion:'reduce'});
+}
+
+check('workspace navigation preserves icon and row geometry during rapid reversal', async page => {
+  await openHost(page,'/settings/data');
+  await exerciseSidebar(page,'消息');
+});
+
 check('admin console holds account identity, config drafts and responsive routes', async page => {
   const dir = mkdtempSync(join(tmpdir(),'closechat-console-'));
   try {
@@ -1313,14 +1375,15 @@ check('admin console holds account identity, config drafts and responsive routes
     assert(!(await page.locator('body').innerText()).includes('never-display'),'secret visible');
     await button('打开菜单').click();
     await link('审计').click();
-    await page.locator('summary').click();
+    const auditDetail = page.locator('[data-disclosure]').getByRole('button').first();
+    await auditDetail.click();
     await page.getByText('example-request').waitFor();
     const region = page.getByRole('region',{name:'审计事件横向滚动'});
     assert(await region.evaluate(el=>{el.scrollLeft=100;return el.scrollLeft>0;}),'audit scroll not local');
     await sub('拒绝').click();
     await page.getByText('暂无审计记录').waitFor();
     await sub('全部').click();
-    await page.locator('summary').waitFor();
+    await auditDetail.waitFor();
     await responsive(320);
     await responsive(1366);
     const bounded=async title=>{
@@ -3311,6 +3374,7 @@ let contractsRun = 0;
 async function runEngine(engine, browser) {
   for (const { name, run, options } of checks) {
     if (process.argv.includes('--about-only') && !/^(chat about|admin console)/.test(name)) continue;
+    if (process.argv.includes('--navigation-only') && !/^(workspace navigation|admin console)/.test(name)) continue;
     if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;
     const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
     const page = await context.newPage();

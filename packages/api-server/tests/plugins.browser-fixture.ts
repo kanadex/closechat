@@ -166,7 +166,7 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   await desktop.getByText(/运行失败。请检查插件入口/).waitFor();
   await desktop.getByRole('link',{name:'日志',exact:true}).click();
   await desktop.getByLabel('筛选日志').fill('crashClient');
-  await desktop.locator('summary').filter({hasText:'调用堆栈'}).first().click();
+  await desktop.getByRole('button',{name:/调用堆栈/}).first().click();
   await desktop.getByText(/at crashClient \(client\.js:1:/).first().waitFor();
   assert.doesNotMatch(await desktop.locator('body').innerText(),/private-input|crashServer/);
   await desktop.getByRole('link',{name:'消息',exact:true}).click();
@@ -259,7 +259,7 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   await settingsAgain.getByRole('button',{name:'测试错误'}).click();
   await desktop.getByRole('link',{name:'日志',exact:true}).click();
   await desktop.getByLabel('筛选日志').fill('crashSurface');
-  await desktop.locator('summary').filter({hasText:'调用堆栈'}).first().click({timeout:5000});
+  await desktop.getByRole('button',{name:/调用堆栈/}).first().click({timeout:5000});
   await desktop.getByText(/at crashSurface \(ui\/settings\/index\.html:/).first().waitFor();
   assert.doesNotMatch(await desktop.locator('body').innerText(),/private-surface/);
   await desktop.goto(base + '/messages/' + conversationId);
@@ -293,8 +293,9 @@ async function checkContributions(desktop:Page,base:string,conversationId:string
   await desktop.getByRole('button',{name:'运行',exact:true}).click();
   await desktop.getByText(/运行失败。请检查插件入口/).waitFor();
   await desktop.getByRole('link',{name:'日志',exact:true}).click();
-  const trace=desktop.locator('[data-source="fixture.formui"]').filter({hasText:'crashDual'}).first();
-  await trace.locator('summary').click({timeout:5000});
+  await desktop.getByLabel('筛选日志').fill('crashDual');
+  const trace=desktop.locator('[data-source="fixture.formui"]').filter({has:desktop.getByRole('button',{name:/调用堆栈/})}).first();
+  await trace.getByRole('button',{name:/调用堆栈/}).click({timeout:5000});
   await trace.getByText(/at crashDual \(client\.js:1:/).first().waitFor();
   assert.doesNotMatch(await desktop.locator('body').innerText(),/private-dual|crashServer|server\.js:/);
 

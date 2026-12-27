@@ -7,7 +7,11 @@
 *{box-sizing:border-box}
 body{--base:white;--card:#fafafa;--line:#e0e0e0;--fg:#242424;--sub:#616161;--active:#ebebeb;--accent:#0f6cbd;--ink:#fff;margin:0;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--fg);background:var(--base)}
 body.dark{--base:#292929;--card:#1f1f1f;--line:#525252;--fg:white;--sub:#c2c2c2;--active:#383838;--accent:#479ef5;--ink:#121212;color-scheme:dark}
-body{height:100dvh;display:grid;grid-template-columns:260px minmax(0,1fr);transition:grid-template-columns .16s}
+body {
+  --slide:.32s cubic-bezier(.22,1,.36,1);
+  height:100dvh; display:grid; grid-template-columns:260px minmax(0,1fr);
+  transition:grid-template-columns var(--slide);
+}
 aside{display:flex;flex-direction:column;background:var(--card);border-right:1px solid var(--line);min-height:0}
 nav{padding:0 8px 8px;overflow:auto}nav button{width:100%;text-align:left;border:none;display:flex;gap:10px;align-items:center;margin:2px 0;min-height:36px;background:transparent}
 button,input,select,textarea{border:1px solid var(--line);border-radius:4px;color:inherit;background:var(--base);font:inherit;padding:4px 10px;min-height:32px;max-width:100%;min-width:0}
@@ -23,8 +27,53 @@ section,dialog{padding:16px;background:var(--card);border:1px solid var(--line);
 small{display:block;font-size:12px;color:var(--sub);overflow-wrap:anywhere}strong{display:block;font-size:26px;margin:6px 0}
 svg{display:block;color:var(--accent);width:100%;max-height:220px}label{display:grid;gap:4px;min-width:0}.tools{align-items:end}
 dialog{width:min(420px,92vw)}dialog::backdrop{background:#0007}textarea{width:100%;font-family:monospace;min-height:150px}
-body.rail{grid-template-columns:62px minmax(0,1fr)}.rail aside .name{display:none}.rail aside :is(header,button){justify-content:center;padding-inline:6px}
-@media(max-width:767px){body{grid-template-columns:62px minmax(0,1fr)}aside .name{display:none}aside :is(header,button){justify-content:center;padding-inline:6px}article{padding:16px 12px}body.open aside{position:fixed;inset:0 auto 0 0;width:min(260px,90%);z-index:2;box-shadow:0 0 0 100vmax #0006}body.open aside .name{display:inline}body.open main{grid-column:2}}
+body.rail { grid-template-columns:62px minmax(0,1fr); }
+nav { width:100%; flex:1; min-height:0; }
+nav [data-leaf] { padding-inline-start:32px; }
+.fold { display:flex; align-items:center; width:100%; min-height:40px; gap:10px; font-weight:600; border:none; background:transparent; }
+.fold::after { content:""; margin-inline-start:auto; margin-inline-end:4px; border-right:1.5px solid; border-bottom:1.5px solid;
+  transform:rotate(45deg); width:7px; height:7px; transition:transform .18s; }
+.fold[aria-expanded=true]::after { transform:rotate(225deg); }
+.fold+div { display:grid; grid-template-rows:0fr; transition:grid-template-rows .18s; }
+.fold[aria-expanded=true]+div { grid-template-rows:1fr; }
+.fold+div>div { overflow:hidden; min-width:0; }
+.fold.current { color:var(--accent); }
+.counter { margin-inline-start:auto; border-radius:16px; color:white; font-size:11px; min-width:17px; padding:0 4px; text-align:center; background:#0f6cbd; }
+.fold .counter { margin:0 0 0 auto; }
+.fold:has(.counter)::after { margin-inline-start:0; }
+.fold[aria-expanded=true] .counter { display:none; }
+#menu { display:none; }
+@media(min-width:721px){
+  aside { min-width:0; overflow:hidden; }
+  aside header, aside footer { flex-wrap:nowrap; white-space:nowrap; flex-shrink:0; position:relative; }
+  aside header button { position:absolute; right:16px; width:32px; padding:0; }
+  #theme { right:58px; }
+  .rail #theme { visibility:hidden; }
+  nav { overflow-x:hidden; }
+  nav .fold { height:40px; min-height:0; overflow:hidden; flex-wrap:nowrap; white-space:nowrap;
+    transition:height var(--slide),opacity .11s .095s; }
+  .rail nav .fold { min-height:0; height:13px; padding-block:0; opacity:0; pointer-events:none;
+    transition:height var(--slide),opacity .11s; }
+  .rail nav .fold:first-child { height:0; }
+  .rail nav .fold+div { grid-template-rows:1fr; }
+  nav [data-leaf] { position:relative; overflow:hidden; transition:padding-inline-start var(--slide); }
+  nav [data-leaf]>span:first-child { flex:0 0 16px; text-align:center; }
+  nav [data-leaf] .counter { position:absolute; top:10px; right:12px; transition:top var(--slide),right var(--slide); }
+  .rail nav [data-leaf] { padding-inline-start:14.5px; }
+  .rail nav [data-leaf] .counter { top:0; right:2px; }
+  aside .name { flex-shrink:0; transition:opacity .11s .095s; }
+  .rail aside .name { opacity:0; transition-delay:0s; }
+}
+@media(max-width:720px){
+  body, body.rail { grid-template-columns:minmax(0,1fr); }
+  aside { display:none; }
+  #menu { display:block; }
+  body.open aside { display:flex; position:fixed; inset:0 auto 0 0; width:min(260px,100vw - 48px); z-index:3; box-shadow:0 0 0 100vmax #0006; }
+  body.open aside .name { display:inline; }
+  body.open aside nav button { min-height:44px; justify-content:flex-start; }
+  article { padding:16px 12px; }
+}
+@media(prefers-reduced-motion:reduce){aside *, .fold::after, .fold+div {transition:none!important}}
 .strip,.sheet{overflow-x:auto;max-width:100%;margin:0 0 12px}.strip{display:flex;gap:4px}
 .strip button{border:0;background:none;flex:none;border-radius:0;border-bottom:2px solid transparent}
 .strip [aria-selected=true]{border-color:var(--accent);font-weight:600}
@@ -47,20 +96,59 @@ section{container-type:inline-size}
 <header><b class="name">CloseChat 管理</b><button id="theme" title="切换主题">☼</button><button id="toggle" title="折叠或展开">☰</button></header>
 <nav></nav><footer>OP <span class="name">operator<small>根管理员</small></span></footer>
 </aside>
-<main><header><b id="title"></b><select id="state" aria-label="合成场景">
+<main><header><button id="menu" aria-label="打开菜单">☰</button><b id="title"></b><select id="state" aria-label="合成场景">
 <option>合成数据</option><option>空记录</option><option>加载中</option><option>读取失败</option><option>只读</option><option>长名称</option></select></header>
 <article></article></main>
 <dialog><form method="dialog"><h2>选择账号</h2><input id="search" placeholder="搜索账号" aria-label="搜索账号"><div id="people"></div><button value="">取消</button></form></dialog>
 <dialog id="config-modal"><div id="config-content"></div><form method="dialog"><button>关闭</button></form></dialog>
 <script>
 const $=s=>document.querySelector(s), body=document.body, view=$('article'), dialog=$('dialog')
-const tabs=['仪表盘','用户活跃','用户','邀请码','授权','审计','环境配置'], icons=['▦','▥','♙','⊟','◇','≡','⚙']
+const tabs=['仪表盘','用户活跃','用户','邀请码','授权','审计','环境配置']
+const icons=['▦','▥','♙','⊟','◇','≡','⚙']
+const sections=[['工作台',[0,1]],['账号与访问',[2,3,4]],['服务与运维',[6,5]]]
+const folded=new Set()
+function disclosure(title,content,open,group=''){
+  const toggle='<button class="fold" aria-expanded="'+open+'" data-section="'+group+'">'+title+'</button>'
+  return toggle+'<div><div>'+content+'</div></div>'
+}
+function navigation(i){
+  const rail=innerWidth>720 && body.classList.contains('rail')
+  $('nav').innerHTML=sections.map(([name,keys])=>{
+    const links=keys.map(k=>'<button data-leaf onclick="go('+k+')" title="'+tabs[k]+'" '+(i===k?'aria-current="page"':'')+'>'+
+      '<span aria-hidden="true">'+icons[k]+'</span><span class="name">'+tabs[k]+'</span>'+'</button>').join('')
+    return disclosure(name,links,rail||!folded.has(name),name)
+  }).join('')
+  $('[aria-current="page"]')?.closest('.fold+div')?.previousElementSibling.classList.add('current')
+  updateGroups(rail)
+}
+function updateGroups(rail){
+  document.querySelectorAll('nav .fold').forEach(button=>{
+    const open=rail||!folded.has(button.dataset.section)
+    button.inert=rail
+    button.ariaExpanded=String(open)
+    button.nextElementSibling.inert=!open
+  })
+}
+document.addEventListener('click',event=>{
+  const button=event.target.closest('.fold')
+  if(!button)return
+  const open=button.ariaExpanded!=='true'
+  button.ariaExpanded=String(open)
+  button.nextElementSibling.inert=!open
+  if(button.dataset.section)folded[open?'delete':'add'](button.dataset.section)
+})
 const data=['studio','operator-2','example-user'], params=new URLSearchParams(location.search)
 let selected='',mode='direct',draft='direct',turn=0
 body.classList.toggle('dark',params.get('theme')==='dark')
 $('#state').selectedIndex=Math.max(0,['default','empty','loading','error','readonly','long'].indexOf(params.get('state')))
 $('#theme').onclick=()=>body.classList.toggle('dark')
-$('#toggle').onclick=()=>body.classList.toggle(innerWidth<768?'open':'rail')
+$('#menu').onclick=()=>body.classList.add('open')
+$('#toggle').onclick=()=>{
+  if(innerWidth<=720) body.classList.remove('open')
+  else updateGroups(body.classList.toggle('rail'))
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')body.classList.remove('open')})
+matchMedia('(max-width:720px)').addEventListener('change',()=>{body.classList.remove('open','rail');render()})
 function go(i){location.hash=i;body.classList.remove('open')}
 function users(){return $('#state').selectedIndex===5?['very-long-example-account-for-testing',...data]:data}
 function renderPeople(){
@@ -82,7 +170,7 @@ function render(){
   const i=tabs[Number(location.hash.slice(1))]?Number(location.hash.slice(1)):0
   const state=$('#state').selectedIndex, disabled=state===4?' disabled':''
   $('#title').textContent=tabs[i]
-  $('nav').innerHTML=tabs.map((x,k)=>'<button onclick="go('+k+')" title="'+x+'" '+(i===k?'aria-current="page"':'')+'>'+icons[k]+'<span class="name">'+x+'</span></button>').join('')
+  navigation(i)
   const empty=state===1
   const actions='<div class="tools"><label>目标账号<button onclick="picker()">'+(selected||'选择账号')+'</button></label>'
   if(state===2||state===3){view.innerHTML=card(tabs[i],state===2?'正在加载…':'读取失败 <button onclick="document.querySelector(\'#state\').selectedIndex=0;render()">重试</button>');return}

@@ -27,6 +27,8 @@ CloseChat 的界面基于 Fluent 2，使用 React、TypeScript 和 Fluent UI Rea
 
 优先使用项目或 Fluent UI 已有的[控件](references/design/controls.md)。单个控件无法满足需求时，先尝试组合已有控件。仅在组合仍无法表达所需行为时实现新控件。
 
+- 管理端与聊天端共用导航、角标与设置页规范。待处理数量统一用 [NavigationBadge](../../../packages/frontend/src/ui.tsx)，沿用消息侧栏的品牌色、小号尺寸、折叠定位和 99+ 上限。导航中只提示数量或检查失败，具体风险在对应页面说明。核查展开侧栏、折叠侧栏、移动端入口和抽屉内的显示与清除。
+- 折叠区的图标和动画遵循[折叠指示与导航](references/design/style/icons.md#折叠指示与导航)与[开合动效](references/design/motion.md#折叠区)。管理侧栏、业务库和插件数据库使用 Fluent 线形箭头，靠标题行右侧对齐。禁止使用原生实心三角或文本字符模拟方向。
 - 设置页沿用[设置列表与导航](references/design/layout.md)的分组、按下反馈和返回行为。
 - **页面滚动条必须贴合所属窗格的右边界。严禁用内容列的最大宽度限制页面滚动区。** 分栏、窄屏和局部滚动的判据见[列表与滚动](references/design/layout/lists.md)。
 - 菜单、气泡弹窗和对话框分别使用 `AppMenu`、`AppPopover` 和 `AppDialog`。**禁止在退场动画结束前手动清空或卸载弹窗内容。**

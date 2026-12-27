@@ -14,7 +14,7 @@ import {
 } from '@closechat/shared/admin';
 import { PageTransition } from '../motion.tsx';
 import { ErrorState, EmptyState, FormError, PageHeader, SettingRow, SettingsBody, SettingsGroup } from '../ui.tsx';
-import { AppDialog, ChoiceMenu, pendingAccentStyle, useDialogContent } from '../surface-motion.tsx';
+import { AppDisclosure, AppDialog, ChoiceMenu, pendingAccentStyle, useDialogContent } from '../surface-motion.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { formatDateTime } from '../format.ts';
 import { AdminError, adminApi } from './admin-api.ts';
@@ -82,11 +82,11 @@ function FieldRow({ field, value, error, update, write }: {
   const styles = useStyles();
   const { key, title, control, policy } = field;
   const disabled = !write || !(policy === 'secret' ? field.editable && window.isSecureContext : editable(field));
-  const [show,setShow] = useState(false);
   const long = field.description.length > 68;
   const hint = <><span className={styles.key}>{key}</span>
-    {field.description && <span>{long && !show ? field.description.slice(0,58)+'…' : field.description}
-      {long && <Button size="small" appearance="secondary" aria-expanded={show} onClick={()=>setShow(!show)}>{show?'收起':'展开'}</Button>}<br/></span>}
+    {field.description && (long
+      ? <AppDisclosure title={field.description.slice(0,58)+'…'}>{field.description}</AppDisclosure>
+      : <span>{field.description}<br/></span>)}
     {policies[policy]}{field.line !== null && '，第 '+field.line+' 行'}
     {(field.state !== 'present' || policy === 'secret') && '，'+states[field.state]}
     {field.source === 'external' && '，管理进程有外部覆盖'}

@@ -11,6 +11,7 @@ import { pendingAttachmentCount, toQueueGroups, type QueueGroup } from '../queue
 import { sharedChat } from '../session-channel.ts';
 import { EmptyState, PageHeader } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
+import { AppCollapse } from '../surface-motion.tsx';
 
 const useStyles = makeStyles({
   page: { display: 'flex', flexDirection: 'column', minHeight: 0, flexGrow: 1 },
@@ -34,11 +35,6 @@ const useStyles = makeStyles({
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200,
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   pct: { flexShrink: 0, fontVariantNumeric: 'tabular-nums', color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  panel: { display: 'grid', gridTemplateRows: '0fr', transitionProperty: 'grid-template-rows',
-    transitionDuration: tokens.durationNormal, transitionTimingFunction: tokens.curveEasyEase,
-    '@media (prefers-reduced-motion: reduce)': { transitionDuration: '0ms' } },
-  panelOpen: { gridTemplateRows: '1fr' },
-  panelInner: { overflow: 'hidden' },
   files: { display: 'flex', flexDirection: 'column', gap: '8px', padding: '2px 12px 12px 38px' },
   file: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 },
   thumb: {
@@ -66,10 +62,10 @@ export function QueuePage() {
     conversations.find(entry => entry.conversation_id === id)?.peer_username ?? '会话'), [views, conversations]);
   const [open, setOpen] = useState<string[]>([]);
   const pending = pendingAttachmentCount(views);
-  // 队列是异步到达的：首条进入时展开一次，之后由用户决定。
+  const first = groups[0]?.id;
   useEffect(() => {
-    setOpen(previous => previous.length || !groups.length ? previous : [groups[0]!.id]);
-  }, [groups]);
+    setOpen(first ? [first] : []);
+  }, [first]);
 
   function toggle(group: QueueGroup) {
     setOpen(previous => previous.includes(group.id)
@@ -108,9 +104,8 @@ export function QueuePage() {
               <Button size="small" appearance="subtle" data-queue-cancel
                 onClick={() => { void sharedChat.discardOutbox(group.id).catch(() => toast.error('取消失败', '队列宿主未响应，请刷新页面')); }}>取消</Button>
             </div>
-            <div id={'queue-panel-' + group.id} role="region" aria-labelledby={'queue-toggle-' + group.id}
-              className={mergeClasses(styles.panel, expanded && styles.panelOpen)} data-queue-panel>
-              <div className={styles.panelInner}>
+            <AppCollapse id={'queue-panel-' + group.id} open={expanded} labelledBy={'queue-toggle-' + group.id}>
+              <div data-queue-panel>
                 <div className={styles.files}>
                   {group.files.map((file, index) => <div key={group.id + ':' + index} className={styles.file} data-queue-file>
                     <span className={styles.thumb} aria-hidden="true"><ImageRegular /></span>
@@ -122,7 +117,7 @@ export function QueuePage() {
                   </div>)}
                 </div>
               </div>
-            </div>
+            </AppCollapse>
           </section>;
         })}
       </div>

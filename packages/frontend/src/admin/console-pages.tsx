@@ -20,7 +20,7 @@ import { UserDetailDialog } from './user-detail.tsx';
 import { AccountPicker, AdminDataTable, ListTabs, Pager } from './admin-data-table.tsx';
 import { useActionToken } from './reauth.tsx';
 import { formatDateTime } from '../format.ts';
-import { AppMenu, ChoiceMenu, pendingAccentStyle } from '../surface-motion.tsx';
+import { AppCollapse, AppDisclosure, AppMenu, ChoiceMenu, pendingAccentStyle } from '../surface-motion.tsx';
 import { AvatarView, EmptyState, ErrorState, FormError, LoadingState, SettingsBody, SettingsGroup } from '../ui.tsx';
 import { useAppToast } from '../feedback.tsx';
 
@@ -43,7 +43,7 @@ const useStyles = makeStyles({
   muted: { color: tokens.colorNeutralForeground3 },
   user: { display:'flex', gap:'10px', alignItems:'center', minWidth:0 },
   copy: { display:'flex', flexDirection:'column', minWidth:0, gap:'2px', overflowWrap:'anywhere' },
-  event: { '& summary': { cursor:'pointer', fontWeight:tokens.fontWeightMedium },
+  event: {
     '& dl': { margin:'8px 0 0', display:'grid', gridTemplateColumns:'minmax(0,1fr) minmax(0,2fr)', gap:'4px',
       fontSize:tokens.fontSizeBase200, overflowWrap:'anywhere' }, '& dt': { color:tokens.colorNeutralForeground3 }, '& dd': { margin:0 } },
   code: {
@@ -270,9 +270,10 @@ export function InvitationsPage({ actor }: { actor: AdminActor }) {
       <ListTabs label="邀请码状态" value={filter.status ?? ''} options={choices(inviteLabels)} {...summary}
         select={status=>apply({...filter,status:status || undefined})}>
         {canWrite && <Button appearance={creating?'secondary':'primary'} disabled={busy} aria-expanded={creating}
-          onClick={()=>{setCreating(!creating);setCreated(null);setProblem('');}}>{creating?'收起创建表单':'创建邀请'}</Button>}
+          id="invite-toggle" aria-controls="invite-form"
+          onClick={()=>{if (!creating) { setCreated(null); setProblem(''); } setCreating(!creating);}}>{creating?'收起创建表单':'创建邀请'}</Button>}
       </ListTabs>
-      {canWrite && creating ? (
+      {canWrite && <AppCollapse open={creating} id="invite-form" labelledBy="invite-toggle">
         <SettingsGroup title="创建邀请">
           <div className={styles.controls}>
             <Field label="可用次数"><Input type="number" value={maxUses} min={1} max={100}
@@ -296,7 +297,7 @@ export function InvitationsPage({ actor }: { actor: AdminActor }) {
             </div>
           ) : null}
         </SettingsGroup>
-      ) : null}
+      </AppCollapse>}
       <SettingsGroup title="邀请记录">
       <div className={styles.controls}>
         <ChoiceMenu label="邀请排序" options={orders} value={filter.order ?? 'newest'} onChange={order=>apply({...filter,order})}/>
@@ -525,11 +526,11 @@ export function AuditPage() {
       {phase === 'ready' && rows.length > 0 ? <AdminDataTable items={rows} mobile="scroll" getRowId={event => event.event_id} ariaLabel="审计事件" minWidth={860}
         columns={[
           { key: 'time', label: '时间', minWidth: 165, render: event => formatDateTime(event.occurred_at) },
-          { key:'action', label:'操作与详情', minWidth:320, render:event => <details className={styles.event}>
-            <summary>{auditActionLabel(event.action)}</summary>
+          { key:'action', label:'操作与详情', minWidth:320, render:event =>
+            <AppDisclosure title={auditActionLabel(event.action)} className={styles.event}>
             <dl>{Object.entries({操作:event.action, 请求:event.request_id, 对象:event.target_id, ...event.metadata}).map(([name,value]) =>
               value && <div style={{display:'contents'}} key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
-          </details> },
+            </AppDisclosure> },
           { key: 'actor', label: '操作者', minWidth: 130, render: event => event.actor_username ?? '—' },
           { key: 'target', label: '对象', minWidth: 130, render: event => event.target_type + (event.target_id ? ' ' + event.target_id.slice(0, 8) : '') },
           { key: 'outcome', label: '结果', minWidth: 80, render: event => <Badge size="small" appearance="tint" color={event.outcome === 'success' ? 'success' : event.outcome === 'denied' ? 'warning' : 'danger'}>{event.outcome === 'success' ? '成功' : event.outcome === 'denied' ? '拒绝' : '失败'}</Badge> },

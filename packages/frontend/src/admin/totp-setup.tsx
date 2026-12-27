@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Text, makeStyles, tokens } from '@fluentui/react-components';
 import { otpauthUri } from './totp.ts';
+import { AppDisclosure } from '../surface-motion.tsx';
 
 const useStyles = makeStyles({
   block: {
@@ -23,11 +24,10 @@ export function TotpSetup({ secret, account, serverTimeMs }: { secret: string; a
     <div className={styles.group}>
       <Text size={200}>在验证器中添加账号，输入以下密钥。</Text>
       <div className={styles.block}>{secret}</div>
-      <details>
-        <summary>手动设置与导入链接</summary>
+      <AppDisclosure title="手动设置与导入链接">
         <Text size={200}>按时间生成，6 位数字，每 30 秒更新，使用 SHA-1。</Text>
         <div className={styles.block}>{otpauthUri(secret, account || 'admin')}</div>
-      </details>
+      </AppDisclosure>
       <ServerClock serverTimeMs={serverTimeMs} />
       <Text size={200} className={styles.hint}>如果动态码一直无效，请检查设备是否已开启自动设置时间。</Text>
     </div>

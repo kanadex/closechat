@@ -86,11 +86,16 @@ export function PageSpinner() {
   </div>;
 }
 
+export function SettingsPanel({ rows, children }: { rows?: boolean | undefined; children: ReactNode }) {
+  const styles = useSettingsStyles();
+  return <div className={mergeClasses(styles.panel, !rows && styles.padded)}>{children}</div>;
+}
+
 export function SettingsGroup({ title, rows, children }: { title: string; rows?: boolean; children: ReactNode }) {
   const styles = useSettingsStyles();
   return <section className={styles.group} aria-label={title} data-settings-group={title}>
     <h2 className={styles.heading}>{title}</h2>
-    <div className={mergeClasses(styles.panel, !rows && styles.padded)}>{children}</div>
+    <SettingsPanel rows={rows}>{children}</SettingsPanel>
   </section>;
 }
 
@@ -359,8 +364,19 @@ export const useShellStyles = makeStyles({
     '@media (max-width: 720px)': { gridTemplateColumns: '1fr', gridTemplateRows: 'auto minmax(0, 1fr)' },
   },
   railRoot: { [desktop]: { gridTemplateColumns: '62px minmax(0, 1fr)' } },
-  desktopMotion: { [desktop]: { transitionProperty: 'grid-template-columns', transitionDuration: '160ms', transitionTimingFunction: 'ease' },
-    '@media (prefers-reduced-motion: reduce)': { transitionDuration: '0ms' } },
+  desktopMotion: {
+    [desktop]: {
+      '--sidebar-duration': '320ms',
+      '--sidebar-curve': 'cubic-bezier(0.22, 1, 0.36, 1)',
+      '--sidebar-copy-delay': '95ms',
+      '--sidebar-fade': '110ms',
+      transitionProperty: 'grid-template-columns', transitionDuration: 'var(--sidebar-duration)',
+      transitionTimingFunction: 'var(--sidebar-curve)',
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      '--sidebar-duration': '0ms', '--sidebar-copy-delay': '0ms', '--sidebar-fade': '0ms',
+    },
+  },
   brandActions: { display: 'flex', alignItems: 'center', flexShrink: 0 },
   mobileQueue: { display: 'none', position: 'relative', alignItems: 'center',
     '@media (max-width: 720px)': { display: 'inline-flex' } },
@@ -372,27 +388,63 @@ export const useShellStyles = makeStyles({
   mobileBadge: { position: 'absolute', top: '-4px', insetInlineEnd: '-4px' },
   hideNarrowQueue: { '@media (max-width: 720px)': { display: 'none' } },
   collapseButton: { display: 'none', [desktop]: { display: 'inline-flex' } },
-  railBrand: { [desktop]: { paddingInline: '8px', justifyContent: 'center' } },
-  railText: { [desktop]: { display: 'none' } },
-  railLink: { [desktop]: { position: 'relative', justifyContent: 'center', paddingInline: 0 } },
+  railBrand: { [desktop]: { paddingInline: '8px' } },
+  sidebarCopy: {
+    [desktop]: {
+      whiteSpace: 'nowrap', flexShrink: 0,
+      transitionProperty: 'opacity, transform, visibility', transitionTimingFunction: 'ease, var(--sidebar-curve), linear',
+      transitionDuration: 'var(--sidebar-fade), var(--sidebar-duration), 0ms',
+      transitionDelay: 'var(--sidebar-copy-delay), 0ms, 0ms',
+    },
+  },
+  railText: { [desktop]: {
+    visibility: 'hidden', opacity: 0, transform: 'translateX(-8px)', pointerEvents: 'none',
+    transitionDelay: '0ms, 0ms, var(--sidebar-fade)',
+  } },
+  railTheme: { [desktop]: { display: 'none' } },
+  railLink: { [desktop]: { paddingInlineStart: 'calc((45px - 1.2em) / 2)', paddingInlineEnd: '0px' } },
   railBadge: { [desktop]: { position: 'absolute', insetInlineEnd: '2px', top: '-1px' } },
-  railAccount: { [desktop]: { paddingInline: '8px', justifyContent: 'center' } },
+  railAccount: { [desktop]: { paddingInline: '13.5px' } },
   sidebar: {
     display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0,
     borderRight: '1px solid ' + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground2,
+    [desktop]: {
+      overflow: 'hidden',
+      '&[data-sidebar-collapsed="true"] nav': { scrollbarWidth: 'none' },
+      '&[data-sidebar-collapsed="true"] [data-brand-actions]': { insetInlineEnd: '14.5px' },
+    },
     '@media (max-width: 720px)': { borderRight: 'none', borderBottom: '1px solid ' + tokens.colorNeutralStroke2 },
   },
-  brand: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '12px 16px' },
-  nav: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '0 8px 8px', minHeight: 0, flexShrink: 1, overflowY: 'auto' },
+  brand: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '12px 16px',
+    [desktop]: { position: 'relative', height: '56px', boxSizing: 'border-box', flexShrink: 0, overflow: 'hidden',
+      '& [data-brand-actions]': { position: 'absolute', insetInlineEnd: '16px',
+        transitionProperty: 'inset-inline-end', transitionDuration: 'var(--sidebar-duration)',
+        transitionTimingFunction: 'var(--sidebar-curve)' } } },
+  nav: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '0 8px 8px', minHeight: 0, flexShrink: 1,
+    overflowY: 'auto', [desktop]: { overflowX: 'hidden' } },
   navItem: {
     display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
     minHeight: '36px', padding: '0 12px', borderRadius: tokens.borderRadiusMedium,
     color: tokens.colorNeutralForeground1, textDecoration: 'none', fontSize: tokens.fontSizeBase300,
+    [desktop]: {
+      position: 'relative', boxSizing: 'border-box', minWidth: 0, flexShrink: 0,
+      transitionProperty: 'padding-inline-start, padding-inline-end',
+      transitionDuration: 'var(--sidebar-duration)', transitionTimingFunction: 'var(--sidebar-curve)',
+      '& [data-navigation-badge]': {
+        position: 'absolute', transitionProperty: 'inset-inline-end, top',
+        transitionDuration: 'var(--sidebar-duration)', transitionTimingFunction: 'var(--sidebar-curve)',
+      },
+      '& [data-navigation-badge="inline"]': { insetInlineEnd: '12px', top: '10px' },
+      ':has([data-navigation-badge="inline"])': { paddingInlineEnd: '46px' },
+    },
     '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover } },
   },
   navItemActive: { backgroundColor: tokens.colorNeutralBackground1Selected, fontWeight: tokens.fontWeightSemibold },
   navLabel: { display: 'flex', alignItems: 'center', gap: '8px',
-    [desktop]: { '& > svg': { width: '1.2em', height: '1.2em', flexShrink: 0 } } },
+    [desktop]: { minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap',
+      '& > svg': { width: '1.2em', height: '1.2em', flexShrink: 0 },
+      '& > span': { minWidth: 0, flexShrink: 1, overflow: 'hidden', textOverflow: 'ellipsis' },
+    } },
   spacer: { flexGrow: 1 },
   account: { borderTop: '1px solid ' + tokens.colorNeutralStroke2, minWidth: 0, padding: '4px 0',
     height: accountBarHeight + 'px', boxSizing: 'border-box', display: 'flex', alignItems: 'center',
@@ -401,8 +453,11 @@ export const useShellStyles = makeStyles({
   navButton: { width: '100%', border: 'none', background: 'transparent', fontFamily: 'inherit',
     cursor: 'pointer', textAlign: 'start', boxSizing: 'border-box',
     ':focus-visible': { outline: '1px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' } },
-  accountTrigger: { display: 'flex', width: '100%', justifyContent: 'flex-start', gap: '8px', padding: '8px 16px', textAlign: 'start', minWidth: 0 },
-  accountText: { display: 'flex', flexDirection: 'column', minWidth: 0 },
+  accountTrigger: { display: 'flex', width: '100%', justifyContent: 'flex-start', gap: '8px', padding: '8px 16px',
+    textAlign: 'start', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap',
+    transitionProperty: 'padding-inline-start, padding-inline-end', transitionDuration: 'var(--sidebar-duration)',
+    transitionTimingFunction: 'var(--sidebar-curve)', '& > .fui-Avatar': { flexShrink: 0 } },
+  accountText: { display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden', flexShrink: 1 },
   accountName: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   main: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' },
   narrowNav: { '@media (max-width: 720px)': { flexDirection: 'row', overflowX: 'auto', overflowY: 'hidden', flexShrink: 0, '& > a': { flexShrink: 0 }, padding: '0 8px 8px' } },
@@ -410,6 +465,19 @@ export const useShellStyles = makeStyles({
 
 export type Section = 'plugins' | 'logs' | 'messages' | 'friends' | 'settings' | 'queue' | 'files' | `plugin:${string}:${string}`;
 
+export function NavigationBadge({ value, label, position = 'inline', ...attributes }: {
+  value: number | '!';
+  label: string;
+  position?: 'inline' | 'rail' | 'shortcut';
+}) {
+  const styles = useShellStyles();
+  if (!value) return null;
+  const className = position === 'rail' ? styles.railBadge : position === 'shortcut' ? styles.mobileBadge : undefined;
+  return <Badge {...attributes} size="small" appearance="filled" aria-label={label} title={label}
+    className={className} style={{ pointerEvents: 'none' }} data-navigation-badge={position}>
+    {typeof value === 'number' && value > 99 ? '99+' : value}
+  </Badge>;
+}
 
 export function AppShell({ section, unread, pendingRequests, account, onSignOut, children }: {
   section: Section;
@@ -423,6 +491,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
   const [collapsed, setCollapsed] = useLayoutPreference('sidebarCollapsed');
   const pendingUploads = pendingAttachmentCount(useStore(outboxStore));
   const collapseLabel = collapsed ? '展开侧栏' : '折叠侧栏';
+  const labelStyle = mergeClasses(styles.sidebarCopy, collapsed && styles.railText);
   const pluginPages = useContribution('primary.navigation').flatMap(entry =>
     (entry.bundle.client?.surfaces ?? []).filter(surface => surface.slot === 'primary.navigation')
       .map(surface => ({
@@ -434,7 +503,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
       })));
   const items: Array<{ key: Section; to: string; label: string; icon: ReactNode; badge?: number }> = [
     { key: 'messages', to: '/messages', label: '消息', icon: <ChatRegular />, badge: unread },
-    { key: 'friends', to: '/friends', label: '好友', icon: <PeopleRegular />, badge: pendingRequests },
+    { key: 'friends', to: '/friends', label: '好友', icon: <PeopleRegular /> },
     { key: 'settings', to: '/settings', label: '设置', icon: <SettingsRegular /> },
     { key: 'plugins', to: '/plugins', label: '插件', icon: <PuzzlePieceRegular /> },
     { key: 'logs', to: '/logs', label: '日志', icon: <TextBulletListSquareRegular /> },
@@ -444,8 +513,8 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
     <div className={mergeClasses(styles.root, styles.desktopMotion, collapsed && styles.railRoot)}>
       <aside className={styles.sidebar} aria-label="导航侧栏" data-sidebar-collapsed={collapsed}>
         <div className={mergeClasses(styles.brand, collapsed && styles.railBrand)}>
-          <Text weight="semibold" className={collapsed ? styles.railText : undefined}>CloseChat</Text>
-          <div className={styles.brandActions}>
+          <Text weight="semibold" className={labelStyle}>CloseChat</Text>
+          <div className={styles.brandActions} data-brand-actions="">
             <span className={styles.mobileQueue}>
               <Button appearance="subtle" icon={<FolderRegular />} aria-label="文件"
                 aria-current={section === 'files' ? 'page' : undefined}
@@ -457,11 +526,9 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
                 aria-current={section === 'queue' ? 'page' : undefined}
                 className={section === 'queue' ? styles.mobileQueueCurrent : undefined}
                 onClick={event => { navigate(tabResume.destination('/queue'), { intent: 'tab' }); event.currentTarget.blur(); }} />
-              {pendingUploads ? <Badge size="small" appearance="filled" data-upload-total={pendingUploads}
-                aria-label={'待上传 ' + pendingUploads} className={styles.mobileBadge}
-                style={{ pointerEvents: 'none' }}>{pendingUploads > 99 ? '99+' : pendingUploads}</Badge> : null}
+              <NavigationBadge position="shortcut" value={pendingUploads} label={'待上传 ' + pendingUploads} data-upload-total={pendingUploads} />
             </span>
-            <span className={collapsed ? styles.railText : undefined}><ThemeToggle /></span>
+            <span className={collapsed ? styles.railTheme : styles.sidebarCopy}><ThemeToggle /></span>
             <span className={styles.mobileAccount}>
               <AppMenu positioning={{ position: 'below', align: 'end' }}>
                 <MenuTrigger disableButtonEnhancement>
@@ -487,10 +554,13 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
               className={mergeClasses(styles.navItem, section === item.key && styles.navItemActive, collapsed && styles.railLink)}>
               <span className={styles.navLabel}>
                 {item.icon}
-                <span className={collapsed ? styles.railText : undefined}>{item.label}</span>
+                <span className={labelStyle}>{item.label}</span>
               </span>
-              {item.badge ? <Badge size="small" appearance="filled" data-unread-total={item.badge}
-                aria-label={'未读 ' + item.badge} className={collapsed ? styles.railBadge : undefined}>{item.badge > 99 ? '99+' : item.badge}</Badge> : null}
+              {item.key === 'friends' ?
+                <NavigationBadge position={collapsed ? 'rail' : 'inline'} value={pendingRequests}
+                  label={'收到的申请 ' + pendingRequests} data-request-total={pendingRequests} /> :
+                <NavigationBadge position={collapsed ? 'rail' : 'inline'} value={item.badge ?? 0}
+                  label={'未读 ' + item.badge} data-unread-total={item.badge} />}
             </Link>
           ))}
         </nav>
@@ -498,18 +568,16 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
         <div className={mergeClasses(styles.queueNav, styles.hideNarrowQueue)}>
           <Link intent="tab" to={tabResume.destination('/files')} label="文件" current={section === 'files'}
             className={mergeClasses(styles.navItem, section === 'files' && styles.navItemActive, collapsed && styles.railLink)}>
-            <span className={styles.navLabel}><FolderRegular /><span className={collapsed ? styles.railText : undefined}>文件</span></span>
+            <span className={styles.navLabel}><FolderRegular /><span className={labelStyle}>文件</span></span>
           </Link>
           <Link intent="tab" to={tabResume.destination('/queue')} label="队列" current={section === 'queue'}
             className={mergeClasses(styles.navItem, section === 'queue' && styles.navItemActive, collapsed && styles.railLink)}>
             <span className={styles.navLabel}>
               <ArrowUploadRegular />
-              <span className={collapsed ? styles.railText : undefined}>队列</span>
+              <span className={labelStyle}>队列</span>
             </span>
-            {pendingUploads ? <Badge size="small" appearance="filled" data-upload-total={pendingUploads}
-              aria-label={'待上传 ' + pendingUploads} className={collapsed ? styles.railBadge : undefined}>
-              {pendingUploads > 99 ? '99+' : pendingUploads}
-            </Badge> : null}
+            <NavigationBadge position={collapsed ? 'rail' : 'inline'} value={pendingUploads}
+              label={'待上传 ' + pendingUploads} data-upload-total={pendingUploads} />
           </Link>
         </div>
         <div className={styles.account} data-account-bar="">
@@ -517,7 +585,7 @@ export function AppShell({ section, unread, pendingRequests, account, onSignOut,
             <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" data-subtle-menu-trigger="true" className={mergeClasses(styles.accountTrigger, collapsed && styles.railAccount)} aria-label="账户菜单">
                 <AvatarView name={account.nickname || account.username} src={account.avatar} size={32} />
-                <span className={mergeClasses(styles.accountText, collapsed && styles.railText)}>
+                <span className={mergeClasses(labelStyle, styles.accountText)}>
                   <Text className={styles.accountName} weight="semibold">{account.username}</Text>
                   {account.nickname && account.nickname !== account.username
                     ? <Text size={100} className={styles.accountName}>{account.nickname}</Text> : null}

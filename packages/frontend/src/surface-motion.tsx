@@ -1,7 +1,9 @@
 /* Fluent presence animations retain placement, dismissal and keyboard behavior. */
-import { useLayoutEffect, useRef, useState, type RefObject, type ComponentProps } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject, type ComponentProps } from "react";
 import { resolvePositioningShorthand, type PositioningProps } from "@fluentui/react-positioning";
 import {
+  Accordion, AccordionHeader, AccordionItem, type AccordionPanelProps,
+  useAccordionPanel_unstable, useAccordionPanelStyles_unstable, renderAccordionPanel_unstable,
   Button, Dialog, Menu, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Popover,
   makeStyles, tokens, useFieldControlProps_unstable
 } from "@fluentui/react-components";
@@ -236,6 +238,53 @@ export function AppDialog({ onEntered, onExited, ...props }: ComponentProps<type
 }
 
 const DialogMotion = dialogMotion;
+
+export function AppAccordionPanel(props: AccordionPanelProps) {
+  const state = useAccordionPanel_unstable(props, null);
+  useAccordionPanelStyles_unstable(state);
+  // React 18 drops boolean inert on DOM elements. Keep Fluent's closing
+  // panel unfocusable until the motion finishes by using its HTML form.
+  if (!state.open) Reflect.set(state.root, 'inert', '');
+  return renderAccordionPanel_unstable(state);
+}
+
+const useDisclosureStyles = makeStyles({
+  root: { minWidth: 0, overflowWrap: 'anywhere' },
+  header: { paddingInline: tokens.spacingHorizontalXS, fontWeight: tokens.fontWeightSemibold,
+    borderRadius: tokens.borderRadiusMedium, minHeight: '36px',
+    '@media (hover: hover)': { ':hover': { backgroundColor: tokens.colorSubtleBackgroundHover } } },
+  panel: { margin: 0, minWidth: 0 },
+  external: { display: 'contents' },
+});
+
+// Keep AccordionPanel mounted while closing. Fluent owns the height, fade,
+// direction changes, reduced-motion behavior and final unmount.
+export function AppDisclosure({ title, defaultOpen = false, children, className }: {
+  title: string; defaultOpen?: boolean; children: ReactNode; className?: string;
+}) {
+  const styles = useDisclosureStyles();
+  return <Accordion collapsible defaultOpenItems={defaultOpen ? ['body'] : []} className={styles.root}
+    data-disclosure="">
+    <AccordionItem value="body" className={className}>
+      <AccordionHeader button={{className: styles.header}} expandIconPosition="end">{title}</AccordionHeader>
+      <AppAccordionPanel className={styles.panel}>{children}</AppAccordionPanel>
+    </AccordionItem>
+  </Accordion>;
+}
+
+// A toolbar or progress row can own the trigger outside the panel.
+export function AppCollapse({ open, id, labelledBy, children }: {
+  open: boolean; id: string; labelledBy: string; children: ReactNode;
+}) {
+  const styles = useDisclosureStyles();
+  return <Accordion className={styles.external} collapsible openItems={open ? ['body'] : []}>
+    <AccordionItem value="body" className={styles.external}>
+      <AppAccordionPanel id={id} role="region" aria-labelledby={labelledBy} className={styles.panel}>
+        {children}
+      </AppAccordionPanel>
+    </AccordionItem>
+  </Accordion>;
+}
 
 const useChoiceStyles = makeStyles({
   trigger: { justifyContent: 'space-between', textAlign: 'start' },

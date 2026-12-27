@@ -19,7 +19,7 @@ import { clientFrames,clientBindings, changeLocal, clearToolDraft, githubBundle,
 import { useStore } from '../stores.ts';
 import { CredentialInput, PageHeader, PageSpinner, ConfirmDialog } from '../ui.tsx';
 import { type Consent, consentStore, nextReview, pendingApproval, finishConsent, reviewEntry, allowConversations, requestRight, conversationRight, useConversationAccess } from './runtime.ts';
-import { ChoiceMenu, AppDialog, useDialogContent, dialogAnchor, pendingAccentStyle, triggerCenter } from '../surface-motion.tsx';
+import { AppDisclosure, ChoiceMenu, AppDialog, useDialogContent, dialogAnchor, pendingAccentStyle, triggerCenter } from '../surface-motion.tsx';
 import { PageTransition } from '../motion.tsx';
 import { navigate, tabResume, useRouteScroll } from '../router.tsx';
 import { useAppToast } from '../feedback.tsx';
@@ -836,10 +836,9 @@ export function LogPanel({admin}:{admin?:typeof adminApi}) {
       <div className={s.console} ref={root} role="log" aria-label="运行事件" tabIndex={0}>
         {rows.map((e,i)=><div data-channel={e.channel} data-source={e.source} data-level={e.level} key={e.at+'-'+i}>
           {new Date(e.at).toLocaleString()}.{String(e.at%1000).padStart(3,'0')} [{e.channel}] [{e.level.toUpperCase()}] [{e.source}] {logText(e.message)}
-          {e.frames?.length ? <details>
-            <summary>调用堆栈（{e.frames.length}）</summary>
+          {e.frames?.length ? <AppDisclosure title={'调用堆栈（'+e.frames.length+'）'}>
             {e.frames.map((frame, index) => <div key={index}>{logText(frame)}</div>)}
-          </details> : null}
+          </AppDisclosure> : null}
         </div>)}
         {!rows.length?'当前筛选范围没有记录':null}
       </div></div></>;

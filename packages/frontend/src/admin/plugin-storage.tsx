@@ -1,10 +1,12 @@
 /*
- * Dedicated plugin database subpage. It lists declared tables, columns, primary keys,
+ * Database inspection for plugins. This page renders only reviewed
  * pending SQL actions and blockers from the reviewed server plan. Applying DDL uses
  * the same server-selected verification as other sensitive admin writes.
  */
 import { useEffect, useState } from 'react';
-import { Badge, Button, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { Badge, Button, Spinner, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { useSettingsStyles } from '../ui.tsx';
+import { AppDisclosure } from '../surface-motion.tsx';
 import { ArrowClockwiseRegular, DatabaseRegular } from '@fluentui/react-icons';
 import { can, type AdminActor } from '@closechat/shared/admin';
 import type { Bundle, PluginSchemaStatus } from '@closechat/shared/plugins';
@@ -15,8 +17,6 @@ import { useAppToast } from '../feedback.tsx';
 
 const useStyles = makeStyles({
   page: { display: 'grid', gap: '16px', minWidth: 0 },
-  panel: { display: 'grid', gap: '12px', minWidth: 0, padding: '18px', backgroundColor: tokens.colorNeutralBackground1,
-    border: '1px solid ' + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge, overflowWrap: 'anywhere' },
   row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', minWidth: 0 },
   muted: { color: tokens.colorNeutralForeground3 },
   error: { color: tokens.colorStatusDangerForeground1 },
@@ -34,6 +34,8 @@ type Props = { actor: AdminActor; ask: ActionTokenControl['ask']; ready: boolean
 
 export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
   const s = useStyles();
+  const settings = useSettingsStyles();
+  const panel = mergeClasses(settings.panel, settings.padded);
   const toast = useAppToast();
   const allowed = actor.is_root || can(actor.role, 'plugins.write');
   const declared = pluginStorageTables(bundle);
@@ -69,7 +71,7 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
   }
   const pending = plan?.actions ?? [];
   return <div className={s.page} data-plugin-database={bundle.id}>
-    <section className={s.panel}>
+    <section className={panel}>
       <div className={s.row}>
         <DatabaseRegular /><Text weight="semibold">{bundle.name} 数据库</Text>
         <Button appearance="secondary" icon={<ArrowClockwiseRegular />} disabled={busy} onClick={() => { setError(''); reload(n => n + 1); }}>重新读取</Button>
@@ -79,11 +81,11 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
       {!allowed ? <Text>当前角色只能查看插件数据库结构，同步需要插件管理权限。</Text> : null}
       {error ? <Text role="alert" className={s.error}>{error}</Text> : null}
     </section>
-    {bundle.storage?.buckets?.map(bucket=><section className={s.panel} key={bucket.name}>
+    {bundle.storage?.buckets?.map(bucket=><section className={panel} key={bucket.name}>
       <Text weight="semibold">对象桶 {bucket.name}</Text>
       <Text>每账号 {bucket.quotaBytes.toLocaleString()} 字节</Text>
     </section>)}
-    {!declared.length ? <section className={s.panel}>
+    {!declared.length ? <section className={panel}>
       <Text weight="semibold">未声明独立数据表</Text>
       <Text className={s.muted}>{bundle.storage?.kv ? '此插件没有声明自有数据表；命令状态由宿主通用存储保存。' : '此插件没有声明独立数据表，无需同步。'}</Text>
     </section> : null}
@@ -91,26 +93,30 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
       const fullName = pluginTableName(bundle.id, table.name);
       const columns = table.scope === 'global' ? table.columns : [{ name: 'plugin_account_id', type: 'binary(16)' as const, nullable: false }, ...table.columns];
       const actions = pending.filter(action => action.table === fullName || action.table === table.name);
-      return <section className={s.panel} key={table.name} data-plugin-table={fullName}>
+      return <section className={panel} key={table.name} data-plugin-table={fullName}>
         <div className={s.row}>
           <Text weight="semibold">{table.name}</Text>
           <code className={s.code}>{fullName}</code>
           <Badge appearance="outline">{table.scope === 'global' ? '全局' : '按账号'}</Badge>
         </div>
-        <div className={s.tableScroll}><table className={s.table}>
-          <thead><tr><th className={s.head}>字段</th><th className={s.head}>类型</th><th className={s.head}>可空</th><th className={s.head}>主键</th></tr></thead>
-          <tbody>{columns.map(column => <tr key={column.name}>
-            <td className={s.cell}><code className={s.code}>{column.name}</code></td>
-            <td className={s.cell}><code className={s.code}>{column.type}</code></td>
-            <td className={s.cell}>{column.nullable ? '是' : '否'}</td>
-            <td className={s.cell}>{table.primary.includes(column.name) || (column.name === 'plugin_account_id' && table.scope !== 'global') ? '是' : '否'}</td>
-          </tr>)}</tbody>
-        </table></div>
-        {table.indexes?.length ? <Text className={s.muted}>索引：{table.indexes.map(index => index.name + '（' + index.columns.join(', ') + (index.unique ? '，唯一' : '') + '）').join('；')}</Text> : null}
-        {actions.length ? <><Text weight="semibold">待同步 SQL</Text>{actions.map(action => <pre className={s.sql} key={action.sql}>{action.sql}</pre>)}</> : null}
+        <AppDisclosure title="字段与约束" defaultOpen>
+          <div className={s.tableScroll}><table className={s.table}>
+            <thead><tr><th className={s.head}>字段</th><th className={s.head}>类型</th><th className={s.head}>可空</th><th className={s.head}>主键</th></tr></thead>
+            <tbody>{columns.map(column => <tr key={column.name}>
+              <td className={s.cell}><code className={s.code}>{column.name}</code></td>
+              <td className={s.cell}><code className={s.code}>{column.type}</code></td>
+              <td className={s.cell}>{column.nullable ? '是' : '否'}</td>
+              <td className={s.cell}>{table.primary.includes(column.name) || (column.name === 'plugin_account_id' && table.scope !== 'global') ? '是' : '否'}</td>
+            </tr>)}</tbody>
+          </table></div>
+          {table.indexes?.length ? <Text className={s.muted}>索引：{table.indexes.map(index => index.name + '（' + index.columns.join(', ') + (index.unique ? '，唯一' : '') + '）').join('；')}</Text> : null}
+        </AppDisclosure>
+        {actions.length ? <AppDisclosure title={'待执行语句（' + actions.length + '）'}>
+          {actions.map(action => <pre className={s.sql} key={action.sql}>{action.sql}</pre>)}
+        </AppDisclosure> : null}
       </section>;
     })}
-    {declared.length ? <section className={s.panel}>
+    {declared.length ? <section className={panel}>
       <div className={s.row}><Text weight="semibold">同步计划</Text>
         {plan ? <Badge appearance="tint">{plan.actions.length} 项待应用</Badge> : null}</div>
       {!ready || !allowed ? null : !plan && !error ? <Spinner label="正在读取数据库结构计划" /> : null}
@@ -118,18 +124,20 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
         {plan.blockers.map(item => <Text key={item} role="alert" className={s.error}>{item}</Text>)}
         {!plan.actions.length && !plan.blockers.length ? <Text role="status">数据库结构已一致{plan.applied ? '，本次应用 ' + plan.applied + ' 项变更' : ''}。</Text> : null}
         {plan.actions.length ? <Text>只添加本插件的表、列和索引。中途失败会保留已完成的步骤，请重新读取剩余差异。</Text> : null}
-        {plan.actions.map(action => <div key={action.sql}>
-          <Text size={200} className={s.muted}>{action.table}</Text>
-          <pre className={s.sql}>{action.sql}</pre>
-        </div>)}
+        {!!plan.actions.length && <AppDisclosure title={'完整执行计划（' + plan.actions.length + '）'}>
+          {plan.actions.map(action => <div key={action.sql}>
+            <Text size={200} className={s.muted}>{action.table}</Text>
+            <pre className={s.sql}>{action.sql}</pre>
+          </div>)}
+        </AppDisclosure>}
         {plan.blockers.length ? <Text>存在需要人工处理的差异，已阻止同步。</Text> : null}
         {plan.actions.length && !plan.blockers.length ? <div className={s.row}>
           <Button appearance="primary" disabled={!allowed || busy} onClick={() => void apply()}>同步数据库结构</Button>
-        
         </div> : null}
-        <details><summary>核对计划摘要与安装包摘要</summary>
+        <AppDisclosure title="核对计划摘要与安装包摘要">
           <p>计划 SHA-256　<code className={s.code}>{plan.digest}</code></p>
-          <p>安装包 SHA-256　<code className={s.code}>{plan.packageHash}</code></p></details>
+          <p>安装包 SHA-256　<code className={s.code}>{plan.packageHash}</code></p>
+        </AppDisclosure>
       </> : null}
     </section> : null}
   </div>;
