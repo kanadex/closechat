@@ -32,6 +32,7 @@ CloseChat 的界面基于 Fluent 2，使用 React、TypeScript 和 Fluent UI Rea
 - 菜单、气泡弹窗和对话框分别使用 `AppMenu`、`AppPopover` 和 `AppDialog`。**禁止在退场动画结束前手动清空或卸载弹窗内容。**
 - **严禁把整行列表、整张卡片或整条工具栏当作局部浮层的锚点。** 整行可以响应操作，浮层仍须从指示该操作的图标或按钮展开。参见[触发范围与锚点](references/design/motion/flyouts.md)。
 - 聊天、媒体与插件界面复用[宿主提供的能力](references/design/host.md)。精简界面时保留已有功能和交互。
+- **插件系统是 CloseChat 的核心能力，调整宿主界面时须保留插件的扩展入口、权限边界和交互反馈。**
 
 ## 少即是多
 
