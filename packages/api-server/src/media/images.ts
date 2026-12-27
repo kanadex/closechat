@@ -2,6 +2,7 @@
  * Accepts bounded raster images, strips source metadata and stores authenticated variants.
  * Uploads are scoped to a conversation and become readable only after a message claims them.
  */
+import { encodeOutline } from '../../../shared/src/sticker-format.ts';
 import { sealValue } from '@closechat/shared/projection';
 import { readableBy } from '../plugins/loader.ts';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
@@ -140,12 +141,7 @@ export async function verifyImageVariant(decoded: Buffer, attachment: ImageAttac
     // metadata 仅读头。完整走过每帧的解码器，缩小输出以限制常驻内存
     if (outline && !original && meta.hasAlpha) {
       const alpha = await image.resize(24, 24, { fit: 'fill' }).extractChannel('alpha').raw().toBuffer();
-      const bits = Buffer.alloc(72);
-      for (let i = 0; i < alpha.length; i++) {
-        if (alpha[i]! >= 64) bits[i >> 3] = bits[i >> 3]! | (128 >> (i & 7));
-      }
-      if (bits.some(value => value > 0) && bits.some(value => value < 255)) return bits;
-      return;
+      return encodeOutline(alpha);
     }
     await image.resize({ width: 16, withoutEnlargement: true }).raw().toBuffer();
   } catch {

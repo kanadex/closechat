@@ -20,6 +20,8 @@
 
 ## 从源文件构建
 
+单独开发或审阅作品见[贴纸开发与放映室](../stickers/AUTHORING.md)和[源工程与分发格式](../stickers/FORMAT.md)。以下步骤用于把已审阅的作品编入宿主目录。
+
 源目录为 [stickers/builtin](../../stickers/builtin/)。新增一包时复制目录结构，给目录和条目分别取稳定 ID。小写英文字母或数字开头，可含连字符，最多 63 个字符。包 ID 取自目录名。改名会改变账号订阅指向。每次修改前核对 [授权说明](../../stickers/builtin/smileys-people/CREDITS.md)，尤其是注明需确认使用范围的四份参考素材。
 
 ```text

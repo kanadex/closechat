@@ -71,6 +71,19 @@ pnpm run admin:reset-mfa -- <用户名> --confirm
 
 CI 的 integration job 使用隔离 MySQL、Redis、MinIO 和 Chromium，执行真实浏览器业务链。集成只接受 `127.0.0.1` 上的 `closechat_test`、`closechat_keys_test`、`closechat_audit_test` 与 Redis 数据库 15；测试在连接前拒绝其他主机或库名。`test:local` 会在指定 WSL 发行版重建这些专用测试库，不读取或修改 `.env`，也不连接开发实例使用的数据库。
 
+## 贴纸集(ccpack)开发服务器
+
+安装依赖后，可单独调试贴纸集（无需启动聊天或管理服务喵）下边的命令以「笑脸与人物」为例。
+
+```bash
+pnpm run stickers:dev stickers/builtin/smileys-people    # 启动本地预览（支持热更新）
+pnpm run sticker check stickers/builtin/smileys-people   # 校验清单、动画和封面
+```
+
+执行后显示的本机地址，并可以在贴纸放映室直接预览效果喵。保存修改后预览将自动更新。
+
+独立开发、离线预览和打包详细步骤见[贴纸开发指南](docs/stickers/AUTHORING.md)，素材要求见[贴纸格式与分发规范](docs/stickers/FORMAT.md)。
+
 ## 生产包依赖管理
 
 以下两条命令可在解压后的生产根目录执行

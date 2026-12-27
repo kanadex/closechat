@@ -15,6 +15,43 @@ env:
   npm_config_registry: https://registry.npmjs.org/
 
 jobs:
+  stickers:
+    name: sticker kit and standalone packs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm --dir dev/sticker-kit install --ignore-workspace --frozen-lockfile
+      - name: 在工作区外安装套件并逐包构建
+        run: |
+          set -euo pipefail
+          pnpm run stickers:export
+          unzip -q .local/closechat-sticker-kit.zip -d "$RUNNER_TEMP/sticker-kit"
+          cd "$RUNNER_TEMP/sticker-kit"
+          pnpm install --frozen-lockfile --ignore-scripts
+          for pack in "$GITHUB_WORKSPACE"/stickers/builtin/*; do
+            pnpm run build "$pack" --out "$RUNNER_TEMP/packs"
+          done
+          cd "$RUNNER_TEMP/packs"
+          for file in *.ccpack; do
+            test "$(sha256sum "$file" | cut -d' ' -f1).ccpack" = "$file"
+            node "$RUNNER_TEMP/sticker-kit/dev/sticker-kit/cli.mjs" check "$file"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: closechat-sticker-kit
+          path: .local/closechat-sticker-kit.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: closechat-sticker-packs
+          path: ${{ runner.temp }}/packs/*.ccpack
+          if-no-files-found: error
+
   check:
     name: check
     runs-on: ubuntu-24.04
@@ -56,6 +93,7 @@ jobs:
         run: |
           pnpm --filter @closechat/api-server exec playwright install --with-deps chromium
           pnpm --filter @closechat/api-server exec playwright install --with-deps webkit
+      - run: node scripts/check-sticker-kit.mjs
       # 离线检查在两个引擎上跑同一组夹具契约：chromium 与 webkit（Safari 内核）。
       - run: pnpm run check
         env:

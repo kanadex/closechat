@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta name="color-scheme" content="light dark">
+ <title>贴纸放映室</title>
+ <link rel="stylesheet" href="style.css">
+ <link rel="icon" href="mark.svg">
+ <script defer src="lottie.js"></script>
+ <script defer src="catalog.js"></script>
+ <script defer src="app.js"></script>
+</head>
+<body>
+<header>
+ <h1><img src="mark.svg" width="38" height="38" alt="">贴纸放映室</h1>
+ <div class="actions">
+  <button class="icon" id="theme" aria-label="主题跟随系统" title="主题跟随系统" data-icon="auto"></button>
+  <a class="button" id="pack" download data-icon="download">下载贴纸包</a>
+ </div>
+</header>
+<p id="notice" role="alert" hidden></p>
+<p id="status" role="status">正在读取贴纸集…</p>
+<main hidden>
+ <section id="viewer" class="card">
+  <div class="titlebar"><h2 id="name"></h2><span id="identifier"></span></div>
+  <div id="stage">
+   <button id="canvas" title="播放或暂停" aria-label="播放或暂停"></button>
+   <button id="backdrop" class="icon" title="切换预览背景" aria-label="切换预览背景" data-icon="grid"></button>
+  </div>
+  <div class="controls">
+   <input id="timeline" type="range" aria-label="逐帧查看" min="0" max="179" value="0" step="1">
+   <div class="row">
+    <output id="time"></output>
+    <div class="transport">
+     <button id="prev" class="icon" data-icon="prev" title="上一帧 (←)" aria-label="上一帧"></button>
+     <button id="play" class="icon" title="播放 (空格)" aria-label="播放"></button>
+     <button id="next" class="icon" data-icon="next" title="下一帧 (→)" aria-label="下一帧"></button>
+    </div>
+    <label class="rate"><select id="rate" aria-label="播放速度">
+     <option value=".25">0.25×</option><option value=".5">0.5×</option><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+    </select><i data-icon="down"></i></label>
+   </div>
+  </div>
+  <div class="spec"><span id="dims"></span><span id="fps"></span><span id="length"></span><span id="size"></span></div>
+  <div class="export">
+   <a id="save-tgs" class="button" data-icon="download" download>下载 TGS</a>
+    <a id="save-json" class="button" data-icon="file" download>JSON</a>
+  </div>
+ </section>
+ <section id="shelf">
+  <section class="featured">
+   <div class="titlebar"><h2>快速预览</h2><span id="version"></span></div>
+   <div id="featured" class="grid"></div>
+  </section>
+  <section class="card library">
+   <div class="titlebar"><h2><span id="title"></span><small id="count"></small></h2>
+    <label class="category"><select id="group" aria-label="筛选分组"><option value="">全部分组</option></select><i data-icon="down"></i></label>
+   </div>
+   <label class="search" data-icon="search"><input id="search" type="search" placeholder="搜索名称、表情或 ID" aria-label="搜索贴纸" autocomplete="off"></label>
+   <div id="list"></div>
+  </section>
+  <footer><a href="CREDITS.md" target="_blank" rel="noopener">署名与许可</a>
+    <a href="lottie.LICENSE.md" target="_blank" rel="noopener">lottie-web</a></footer>
+ </section>
+</main>
+<noscript>请开启 JavaScript 以加载本地 Lottie 动画。</noscript>
+</body></html>

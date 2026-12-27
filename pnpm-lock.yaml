@@ -12,9 +12,6 @@ importers:
         specifier: 0.3.31
         version: 0.3.31
     devDependencies:
-      '@gfx/zopfli':
-        specifier: 1.0.15
-        version: 1.0.15
       '@jitl/quickjs-singlefile-mjs-release-sync':
         specifier: 0.32.0
         version: 0.32.0
@@ -24,6 +21,18 @@ importers:
       quickjs-emscripten-core:
         specifier: 0.32.0
         version: 0.32.0
+
+  dev/sticker-kit:
+    dependencies:
+      '@gfx/zopfli':
+        specifier: 1.0.15
+        version: 1.0.15
+      lottie-web:
+        specifier: 5.13.0
+        version: 5.13.0
+      sharp:
+        specifier: 0.34.5
+        version: 0.34.5
 
   packages/api-server:
     dependencies:
