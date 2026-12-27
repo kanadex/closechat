@@ -14,6 +14,8 @@ import { mediaRuntime, runtimeOverrides } from './env-command.ts';
 import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
+import { activityWorker } from './activity/persistence.ts';
+import { communityCapabilities, isPendingCommunity } from './schema-reconcile.ts';
 import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch, isPendingSeen, isPendingPacks,
   isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, isDeferredStickerSetting, planSchema } from './schema-reconcile.ts';
 import { deviceBus, loginEvents,loginProxies } from './devices.ts';
@@ -105,7 +107,21 @@ async function main(): Promise<void> {
   });
   const sealBytes = (deviceId: string, plaintext: Uint8Array) => store.sealForDevice(deviceId, Buffer.from(plaintext));
   const activity = new AccountActivity(readRequiredEnv('CLOSECHAT_RATE_LIMIT_HMAC_KEY'),readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
-  store.onActivity = (account,event) => activity.record(account,event);
+  let lastProbe = 0;
+  const worker = activityWorker(business,redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),mediaKey,async () => {
+    if (store.activityReady || Date.now()-lastProbe<5000) return store.activityReady;
+    lastProbe = Date.now();
+    const db = await business.getConnection();
+    try {
+      const target = targets[0]!;
+      if (target.client !== 'mysql') return false;
+      const snapshot = await readMySqlSchema(db,target.name);
+      store.activityReady = communityCapabilities(snapshot).activity;
+    } finally { db.release(); }
+    return store.activityReady;
+  }, () => ({ accounts: gateway.onlineAccounts(), hours: gateway.trafficSnapshot().hours }),
+  message => log('activity',message),activity);
+  store.onActivity = (account,event) => { activity.record(account,event); worker.wake(); };
   const reporter = new ChatReporter(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), () => ({
     ...gateway.trafficSnapshot(), media:runMedia.observation(), sentry:monitor.reporter.counters(),
   }),activity);
@@ -193,6 +209,7 @@ async function main(): Promise<void> {
       catalog.close();
       bus.close();
       stickerBus.close();
+      await worker.close();
       await reporter.close();
       if (ready) await monitor.reporter.close();
       redis.disconnect();
@@ -219,7 +236,8 @@ async function main(): Promise<void> {
         const [rows] = await connection.query('SELECT DATABASE() AS name, VERSION() AS version');
         const info = (rows as Array<{ name: string; version: string }>)[0];
         if (!info || info.name !== target.name) throw new Error('Unexpected database for ' + role);
-        const plan = planSchema('mysql', databaseSchema[role], await readMySqlSchema(connection, target.name));
+        const snapshot = await readMySqlSchema(connection, target.name);
+        const plan = planSchema('mysql', databaseSchema[role], snapshot);
         const { pending: missing, pluginsReady } = checkStartupSchema(role, plan);
         if (role === 'business') {
           store.plugins.setReady(pluginsReady);
@@ -231,7 +249,8 @@ async function main(): Promise<void> {
           if (!store.seenReady) log('db', '逐条已读与回复定位待升级，请审阅 pnpm run db:plan');
           stickers.packs.ready = !plan.actions.some(isPendingPacks);
           if (!stickers.packs.ready) log('db', '贴纸包等待结构同步，请审阅 pnpm run db:plan');
-          mediaReady = plan.actions.every(action => isPendingPacks(action) || isPendingSeen(action) || isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
+          store.activityReady = communityCapabilities(snapshot).activity;
+          mediaReady = plan.actions.every(action => isPendingCommunity(action) || isPendingPacks(action) || isPendingSeen(action) || isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
           store.search.ready = mediaReady && !plan.actions.some(isPendingSearch);
           if (!store.search.ready) log('db', '搜索待升级，请审阅 pnpm run db:plan');
           anchorReady = mediaReady && !plan.actions.some(isDeferredMessageColumn);
@@ -326,9 +345,11 @@ async function main(): Promise<void> {
     }
     if (stopping) return;
     monitor.stage('plugins');
+    if (store.activityReady) activity.usePersistentStore();
     await once(ingress.listen(listenPort, host), 'listening');
     ready = true;
     monitor.ready();
+    worker.wake();
     reporter.start(() => log('warn', '聊天运行指标暂时无法上报'));
     log('boot', '聊天 ↑', {
       address: hostForUrl(host) + ':' + listenPort, pid: process.pid,

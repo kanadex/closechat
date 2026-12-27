@@ -1,12 +1,14 @@
 /*
- * Database inspection for plugins. This page renders only reviewed
+ * Database inspection for core features and plugins. Both pages render only reviewed
  * pending SQL actions and blockers from the reviewed server plan. Applying DDL uses
  * the same server-selected verification as other sensitive admin writes.
  */
-import { useEffect, useState } from 'react';
-import { Badge, Button, Spinner, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { useSettingsStyles } from '../ui.tsx';
-import { AppDisclosure } from '../surface-motion.tsx';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Badge, Button, Input, Spinner, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { PageHeader, SettingsBody, SettingsGroup, SettingsPanel, useSettingsStyles, ErrorState } from '../ui.tsx';
+import { AppDisclosure, ChoiceMenu } from '../surface-motion.tsx';
+import { formatDateTime } from '../format.ts';
+import type { CommunityPlan } from '@closechat/shared/admin';
 import { ArrowClockwiseRegular, DatabaseRegular } from '@fluentui/react-icons';
 import { can, type AdminActor } from '@closechat/shared/admin';
 import type { Bundle, PluginSchemaStatus } from '@closechat/shared/plugins';
@@ -141,4 +143,190 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
       </> : null}
     </section> : null}
   </div>;
+}
+
+const purposes: Record<string,string> = {
+  profile_options: '资料展示与搜索偏好',
+  friend_applications: '好友申请时间与验证信息',
+  notice_receipts: '服务通知回执',
+  activity_delta: '待汇总事件',
+  activity_daily: '每日账号活动',
+  activity_context: '会话活动汇总',
+  activity_history: '旧版活跃记录与迁移进度',
+  activity_latest: '最近活跃日期',
+  activity_totals: '跨节点活跃统计',
+  activity_writers: '流量采集进度',
+  activity_flushes: '批量写入日志',
+};
+
+export function useDatabasePlan(owner: string | undefined, visible: boolean) {
+  const [plan,setPlan] = useState<CommunityPlan>();
+  const [problem,setProblem] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [checking,setChecking] = useState(false);
+  const [generation,update] = useState(0);
+  const ticket = useRef(0);
+  const toast = useAppToast();
+  const refresh = useCallback(() => update(n => n+1),[]);
+  useEffect(() => {
+    setPlan(undefined);
+    setProblem('');
+    return () => { ticket.current++; };
+  },[owner]);
+  useEffect(() => {
+    if (!owner) return;
+    const id = ++ticket.current;
+    setChecking(true);
+    void adminApi.schema().then(value => {
+      if (ticket.current!==id) return;
+      setPlan(value);
+      setProblem('');
+    }).catch(error => {
+      if (ticket.current===id) setProblem(error instanceof AdminError ? error.message : '暂时无法读取当前结构，请检查服务权限并刷新。');
+    }).finally(() => { if (ticket.current===id) setChecking(false); });
+    return () => { if (ticket.current===id) ticket.current++; };
+  },[owner,generation,visible]);
+  const count = (plan?.actions.length ?? 0)+(plan?.blockers.length ?? 0);
+  const attention = problem ? { value: '!' as const, description: '数据库检查失败' }
+    : count ? { value: count, description: '数据库有 ' + count + ' 项待处理' } : undefined;
+  async function apply(ask: ActionTokenControl['ask']) {
+    if (!plan || busy || checking || problem || !plan.actions.length || plan.blockers.length) return;
+    const id = ++ticket.current;
+    setBusy(true);
+    try {
+      const proof = await ask('community.sync',plan.target,'数据是重要的，请在开始之前请确认已经备份当前的数据库。将会执行 '+plan.actions.length+
+        ' 项结构变更。计划 '+plan.digest.slice(0,12));
+      if (!proof || id!==ticket.current) return;
+      const result = await adminApi.syncSchema(plan.digest,proof);
+      if (id!==ticket.current) return;
+      setPlan(result);
+      toast.success('数据库结构已同步','已执行 '+result.applied+' 项，复查无差异。');
+    } catch (error) {
+      if (id===ticket.current) {
+        setProblem(error instanceof AdminError ? error.message : '无法确认执行结果，请重新检查剩余差异。');
+        toast.error('同步未完成',error);
+      }
+    } finally { setBusy(false); }
+  }
+  return { plan, attention, problem, checking, busy, refresh, apply };
+}
+
+const useDatabaseStyles = makeStyles({
+  metrics: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', paddingBlock: tokens.spacingVerticalL },
+  metric: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXS, minWidth: 0,
+    '& + &': { borderInlineStartWidth: '1px', borderInlineStartStyle: 'solid', borderInlineStartColor: tokens.colorNeutralStroke2, paddingInlineStart: tokens.spacingHorizontalL } },
+  heading: { display:'flex', flexWrap:'wrap', gap:'8px', alignItems:'center', justifyContent:'space-between' },
+  summary: { display:'flex', gap:'6px', flexWrap:'wrap', alignItems:'center', minWidth:0 },
+  guidance: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXS, alignItems: 'flex-start' },
+  stack: { display:'grid', minWidth:0, gap:'12px', overflowWrap:'anywhere' },
+  digest: { overflowWrap:'anywhere', color:tokens.colorNeutralForeground3, fontFamily:tokens.fontFamilyMonospace },
+  fields: { minWidth:'510px', width:'100%', tableLayout:'fixed', borderCollapse:'collapse' },
+  attention: { color:tokens.colorStatusWarningForeground1 },
+});
+
+export function DatabasePage({ state, ask }: { state: ReturnType<typeof useDatabasePlan>; ask: ActionTokenControl['ask'] }) {
+  const { plan, busy, checking, problem, refresh, apply } = state;
+  const s = useStyles();
+  const styles = useDatabaseStyles();
+  const settings = useSettingsStyles();
+  const [filter,select] = useState('all');
+  const [query,search] = useState('');
+  const rows = (plan?.tables ?? []).map(table => {
+    const actions = plan!.actions.filter(action => action.table===table.name);
+    const blockers = plan!.blockers.filter(text => text.startsWith(table.name+'.') || text.startsWith(table.name+':'));
+    const rank = blockers.length ? 0 : actions.length ? 1 : 2;
+    return { table, actions, blockers, rank, title:purposes[table.name] ?? table.name };
+  }).sort((a,b) => a.rank-b.rank);
+  const filtered = rows.filter(({table,title,rank}) => (filter==='all' || (filter==='pending'?rank<2:rank===2)) &&
+    [title,table.name,...table.columns.map(column => column.name)].some(text => text.toLowerCase().includes(query.trim().toLowerCase())));
+  const blocked = !!plan?.blockers.length;
+  const pending = !!plan?.actions.length;
+  const consistent = !blocked && !pending;
+  return <>
+    <PageHeader title="数据库同步" actions={<Button disabled={checking || busy} appearance="subtle"
+      icon={<ArrowClockwiseRegular/>} aria-label="重新检查" title="重新检查" onClick={refresh}/>}/>
+    <SettingsBody loading={checking && !plan}>
+      {problem && <ErrorState message={problem} onRetry={refresh}/>}
+      {plan && <>
+        <SettingsGroup title="业务库">
+          <div className={styles.heading}>
+            <div className={s.row}>
+              <DatabaseRegular/>
+              <Text weight="semibold">好友申请、扩展资料、服务通知与活跃统计</Text>
+              <Badge appearance="tint" color={problem?'danger':blocked?'danger':pending?'warning':'success'}>
+                {problem?'需重新检查':checking?'检查中':blocked?'存在阻塞':pending?'待同步':'结构一致'}
+              </Badge>
+            </div>
+            <Text size={200} className={s.muted}>上次检查 {formatDateTime(plan.checkedAt)}</Text>
+          </div>
+          <div className={styles.metrics}>
+            {(['已就绪','待应用','阻塞项'] as const).map((label,i) => <div key={label} className={styles.metric}>
+              <Text size={200} className={s.muted}>{label}</Text>
+              <Text size={600} weight="semibold">{[rows.filter(row => row.rank===2).length,plan.actions.length,plan.blockers.length][i]}</Text>
+            </div>)}
+          </div>
+          {blocked && <><Text weight="semibold">请先处理以下差异，再重新检查</Text>
+            {plan.blockers.map(reason => <Text className={s.error} role="alert" key={reason}>{reason}</Text>)}</>}
+          {pending ? <>
+            <div className={styles.guidance} data-sync-guidance="">
+              <Text>请先备份业务库。同步只添加下方列出的表、字段和索引。中断后已完成的变更会保留，可重新检查并继续。</Text>
+              <Text size={200} className={s.muted}>同步使用当前数据库连接，不受未保存的环境配置影响。</Text>
+            </div>
+            <div>
+              <Button appearance="primary" disabled={busy || checking || !!problem || blocked}
+                icon={busy?<Spinner size="tiny"/>:<DatabaseRegular/>} onClick={() => void apply(ask)}>
+                {busy?'等待验证与复查':'验证并同步 '+plan.actions.length+' 项'}
+              </Button>
+            </div>
+          </> : consistent && !problem ? <Text role="status">{plan.applied ? '本次已应用 '+plan.applied+' 项，复查无差异。' : '所有业务扩展表均已就绪。'}聊天节点将在复查后自动启用相关功能。</Text> : null}
+          <AppDisclosure title="核对计划摘要">
+            <code className={styles.digest}>{plan.digest}</code>
+          </AppDisclosure>
+        </SettingsGroup>
+        <div className={styles.heading}>
+          <Text weight="semibold" size={400}>表结构与变更</Text>
+          <div className={styles.summary}>
+            <Input aria-label="搜索表和字段" placeholder="搜索表和字段" value={query} onChange={(_,data) => search(data.value)}/>
+            <ChoiceMenu label="筛选结构状态" value={filter} onChange={select}
+              options={[{value:'all',label:'全部'},{value:'pending',label:'待处理'},{value:'ready',label:'已就绪'}]}/>
+          </div>
+        </div>
+        {filtered.length===0 && <Text className={s.muted}>没有符合当前筛选的表</Text>}
+        <div className={styles.stack}>
+          {filtered.map(({table,title,actions,blockers,rank}) =>
+            <section className={settings.group} key={table.name} aria-label={title} data-business-table={table.name}>
+              <SettingsPanel>
+                <div className={styles.heading}>
+                  <Text weight="semibold">{title}</Text>
+                  <Badge appearance="tint" color={rank===0?'danger':rank===1?'warning':'success'}>
+                    {blockers.length ? '阻塞 '+blockers.length : actions.length ? (table.exists?'待更新':'待创建') : '已就绪'}
+                  </Badge>
+                </div>
+                <div className={s.row}><code className={s.code}>{table.name}</code><Text size={200} className={s.muted}>{table.columns.length} 个字段</Text></div>
+                <AppDisclosure title="字段与约束" defaultOpen={rank < 2}>
+                  <div className={styles.stack}>
+                    <div className={s.tableScroll} role="region" aria-label={title+'字段对照'} tabIndex={0}>
+                      <table className={styles.fields}><thead><tr>
+                        {['字段','当前结构','目标结构'].map(name => <th className={s.head} key={name}>{name}</th>)}
+                      </tr></thead><tbody>
+                        {table.columns.map(column => <tr key={column.name}>
+                          <td className={s.cell}><code>{column.name}</code></td>
+                          <td className={s.cell}>{column.actual ? column.actual+(column.required?' NOT NULL':' NULL') : <Text className={styles.attention}>缺失</Text>}</td>
+                          <td className={s.cell}><code>{column.definition}</code></td>
+                        </tr>)}
+                      </tbody></table>
+                    </div>
+                    {table.constraints.map(value => <code className={s.code} key={value}>{value}</code>)}
+                  </div>
+                </AppDisclosure>
+                {!!actions.length && <AppDisclosure title={'待执行语句（' + actions.length + '）'}>
+                  {actions.map(action => <pre key={action.sql} className={s.sql}>{action.sql}</pre>)}
+                </AppDisclosure>}
+              </SettingsPanel>
+            </section>)}
+        </div>
+        <Text className={s.muted}>插件自有表请到对应插件的数据结构页管理。完整安装、密钥库与审计库升级请使用部署命令。</Text>
+      </>}
+    </SettingsBody>
+  </>;
 }

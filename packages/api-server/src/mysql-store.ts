@@ -1,3 +1,4 @@
+import { recordDelta } from './activity/persistence.ts';
 /*
  * MySQL adapters for the push server contract and chat session bookkeeping.
  * Message bodies are sealed with AES-256-GCM before insert; device auth keys live in a
@@ -104,6 +105,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     if (!this.extensionReady) return messageColumns;
     return messageColumns + ', ' + extensionColumns + (this.anchorReady ? ', m.anchor_seq' : '');
   }
+
+  activityReady = false;
 
   constructor(business: Pool, keys: Pool, messageKey: string, kekKey: string, packageStore?: import('./plugins/store.ts').PluginPackageStore, objectStorage?: import('./media/storage.ts').MediaStorage) {
     this.business = business;
@@ -225,6 +228,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       }
       const promoted = await promotePacks(connection, input.senderAccountId,
         placed.flatMap(entry => entry.attachment.lottie ? [entry.attachment.lottie.pack] : []));
+      if (this.activityReady) await recordDelta(connection, input.senderAccountId, input.now,
+        { text_count: images.length ? 0 : 1, media_count: images.length ? 1 : 0, attachments: images.length });
       await connection.commit();
       if (promoted) void this.onPacksChanged?.(input.senderAccountId);
       this.observeActivity(input.senderAccountId, 'send');
@@ -724,7 +729,14 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         }
         created.push(stored);
       }
+      if (this.activityReady) {
+        const mediaCount = pending.filter(item => item.media.created.length > 0).length;
+        await recordDelta(connection, input.senderAccountId, input.now, {
+          text_count: created.length - mediaCount, media_count: mediaCount, attachments: mediaIds.length,
+        });
+      }
       await connection.commit();
+      if (created.length) this.observeActivity(input.senderAccountId, 'send');
       return { messages: created, duplicate: false };
     } catch (error) {
       await connection.rollback().catch(() => undefined);
@@ -1034,7 +1046,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         'SELECT last_seq FROM conversation_reads WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) FOR UPDATE', pair);
       const floor = Number((cursors as {last_seq:number}[])[0]?.last_seq ?? 0);
       const ids = visible.filter(seq => seq > floor);
-      let newlySeen = false;
+      let newlySeen = 0;
       if (ids.length) {
         const incoming = `m.conversation_id=UUID_TO_BIN(?) AND m.seq>? AND m.sender_account_id<>UUID_TO_BIN(?)
           AND m.system_kind IS NULL AND m.recalled_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id=UUID_TO_BIN(?))`;
@@ -1048,7 +1060,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
             AND NOT EXISTS (SELECT 1 FROM message_visibility v WHERE v.account_id=UUID_TO_BIN(?)
               AND v.conversation_id=m.conversation_id AND v.seq=m.seq AND v.deleted_at IS NOT NULL)
           ON DUPLICATE KEY UPDATE seq=message_seen.seq`, [accountId, accountId, ...params, ...ids, accountId]);
-        newlySeen = (receipt as {affectedRows:number}).affectedRows > 0;
+        newlySeen = (receipt as {affectedRows:number}).affectedRows;
         const [gaps] = await connection.execute(`SELECT m.seq FROM messages m WHERE ${incoming}
           AND NOT EXISTS (SELECT 1 FROM message_seen s WHERE s.account_id=UUID_TO_BIN(?) AND s.conversation_id=m.conversation_id AND s.seq=m.seq)
           ORDER BY m.seq LIMIT 1`, [...params, accountId]);
@@ -1063,6 +1075,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           await connection.execute('DELETE FROM message_seen WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?) AND seq<=?', [...pair, end]);
         }
       }
+      if (this.activityReady && newlySeen) await recordDelta(connection, accountId, Date.now(), { read_count: newlySeen }, conversationId);
       await connection.commit();
       if (newlySeen) this.observeActivity(accountId, 'read');
     } catch (error) { await connection.rollback(); throw error; }

@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EP } from '../../packages/shared/src/endpoints.ts';
 import { decorate, handleSocial, type SocialDeps } from '../../packages/api-server/src/social.ts';
+import { activityLevel, activitySummary, transitions } from '../../packages/api-server/src/activity/persistence.ts';
+import { AccountActivity } from '../../packages/api-server/src/activity/accounts.ts';
 import type { ConversationState } from '../../packages/shared/src/protocol.ts';
 
 const state: ConversationState = {
@@ -106,4 +108,31 @@ test('history returns a device-sealed visit index before and after the account r
   assert.deepEqual(older.reading,first.reading);
   assert.equal((await fetchPage({reading:'1',reading_from:'11',reading_to:'10'})).status,400);
   assert.equal(reads,2);
+});
+
+test('activity counts the first send and read once, online time changes heat only', () => {
+  const zero = {text_count:0,media_count:0,read_count:0,attachments:0,added:0,removed:0};
+  const send = {...zero,media_count:1,attachments:2};
+  const read = {...zero,read_count:50};
+  assert.deepEqual(transitions(zero,send),{active:1,senders:1,readers:0});
+  assert.deepEqual(transitions(send,read),{active:0,senders:0,readers:1});
+  assert.deepEqual(transitions(read,read),{active:0,senders:0,readers:0});
+  assert.deepEqual(transitions(zero,{...zero,added:1}),{active:0,senders:0,readers:0});
+  assert.equal(activityLevel({...zero,minutes:0}),0);
+  assert.ok(activityLevel({...zero,minutes:160})>activityLevel({...zero,minutes:10}));
+  assert.deepEqual(transitions(zero,zero,0,4),{active:1,senders:0,readers:0});
+  assert.deepEqual(transitions(zero,send,4,1),{active:0,senders:1,readers:0});
+  assert.deepEqual(transitions(zero,send,1),{active:0,senders:0,readers:0});
+  assert.deepEqual(activitySummary(zero,0,4),{count:1,level:1,historical:1,partial:true});
+  assert.equal(activitySummary(send,0,1).count,3);
+  assert.equal(activitySummary(send,0,3).count,4);
+  assert.equal(activitySummary(read,0,4).partial,false);
+});
+
+test('a persistent deployment cannot create a legacy summary on its first telemetry tick',async()=>{
+  const legacy = new AccountActivity('fixture','fixture');
+  legacy.usePersistentStore();
+  legacy.record('fixture','send');
+  const redis = { pipeline(){ assert.fail('unexpected write to the legacy namespace'); } };
+  await legacy.flush(redis as unknown as Parameters<AccountActivity['flush']>[0],'writer',Date.now(),[]);
 });

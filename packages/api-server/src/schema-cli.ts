@@ -11,7 +11,7 @@ import type { DatabaseSync as SqliteDatabase } from 'node:sqlite';
 import { databaseSchema } from './schema.ts';
 import { mysqlPool, resolveDatabaseTargets } from './database.ts';
 import type { DatabaseClient, DatabaseTarget } from './database.ts';
-import { collect, planDigest, planSchema, readMySqlSchema, type Row, type SchemaAction, type SchemaPlan, type Snapshot } from './schema-reconcile.ts';
+import { collect, executeSchemaActions, planDigest, planSchema, readMySqlSchema, type Row, type SchemaAction, type SchemaPlan, type Snapshot } from './schema-reconcile.ts';
 import { type Installation } from '../../plugin-loader/registry.ts';
 import { pluginStorageBlueprint } from './plugins/schema.ts';
 import { PluginPackageStore, loadInstalled, loadDistribution } from './plugins/store.ts';
@@ -158,10 +158,7 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
 
     let applied = 0;
     for (const [index, plan] of plans.entries()) {
-      for (const action of plan.actions as Array<{ sql: string }>) {
-        await drivers[index]!.execute(action.sql);
-        applied++;
-      }
+      applied += await executeSchemaActions(plan.actions,sql => drivers[index]!.execute(sql));
     }
     for (const [index, target] of targets.entries()) {
       const remaining = await planWithPlugins(target, drivers[index]!, await drivers[index]!.snapshot());

@@ -75,6 +75,7 @@ export function serviceChecks(probes:Record<string,()=>Promise<boolean>>,timeout
 }
 
 export interface AdminServiceDeps {
+  community?: (expected?: string) => Promise<import('@closechat/shared/admin').CommunityPlan>;
   reauthMethod?: ReauthMethod;
   checkServices?: ReturnType<typeof serviceChecks>;
   environment?: EnvironmentCommand;
@@ -110,6 +111,7 @@ export interface IssuedSession {
 }
 
 const sensitivePermission: Record<SensitiveAction, AdminPermission> = {
+  'community.sync':'configuration.write',
   'user.device.revoke':'users.devices',
   'user.status.change': 'users.status',
   'user.profile.update': 'users.status',
@@ -320,11 +322,12 @@ export class AdminService {
     if (!action) throw new AdminError('invalid_action', 400, '未知的敏感操作');
     const targetId = typeof input.target_id === 'string' && input.target_id.length > 0 ? input.target_id : null;
     this.requirePermission(actor, sensitivePermission[action]);
-    if (['configuration.apply', 'grant.create', 'root.transfer'].includes(action)
+    if (['configuration.apply', 'community.sync', 'grant.create', 'root.transfer'].includes(action)
         && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetId ?? ''))
       throw new AdminError('invalid_target', 400, '请重新选择目标或预览变更');
     if(action==='plugin.schema.apply' && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(targetId??''))
       throw new AdminError('plugin_stale',409,'请重新打开插件的数据结构计划');
+    if (action === 'community.sync' && !actor.is_root) throw new AdminError('forbidden',403,'只有根管理员可同步业务表');
     if (action === 'root.transfer' && !actor.is_root) throw new AdminError('forbidden', 403, '只有根管理员可以转移根身份');
     const credential = await this.store.findCredential(actor.username);
     const passwordOk = this.reauthMethod === 'password_totp'
@@ -462,6 +465,29 @@ export class AdminService {
       if(['ER_TABLEACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_SPECIFIC_ACCESS_DENIED_ERROR'].includes(String((error as {code?:string})?.code)))
         throw new AdminError('plugin_schema_permission',403,'管理服务缺少执行本次变更的数据库权限，请联系部署者核对授权');
       throw new AdminError('plugin_schema_failed',409,'结构同步未完成，已完成的步骤会保留，请重新查看差异');
+    }
+  }
+
+  async communitySchema(actor: AdminActor, body?: Record<string,unknown>) {
+    this.requirePermission(actor,'configuration.write');
+    const run = this.deps.community;
+    if (!actor.is_root || !run) throw new AdminError('forbidden',403,'仅根管理员可以同步业务表');
+    const plan = await run();
+    if (!body) return plan;
+    const base = {actorId:actor.account_id,targetType:'schema',targetId:null,metadata:{digest:plan.digest,changes:plan.actions.length}};
+    try {
+      if (!plan.actions.length || plan.blockers.length || plan.digest !== body.digest)
+        throw new AdminError('schema_changed',409,'结构计划已变化或存在阻塞，请重新预览');
+      await this.requireActionToken(actor,'community.sync',plan.target,String(body.action_token ?? ''));
+      await this.audit.append({ ...base, requestId:randomUUID(), action:'community.review', outcome:'success',
+        metadata:{digest:plan.digest}, occurredAt:this.now() });
+      const result = await run(plan.digest);
+      await this.record({...base,action:'community.sync',outcome:'success'});
+      return result;
+    } catch (error) {
+      await this.record({...base,action:'community.sync',outcome:error instanceof AdminError?'denied':'failure'});
+      if (error instanceof AdminError) throw error;
+      throw new AdminError('schema_incomplete',409,'同步未完成。已执行的步骤可能已生效，请核对授权并重新预览差异。');
     }
   }
 

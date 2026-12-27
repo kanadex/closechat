@@ -2,6 +2,8 @@
  * Declares schema ownership and table invariants for each database role.
  * The reconciler consumes these definitions without touching application data.
  */
+import { discoveryFields } from '@closechat/shared/profile';
+
 export type DatabaseRole = 'business' | 'keys' | 'audit';
 export interface TableDefinition {
   name: string;
@@ -21,8 +23,64 @@ export const chatMessageExtensionColumns = {
   forward_batch_id: 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL',
 };
 
+const counter = 'BIGINT UNSIGNED NOT NULL DEFAULT 0';
+const counts = { text_count: counter, media_count: counter, attachments: counter,
+  read_count: counter, added: counter, removed: counter };
+const zoneDay = { zone: 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL', day_ms: 'BIGINT UNSIGNED NOT NULL' };
+
+export const communityTables: TableDefinition[] = [
+  { name: 'profile_options', columns: {
+    account_id: 'BINARY(16) NOT NULL',
+    fuzzy: 'BOOLEAN NOT NULL DEFAULT ' + String(discoveryFields.fuzzy.default).toUpperCase(),
+    nickname_search: 'BOOLEAN NOT NULL DEFAULT ' + String(discoveryFields.nicknameSearch.default).toUpperCase(),
+    heatmap: 'BOOLEAN NOT NULL DEFAULT TRUE',
+    details: 'MEDIUMBLOB NULL', detail_scopes: 'MEDIUMBLOB NULL', revision: counter,
+  }, constraints: ['PRIMARY KEY (account_id)'] },
+  { name: 'friend_applications', columns: {
+    sender_id: 'BINARY(16) NOT NULL', recipient_id: 'BINARY(16) NOT NULL',
+    requested_at: 'DATETIME(3) NOT NULL', verification: 'BLOB NULL',
+  }, constraints: ['PRIMARY KEY (sender_id, recipient_id)'] },
+  { name: 'notice_receipts', columns: {
+    account_id: 'BINARY(16) NOT NULL', notice_id: 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+    revision: 'INT UNSIGNED NOT NULL', confirmed_at: 'DATETIME(3) NOT NULL',
+  }, constraints: ['PRIMARY KEY (account_id, notice_id, revision)'] },
+  { name: 'activity_delta', columns: {
+    ...zoneDay, event_id: 'BINARY(16) NOT NULL', account_id: 'BINARY(16) NOT NULL', ...counts,
+  }, constraints: ['PRIMARY KEY (zone, day_ms, event_id)'] },
+  { name: 'activity_daily', columns: {
+    ...zoneDay, account_id: 'BINARY(16) NOT NULL', ...counts, minutes: counter, last_minute: counter,
+    legacy_flags: 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
+  }, constraints: ['PRIMARY KEY (zone, account_id, day_ms)', 'KEY activity_days (zone, day_ms)'] },
+  { name: 'activity_context', columns: {
+    ...zoneDay, account_id: 'BINARY(16) NOT NULL', conversation_id: 'BINARY(16) NOT NULL',
+    read_count: counter, added: counter, removed: counter,
+  }, constraints: ['PRIMARY KEY (zone, account_id, day_ms, conversation_id)'] },
+  { name: 'activity_history', columns: {
+    ...zoneDay, source_id: 'BINARY(16) NOT NULL', active: counter, senders: counter, readers: counter,
+    text_count: counter, media_count: counter, inbound: counter, outbound: counter,
+    samples: counter, last_sample: counter, incomplete: 'BOOLEAN NOT NULL DEFAULT FALSE',
+    through_account: 'BINARY(16) NULL', completed: 'BOOLEAN NOT NULL DEFAULT FALSE',
+  }, constraints: ['PRIMARY KEY (zone, day_ms, source_id)'] },
+  { name: 'activity_latest', columns: {
+    ...zoneDay, account_id: 'BINARY(16) NOT NULL',
+  }, constraints: ['PRIMARY KEY (zone, account_id)', 'KEY activity_latest_day (zone, day_ms)'] },
+  { name: 'activity_totals', columns: {
+    ...zoneDay, ...counts, minutes: counter, active: counter, senders: counter, readers: counter,
+    latest: counter, inbound: counter, outbound: counter, last_sample: counter, samples: counter,
+    sketch_seen: counter,
+    sketch: 'MEDIUMBLOB NULL', estimate: counter,
+  }, constraints: ['PRIMARY KEY (zone, day_ms)'] },
+  { name: 'activity_writers', columns: {
+    ...zoneDay, writer: 'BINARY(16) NOT NULL', hour_ms: 'BIGINT UNSIGNED NOT NULL', inbound: counter, outbound: counter,
+  }, constraints: ['PRIMARY KEY (zone, day_ms, writer, hour_ms)'] },
+  { name: 'activity_flushes', columns: {
+    ...zoneDay, batch_id: 'BINARY(16) NOT NULL', at_ms: counter, events: counter, duration_ms: counter,
+  }, constraints: ['PRIMARY KEY (zone, day_ms, batch_id)', 'KEY activity_flush_time (zone, at_ms)'] },
+];
+
 export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = {
   business: [
+    ...communityTables,
     { name: 'users', columns: {
       account_id: "BINARY(16) NOT NULL",
       username: "VARCHAR(39) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",

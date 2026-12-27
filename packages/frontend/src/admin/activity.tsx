@@ -21,10 +21,11 @@ const volume = (value:number) => {
 };
 const observed = (row:ActivityDay) => Boolean(row.minutes || row.active || row.text || row.media || row.inbound || row.outbound);
 const coverage = (row:ActivityDay,today:number) =>
-  row.invalid ? '数据异常' : !observed(row) ? '未采集' : row.incomplete ? '部分采集' : row.start===today ? '进行中' : '全天覆盖';
-const breakdown = (row:ActivityDay) => [row.active-row.readers,row.senders+row.readers-row.active,row.active-row.senders];
-const categories = ['仅发送','收发均有','仅读取'];
-const colors = [tokens.colorBrandBackground,tokens.colorPaletteTealForeground2,tokens.colorPaletteDarkOrangeBackground3];
+  row.invalid ? '数据异常' : row.historical ? '含旧版下限' : !observed(row) ? '未采集' : row.incomplete ? '部分采集' : row.start===today ? '进行中' : '全天覆盖';
+const breakdown = (row:ActivityDay) => row.historical
+  ? [0,0,0,row.active] : [row.active-row.readers,row.senders+row.readers-row.active,row.active-row.senders,0];
+const categories = ['仅发送','收发均有','仅读取','旧版活跃'];
+const colors = [tokens.colorBrandBackground,tokens.colorPaletteTealForeground2,tokens.colorPaletteDarkOrangeBackground3,tokens.colorNeutralForeground3];
 const metrics = [
   {value:'people',label:'活跃账号'}, {value:'messages',label:'消息量'}, {value:'traffic',label:'连接流量'},
 ] as const;
@@ -32,10 +33,12 @@ type Metric = typeof metrics[number]['value'];
 
 function exportDays(days:ActivityDay[],today:number,timeZone:string) {
   const date = (at:number) => calendarDay(at,timeZone);
-  const lines = ['日期 '+timeZone+',活跃账号,发送账号,读取账号,文字消息,含媒体消息,上行字节,下行字节,采样分钟,覆盖情况'];
+  const lines = ['日期 '+timeZone+',活跃账号,发送账号,读取账号,文字消息,含媒体消息,上行字节,下行字节,采样分钟,覆盖情况,附件,已读,新增关系人数次,删除关系人数次,在线分钟,HLL估计'];
   for (const row of days) {
     const values = [row.active,row.senders,row.readers,row.text,row.media,row.inbound,row.outbound];
-    lines.push([date(row.start),...values.map(value=>observed(row)?value:''),row.minutes,coverage(row,today)].join(','));
+    const extra = row.extra;
+    lines.push([date(row.start),...values.map(value=>observed(row)?value:''),row.minutes,coverage(row,today),
+      extra?.attachments,extra?.reads,extra?.added,extra?.removed,extra?.minutes,extra?.estimate].join(','));
   }
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
@@ -120,10 +123,13 @@ function ActivitySummary({data,days}:{data:DeploymentActivity;days:ActivityDay[]
           :kind==='messages'?'首次提交计一条，图文混排计入含媒体。'
           :'已认证 WebSocket 的应用帧字节，含同步与投递，不含 HTTP 上传下载或协议开销。'}
           灰底表示未采集。</Text>
+        {days.some(day=>day.historical) && <Text size={200} className={styles.muted}>
+          旧版记录可能不完整。跨来源无法确认是否重复时保留已知下限，不推算收发交集。
+        </Text>}
       </SettingsGroup>
       <div className={styles.stack}>
         <SettingsGroup title="今日参与情况">
-          {categories.map((label,n)=><div key={label}>
+          {(today.historical ? categories : categories.slice(0,3)).map((label,n)=><div key={label}>
             <div className={styles.row}><Text>{label}</Text>
               <Text weight="semibold">{hasToday?number(groups[n]!):'—'}</Text></div>
             <ProgressBar aria-label={label} value={today.active ? groups[n]!/today.active : 0}/>
@@ -134,6 +140,14 @@ function ActivitySummary({data,days}:{data:DeploymentActivity;days:ActivityDay[]
           <SettingRow title="消息" hint={hasToday?'含媒体 '+number(today.media)+' 条':undefined}>
             {hasToday?number(today.text+today.media)+' 条':'—'}
           </SettingRow>
+          {today.extra && <>
+            <SettingRow title="附件 / 已读">{number(today.extra.attachments)} / {number(today.extra.reads)}</SettingRow>
+            <SettingRow title="新增 / 删除好友" hint="按双方分别计次">{number(today.extra.added)} / {number(today.extra.removed)}</SettingRow>
+            <SettingRow title="在线总时长" hint="同一账号同一分钟只计一次">{number(today.extra.minutes)} 分钟</SettingRow>
+            <SettingRow title="HLL 活跃估计" hint="趋势校验用，主指标按账号去重">
+              {today.extra.estimate===null?'等待合并':number(today.extra.estimate)}
+            </SettingRow>
+          </>}
           <SettingRow title="上行" hint="客户端发往服务端">{hasToday?volume(today.inbound):'—'}</SettingRow>
           <SettingRow title="下行" hint="服务端提交发送">{hasToday?volume(today.outbound):'—'}</SettingRow>
         </SettingsGroup>
@@ -173,6 +187,12 @@ export function ActivityPage() {
           </Text>}
         <ActivitySummary data={data} days={days}/>
         <DailyRecords key={length} days={days} timeZone={data.timeZone}/>
+        {data.flushes ? <SettingsGroup title="数据库批量写入日志" rows>
+          {!data.flushes.length && <SettingRow title="暂无大批量写入" hint="记录最近 20 批不少于 64 个事件的提交。"/>}
+          {data.flushes.map((row,i) => <SettingRow key={row.at+'-'+i} title={stamp(row.at,data.timeZone)} hint={'提交前处理耗时 '+row.duration+' ms'}>
+            {row.events} 个事件
+          </SettingRow>)}
+        </SettingsGroup> : <Text>当前为本机 Redis 统计，尚未读取到共享数据库的活动汇总。</Text>}
       </>}
     </SettingsBody>
   </>;

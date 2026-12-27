@@ -111,6 +111,9 @@ export const adminApi = {
   engagement: () => call<DeploymentActivity>(ADMIN_EP.engagement, { cache:'no-store' }),
   diagnostics: () => call<import('@closechat/shared/admin').AdminDiagnostics | null>(ADMIN_EP.diagnostics, {cache:'no-store'}),
   overview: () => call<ConsoleOverview>(ADMIN_EP.overview, { cache: 'no-store' }),
+  schema: () => call<import('@closechat/shared/admin').CommunityPlan>(ADMIN_EP.communitySchema,{cache:'no-store'}),
+  syncSchema: (digest:string,action_token:string) => post<import('@closechat/shared/admin').CommunityPlan>(
+    ADMIN_EP.communitySchema,{digest,action_token}),
   environment: () => call<ConfigSnapshot>(ADMIN_EP.environment, { cache: 'no-store' }),
   environmentDocument: (draft:ConfigDraft) => post<ConfigDocument>(ADMIN_EP.environmentDocument,{draft}),
   testEnvironment: (draft: ConfigDraft,trial:ConfigTrial) => post<ConfigTest>(ADMIN_EP.testEnvironment, { draft,trial }),

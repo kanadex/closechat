@@ -38,6 +38,41 @@ function expectFailure(promise: Promise<unknown>, status: number, code?: string)
   });
 }
 
+test('business schema sync requires the root, an unblocked fresh digest and one scoped proof', async () => {
+  const { store, audit, secret, accountId } = await setup();
+  const target = randomUUID();
+  const digest = randomBytes(32).toString('hex');
+  const writes: string[] = [];
+  const blockers: string[] = [];
+  const service = new AdminService({
+    store, audit, adminSecret, kek, now: () => fixedNow,
+    community: async expected => {
+      if (expected !== undefined) writes.push(expected);
+      return {
+        target, digest, checkedAt: fixedNow, blockers, tables: [], applied: expected ? 1 : 0,
+        actions: expected ? [] : [{ table: 'profile_options', sql: 'fixture' }],
+      };
+    },
+  });
+  const manager = { ...await service.actorFor(accountId), role: 'superadmin' as const };
+  await expectFailure(service.communitySchema(manager),403);
+  await expectFailure(service.reauth(manager,{ action:'community.sync', target_id:target, totp:codeFor(secret) }),403);
+  store.root.rootAccountId = accountId;
+  const actor = await service.actorFor(accountId);
+  const proof = await service.reauth(actor,{ action:'community.sync', target_id:target, totp:codeFor(secret) });
+  const request = { digest, action_token:proof.token };
+  await expectFailure(service.communitySchema(actor,{ digest }),428);
+  await expectFailure(service.communitySchema(actor,{ ...request, digest: 'obsolete' }),409);
+  blockers.push('profile_options: incompatible');
+  await expectFailure(service.communitySchema(actor,request),409);
+  blockers.pop();
+  assert.deepEqual(writes,[]);
+  assert.equal((await service.communitySchema(actor,request)).applied,1);
+  assert.deepEqual(audit.events.slice(-2).map(row => row.action),['community.review','community.sync']);
+  await expectFailure(service.communitySchema(actor,request),401);
+  assert.deepEqual(writes,[digest]);
+});
+
 test('login requires a fresh TOTP code and records the decision', async () => {
   const context = await setup();
   const session = await context.service.login({ username: 'alice', password, totp: codeFor(context.secret), ip: '127.0.0.1' });

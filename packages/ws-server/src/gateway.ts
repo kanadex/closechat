@@ -390,6 +390,10 @@ export class ChatGateway {
     for(const account of new Set([...this.sessions.values()].map(s=>s.accountId)))void this.refreshDevices(account);
   }
 
+  onlineAccounts() {
+    return [...new Set([...this.sessions.values()].map(session => session.accountId))];
+  }
+
   async refreshStickers(account?: string) {
     const recipients = [...this.sessions.values()].filter(session => !account || session.accountId === account);
     await Promise.all(recipients.map(async session => {

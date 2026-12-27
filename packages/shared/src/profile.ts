@@ -241,3 +241,8 @@ export function projectExactDiscovery(
   if (!profile.privacy.isSearchable && !isSelf) return null;
   return { ...projectIdentity(profile), relationship: isSelf ? 'self' : viewer.friendship };
 }
+
+export const discoveryFields = {
+  fuzzy: { label: '模糊匹配', default: true },
+  nicknameSearch: { label: '昵称搜索', default: true },
+} as const;

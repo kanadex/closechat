@@ -157,6 +157,10 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
   }
 
   for (const method of ['GET','POST']) {
+    route(method, ADMIN_EP.communitySchema, wrap(async ({ session, body, ctx }) => {
+      ctx.set('cache-control','no-store');
+      return service.communitySchema(await service.actorFor(session!.accountId),method==='POST'?body:undefined);
+    }));
     route(method, ADMIN_EP.pluginSchema, wrap(async ({ ctx,session, body }) =>
       service.pluginSchema(await service.actorFor(session!.accountId),method==='POST'?body.plugin_id:ctx.query.plugin_id,
         method === 'POST' ? body : undefined)));

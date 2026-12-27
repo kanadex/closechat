@@ -1031,7 +1031,23 @@ check('admin console holds account identity, config drafts and responsive routes
     const operator = store.addAccount({username:'operator',passwordHash,mfaCiphertext:sealMfaCredential(kek,secret,0)});
     store.root = {...store.root,initialized:true,rootAccountId:operator};
     let authTime = Date.now();
+    let applied = false;
+    const schemaPlan = async expected => {
+      const digest = 'a'.repeat(64);
+      if (expected !== undefined) {
+        assert(expected===digest && !applied,'unexpected schema command');
+        applied = true;
+      }
+      return {
+        digest,target:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',checkedAt:Date.now(),blockers:[],
+        tables:[{name:'profile_options',exists:applied,constraints:['PRIMARY KEY (account_id)'],
+          columns:[{name:'account_id',actual:applied?'binary(16)':null,required:applied?true:null,definition:'BINARY(16) NOT NULL'}]}],
+        actions:applied ? [] : [{table:'profile_options',sql:'CREATE TABLE IF NOT EXISTS profile_options (account_id BINARY(16) PRIMARY KEY)'}],
+        applied:expected===undefined?0:1,
+      };
+    };
     const service = new AdminService({environment:command,store,audit,kek,now:()=>authTime,
+      community:schemaPlan,
       adminSecret:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
     const actor = await service.actorFor(operator);
     const avatar = 'data:image/png;base64,'+(await sharp({create:{width:16,height:16,channels:3,background:'blue'}}).png().toBuffer()).toString('base64');
@@ -1086,8 +1102,11 @@ check('admin console holds account identity, config drafts and responsive routes
         const start=Math.floor((now+8*3600000)/86400000)*86400000-8*3600000;
         const days=Array.from({length:30},(_,i)=>({start:start-(29-i)*86400000,active:i?3:0,readers:i?2:0,senders:i?2:0,
           text:i*4,media:i,inbound:i*1200,outbound:i*6000,minutes:i===0?0:i===29?1:1440,incomplete:!i||i===29}));
-        data={timeZone:'Asia/Shanghai',observedAt:now,lastSample:now,weekly:null,monthly:12,days};
+        data={timeZone:'Asia/Shanghai',observedAt:now,lastSample:now,weekly:null,monthly:12,days,
+          flushes:[{at:now-1000,events:128,duration:53}]};
       }
+      else if (path === '/environment/schema') data = request.method()==='GET' ? await service.communitySchema(actor)
+        : await write(path,()=>service.communitySchema(actor,body));
       else if (path === '/environment/document') {
         try { data = command.document(body.draft,true); }
         catch (error) {return route.fulfill({status:400,json:{code:error.message,message:'配置校验失败',data:{fields:error.fields}}});}
@@ -1118,6 +1137,7 @@ check('admin console holds account identity, config drafts and responsive routes
         assert(!Object.hasOwn(body,'password'),'unexpected action password');
         data = await write(path,()=>service.reauth(actor,body));
       }
+      else if (path === '/plugins/logs') data={ready:true,events:[]};
       else if (path === '/audit' && url.searchParams.get('outcome')==='denied') data={events:[],total:0};
       else if (path === '/audit') data={events:[{event_id:'example',request_id:'example-request',action:'configuration.apply',
         outcome:'success',actor_username:actor.username,target_type:'configuration',metadata:{version:'z'.repeat(100)},occurred_at:now}],total:1};
@@ -1245,6 +1265,111 @@ check('admin console holds account identity, config drafts and responsive routes
     await reportErrors.press('Space');
     assert(!(await reportErrors.isChecked()));
     strictEqual(await page.evaluate(()=>localStorage.getItem('closechat.telemetry.chat-web')),null);
+    const dbLink = link('数据库同步');
+    const badge = dbLink.locator('[data-database-attention]');
+    await badge.filter({hasText:/^1$/}).waitFor();
+    const badgeStyle = () => badge.evaluate(node => {
+      const style = getComputedStyle(node);
+      return [style.backgroundColor,style.fontSize,style.height,style.minWidth,style.borderRadius];
+    });
+    const expandedStyle = await badgeStyle();
+    await exerciseSidebar(page,'数据库同步');
+    const navigation = page.getByRole('navigation',{name:'管理导航'});
+    const operations = navigation.getByRole('button',{name:/服务与运维/});
+    async function togglePanel(trigger, animated) {
+      const result = await trigger.evaluate(async button => {
+        const item = button.closest('.fui-AccordionItem');
+        const icon = button.querySelector('.fui-AccordionHeader__expandIcon');
+        const right = icon && button.getBoundingClientRect().right-icon.getBoundingClientRect().right;
+        const before = button.getAttribute('aria-expanded');
+        button.click();
+        const frames = [];
+        for (let i=0; i<5 && !frames.length; i++) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          for (const animation of item.getAnimations({subtree:true})) {
+            const keys = animation.effect.getKeyframes();
+            if (keys.some(key => 'height' in key || 'maxHeight' in key)) {
+              // Fluent's reduced-motion path uses a one millisecond completion.
+              frames.push(animation.effect.getTiming().duration);
+              if (before==='true' && !item.querySelector('.fui-AccordionPanel[inert]')) throw Error('closing panel remains interactive');
+              await animation.finished.catch(()=>{});
+            }
+          }
+        }
+        return {right,before,after:button.getAttribute('aria-expanded'),frames};
+      });
+      assert(result.before!==result.after && result.right!==null && result.right<=24 &&
+        animated===result.frames.some(duration => duration>1),'disclosure motion '+JSON.stringify(result));
+    }
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await togglePanel(operations,true);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await dbLink.waitFor({state:'hidden'});
+    await operations.locator('[data-navigation-badge]').waitFor();
+    assert(await link('用户活跃').isVisible(),'collapsing operations hid an independent group');
+    await button('折叠侧栏').click();
+    await dbLink.locator('[data-navigation-badge="rail"]').waitFor();
+    const railHeights = await navigation.locator('.fui-AccordionHeader').evaluateAll(nodes =>
+      nodes.map(node => node.parentElement.getBoundingClientRect().height));
+    assert(railHeights.join() === '0,13,13,13','unexpected collapsed separators '+JSON.stringify(railHeights));
+    if (process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-admin-rail.png',animations:'disabled'});
+    assert(JSON.stringify(await badgeStyle()) === JSON.stringify(expandedStyle), 'database counter changed style');
+    await button('展开侧栏').click();
+    await operations.locator('[data-navigation-badge]').waitFor();
+    await operations.press('Space');
+    await badge.waitFor();
+    await responsive(320);
+    await page.locator('[data-navigation-badge="shortcut"]').waitFor();
+    await button('打开菜单').click();
+    await badge.waitFor();
+    assert(JSON.stringify(await badgeStyle()) === JSON.stringify(expandedStyle), 'database counter changed style');
+    const snapshot = process.argv.includes('--navigation-preview');
+    const drawer = page.getByRole('dialog',{name:'管理端菜单'});
+    for (const width of [320,430,600]) {
+      await responsive(width);
+      const bounds = await drawer.evaluate(root => {
+        const nav = root.querySelector('nav');
+        const links = Array.from(nav.querySelectorAll('a'));
+        return {
+          drawer: root.clientWidth, nav: nav.clientWidth, overflow: nav.scrollWidth - nav.clientWidth,
+          edges: links.map(el => [el.offsetWidth,el.offsetHeight]),
+        };
+      });
+      assert(bounds.drawer<=width-40 && Math.abs(bounds.drawer-bounds.nav)<=1 && bounds.overflow<=1 &&
+        bounds.edges.length>=10 && bounds.edges.every(([w,h]) => w>=bounds.nav-20 && h>=40),
+        'mobile drawer geometry '+width+' '+JSON.stringify(bounds));
+      if (snapshot && width===430) await page.screenshot({path:'.local/diagnosis-admin-drawer.png',animations:'disabled'});
+    }
+    await dbLink.click();
+    await page.locator('[data-business-table="profile_options"]').getByText('缺失',{exact:true}).waitFor();
+    for (const width of [320,1080]) {
+      await responsive(width);
+      if (snapshot && width===1080) await page.screenshot({path:'.local/diagnosis-admin-database.png',animations:'disabled'});
+      const panels = await page.locator('[data-settings-group="业务库"] > div, [data-business-table] > div').evaluateAll(nodes =>
+        nodes.map(node => {
+          const style = getComputedStyle(node);
+          return [style.backgroundColor,style.borderRadius,style.borderColor,style.paddingLeft].join('|');
+        }));
+      assert(panels.length > 1 && new Set(panels).size === 1, 'inconsistent database panels at '+width);
+      const guidance = await page.locator('[data-sync-guidance] > span').evaluateAll(nodes =>
+        nodes.map(node => node.getBoundingClientRect().left));
+      const buttonBounds = await button('验证并同步 1 项').boundingBox();
+      assert(guidance.length === 2 && guidance.every(x => Math.abs(x-buttonBounds.x)<1),'connection hint alignment at '+width);
+    }
+    const fields = button('字段与约束');
+    await togglePanel(fields,false);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await togglePanel(fields,true);
+    const sql = button('待执行语句（1）');
+    await togglePanel(sql,true);
+    await togglePanel(sql,true);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await button('验证并同步 1 项').click();
+    await confirm('/environment/schema','数据库结构已同步');
+    await page.getByText('结构一致',{exact:true}).waitFor();
+    assert(applied && !await dbLink.locator('[data-database-attention]').count(),'badge not cleared after schema verification');
     await link('用户活跃').click();
     await page.getByText('≥ 3',{exact:true}).waitFor();
     await page.getByRole('slider',{name:'活跃账号每日趋势'}).press('Home');
@@ -1265,6 +1390,17 @@ check('admin console holds account identity, config drafts and responsive routes
     const records=page.getByRole('region',{name:'逐日活跃记录横向滚动'});
     assert(await records.evaluate(el=>el.scrollWidth>el.clientWidth),'activity table not scrollable');
     await responsive(1080);
+    await page.getByText('128 个事件',{exact:true}).waitFor();
+    await page.getByText('提交前处理耗时 53 ms',{exact:true}).waitFor();
+    await link('日志').click();
+    const log=page.getByRole('log',{name:'运行事件'});
+    const batch=log.locator('[data-source="活跃统计"][data-channel="服务端"]');
+    await batch.filter({hasText:'已提交 128 个事件'}).waitFor();
+    await page.getByLabel('筛选日志',{exact:true}).fill('活跃统计');
+    assert((await batch.innerText()).includes('53 ms') && !(await log.locator('[data-channel="审计"]').count()),
+      'activity commit logs did not preserve source and duration');
+    await page.getByLabel('筛选日志',{exact:true}).fill('');
+    await log.locator('[data-channel="审计"]').first().waitFor();
     await button('折叠侧栏').click();
     await button('展开侧栏').click();
     await responsive(320);

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import type { PoolConnection } from 'mysql2/promise';
 import type { DatabaseClient } from './database.ts';
-import { chatMessageExtensionColumns, type TableDefinition } from './schema.ts';
+import { communityTables, chatMessageExtensionColumns, type TableDefinition } from './schema.ts';
 
 export interface ColumnState { type: string; required: boolean }
 export interface TableState {
@@ -122,6 +122,53 @@ export function planSchema(client: DatabaseClient, tables: readonly TableDefinit
   return { actions, blockers };
 }
 
+export async function executeSchemaActions(actions: readonly SchemaAction[], execute: (sql: string) => Promise<void>) {
+  for (const action of actions) await execute(action.sql);
+  return actions.length;
+}
+
+export async function communityCommand(pool: import('mysql2/promise').Pool, expected?: string):
+Promise<import('@closechat/shared/admin').CommunityPlan> {
+  const db = await pool.getConnection();
+  let locked = false;
+  let lock = '';
+  try {
+    const [rows] = await db.query('SELECT DATABASE() name');
+    const name = (rows as {name:string}[])[0]!.name;
+    lock = 'closechat:schema:business:'+name;
+    if (expected !== undefined) {
+      const [result] = await db.query('SELECT GET_LOCK(?,5) acquired',[lock]);
+      locked = Number((result as {acquired:number}[])[0]?.acquired)===1;
+      if (!locked) throw Error('schema_busy');
+    }
+    const inspect = async () => {
+      const snapshot = await readMySqlSchema(db,name);
+      const plan = planSchema('mysql',communityTables,snapshot);
+      const tables = communityTables.map(table => {
+        const live = snapshot.get(table.name);
+        const columns = Object.entries(table.columns).map(([name,definition]) => {
+          const found = live?.columns.get(name);
+          return { name,definition,actual:found?.type ?? null,required:found?.required ?? null };
+        });
+        return { name:table.name,exists:!!live,columns,constraints:table.constraints };
+      });
+      const digest = planDigest({ role:'business', name, tables:communityTables, plan });
+      const target = [digest.slice(0,8),digest.slice(8,12),digest.slice(12,16),digest.slice(16,20),digest.slice(20,32)].join('-');
+      return { ...plan, digest, target, applied:0, tables, checkedAt:Date.now() };
+    };
+    const plan = await inspect();
+    if (expected === undefined) return plan;
+    if (plan.digest!==expected || plan.blockers.length || !plan.actions.length) throw Error('schema_changed');
+    const applied = await executeSchemaActions(plan.actions,async sql => { await db.query(sql); });
+    const remaining = await inspect();
+    if (remaining.actions.length || remaining.blockers.length) throw Error('schema_unfinished');
+    return { ...remaining, applied };
+  } finally {
+    if (locked) await db.query('SELECT RELEASE_LOCK(?)',[lock]).catch(() => db.destroy());
+    db.release();
+  }
+}
+
 /**
  * Extension columns whose absence only costs the feature they carry: text, media and
  * recall keep running, and the affected rows degrade to their own timeline slot.
@@ -175,8 +222,39 @@ export function isPendingPacks(action: SchemaAction): boolean {
   return action.table === 'sticker_pack_libraries' && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
 }
 
+// Every capability is checked against its actual columns, including their types and keys.
+const preferences = communityTables.find(table => table.name === 'profile_options')!;
+const preferenceColumns = (...columns: string[]): TableDefinition[] => [{
+  ...preferences, columns: Object.fromEntries(Object.entries(preferences.columns)
+    .filter(([name]) => name === 'account_id' || name === 'revision' || columns.includes(name))),
+}];
+const requirements = {
+  discovery: preferenceColumns('fuzzy','nickname_search'),
+  scopes: preferenceColumns('details','detail_scopes'),
+  heatmap: preferenceColumns('heatmap'),
+  applications: communityTables.filter(table => table.name === 'friend_applications'),
+  notices: communityTables.filter(table => table.name === 'notice_receipts'),
+  activity: communityTables.filter(table => table.name.startsWith('activity_')),
+};
+
+export function communityCapabilities(snapshot: Snapshot) {
+  function ready(tables: TableDefinition[]) {
+    const plan = planSchema('mysql', tables, snapshot);
+    return !plan.actions.length && !plan.blockers.length;
+  }
+  return {
+    discovery: ready(requirements.discovery), scopes: ready(requirements.scopes),
+    applications: ready(requirements.applications),
+    heatmap: ready(requirements.heatmap), notices: ready(requirements.notices), activity: ready(requirements.activity),
+  };
+}
+
+export function isPendingCommunity(action: SchemaAction): boolean {
+  return communityTables.some(table => table.name === action.table);
+}
+
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
-  if (isPendingPacks(action)) return true;
+  if (isPendingPacks(action) || isPendingCommunity(action)) return true;
   if (isPendingSeen(action)) return true;
   if (isDeferredStickerSetting(action) || isPendingPlugin(action) || isPendingSearch(action) || isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');

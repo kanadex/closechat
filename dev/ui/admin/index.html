@@ -103,20 +103,22 @@ section{container-type:inline-size}
 <dialog id="config-modal"><div id="config-content"></div><form method="dialog"><button>关闭</button></form></dialog>
 <script>
 const $=s=>document.querySelector(s), body=document.body, view=$('article'), dialog=$('dialog')
-const tabs=['仪表盘','用户活跃','用户','邀请码','授权','审计','环境配置']
-const icons=['▦','▥','♙','⊟','◇','≡','⚙']
-const sections=[['工作台',[0,1]],['账号与访问',[2,3,4]],['服务与运维',[6,5]]]
+const tabs=['仪表盘','用户活跃','用户','邀请码','授权','审计','环境配置','数据库同步']
+const icons=['▦','▥','♙','⊟','◇','≡','⚙','▤']
+const sections=[['工作台',[0,1]],['账号与访问',[2,3,4]],['服务与运维',[6,7,5]]]
 const folded=new Set()
+let synced=false
 function disclosure(title,content,open,group=''){
   const toggle='<button class="fold" aria-expanded="'+open+'" data-section="'+group+'">'+title+'</button>'
   return toggle+'<div><div>'+content+'</div></div>'
 }
 function navigation(i){
   const rail=innerWidth>720 && body.classList.contains('rail')
+  const counter=synced?'':'<span class="counter">1</span>'
   $('nav').innerHTML=sections.map(([name,keys])=>{
     const links=keys.map(k=>'<button data-leaf onclick="go('+k+')" title="'+tabs[k]+'" '+(i===k?'aria-current="page"':'')+'>'+
-      '<span aria-hidden="true">'+icons[k]+'</span><span class="name">'+tabs[k]+'</span>'+'</button>').join('')
-    return disclosure(name,links,rail||!folded.has(name),name)
+      '<span aria-hidden="true">'+icons[k]+'</span><span class="name">'+tabs[k]+'</span>'+(k===7?counter:'')+'</button>').join('')
+    return disclosure(name+(keys.includes(7)?counter:''),links,rail||!folded.has(name),name)
   }).join('')
   $('[aria-current="page"]')?.closest('.fold+div')?.previousElementSibling.classList.add('current')
   updateGroups(rail)
@@ -234,6 +236,16 @@ function render(){
     view.innerHTML=card('审计事件',strip(i,['全部','成功','拒绝','失败'])+(empty||!rows.length?'没有符合条件的事件':sheet(['时间','操作与详情','操作者','结果'],rows)))
   }
   if(i===6)showConfig(disabled)
+  if(i===7){
+    const status=synced?'结构一致':'待同步'
+    const guide='<p>请先备份业务库。中断后可重新检查剩余步骤。</p><small>同步使用当前连接，不受未保存的配置影响。</small>'
+    const action='<p><button class="primary" onclick="synced=true;render()"'+disabled+'>模拟复查通过</button></p>'
+    const fields=sheet(['字段','当前结构','目标结构'],[['account_id',synced?'BINARY(16)':'缺失','BINARY(16) NOT NULL'],['revision',synced?'BIGINT':'缺失','BIGINT UNSIGNED']])
+    view.innerHTML=card('业务库',row('服务通知',status,'合成数据')+(synced?'本次模拟已应用 1 项':guide+action)+
+      disclosure('核对计划摘要','<code>示例计划 01</code>',false))+
+      card('表结构与变更',row('服务通知回执','notice_receipts',synced?'已就绪':'待创建')+
+        disclosure('字段与约束',fields,!synced)+(synced?'':disclosure('待执行语句 · 1','<p>新增回执表</p>',false)))
+  }
 }
 let section=0, port='17883', filled=false
 function configAction(action){

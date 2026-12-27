@@ -15,14 +15,14 @@ import {
 import { adminRolesForDisplay, type AdminActor } from '@closechat/shared/admin';
 import { adminApi } from './admin-api.ts';
 import { AppAccordionPanel, AppMenu } from '../surface-motion.tsx';
-import { AvatarView, ThemeToggle, useShellStyles } from '../ui.tsx';
+import { AvatarView, NavigationBadge, ThemeToggle, useShellStyles } from '../ui.tsx';
 import { Link, tabResume, useDocumentTitle, usePath } from '../router.tsx';
 
 export const SIDEBAR_WIDTH = 260;
 export const SIDEBAR_COLLAPSED_WIDTH = 62;
 const COLLAPSE_KEY = 'closechat-admin-nav-collapsed';
 const DESKTOP_QUERY = '(min-width: 721px)';
-const TAB_SEGMENTS = ['overview', 'activity', 'environment', 'users', 'invitations', 'grants', 'audit', 'plugins', 'logs', 'privacy', 'about'] as const;
+const TAB_SEGMENTS = ['overview', 'activity', 'environment', 'database', 'users', 'invitations', 'grants', 'audit', 'plugins', 'logs', 'privacy', 'about'] as const;
 
 export type AdminTab = (typeof TAB_SEGMENTS)[number];
 
@@ -31,12 +31,13 @@ export interface AdminNavItem {
   label: string;
   title: string;
   icon: ReactElement;
+  attention?: { value: number | '!'; description: string };
 }
 
 const sections: { id: string; label: string; icon: ReactElement; keys: AdminTab[] }[] = [
   { id: 'desk', label: '工作台', icon: <GridRegular/>, keys: ['overview','activity'] },
   { id: 'accounts', label: '账号与访问', icon: <PeopleTeamRegular/>, keys: ['users','invitations','grants'] },
-  { id: 'operations', label: '服务与运维', icon: <ServerRegular/>, keys: ['environment','plugins','logs','audit'] },
+  { id: 'operations', label: '服务与运维', icon: <ServerRegular/>, keys: ['environment','database','plugins','logs','audit'] },
   { id: 'preferences', label: '设置', icon: <OptionsRegular/>, keys: ['privacy','about'] },
 ];
 
@@ -138,6 +139,7 @@ const useStyles = makeStyles({
   bar: { display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 12px',
     backgroundColor: tokens.colorNeutralBackground2, borderBottom: '1px solid ' + tokens.colorNeutralStroke2 },
   nowrap: { whiteSpace: 'nowrap', overflow: 'hidden' },
+  shortcut: { position:'relative', flexShrink:0 },
   mobileLabel: { '& > svg': { fontSize: '18px' } },
 });
 
@@ -200,6 +202,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
       <MenuItem icon={<SignOutRegular/>} onClick={onSignOut}>退出登录</MenuItem>
     </MenuList></MenuPopover>
   </AppMenu>;
+  const attention = items.find(item => item.attention)?.attention;
   function links(keys: AdminTab[]) {
     return <div className={local.links}>
       {keys.map(key => {
@@ -211,6 +214,8 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
           <span className={mergeClasses(styles.navLabel, local.nowrap, !desktop && local.mobileLabel)}>
             {item.icon}<span className={labelStyle}>{item.label}</span>
           </span>
+          {item.attention && <NavigationBadge value={item.attention.value} label={item.attention.description}
+            position={rail ? 'rail' : 'inline'} data-database-attention="" />}
         </Link>;
       })}
     </div>;
@@ -223,6 +228,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
         tabResume.save('admin:sections',next);
       }}>
       {sections.map(({id,label,icon,keys},index) => {
+        const pending = !rail && !expanded.includes(id) && items.find(item => item.attention && keys.includes(item.key))?.attention;
         return <AccordionItem value={id} key={id}>
           <div className={mergeClasses(local.groupRow, rail && (index ? local.groupRail : local.firstRail))}
             aria-hidden={rail} ref={node => { if (node) node.inert = rail; }}>
@@ -230,6 +236,7 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
               button={{className: mergeClasses(local.groupButton, keys.includes(tab) && local.current)}}>
               <span className={local.groupTitle}>
                 {label}
+                {pending && <NavigationBadge value={pending.value} label={pending.description}/>}
               </span>
             </AccordionHeader>
           </div>
@@ -252,7 +259,10 @@ export function AdminShell({ actor, items, tab, onSignOut, children }: {
       </div>
       {navigation}<div className={styles.account}>{account}</div>
     </aside> : <div className={local.bar}>
+      <div className={local.shortcut}>
         <Button appearance="subtle" icon={<NavigationRegular/>} aria-label="打开菜单" onClick={() => setDrawer(true)}/>
+        {attention && <NavigationBadge value={attention.value} label={attention.description} position="shortcut" />}
+      </div>
       <Text weight="semibold">CloseChat 管理</Text><div className={styles.spacer}/><ThemeToggle/>{account}
       <OverlayDrawer aria-label="管理端菜单" className={local.drawer} open={drawer} position="start"
         onOpenChange={(_, data) => setDrawer(data.open)}>

@@ -3,7 +3,7 @@
  * events, Redis merges independent workers, and management reads only counts.
  * No account lookup, device list or per-user event log is exposed.
  */
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import type { ActivityDay, DeploymentActivity } from '@closechat/shared/admin';
 import { localDayStart, resolveTimeZone } from '@closechat/shared/time-format';
@@ -93,15 +93,73 @@ export class AccountActivity {
     return bucket;
   }
 
+  private retired = false;
+
+  // A new install must never create an empty v1 day on the reporter's first tick.
+  usePersistentStore() {
+    this.retired = true;
+  }
+
+  private member(account: string) {
+    return createHmac('sha256',this.key).update(account.toLowerCase()).digest('base64url');
+  }
+
+  async archive(redis: Redis, at: number) {
+    if (!this.retired) {
+      if ([...this.pending.values()].some(day=>day.events.size || day.loss)) await this.flush(redis,'handoff',at,[]);
+      this.usePersistentStore();
+    }
+    const batch = redis.pipeline();
+    const today = localDayStart(at);
+    for (let i=29;i>=0;i--) batch.hmget(this.base+'day:'+localDayStart(today,-i),...fields);
+    const result = await batch.exec();
+    if (!result) throw Error('activity_unavailable');
+    const days: ReturnType<typeof parseDay>[] = [];
+    let invalid = 0;
+    for (const [i,[error,values]] of result.entries()) {
+      if (error) throw error;
+      if (!Array.isArray(values) || values.every(value=>value===null)) continue;
+      try { days.push(parseDay(values,localDayStart(today,i-29),at)); }
+      catch { invalid++; }
+    }
+    if (!days.length) return { source:'',days,invalid };
+    // A prefix can exist on several independent Redis servers. Keep a random
+    // source identity there for longer than any v1 key, without changing v1 data.
+    const key = this.base+'archive-source';
+    await redis.set(key,randomUUID(),'EX',62*86400,'NX');
+    const source = await redis.get(key);
+    if (!source || !/^[a-f0-9-]{36}$/.test(source)) throw Error('activity_source');
+    return { source,days,invalid };
+  }
+
+  async membership(redis: Redis, accounts: string[], dates: number[]) {
+    const ids = accounts.map(id=>this.member(id));
+    const batch = redis.pipeline();
+    for (const date of dates) batch.hmget(this.base+'members:'+date,...ids);
+    for (const id of ids) batch.zscore(this.base+'last',id);
+    const result = await batch.exec();
+    if (!result || result.some(([error])=>error)) throw Error('activity_unavailable');
+    return dates.map((date,i)=>{
+      const flags = result[i]![1] as (string|null)[];
+      return ids.map((_,j)=>{
+        const mask = Number(flags[j]);
+        if (mask===1 || mask===2 || mask===3) return mask;
+        return Number(result[dates.length+j]![1])===date ? 4 : 0;
+      });
+    });
+  }
+
   record(account:string, kind:'send'|'read', at=Date.now()) {
+    if (this.retired) return;
     const bucket = this.bucket(localDayStart(at));
-    const id = createHmac('sha256',this.key).update(account.toLowerCase()).digest('base64url');
+    const id = this.member(account);
     const before = bucket.events.get(id) ?? 0;
     if (!before && bucket.events.size >= this.limit) { bucket.loss=true; return; }
     bucket.events.set(id,before | (kind === 'send' ? 1 : 2));
   }
 
   async flush(redis:Redis, instance:string, at:number, hours:readonly Bucket[]) {
+    if (this.retired) return;
     const today = localDayStart(at);
     this.bucket(today);
     const batch = redis.pipeline();
@@ -140,26 +198,26 @@ function count(raw:unknown):number {
   return value;
 }
 
-function parseDay(row:unknown,start:number,at:number) {
+function parseDay(row:unknown,start:number,at:number, historical=false) {
   if (!Array.isArray(row) || row.length!==fields.length) throw Error('activity_invalid');
   const [active,senders,readers,text,media,inbound,outbound,minutes,loss,last] = row.map(count) as
     [number,number,number,number,number,number,number,number,number,number];
   const duration=(localDayStart(start,1)-start)/60_000;
-  if (senders>active || readers>active || active>senders+readers || minutes>duration || loss>1 ||
+  if (senders>active || readers>active || (!historical && active>senders+readers) || minutes>duration || loss>1 ||
       (minutes>0)!==(last>0) || last && (localDayStart(last)!==start || last>at+5000)) throw Error('activity_invalid');
   const expected=Math.min(duration,Math.floor((at-start)/60000)+1);
   const record={start,active,senders,readers,text,media,inbound,outbound,minutes,incomplete:!!loss || minutes<expected};
   return {record,last};
 }
 
-export function readActivity(at:number, rows:unknown[]): DeploymentActivity {
+export function readActivity(at:number, rows:unknown[], archived = new Set<number>()): DeploymentActivity {
   if (rows.length !== 33) throw Error('activity_invalid');
   const today = localDayStart(at);
   let lastSample:number|null = null;
   const days = rows.slice(0,30).map((row,i):ActivityDay=>{
     const start=localDayStart(today,i-29);
     try {
-      const {record,last}=parseDay(row,start,at);
+      const {record,last}=parseDay(row,start,at,archived.has(start));
       if (last) lastSample=last;
       return record;
     } catch {
@@ -184,11 +242,68 @@ export function readActivity(at:number, rows:unknown[]): DeploymentActivity {
   return {timeZone,observedAt:at,lastSample,days,weekly:conflict?null:weekly,monthly:conflict?null:monthly};
 }
 
-export function activityReport(redis:Redis,prefix:string) {
+type Business = import('mysql2/promise').Pool;
+type Row = import('mysql2/promise').RowDataPacket;
+
+export async function persistentReport(pool: Business, now: number) {
+  const today = localDayStart(now);
+  const [rows] = await pool.execute<Row[]>(`SELECT day_ms,active,senders,readers,text_count,media_count,inbound,outbound,
+    samples,last_sample,latest,attachments,read_count,added,removed,minutes,estimate,sketch_seen
+    FROM activity_totals WHERE zone=? AND day_ms BETWEEN ? AND ?`,[timeZone,localDayStart(today,-29),today]);
+  const [archives] = await pool.execute<Row[]>(`SELECT day_ms, MAX(active) active, MAX(senders) senders, MAX(readers) readers,
+    MAX(text_count) text_count, MAX(media_count) media_count, MAX(inbound) inbound, MAX(outbound) outbound,
+    MAX(samples) samples, MAX(last_sample) last_sample
+    FROM activity_history WHERE zone=? AND day_ms BETWEEN ? AND ? GROUP BY day_ms`,[timeZone,localDayStart(today,-29),today]);
+  if (!rows.length && !archives.length) return;
+  const archived = new Map(archives.map(row=>[Number(row.day_ms),row]));
+  const byDate = new Map(rows.map(row => [Number(row.day_ms),row]));
+  const input: unknown[] = [];
+  for (let i=29; i>=0; i--) {
+    const date = localDayStart(today,-i);
+    const row = byDate.get(date);
+    const older = archived.get(date);
+    const floor = (key:string) => Math.max(count(row?.[key] ?? null),count(older?.[key] ?? null));
+    input.push(['active','senders','readers','text_count','media_count','inbound','outbound','samples'].map(floor)
+      .concat(older ? 1 : 0, floor('last_sample')));
+  }
+  for (const length of [1,7,30]) {
+    input.push(rows.reduce((sum,row) => Number(row.day_ms)>=localDayStart(today,1-length) ? sum+count(row.latest) : sum,0));
+  }
+  const report = readActivity(now,input,new Set(archived.keys()));
+  if (archives.length) {
+    report.monthly=null;
+    if (report.days.slice(-7).some(day=>archived.has(day.start))) report.weekly=null;
+  }
+  for (const item of report.days) {
+    if (archived.has(item.start)) item.historical=true;
+    const row = byDate.get(item.start);
+    if (!row || item.invalid) continue;
+    item.extra = { attachments: count(row.attachments), reads: count(row.read_count), added: count(row.added),
+      removed: count(row.removed), minutes: count(row.minutes),
+      estimate: count(row.sketch_seen)===item.active ? count(row.estimate) : null };
+  }
+  const [logs] = await pool.execute<Row[]>(`SELECT at_ms,events,duration_ms FROM activity_flushes
+    WHERE zone=? ORDER BY at_ms DESC LIMIT 20`, [timeZone]);
+  report.flushes = logs.map(row => ({at:count(row.at_ms), events:count(row.events), duration:count(row.duration_ms)}));
+  return report;
+}
+
+export function activityReport(redis:Redis,prefix:string,pool?:Business) {
   const base=activityNamespace(prefix);
   let cached:{at:number; result:Promise<DeploymentActivity>} | undefined;
   let lastGood:DeploymentActivity|undefined;
   async function query(now:number) {
+    if (pool) {
+      try {
+        const report = await persistentReport(pool,now);
+        if (report) {
+          if (!lastGood || lastGood.observedAt<=now) lastGood=report;
+          return report;
+        }
+      } catch (error) {
+        if ((error as {code?:string}).code!=='ER_NO_SUCH_TABLE') throw error;
+      }
+    }
     if (redis.status!=='ready') throw Error('activity_unavailable');
     const today=localDayStart(now);
     const batch=redis.multi();

@@ -5,6 +5,9 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { createPool } from 'mysql2/promise';
 import { runSchemaCommand } from '../src/schema-cli.ts';
+import { communityCapabilities, communityCommand, readMySqlSchema } from '../src/schema-reconcile.ts';
+import { drainActivity, mergeSketch, recordDelta } from '../src/activity/persistence.ts';
+import { persistentReport } from '../src/activity/accounts.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -111,6 +114,16 @@ test('schema source is replayable and supports registration transactions', async
       assert.ok(digest);
       return run(['sync', '--digest=' + digest]);
     };
+    await t.test('reviewed business extensions converge before the main installer runs', async () => {
+      const plan = await communityCommand(pools[0]!);
+      assert.deepEqual(plan.blockers,[]);
+      if (plan.actions.length) {
+        await assert.rejects(communityCommand(pools[0]!,'stale'),/schema_changed/);
+        assert.equal((await communityCommand(pools[0]!,plan.digest)).applied,plan.actions.length);
+        await assert.rejects(communityCommand(pools[0]!,plan.digest),/schema_changed/);
+      }
+      assert.deepEqual((await communityCommand(pools[0]!)).actions,[]);
+    });
     await apply();
     assert.match(await apply(), /applied=0 /);
     const business = pools[0]!;
@@ -245,6 +258,41 @@ test('schema source is replayable and supports registration transactions', async
       const pluginStoreDirectory=join(cwd,'plugins');
       const packageStore=new PluginPackageStore(pluginStoreDirectory);
       const store = new MySqlChatStore(business, pools[1]!, key, key,packageStore,new MediaStorage(new LocalMediaStore(join(cwd,'bucket-root'))));
+      const snapshot = await readMySqlSchema(business, 'closechat_test');
+      const full = communityCapabilities(snapshot);
+      assert.deepEqual(full, {discovery:true, scopes:true, heatmap:true, notices:true, activity:true, applications:true});
+      store.activityReady = full.activity;
+      await mediaTest.test('durable activity survives independent hot caches, retries and rollback',async () => {
+        const db = await business.getConnection();
+        const now = Date.now();
+        const writer = randomUUID();
+        const sample = {hours:[{start:now,inbound:2,outbound:7}],accounts:[owner,peer]};
+        const day = new Date(now).setHours(0,0,0,0);
+        await drainActivity(business,writer,now);
+        const base = (await persistentReport(business,now))?.days.at(-1);
+        try {
+          await db.beginTransaction();
+          await recordDelta(db,owner,now,{text_count:900});
+          await db.rollback();
+          await recordDelta(db,owner,now,{text_count:2});
+          const first = await drainActivity(business,writer,now,sample);
+          assert.equal(first?.count,1);
+          await mergeSketch(business,redis,randomUUID(),key,day,first!.sketch.get(day)!);
+          await recordDelta(db,owner,now,{read_count:3});
+          await recordDelta(db,peer,now,{media_count:1,attachments:2});
+          const second = await drainActivity(business,writer,now,sample);
+          assert.equal(second?.count,2);
+          await mergeSketch(business,redis,randomUUID(),key,day,second!.sketch.get(day)!);
+          assert.equal((await drainActivity(business,writer,now,sample))?.count,0);
+          const today = (await persistentReport(business,now))!.days.at(-1)!;
+          assert.equal(today.active,(base?.active??0)+2);
+          assert.equal(today.text,(base?.text??0)+2);
+          assert.equal(today.inbound,(base?.inbound??0)+2);
+          assert.equal(today.extra?.minutes,(base?.extra?.minutes??0)+2);
+          assert.equal(today.extra?.reads,(base?.extra?.reads??0)+3);
+          assert.ok(today.extra?.estimate);
+        } finally { db.release(); }
+      });
       const sessions = new ChatSessions(key, Buffer.alloc(32, 34).toString('base64url'));
       await mediaTest.test('concurrent first logins in the same index gap keep independent sessions', async () => {
         // Adjacent fresh keys force unrelated devices into the same empty index

@@ -796,7 +796,9 @@ export function LogPanel({admin}:{admin?:typeof adminApi}) {
       if(updating)return;
       updating=true;
       try{
-        const [audit,server]=await Promise.allSettled([admin.audit({limit:100}),admin.pluginLogs()]);
+        const [audit,server,activity]=await Promise.allSettled([
+          admin.audit({limit:100}), admin.pluginLogs(), admin.engagement(),
+        ]);
         if(!live)return;
         const audited:DisplayLog[]=audit.status==='fulfilled'?audit.value.events.map(e=>{
           const op=e.metadata.operation;
@@ -806,9 +808,16 @@ export function LogPanel({admin}:{admin?:typeof adminApi}) {
             channel:'审计',message:[e.action,operation,e.outcome,
               e.request_id?'#'+e.request_id.slice(0,12):''].filter(Boolean).join('　')};
         }):[];
-        if(server.status==='fulfilled'||audit.status==='fulfilled')
-          setRemote([...(server.status==='fulfilled'?server.value.events.map(e=>({...e,channel:'服务端'})):[]),...audited]);
-        setFailed(audit.status==='rejected'||server.status==='rejected');
+        const batches:DisplayLog[]=activity.status==='fulfilled'
+          ? (activity.value.flushes ?? []).map(row=>({
+            at:row.at, source:'活跃统计', channel:'服务端', level:'info',
+            message:'已提交 '+row.events+' 个事件　提交前处理耗时 '+row.duration+' ms',
+          })) : [];
+        if(server.status==='fulfilled'||audit.status==='fulfilled'||activity.status==='fulfilled') {
+          const services=server.status==='fulfilled'?server.value.events.map(e=>({...e,channel:'服务端'})):[];
+          setRemote([...services,...audited,...batches]);
+        }
+        setFailed(audit.status==='rejected'||server.status==='rejected'||activity.status==='rejected'||!!activity.value.stale);
       }catch{if(live)setFailed(true);}
       finally{updating=false;}
     };

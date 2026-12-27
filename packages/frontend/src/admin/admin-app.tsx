@@ -16,13 +16,13 @@ import { TelemetrySettings } from '../telemetry-settings.tsx';
 import { EnvironmentPage, type ConfigSession } from './environment.tsx';
 import { ActivityPage } from './activity.tsx';
 import { OverviewPage } from './overview.tsx';
-import { InfoRegular, ShieldLockRegular, BoardRegular, DataTrendingRegular, SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
+import { DatabaseRegular, InfoRegular, ShieldLockRegular, BoardRegular, DataTrendingRegular, SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
 import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
 import { ServerClock, TotpSetup } from './totp-setup.tsx';
 import { PageHeader, SettingsBody, AuthLayout, ThemeToggle, CredentialInput, FormError } from '../ui.tsx';
-import { PluginDatabasePage } from './plugin-storage.tsx';
+import { PluginDatabasePage, DatabasePage, useDatabasePlan } from './plugin-storage.tsx';
 import { useActionToken } from './reauth.tsx';
 import { navigate, tabResume, useDocumentTitle, usePath } from '../router.tsx';
 import { UsersPage, InvitationsPage, GrantsPage, AuditPage } from './console-pages.tsx';
@@ -35,6 +35,7 @@ const NAV_ITEMS: AdminNavItem[] = [
   { key: 'overview', label: '仪表盘', title: '仪表盘', icon: <BoardRegular/> },
   { key: 'activity', label: '用户活跃', title: '用户活跃', icon: <DataTrendingRegular/> },
   { key: 'environment', label: '环境配置', title: '环境配置', icon: <SettingsRegular/> },
+  { key:'database', label:'数据库同步', title:'数据库同步', icon:<DatabaseRegular/> },
   { key: 'users', label: '用户', title: '用户管理', icon: <PeopleRegular /> },
   { key: 'invitations', label: '邀请码', title: '邀请码管理', icon: <TicketDiagonalRegular /> },
   { key: 'grants', label: '授权', title: '授权管理', icon: <ShieldCheckmarkRegular /> },
@@ -62,9 +63,12 @@ export function AdminApp() {
   const approval = useActionToken(actor);
   useEffect(() => tabResume.visit(actor?.account_id,path),[actor,path]);
   const [configSession,setConfigSession] = useState<ConfigSession>({saved:null});
+  const database = useDatabasePlan(actor?.is_root ? actor.account_id : undefined,tabFromPath(pathname)==='database');
   const items = NAV_ITEMS.filter(item => actor && (actor.is_root || (
+    item.key !== 'database' &&
     (item.key !== 'environment' || can(actor.role,'configuration.read')) &&
-    (item.key !== 'grants' || can(actor.role,'grants.read')))));
+    (item.key !== 'grants' || can(actor.role,'grants.read'))))).map(item =>
+      item.key==='database' && database.attention ? { ...item, attention: database.attention } : item);
   const current = items.find(item => item.key === tabFromPath(pathname));
   const tab: AdminTab = current?.key ?? 'overview';
   useEffect(() => {
@@ -123,6 +127,7 @@ export function AdminApp() {
           {tab === 'activity' && <ActivityPage/>}
           {tab === 'overview' && <OverviewPage actor={actor} base={adminBasePath(pathname)}/>}
           {tab === 'environment' && <EnvironmentPage actor={actor} session={configSession}/>}
+          {tab === 'database' && actor.is_root && <DatabasePage state={database} ask={approval.ask}/>}
           {['users','invitations','grants','audit'].includes(tab) && <PageHeader title={current?.title}/>}
           {tab === 'plugins' ? <PluginCenter path={pathname} base={tabHref(adminBasePath(pathname),'plugins')}
             admin={{ actor, api:adminApi, ask:approval.ask, storage:(ready,bundle)=>

@@ -8,6 +8,7 @@ import { ADMIN_API_BASE,ADMIN_SESSION_COOKIE } from '@closechat/shared/admin';
 import { cookieValue } from './admin-app.ts';
 import { deviceBus,listDevices,terminateDevice } from '../devices.ts';
 import { chatMonitor } from '../activity/telemetry.ts';
+import { communityCommand } from '../schema-reconcile.ts';
 import { activityReport } from '../activity/accounts.ts';
 import { RedisPresence } from '../presence.ts';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -115,6 +116,7 @@ async function main(): Promise<void> {
   const catalog=catalogBus(redis,prefix);
   const bus=deviceBus(redis,prefix,account=>events.notify(account));
   const service = new AdminService({
+    community: digest => communityCommand(business,digest),
     devices:{
       list:account=>listDevices(business,account,(a,d)=>presence.deviceStatus(a,d)),
       revoke:(account,id)=>terminateDevice(business,account,id),
@@ -127,7 +129,7 @@ async function main(): Promise<void> {
       'Redis':async()=>redis.status==='ready' && (await redis.ping())==='PONG',
     }),
     chat: chatMonitor(redis,prefix),
-    engagement: activityReport(redis,prefix),
+    engagement: activityReport(redis,prefix,business),
     overview: include => store.overview(include),
     activity: now => auditStore.activity(now),
     limiterMode: () => limiter.currentMode === 'memory' ? 'memory' : redis.status === 'ready' ? 'redis' : 'unavailable',
