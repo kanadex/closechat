@@ -1,27 +1,28 @@
 /*
  * The compact card and the global profile use the same visibility projection.
- * Only the full profile asks for activity. Day details are projected by the server.
+ * Only the full profile asks for activity. Activity details are projected by the server.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Textarea,
-  MenuItem, MenuList, MenuPopover, MenuTrigger, PopoverSurface, Text, Tooltip, makeStyles, tokens,
+  MenuItem, MenuList, MenuPopover, MenuTrigger, PopoverSurface, Text, Tooltip, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
 import {
-  AttachRegular, BookOpenRegular, CalendarLtrRegular, ChatRegular, ClockRegular, DeleteRegular, HistoryRegular,
+  ArrowPreviousRegular, AttachRegular, BookOpenRegular, CalendarLtrRegular, ChatRegular, ClockRegular, DeleteRegular, HistoryRegular,
   LockClosedRegular, LocationRegular, MoreHorizontalRegular, PersonAddRegular, PersonDeleteRegular, PersonRegular,
 } from '@fluentui/react-icons';
-import { requestDays, verificationLimit, type ActivityCalendar, type ActivityTarget, type FriendAction } from '@closechat/shared/profile';
+import { requestDays, verificationLimit, type ActivityCalendar, type ActivitySlice, type ActivityTarget, type FriendAction } from '@closechat/shared/profile';
 import { useDocumentTitle, navigate, currentPath, tabResume } from '../router.tsx';
 import { api, describeError, type Conversation, type ProfileView, type UserProfile } from '../api.ts';
 import { useAppToast } from '../feedback.tsx';
 import { conversationsStore, friendsStore, sessionStore, upsertConversation, useStore } from '../stores.ts';
-import { currentDeviceKey, directory, friendAction, openConversation, openProfileView } from '../secure-projection.ts';
+import { currentDeviceKey, friendAction, openConversation, openProfileView } from '../secure-projection.ts';
 import { AppDialog, AppDisclosure, AppPopover, AppMenu, ChoiceMenu } from '../surface-motion.tsx';
-import { AvatarView, ConfirmDialog, ErrorState, LoadingState, PageHeader, PresenceBadge, SettingsBody, SettingsGroup } from '../ui.tsx';
+import { AvatarView, ConfirmDialog, ErrorState, LoadingState, PageHeader, PageSpinner, PresenceBadge, SettingsBody, SettingsGroup, useSettingsStyles } from '../ui.tsx';
 import { desktopLayout } from '../ui-preferences/layout.ts';
 import { profileHref, profileUsername } from '../route-path.ts';
 import { formatJoined } from '../format.ts';
+import { useActivityTimeline } from './activity-timeline.ts';
 export { profileHref, profileUsername };
 
 const useStyles = makeStyles({
@@ -30,8 +31,11 @@ const useStyles = makeStyles({
     marginBlock: tokens.spacingVerticalS + ' ' + tokens.spacingVerticalL, overflowWrap: 'anywhere' },
   pop: { width: 'min(360px, 90vw)', maxHeight: 'min(540px, 85dvh)', overflowY: 'auto',
     borderRadius: '18px', padding: '20px', boxSizing: 'border-box', backgroundColor: tokens.colorNeutralBackground2 },
-  header: { display: 'flex', alignItems: 'center', gap: '18px', overflowWrap: 'anywhere', minWidth: 0 },
-  identity: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0, alignItems: 'inherit' },
+  header: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalL, minWidth: 0 },
+  identity: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0,
+    maxWidth: '100%', overflowWrap: 'anywhere', gap: tokens.spacingVerticalXXS },
+  centerIdentity: { alignItems: 'center', gap: 0, '& > h1': { margin: 0 } },
+  pagePresence: { marginTop: tokens.spacingVerticalS },
   profile: {
     display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center',
     gap: tokens.spacingVerticalM, paddingBlock: tokens.spacingVerticalL, overflowWrap: 'anywhere',
@@ -42,8 +46,6 @@ const useStyles = makeStyles({
     },
     '@media (max-width: 600px)': { paddingBlock: tokens.spacingVerticalS },
   },
-  profileName: { margin: 0, maxWidth: '100%', fontSize: tokens.fontSizeBase600,
-    lineHeight: tokens.lineHeightBase600, fontWeight: tokens.fontWeightSemibold },
   profileMeta: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center',
     columnGap: tokens.spacingHorizontalL, rowGap: tokens.spacingVerticalXS, maxWidth: '100%',
     color: tokens.colorNeutralForeground3, '&:empty': { display: 'none' } },
@@ -53,22 +55,63 @@ const useStyles = makeStyles({
     flexWrap: 'wrap', marginBlock: tokens.spacingVerticalXS,
     '& > button:not([aria-haspopup])': { flexGrow: 1 } },
   handle: { color: tokens.colorNeutralForeground3 },
+  info: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalM },
   detail: { display: 'flex', alignItems: 'center', gap: '6px', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap',
-    minWidth: 0, maxWidth: '100%', marginBlock: '10px', '& > svg': {flexShrink: 0} },
+    minWidth: 0, maxWidth: '100%', '& > svg': {flexShrink: 0} },
   facts: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: '16px', rowGap: '4px',
-    marginBlock: '12px', color: tokens.colorNeutralForeground2, '& > span': {whiteSpace: 'nowrap'} },
-  centered: { justifyContent: 'center', marginBlock: 0 },
+    color: tokens.colorNeutralForeground2, '& > span': {whiteSpace: 'nowrap'} },
+  centered: { justifyContent: 'center' },
   actions: { display: 'flex', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '16px' },
-  footer: { padding: '12px 16px max(12px, env(safe-area-inset-bottom))', borderTop: '1px solid '+tokens.colorNeutralStroke3,
-    display: 'flex', justifyContent: 'center', gap: '8px' },
-  avatar: { padding: 0, border: 'none', borderRadius: tokens.borderRadiusCircular, cursor: 'pointer', backgroundColor: 'transparent' },
+  footer: { flexShrink: 0, borderTop: '1px solid '+tokens.colorNeutralStroke3 },
+  footerActions: { paddingBlock: '12px max(12px, env(safe-area-inset-bottom))',
+    display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS,
+    '& > button': { flexGrow: 1 } },
+  avatar: { display: 'flex', flexShrink: 0, padding: 0, border: 'none', borderRadius: tokens.borderRadiusCircular,
+    cursor: 'pointer', backgroundColor: 'transparent' },
   danger: { color: tokens.colorPaletteRedForeground1 },
   heat: { position: 'relative', overflowX: 'auto', padding: '4px 2px 12px', minWidth: 0 },
   graph: { display: 'grid', gridTemplateRows: '20px repeat(7, 12px)', gridAutoColumns: '12px', gap: '3px', width: 'max-content' },
   tile: { border: 0, borderRadius: '3px', width: '12px', height: '12px', padding: 0,
     ':enabled': { cursor: 'pointer' }, ':hover': { outline: '1px solid '+tokens.colorNeutralForeground2 },
-    '&[aria-pressed=true]': { outline: '2px solid '+tokens.colorNeutralForeground1 } },
+    '&[data-outside=true]:not(:hover):not(:focus-visible)': { opacity: 0.55 },
+    '&[data-boundary=true]': { outline: '2px solid '+tokens.colorNeutralForeground1 } },
   line: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between', flexWrap: 'wrap' },
+  period: { contentVisibility: 'auto', containIntrinsicSize: 'auto 160px' },
+  periodHeading: { margin: 0, textWrap: 'balance' },
+  wholeMonth: { flexShrink: 0, whiteSpace: 'nowrap' },
+  calendarHeader: {
+    display:'grid', gridTemplateColumns:'auto minmax(0,1fr) auto', alignItems:'center',
+    columnGap:tokens.spacingHorizontalM, rowGap:tokens.spacingVerticalS,
+    paddingBottom:tokens.spacingVerticalM, borderBottom:'1px solid '+tokens.colorNeutralStroke3,
+    '@container setting-group (max-width: 520px)': { gridTemplateColumns:'1fr auto' },
+    '@container setting-group (max-width: 274px)': { gridTemplateColumns:'1fr', justifyItems:'start' },
+  },
+  summary: {
+    color:tokens.colorNeutralForeground2,
+    '@container setting-group (max-width: 520px)': { gridRow:2, gridColumn:'1 / -1' },
+  },
+  selection: {
+    display:'inline-flex', alignItems:'center', padding:tokens.spacingHorizontalXXS, gap:tokens.spacingHorizontalXXS,
+    backgroundColor:tokens.colorNeutralBackground3, borderRadius:tokens.borderRadiusLarge,
+    '& > button': { minWidth:0, paddingInline:tokens.spacingHorizontalS, minHeight:'28px',
+      whiteSpace:'nowrap', color:tokens.colorNeutralForeground2, borderRadius:tokens.borderRadiusMedium },
+    '& > button[aria-pressed=true]': { backgroundColor:tokens.colorNeutralBackground1,
+      color:tokens.colorBrandForeground1, boxShadow:tokens.shadow2 },
+  },
+  legend: { display:'flex', alignItems:'center', gap:tokens.spacingHorizontalXS, color:tokens.colorNeutralForeground3 },
+  more: {
+    display:'flex', marginTop:tokens.spacingVerticalL, borderRadius:tokens.borderRadiusMedium,
+    border:'1px solid '+tokens.colorNeutralStroke2,
+    '& > button': {
+      minHeight:'34px', color:tokens.colorBrandForegroundLink, fontSize:tokens.fontSizeBase200,
+      ':hover': { color:tokens.colorBrandForegroundLinkHover, backgroundColor:tokens.colorSubtleBackgroundHover },
+    },
+    '& > button:first-child': { flexGrow:1 },
+    '& > button:not(:first-child)': {
+      borderInlineStartWidth:'1px', borderInlineStartStyle:'solid',
+      borderInlineStartColor:tokens.colorNeutralStroke2, borderRadius:0,
+    },
+  },
   dayTitle: { display:'flex', alignItems:'center', gap:'12px', marginBlock:'22px 12px',
     '::after': { content:'""', flexGrow:1, height:'1px', backgroundColor:tokens.colorNeutralStroke2 } },
   timeline: { listStyleType:'none', margin:0, padding:'0 0 0 14px',
@@ -145,12 +188,12 @@ function activityLabel(field: typeof activityKinds[number]['field'], name: strin
   }
 }
 
-function ActivityTimeline({ detail }: { detail: NonNullable<ActivityCalendar['detail']> }) {
+const ActivityTimeline = memo(function ActivityTimeline({ detail, byId }: {
+  detail: Detail; byId: ReadonlyMap<string, Conversation>;
+}) {
   const styles = useStyles();
-  const conversations = useStore(conversationsStore).conversations;
   const {identity, profile} = useStore(sessionStore);
   const viewer = profile?.account_id === identity?.account_id ? profile : null;
-  const byId = new Map(conversations.map(row=>[row.conversation_id,row]));
   const { own } = detail;
   const blocks = activityKinds.map(({field,title,unit,Icon})=>{
     const rows = detail.conversations.filter(item=>item[field]>0).sort((a,b)=>b[field]-a[field]);
@@ -199,53 +242,56 @@ function ActivityTimeline({ detail }: { detail: NonNullable<ActivityCalendar['de
     {detail.privateCount} 次私有活动
   </li>);
   return blocks.length ? <ol className={styles.timeline}>{blocks}</ol>
-    : <Text className={styles.handle}>当天暂无活动记录</Text>;
-}
+    : <Text className={styles.handle}>{detail.month ? '该月暂无活动记录'
+      : detail.date===detail.endDate ? '当天暂无活动记录' : '所选时段暂无活动记录'}</Text>;
+});
 
 function activityDate(date: string) {
   const [year, month, day] = date.split('-').map(Number);
   return `${year}年${month}月${day}日`;
 }
 
-function Contributions({ username }: { username: string }) {
+function monthName(month: string) {
+  return month.slice(0,4)+'年'+Number(month.slice(5))+'月';
+}
+
+type Detail = NonNullable<ActivityCalendar['detail']>;
+function periodName(detail: Detail) {
+  if (detail.month) return monthName(detail.month);
+  const start = activityDate(detail.date);
+  const end = detail.endDate;
+  if (!end || detail.date===end) return start;
+  const sameYear = detail.date.slice(0,4)===end.slice(0,4);
+  const sameMonth = detail.date.slice(0,7)===end.slice(0,7);
+  const suffix = sameMonth ? Number(end.slice(8))+'日'
+    : sameYear ? Number(end.slice(5,7))+'月'+Number(end.slice(8))+'日' : activityDate(end);
+  return start+'至'+suffix;
+}
+
+const colors = [tokens.colorNeutralBackground5,...[26,50,75,100].map(percent=>
+  'color-mix(in srgb, '+tokens.colorBrandBackground+' '+percent+'%, '+tokens.colorNeutralBackground5+')')];
+
+const ActivityGrid = memo(function ActivityGrid({ data, head, picking, anchor, choose }: {
+  data: ActivityCalendar; head: Detail; picking: boolean; anchor: string | undefined;
+  choose: (date: string, extend: boolean) => void;
+}) {
   const styles = useStyles();
-  const [year,setYear] = useState(new Date().getFullYear());
-  const [selected,select] = useState<string>();
-  const [data,setData] = useState<ActivityCalendar>();
-  const [error,setError] = useState('');
-  const [retry,refresh] = useState(0);
-  const changed = useStore(friendsStore).revision;
+  const { year } = data;
+  const latest = Number(data.today.slice(0,4));
   const grid = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    let current = true;
-    setError('');
-    void directory<ActivityCalendar>({action:'activity',username,year,day:selected}).then(value => {
-      if (!current) return;
-      setData(value);
-      if (year>Number(value.today.slice(0,4))) setYear(Number(value.today.slice(0,4)));
-      else if (!selected && value.days.length && !value.detail) select(value.days.at(-1)?.date);
-    }).catch(reason => { if (current) { setData(undefined); setError(describeError(reason)); } });
-    return () => { current = false; };
-  },[year,selected,username,retry,changed]);
   useEffect(()=>{
     const view=grid.current;
-    if (!view || !data || data.year!==year) return;
-    const tile=view.querySelector<HTMLElement>('[aria-pressed="true"]');
-    if (tile) view.scrollLeft=tile.offsetLeft-view.clientWidth/2;
-  },[data?.year,year]);
-  if (error) return <ErrorState message={error} onRetry={() => refresh(n => n+1)}/>;
-  if (data?.hidden) return null;
-  if (!data || year!==data.year) return <LoadingState label="正在加载活动"/>;
-  const latest = Number(data.today.slice(0,4));
-  const years = Array.from({length: Math.max(1, latest-data.firstYear+1)}, (_,i) => ({ value: String(latest-i), label: latest-i+' 年' }));
+    const tile=view?.querySelector<HTMLElement>('[tabindex="0"]');
+    if (view && tile) view.scrollLeft=tile.offsetLeft-view.clientWidth/2;
+  },[data]);
   const first = Date.UTC(year,0,1);
   const offset = (new Date(first).getUTCDay()+6)%7;
   const days = new Map(data.days.map(day => [day.date,day]));
-  const total = data.days.reduce((sum,item)=>sum+item.count,0);
-  const chosen = selected ?? data.days.at(-1)?.date ?? (latest===year ? data.today : year+'-12-31');
-  const detail = data.detail?.date===chosen ? data.detail : undefined;
-  const colors = [tokens.colorNeutralBackground5,...[26,50,75,100].map(percent=>
-    'color-mix(in srgb, '+tokens.colorBrandBackground+' '+percent+'%, '+tokens.colorNeutralBackground5+')')];
+  const lastDay = latest===year ? data.today : year+'-12-31';
+  const start = head.rangeStart ?? head.date;
+  const range = !picking && !head.month && start!==head.endDate;
+  const cursor = (picking && anchor) || (!head.month && start) || lastDay;
+  const focus = cursor.startsWith(year+'-') ? cursor : head.endDate?.startsWith(year+'-') ? head.endDate : lastDay;
   const cells = [];
   for (let i=0; first+i*86400000<Date.UTC(year+1,0,1); i++) {
     const date = new Date(first+i*86400000).toISOString().slice(0,10);
@@ -256,9 +302,11 @@ function Contributions({ username }: { username: string }) {
       style={{gridColumn: column+' / span 3',gridRow: 1}}>{Number(date.slice(5,7))} 月</Text>);
     if (date>data.today) continue;
     const tip = activityDate(date) + (item ? (item.partial ? '至少有 ' : '有 ') + item.count + ' 次活动' : '没有活动');
+    const selected = picking ? anchor===date : !head.month && date>=start && date<=head.endDate!;
+    const boundary = selected && (picking || date===start || date===head.endDate);
     cells.push(<Tooltip key={date} content={tip} relationship="description" positioning="above" withArrow>
-      <button type="button" className={styles.tile} aria-pressed={chosen===date} aria-label={tip}
-        tabIndex={chosen===date ? 0 : -1} data-day={i}
+      <button type="button" className={styles.tile} aria-pressed={selected} data-boundary={boundary} data-outside={range && !selected} aria-label={tip}
+        tabIndex={focus===date ? 0 : -1} data-day={i}
         style={{gridColumn:column,gridRow:row,backgroundColor:colors[item?.level ?? 0]}}
         onKeyDown={event=>{
           const delta = ({ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1} as Record<string,number>)[event.key];
@@ -266,30 +314,118 @@ function Contributions({ username }: { username: string }) {
           event.preventDefault();
           grid.current?.querySelector<HTMLButtonElement>('[data-day="'+(i+delta)+'"]')?.focus();
         }}
-        onClick={()=>select(date)}/>
+        onClick={event=>choose(date,event.shiftKey)}/>
     </Tooltip>);
   }
+  return <div ref={grid} className={styles.heat}>
+    <div className={styles.graph} data-activity-calendar>{cells}</div>
+  </div>;
+});
+
+function Contributions({ username }: { username: string }) {
+  const revision = useStore(friendsStore).revision;
+  const identity = useStore(sessionStore).identity;
+  return <ActivityPanel key={identity?.session_id+':'+revision} username={username}/>;
+}
+
+function ActivityPanel({ username }: { username: string }) {
+  const styles = useStyles();
+  const { calendar:data,pages,select,changeYear,append,busy,error,retry } = useActivityTimeline(username);
+  const [anchor,setAnchor] = useState<string>();
+  const [picking,setPicking] = useState(false);
+  const conversations = useStore(conversationsStore).conversations;
+  const byId = useMemo(()=>new Map(conversations.map(row=>[row.conversation_id,row])),[conversations]);
+  const choose = useCallback((date: string, extend: boolean) => {
+    if (picking && !anchor) {
+      setAnchor(date);
+      return;
+    }
+    const other = (picking || extend) && anchor ? anchor : date;
+    const [from,to] = date<other ? [date,other] : [other,date];
+    setPicking(false);
+    setAnchor(other);
+    select({from,to});
+  },[anchor,picking,select]);
+  if (data?.hidden) return null;
+  if (!data?.detail) return error ? <ErrorState message={error} onRetry={retry}/> : <PageSpinner/>;
+  const year = data.year;
+  const head = pages[0] ?? data.detail;
+  const tail = pages.at(-1) ?? head;
+  const previous = tail.previous;
+  const jump = tail.previousActiveMonth;
+  function showPeriod(window: ActivitySlice) {
+    setPicking(false);
+    setAnchor(undefined);
+    select(window);
+  }
+  const latest = Number(data.today.slice(0,4));
+  const years = Array.from({length: latest-Math.min(year,data.firstYear,latest)+1}, (_,i) => ({ value: String(latest-i), label: latest-i+' 年' }));
+  const total = data.days.reduce((sum,item)=>sum+item.count,0);
+  const yearEnd = year===latest ? data.today : year+'-12-31';
+  const wholeYear = !picking && !head.month && !head.rangeStart && head.date===year+'-01-01' && head.endDate===yearEnd;
   return <SettingsGroup title="年度活动">
+    <div className={styles.calendarHeader}>
+      <ChoiceMenu inline label="活动年份" value={String(year)} options={years}
+        onChange={changeYear}/>
+      <Text className={styles.summary}>{total
+        ? `活跃 ${data.days.length} 天，${data.days.some(day=>day.partial) ? '至少有' : '共有'} ${total} 次活动`
+        : '本年没有活动'}</Text>
+      <div className={styles.selection} role="group" aria-label="活动时段">
+        <Button size="small" appearance="subtle" icon={<CalendarLtrRegular/>} aria-pressed={picking} onClick={()=>{
+          setAnchor(undefined);
+          setPicking(!picking);
+        }}>{picking ? '取消选择' : '选择时段'}</Button>
+        <Button size="small" appearance="subtle" aria-pressed={wholeYear}
+          onClick={()=>showPeriod({from:year+'-01-01',to:yearEnd})}>查看全年</Button>
+      </div>
+    </div>
+    <ActivityGrid data={data} head={head} picking={picking} anchor={anchor} choose={choose}/>
     <div className={styles.line}>
-      <Text weight="semibold">{total
-        ? `${year} 年活跃 ${data.days.length} 天，${data.days.some(day=>day.partial) ? '至少有' : '共有'} ${total} 次活动`
-        : `${year} 年没有活动`}</Text>
-      <ChoiceMenu label="活动年份" value={String(year)} options={years} onChange={value => { setYear(Number(value)); select(undefined); }}/>
+      <Text size={200} className={styles.handle} role="status">{picking
+        ? anchor ? '从'+activityDate(anchor)+'起，选择另一日期' : '选择起始日期'
+        : head.rangeStart ? '已选'+activityDate(head.rangeStart)+'至'+activityDate(head.endDate!) : '选择日期查看活动'}</Text>
+      <Text size={200} className={styles.legend}>少 {colors.map((backgroundColor,i) =>
+        <span key={i} className={styles.tile} style={{backgroundColor}}/>)} 多</Text>
     </div>
-    <div ref={grid} className={styles.heat}>
-      <div className={styles.graph} data-activity-calendar>{cells}</div>
-    </div>
-    <div className={styles.line}>
-      <Text size={200} className={styles.handle}>选择日期查看活动</Text>
-      <span className={styles.line}>少 {colors.map((backgroundColor,i) => <span key={i} className={styles.tile} style={{backgroundColor}}/>)} 多</span>
-    </div>
-    <div className={styles.dayTitle}><Text weight="semibold">{activityDate(chosen)}</Text></div>
-    <div aria-live="polite">
-      {detail ? <ActivityTimeline key={chosen} detail={detail}/> :
-        !days.has(chosen) && !selected ? <Text className={styles.handle}>当天暂无活动记录</Text> :
-        <LoadingState label="正在加载活动"/>}
+    <div aria-live="polite" aria-busy={busy}>
+      {pages.map((detail,index)=><section key={detail.date+'/'+detail.endDate} className={styles.period}
+        data-activity-period={detail.month ?? detail.date} aria-label={periodName(detail)}>
+        <div className={styles.dayTitle}>
+          <Text weight="semibold" as="h3" className={styles.periodHeading}>{periodName(detail)}</Text>
+          {!index && !detail.month && detail.date.slice(0,7)===detail.endDate?.slice(0,7) &&
+            <Button className={styles.wholeMonth} size="small" appearance="subtle"
+              onClick={()=>showPeriod({month:detail.date.slice(0,7)})}>查看整月</Button>}
+        </div>
+        <ActivityTimeline detail={detail} byId={byId}/>
+      </section>)}
+      {error ? <ErrorState message={error} onRetry={retry}/> :
+        busy ? <PageSpinner/> :
+        previous && <div className={styles.more}>
+          <Button appearance="transparent" onClick={()=>append(previous)}>显示更多活动</Button>
+          {jump && <Tooltip relationship="label" content={'跳至'+monthName(jump)}>
+            <Button appearance="transparent" icon={<ArrowPreviousRegular/>} onClick={()=>append({month:jump})}/>
+          </Tooltip>}
+        </div>}
     </div>
   </SettingsGroup>;
+}
+
+function ProfileIdentity({ username, nickname, presence, mode }: {
+  username: string; nickname?: string | undefined; presence?: ProfileView['presence'];
+  mode: 'page' | 'card' | 'mobile' | 'request';
+}) {
+  const styles = useStyles();
+  const full = mode === 'page';
+  const compact = mode === 'request';
+  const display = nickname?.trim();
+  const showNickname = display && display !== username;
+  return <div className={mergeClasses(styles.identity, full && styles.centerIdentity)} data-profile-identity={mode}>
+    {showNickname && <Text as={full ? 'h1' : 'span'} dir="auto" size={full ? 600 : compact ? 300 : 500}
+      weight="semibold">{display}</Text>}
+    <Text as={full && !showNickname ? 'h1' : 'span'} size={full ? 400 : compact ? 200 : 300}
+      className={styles.handle}>{username}</Text>
+    {presence && <PresenceBadge presence={presence} className={full ? styles.pagePresence : undefined}/>}
+  </div>;
 }
 
 type Recipient = { username: string; nickname?: string | undefined; portrait: ReactNode; previous?: string | undefined };
@@ -329,10 +465,7 @@ export function useFriendRequest() {
         <DialogContent>
           <div className={styles.recipient}>
             {recipient.portrait}
-            <div className={styles.identity}>
-              <Text weight="semibold">{recipient.nickname || recipient.username}</Text>
-              <Text size={200} className={styles.handle}>@{recipient.username}</Text>
-            </div>
+            <ProfileIdentity mode="request" username={recipient.username} nickname={recipient.nickname}/>
           </div>
           <Field label="验证信息" hint={'可留空，申请有效期为 '+requestDays+' 天'} validationMessage={error || null}>
             <Textarea value={verification} maxLength={verificationLimit} resize="vertical" rows={4}
@@ -354,6 +487,7 @@ function ProfileContent({ username, mode, authenticated = true, close }: {
   username: string; mode: 'page' | 'mobile' | 'card'; authenticated?: boolean; close?: () => void;
 }) {
   const styles = useStyles();
+  const layout = useSettingsStyles();
   const request = useFriendRequest();
   const { profile, error, retry } = useProfile(username,mode!=='page',authenticated);
   const [busy,setBusy] = useState(false);
@@ -391,7 +525,8 @@ function ProfileContent({ username, mode, authenticated = true, close }: {
     <MenuItem icon={<ChatRegular/>} onClick={() => visit('/messages')}>打开消息列表</MenuItem>
     {relationship==='friend' && <MenuItem className={styles.danger} icon={<DeleteRegular/>} onClick={() => setConfirm(true)}>删除好友</MenuItem>}
   </MenuList></MenuPopover></AppMenu>;
-  const actionStyle = mode === 'page' ? styles.profileActions : mode === 'mobile' ? styles.footer : styles.actions;
+  const actionStyle = mode === 'page' ? styles.profileActions
+    : mode === 'mobile' ? mergeClasses(layout.contentWidth, styles.footerActions) : styles.actions;
   const actions = <div className={actionStyle}>
     {mode === 'card' && authenticated && menu}
     {relationship==='friend' && <Button appearance="primary" disabled={busy} onClick={() => void act('message')}>发消息</Button>}
@@ -414,7 +549,8 @@ function ProfileContent({ username, mode, authenticated = true, close }: {
   </div>;
   const name = profile.nickname || profile.username;
   const avatar = <AvatarView name={name} src={profile.avatar} size={mode === 'page' ? 128 : 72}/>;
-  const presence = profile.presence && <PresenceBadge presence={profile.presence}/>;
+  const identity = <ProfileIdentity mode={mode} username={profile.username} nickname={profile.nickname}
+    presence={profile.presence}/>;
   const facts = fields && (fields.gender || fields.age !== undefined || fields.monthDay || fields.zodiac) &&
       <div className={styles.facts + (mode === 'page' ? ' '+styles.centered : '')} aria-label="基本资料">
         {fields.gender && <Text>{({female:'女', male:'男', other:'其他'} as const)[fields.gender]}</Text>}
@@ -425,13 +561,7 @@ function ProfileContent({ username, mode, authenticated = true, close }: {
   if (mode === 'page') return <SettingsBody>
     <article className={styles.profile}>
       {avatar}
-      <div className={styles.identity}>
-        <h1 className={styles.profileName} dir="auto">{name}</h1>
-        <div className={styles.profileMeta}>
-          {name !== profile.username && <Text size={400}>@{profile.username}</Text>}
-          {presence}
-        </div>
-      </div>
+      {identity}
       {actions}
       {profile.bio && <Text block dir="auto" style={{ whiteSpace: 'pre-wrap' }}>{profile.bio}</Text>}
       {facts}
@@ -446,30 +576,26 @@ function ProfileContent({ username, mode, authenticated = true, close }: {
     </article>
     {authenticated && <Contributions key={username} username={username}/>}
   </SettingsBody>;
-  const info = <>
+  const info = <div className={styles.info}>
     <div className={styles.header}>
       {profile.homepageAvailable ? <button className={styles.avatar} aria-label="打开个人主页" onClick={() => visit(profileHref(username))}>{avatar}</button> : avatar}
-      <div className={styles.identity}>
-        <Text size={500} weight="semibold">{name}</Text>
-        <Text className={styles.handle}>@{profile.username}</Text>
-        {presence}
-      </div>
+      {identity}
     </div>
     {facts}
     {profile.bio && <div className={styles.detail}>{profile.bio}</div>}
     {fields?.region && <div className={styles.detail}><LocationRegular aria-hidden="true"/><span>{fields.region}</span></div>}
     {profile.joinedAt && <Text size={200} className={styles.handle}>加入于 {formatJoined(profile.joinedAt)}</Text>}
-  </>;
+  </div>;
   if (mode==='card') return <>{info}{actions}</>;
   return <>
     <PageHeader title="个人资料" actions={menu} ancestors={ancestors}/>
     <SettingsBody>{info}</SettingsBody>
-    {actions}
+    <div className={styles.footer}>{actions}</div>
   </>;
 }
 
 export function ProfilePage({ username, authenticated }: { username: string; authenticated: boolean }) {
-  useDocumentTitle('@'+username);
+  useDocumentTitle(username);
   return <ProfileContent username={username} authenticated={authenticated} mode="page"/>;
 }
 

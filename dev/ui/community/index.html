@@ -25,11 +25,19 @@
   article { max-width:1000px; margin:auto; padding:0 16px 24px }
   h3 { font-size:14px; background:var(--bar); margin:0 -16px; padding:6px 16px; position:sticky; top:0; z-index:1 }
   .avatar { background:var(--bar); color:var(--accent); border-radius:50%; height:40px; width:40px; padding:0 }
-  .hero { text-align:center; padding:24px 0 }
-  .hero .avatar { width:84px; height:84px; font-size:30px }
-  .hero.full .avatar { width:clamp(128px,22vw,208px); height:clamp(128px,22vw,208px); margin-bottom:12px; font-size:48px }
-  .hero.full { font-size:24px; font-weight:600 }
-  .sample { font-size:14px; font-weight:400 }
+  .hero { display:flex; align-items:center; flex-wrap:wrap; gap:16px; padding:24px 0; text-align:left }
+  .hero .avatar { flex:none; width:72px; height:72px; font-size:30px }
+  .hero.full { flex-direction:column; text-align:center; gap:12px }
+  .hero.full .avatar { width:clamp(128px,22vw,208px); height:clamp(128px,22vw,208px); font-size:48px }
+  .identity { flex:1; display:grid; gap:2px; min-width:0; max-width:100%; overflow-wrap:anywhere }
+  .identity strong { font-size:20px; line-height:1.4 }
+  .identity small { font-size:14px; font-weight:400 }
+  .full .identity { gap:0 }
+  .full .identity strong { font-size:24px; line-height:32px }
+  .full .identity small { font-size:16px; line-height:22px }
+  .full .identity .presence { margin-top:8px; font-size:12px; line-height:16px; color:var(--sub) }
+  .hero .sample { width:100%; margin-top:0; justify-content:flex-start }
+  .hero.full .sample { justify-content:center }
   dialog { color:inherit; background:var(--surface); width:min(540px,95vw); border:1px solid var(--line); border-radius:14px; padding:0; box-shadow:0 12px 40px #0003 }
   dialog[open] { height:min(650px,82dvh) }
   dialog::backdrop { background:#0005 }
@@ -44,7 +52,22 @@
   .events { border-inline-start:1px solid var(--line); padding-inline-start:18px; margin-inline-start:12px }
   .events div { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-block:6px }
   .events meter { margin-inline-start:auto; width:min(90px,24%) }
-  .grid button[aria-pressed=true] { outline:2px solid var(--accent) }
+  .history:not([hidden]) { display:flex; gap:8px; flex-direction:column; margin:14px 0 }
+  .history h4 { display:flex; align-items:center; gap:12px; margin:12px 0 6px }
+  .history h4::after { content:''; height:1px; flex:1; background:var(--line) }
+  .history-paging { display:flex; margin-top:14px; border-radius:6px; border:1px solid var(--line) }
+  .history-paging button { border:0; color:var(--accent); font-size:12px }
+  .history-paging button:first-child { flex:1 }
+  .history-paging button + button { border-inline-start:1px solid var(--line); border-radius:0 }
+  .calendar-heading:not([hidden]) { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:12px 0; border-bottom:1px solid var(--line) }
+  .calendar-heading select { border:0; padding:0; font-weight:600; text-decoration:underline dotted; text-underline-offset:5px }
+  .calendar-heading span { color:var(--sub) }
+  .period-controls { display:flex; margin-left:auto; background:var(--bar); border-radius:8px; padding:2px; gap:2px }
+  .period-controls button { background:transparent; font-size:12px; border:0; min-height:28px; padding:4px 8px }
+  .period-controls button:hover,.period-controls button[aria-pressed=true] { background:var(--surface) }
+  @media (max-width:540px) { .calendar-heading span { order:3; width:100% } }
+  .grid button[data-outside]:not(:hover):not(:focus-visible) { opacity:.55 }
+  .grid button[data-boundary] { outline:2px solid var(--accent) }
   footer { justify-content:center }
   .sample { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; color:var(--sub); margin-top:8px }
   .row:has(input,select) { justify-content:space-between }
@@ -63,7 +86,11 @@
   .request .expand { border:0; color:var(--accent); padding:0; min-height:20px }
   .request select { max-width:110px; color:var(--accent); min-height:28px; padding:2px 4px }
   .request .avatar { flex-shrink:0 }
-  @media(max-width:767px){dialog[open],dialog.card[open]{width:100%; height:100dvh; max-width:none; max-height:none; border-radius:0}}
+  @media(max-width:767px) {
+    dialog[open],dialog.card[open] { width:100%; height:100dvh; max-width:none; max-height:none; border-radius:0 }
+    dialog.card footer { padding-inline:16px; border-top:1px solid var(--line) }
+    dialog.card footer button { flex:1 }
+  }
 </style>
 <main>
   <nav aria-label="合成场景"><select id="state" aria-label="场景">
@@ -117,6 +144,7 @@
   }
   const names = Array.from({length:120}, (_,i) => String.fromCharCode(65+Math.floor(i/6))+'lake'+(i%6+1));
   function openPanel(title, compact=false) {
+    panel.querySelector('header [data-home]')?.remove();
     panel.classList.toggle('card',compact);
     panel.querySelector('strong').textContent = title;
     body.replaceChildren();
@@ -237,7 +265,24 @@
     const hero=document.createElement('div');
     hero.className=full?'hero full':'hero';
     button(hero,name[0],()=>card(name,false,true)).className='avatar';
-    hero.append(document.createElement('br'),name);
+    const identity=document.createElement('div');
+    identity.className='identity';
+    const nickname=name==='Me'?'星野':name===names[0]?'晴海':'';
+    if(nickname) {
+      const title=document.createElement('strong');
+      title.textContent=nickname;
+      identity.append(title);
+    }
+    const username=document.createElement('small');
+    username.textContent=name;
+    identity.append(username);
+    if(full && state.value!=='非好友'){
+      const presence=document.createElement('span');
+      presence.className='presence';
+      presence.textContent=state.value==='断线'?'未知':'在线';
+      identity.append(presence);
+    }
+    hero.append(identity);
     body.append(hero);
     if(message)return;
     const sample = document.createElement('div');
@@ -255,11 +300,15 @@
     showDetails(name==='Me'?2:state.value==='非好友'?0:1);
     if(full){
       const years=document.createElement('select');
-      for(let y=2026;y>=2021;y--) years.add(new Option(y,y));
-      const summary=document.createElement('p');
+      years.setAttribute('aria-label','活动年份');
+      for(let y=2026;y>=2021;y--) years.add(new Option(y+' 年',y));
+      const toolbar=document.createElement('div');
+      toolbar.className='calendar-heading';
+      const summary=document.createElement('span');
       const cal=document.createElement('div');
       cal.className='calendar';
       const detail=document.createElement('section');
+      detail.className='history';
       const hint=document.createElement('span');
       hint.className='hint';
       hint.setAttribute('role','tooltip');
@@ -268,11 +317,14 @@
       access.setAttribute('aria-label','查看身份');
       for(const label of ['本人','共享会话','其他访客','关闭热力图']) access.add(new Option(label,label));
       access.selectedIndex=name==='Me'?0:1;
-      body.append(years,access,summary,cal,detail,hint);
+      body.append(access,toolbar,cal,detail,hint);
+      let anchor, picking=false;
       access.onchange=()=>{
+        anchor=null;
+        picking=false;
         const hidden=access.selectedIndex===3 || (!switches[3] && access.selectedIndex!==0);
         showDetails(access.selectedIndex===0?2:access.selectedIndex===1 && state.value!=='非好友'?1:0);
-        years.hidden=summary.hidden=cal.hidden=detail.hidden=hidden;
+        toolbar.hidden=cal.hidden=detail.hidden=hidden;
         hint.hidden=true;
         if(!hidden)years.onchange();
       };
@@ -282,21 +334,60 @@
         const year=Number(years.value);
         let activeDays=0, annualCount=0;
         const contacts=['Aster','Mira','June'].filter(peer=>peer!==name);
-        for(let d=new Date(year,0,1);d.getFullYear()===year;d.setDate(d.getDate()+1)){
-          const day=d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日';
-          const value=(d.getMonth()*13+d.getDate())%5;
+        const monthName=date=>date.getFullYear()+'年'+(date.getMonth()+1)+'月';
+        const dateName=date=>monthName(date)+date.getDate()+'日';
+        const score=date=>date.getFullYear()<2021 || [9,10].includes(date.getMonth())?0:(date.getMonth()*13+date.getDate())%5;
+        const pages=document.createElement('div');
+        const controls=document.createElement('div');
+        controls.className='period-controls';
+        function updateControls(){
+          pick.textContent=picking?'取消选择':'选择时段';
+          pick.setAttribute('aria-pressed',String(picking));
+          all.setAttribute('aria-pressed','false');
+          prompt.textContent=picking?(anchor?'从'+dateName(anchor)+'起，选择另一日期':'选择起始日期'):'选择日期查看活动';
+        }
+        function highlight(from,to){
+          for(const tile of grid.children){
+            const time=+tile.dataset.date;
+            tile.setAttribute('aria-pressed',String(time>=from && time<=to));
+            tile.toggleAttribute('data-boundary',time===+from || time===+to);
+            tile.toggleAttribute('data-outside',from<to && (time<from || time>to));
+          }
+        }
+        const pick=button(controls,'选择时段',()=>{
+          picking=!picking;
+          anchor=null;
+          updateControls();
+        });
+        const all=button(controls,'查看全年',()=>{
+          const from=new Date(year,0,1), to=new Date(year,11,31);
+          anchor=null;
+          picking=false;
+          updateControls();
+          all.setAttribute('aria-pressed','true');
+          highlight(from,to);
+          render(from,to);
+        });
+        const prompt=document.createElement('small');
+        toolbar.replaceChildren(years,summary,controls);
+        updateControls();
+        detail.replaceChildren(prompt,pages);
+        function render(requested,to,whole=false,append=false){
+          if(!append)pages.replaceChildren();
+          const split=to>=new Date(requested.getFullYear(),requested.getMonth(),requested.getDate()+366);
+          const from=split?new Date(to.getFullYear(),0,1):requested;
+          if(split && !append)prompt.textContent='已选'+dateName(requested)+'至'+dateName(to);
+          const heading=document.createElement('h4');
+          const sameMonth=monthName(from)===monthName(to);
+          const end=sameMonth?to.getDate()+'日':from.getFullYear()===to.getFullYear()
+            ?(to.getMonth()+1)+'月'+to.getDate()+'日':dateName(to);
+          heading.textContent=whole?monthName(from):dateName(from)+(+to===+from?'':'至'+end);
+          pages.append(heading);
+          let value=0;
+          for(const day=new Date(from);day<=to;day.setDate(day.getDate()+1))value+=score(day);
           const total=value*4;
-          if(total)activeDays++;
-          annualCount+=total;
-          const label=day+(total ? '有 '+total+' 次活动' : '没有活动');
-          const cell=button(grid,'',()=>{
-            for(const tile of grid.querySelectorAll('[aria-pressed]'))tile.removeAttribute('aria-pressed');
-            cell.setAttribute('aria-pressed','true');
-            detail.replaceChildren();
-            const heading=document.createElement('h3');
-            heading.textContent=label;
-            detail.append(heading);
-            if(!value)return;
+          if(!value)pages.append(whole?'该月暂无活动记录':'暂无活动记录');
+          else{
             const events=document.createElement('div');
             events.className='events';
             const own=access.selectedIndex===0;
@@ -316,8 +407,58 @@
             const more=document.createElement('div');
             more.textContent=own?'发送了 '+value+' 个附件':(total-sent)+' 次私有活动';
             events.append(more);
-            detail.append(events);
+            pages.append(events);
+          }
+          const links=document.createElement('div');
+          links.className='history-paging';
+          pages.append(links);
+          if(split){
+            button(links,'显示更多活动',()=>{
+              links.remove();
+              render(requested,new Date(to.getFullYear(),0,0),false,true);
+            });
+            return;
+          }
+          function show(month){
+            links.remove();
+            render(month,new Date(month.getFullYear(),month.getMonth()+1,0),true,true);
+          }
+          const prev=new Date(from.getFullYear(),from.getMonth()-1,1);
+          if(!whole && !append && sameMonth)button(heading,'查看整月',()=>{
+            anchor=null;
+            highlight(NaN,NaN);
+            render(new Date(from.getFullYear(),from.getMonth(),1),new Date(from.getFullYear(),from.getMonth()+1,0),true);
           });
+          if(prev.getFullYear()>=1900)button(links,'显示更多活动',()=>show(prev));
+          if(prev.getFullYear()>=2021 && [9,10].includes(prev.getMonth())){
+            const next=new Date(prev.getFullYear(),8,1);
+            button(links,'跳至'+monthName(next),()=>show(next));
+          }
+        }
+        for(let d=new Date(year,0,1);d.getFullYear()===year;d.setDate(d.getDate()+1)){
+          const day=d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日';
+          const value=score(d);
+          const total=value*4;
+          if(total)activeDays++;
+          annualCount+=total;
+          const label=day+(total ? '有 '+total+' 次活动' : '没有活动');
+          const date=new Date(d);
+          const cell=button(grid,'',event=>{
+            if(picking && !anchor){
+              anchor=date;
+              highlight(date,date);
+              updateControls();
+              return;
+            }
+            const other=(event.shiftKey || picking) && anchor ? anchor : date;
+            const from=new Date(Math.min(+date,+other)), to=new Date(Math.max(+date,+other));
+            picking=false;
+            anchor=other;
+            updateControls();
+            highlight(from,to);
+            render(from,to);
+          });
+          cell.dataset.date=+date;
           cell.setAttribute('aria-label',label);
           cell.onfocus=cell.onmouseenter=()=>{
             const rect=cell.getBoundingClientRect();
@@ -330,14 +471,16 @@
           if(!grid.firstElementChild)cell.style.gridRow=String(d.getDay()+1);
           if(value){cell.dataset.active='';cell.style.setProperty('--heat',value*25+'%')}
         }
-        summary.textContent=year+' 年活跃 '+activeDays+' 天，共有 '+annualCount+' 次活动';
+        summary.textContent='活跃 '+activeDays+' 天，共有 '+annualCount+' 次活动';
         cal.replaceChildren(grid);
-        detail.replaceChildren();
-        grid.querySelector('[data-active]')?.click();
+        render(new Date(year,11,1),new Date(year,11,31),true);
       };
       access.onchange();
     }
-    button(foot,'个人主页',()=>card(name,false,true));
+    if(!full){
+      const home=button(panel.querySelector('header'),'个人主页',()=>card(name,false,true));
+      home.dataset.home='';
+    }
     if(state.value==='非好友') button(foot,'添加好友',()=>apply(name));
     else button(foot,'发消息',()=>card(name,true)).disabled=state.value==='禁用';
   }

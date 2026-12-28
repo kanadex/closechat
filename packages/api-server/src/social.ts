@@ -560,7 +560,7 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
               friendship: await friendship(deps.pool, claims.sub, row.account_id) === 'accepted' ? 'friend' : 'available' })) {
               throw new DirectoryError('not_found', 404);
             }
-            result = await readCalendar(deps.pool, claims.sub, row.account_id, command.year, command.day);
+            result = await readCalendar(deps.pool, claims.sub, row.account_id, command.year, command.day, command.window);
             break;
           }
           default:

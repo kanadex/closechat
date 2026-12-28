@@ -8,7 +8,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import type { Redis } from 'ioredis';
 import { calendarDay, localDayStart, resolveTimeZone } from '@closechat/shared/time-format';
-import type { ActivityCalendar, ConversationActivity } from '@closechat/shared/profile';
+import { activityFirstYear, type ActivityCalendar, type ActivityWindow, type ConversationActivity } from '@closechat/shared/profile';
 import { DirectoryError } from '../clct.notices.ts';
 import { readableBy } from '../plugins/loader.ts';
 
@@ -46,9 +46,12 @@ function counts(row?: RowDataPacket) {
   return result;
 }
 
-// Legacy flags prove membership in a set, never a number of messages or receipts.
+// Only the three Redis membership bits imply activity by themselves. The
+// fourth bit records that message counts are a lower bound, not another event.
+const recoveredMessages = 8;
 export function transitions(before: Counts, delta: Counts, previousFlags = 0, recoveredFlags = 0) {
-  const next = previousFlags | recoveredFlags;
+  previousFlags &= 7;
+  const next = previousFlags | (recoveredFlags & 7);
   return {
     active: Number(!active(before) && !previousFlags && (active(delta) || !!next)),
     senders: Number(!sent(before) && !(previousFlags & 1) && (!!sent(delta) || !!(next & 1))),
@@ -172,6 +175,104 @@ async function storeArchive(pool: Pool, archive: Archive) {
   }
 }
 
+// A durable source has one account cursor per deployment zone. Day zero is its
+// checkpoint, not an observation. Redis sources use random UUIDs and real days.
+const messageSource = '00000000-0000-0000-0000-000000000000';
+
+async function reconcileSends(db: PoolConnection, ids: string[], dates: number[], membership?: number[][]) {
+  if (!ids.length || !dates.length) return;
+  const slots = ids.map(()=>'UUID_TO_BIN(?)').join(',');
+  // MySQL and the deployment can have different time zones. INTERVAL assigns
+  // each message to one of the deployment's local days, including DST changes.
+  const first = Math.min(...dates);
+  const end = localDayStart(Math.max(...dates),1);
+  const starts: number[] = [];
+  for (let at=first; at<end; at=localDayStart(at,1)) starts.push(at);
+  const [sends] = await db.execute<RowDataPacket[]>(`SELECT BIN_TO_UUID(m.sender_account_id) id,
+      INTERVAL(UNIX_TIMESTAMP(m.created_at),${starts.map(()=>'?').join(',')}) bucket,
+      COUNT(DISTINCT m.message_id) total, COUNT(DISTINCT IF(o.media_id IS NULL,NULL,m.message_id)) media,
+      COUNT(o.media_id) attachments
+    FROM messages m
+    LEFT JOIN media_objects o ON o.conversation_id=m.conversation_id AND o.message_seq=m.seq
+    WHERE m.sender_account_id IN (${slots}) AND m.chat_type='cloud' AND m.system_kind IS NULL
+      AND m.created_at>=FROM_UNIXTIME(?) AND m.created_at<FROM_UNIXTIME(?)
+    GROUP BY m.sender_account_id,bucket`, [...starts.map(at=>at/1000),...ids,first/1000,end/1000]);
+  const byDay = new Map(sends.map(row=>[starts[Number(row.bucket)-1]+':'+row.id,row]));
+  // Committed messages may still have matching increments in the live queue.
+  const knownParams = [zone,first,starts.at(-1)!,...ids];
+  const [known] = sends.length ? await db.execute<RowDataPacket[]>(`SELECT day_ms,BIN_TO_UUID(account_id) id,
+    SUM(text_count) texts,SUM(media_count) media,SUM(attachments) attachments FROM (
+      SELECT account_id,day_ms,text_count,media_count,attachments FROM activity_daily
+        WHERE zone=? AND day_ms BETWEEN ? AND ? AND account_id IN (${slots})
+      UNION ALL SELECT account_id,day_ms,text_count,media_count,attachments FROM activity_delta
+        WHERE zone=? AND day_ms BETWEEN ? AND ? AND account_id IN (${slots})
+    ) s GROUP BY account_id,day_ms`,[...knownParams,...knownParams]) : [[] as RowDataPacket[]];
+  const seen = new Map(known.map(row=>[row.day_ms+':'+row.id,row]));
+  const days = membership ? dates : [...new Set(sends.map(row=>starts[Number(row.bucket)-1]!))];
+  for (const [i,start] of days.entries()) {
+    const entries = new Map<string,Group>();
+    for (const [j,id] of ids.entries()) {
+      const recovered = membership?.[i]?.[j] ?? 0;
+      const row = byDay.get(start+':'+id);
+      if (!row && !recovered) continue;
+      const prior = seen.get(start+':'+id);
+      const delta = zero();
+      if (row) {
+        const uncounted = Math.max(0,Number(row.total)-Number(prior?.texts??0)-Number(prior?.media??0));
+        delta.media_count = Math.min(uncounted,Math.max(0,Number(row.media)-Number(prior?.media??0)));
+        delta.text_count = uncounted-delta.media_count;
+        delta.attachments = Math.max(0,Number(row.attachments)-Number(prior?.attachments??0));
+      }
+      if (sent(delta) || delta.attachments || recovered) {
+        const flags = recovered | (sent(delta) || delta.attachments ? recoveredMessages : 0);
+        entries.set(id,{counts:delta,online:false,recovered:flags});
+      }
+    }
+    if (!entries.size) continue;
+    await aggregateDay(db,start,entries,0);
+    if (!membership) {
+      await db.execute(`INSERT INTO activity_history(zone,day_ms,source_id,incomplete,completed)
+        VALUES(?,?,UUID_TO_BIN(?),TRUE,TRUE) ON DUPLICATE KEY UPDATE incomplete=TRUE`,[zone,start,messageSource]);
+    }
+  }
+}
+
+// The Redis archive only covers the dates it still knows. Sweep durable senders
+// once, including accounts whose entire Redis history is gone. A restarted or
+// concurrent worker continues from the same committed account.
+export async function recoverMessageActivity(pool: Pool, stop: () => boolean) {
+  const pageSize = 16;
+  while (!stop()) {
+    const done = await withActivityLock(pool, async db => {
+      const [progress] = await db.execute<RowDataPacket[]>(`SELECT BIN_TO_UUID(through_account) cursor_id,completed
+        FROM activity_history WHERE zone=? AND day_ms=0 AND source_id=UUID_TO_BIN(?)`,[zone,messageSource]);
+      if (progress[0]?.completed) return true;
+      const cursor = progress[0]?.cursor_id;
+      const [senders] = await db.execute<RowDataPacket[]>(`SELECT BIN_TO_UUID(sender_account_id) id,
+          UNIX_TIMESTAMP(MIN(created_at)) first_at, UNIX_TIMESTAMP(MAX(created_at)) last_at
+        FROM messages WHERE chat_type='cloud' AND system_kind IS NULL
+          ${cursor?'AND sender_account_id>UUID_TO_BIN(?)':''}
+        GROUP BY sender_account_id ORDER BY sender_account_id LIMIT ${pageSize}`,cursor?[cursor]:[]);
+      const ids = senders.map(row=>String(row.id));
+      if (ids.length) {
+        const first = localDayStart(Math.min(...senders.map(row=>Number(row.first_at)*1000)));
+        const last = localDayStart(Math.max(...senders.map(row=>Number(row.last_at)*1000)));
+        for (let at=first; at<=last; at=localDayStart(at,366)) {
+          await reconcileSends(db,ids,[at,Math.min(last,localDayStart(at,365))]);
+        }
+      }
+      const finished = ids.length<pageSize;
+      await db.execute(`INSERT INTO activity_history(zone,day_ms,source_id,through_account,completed)
+        VALUES(?,0,UUID_TO_BIN(?),UUID_TO_BIN(?),?)
+        ON DUPLICATE KEY UPDATE through_account=VALUES(through_account),completed=VALUES(completed)`,
+      [zone,messageSource,finished?null:ids.at(-1)!,finished]);
+      return finished;
+    });
+    if (done) return;
+    await new Promise(resolve=>setTimeout(resolve,done===undefined?250:40));
+  }
+}
+
 // Each page commits its checkpoint with the projections. A crash or two workers
 // processing the same page cannot double credit a message or a unique account.
 export async function importActivityPage(pool: Pool, redis: Redis, cache: LegacyCache, archive: Archive) {
@@ -188,47 +289,7 @@ export async function importActivityPage(pool: Pool, redis: Redis, cache: Legacy
   const finished = ids.length<batchSize;
   const membership = ids.length ? await cache.membership(redis,ids,dates) : [];
   return withActivityLock(pool,async db=>{
-    if (ids.length) {
-      const slots = ids.map(()=>'UUID_TO_BIN(?)').join(',');
-      const bounds = dates.map(()=> 'SELECT ? start_ms, ? end_ms').join(' UNION ALL ');
-      // Read the durable messages and not-yet-consumed deltas in one snapshot.
-      // Never infer a user's volume from the deployment's aggregate count.
-      const [sends] = await db.execute<RowDataPacket[]>(`SELECT BIN_TO_UUID(m.sender_account_id) id, d.start_ms,
-          COUNT(DISTINCT m.message_id) total, COUNT(DISTINCT IF(o.media_id IS NULL,NULL,m.message_id)) media,
-          COUNT(o.media_id) attachments
-        FROM messages m JOIN (${bounds}) d
-          ON m.created_at>=FROM_UNIXTIME(d.start_ms/1000) AND m.created_at<FROM_UNIXTIME(d.end_ms/1000)
-        LEFT JOIN media_objects o ON o.conversation_id=m.conversation_id AND o.message_seq=m.seq
-        WHERE m.sender_account_id IN (${slots}) AND m.chat_type='cloud' AND m.system_kind IS NULL
-        GROUP BY m.sender_account_id,d.start_ms`, [...dates.flatMap(start=>[start,localDayStart(start,1)]),...ids]);
-      const byDay = new Map(sends.map(row=>[row.start_ms+':'+row.id,row]));
-      const [known] = sends.length ? await db.execute<RowDataPacket[]>(`SELECT day_ms,BIN_TO_UUID(account_id) id,
-        SUM(text_count) texts,SUM(media_count) media,SUM(attachments) attachments FROM (
-          SELECT account_id,day_ms,text_count,media_count,attachments FROM activity_daily
-            WHERE zone=? AND day_ms>=? AND account_id IN (${slots})
-          UNION ALL SELECT account_id,day_ms,text_count,media_count,attachments FROM activity_delta
-            WHERE zone=? AND day_ms>=? AND account_id IN (${slots})
-        ) s GROUP BY account_id,day_ms`,[zone,Math.min(...dates),...ids,zone,Math.min(...dates),...ids]) : [[] as RowDataPacket[]];
-      const seen = new Map(known.map(row=>[row.day_ms+':'+row.id,row]));
-      for (const [i,start] of dates.entries()) {
-        const entries = new Map<string,Group>();
-        for (const [j,id] of ids.entries()) {
-          const recovered = membership[i]![j]!;
-          const row = byDay.get(start+':'+id);
-          if (!row && !recovered) continue;
-          const prior = seen.get(start+':'+id);
-          const delta = zero();
-          if (row) {
-            const uncounted = Math.max(0,Number(row.total)-Number(prior?.texts??0)-Number(prior?.media??0));
-            delta.media_count = Math.min(uncounted,Math.max(0,Number(row.media)-Number(prior?.media??0)));
-            delta.text_count = uncounted-delta.media_count;
-            delta.attachments = Math.max(0,Number(row.attachments)-Number(prior?.attachments??0));
-          }
-          entries.set(id,{counts:delta,online:false,recovered});
-        }
-        await aggregateDay(db,start,entries,0);
-      }
-    }
+    await reconcileSends(db,ids,dates,membership);
     await db.execute(`UPDATE activity_history SET through_account=UUID_TO_BIN(?),completed=?
       WHERE zone=? AND source_id=UUID_TO_BIN(?) AND completed=FALSE AND through_account <=> UUID_TO_BIN(?)
       AND day_ms IN (${dates.map(()=>'?').join(',')})`,
@@ -317,7 +378,7 @@ export async function mergeSketch(pool: Pool, redis: Redis, prefix: string, secr
     for (;;) {
       const [page] = await pool.execute<RowDataPacket[]>(`SELECT BIN_TO_UUID(account_id) id FROM activity_daily
         WHERE zone=? AND day_ms=? AND account_id>IF(?='',X'00',UUID_TO_BIN(?))
-        AND (text_count+media_count+read_count+legacy_flags)>0 ORDER BY account_id LIMIT 1024`, [zone,start,cursor,cursor]);
+        AND (text_count+media_count+read_count+(legacy_flags & 7))>0 ORDER BY account_id LIMIT 1024`, [zone,start,cursor,cursor]);
       if (!page.length) break;
       await redis.pfadd(key,...page.map(row => digest(row.id)));
       cursor = page.at(-1)!.id;
@@ -337,6 +398,8 @@ export function activityWorker(pool: Pool, redis: Redis, prefix: string, secret:
   ready: () => Promise<boolean>, snapshot: () => Sample, report: (message: string) => void, legacy?: LegacyCache) {
   let migration: Promise<void> | undefined;
   let retryAfter = 0;
+  let reconciliation: Promise<void> | undefined;
+  let reconcileAfter = 0;
   const writer = randomUUID();
   let running: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -348,6 +411,13 @@ export function activityWorker(pool: Pool, redis: Redis, prefix: string, secret:
   let requested = false;
   async function run(final: boolean) {
     if (!await ready()) return;
+    if (!final && !reconciliation && Date.now()>=reconcileAfter) {
+      reconciliation = recoverMessageActivity(pool,()=>stopped).catch(()=>{
+        reconciliation = undefined;
+        reconcileAfter = Date.now()+15000;
+        report('历史发送记录尚未核对完毕，将从已提交的进度重试');
+      });
+    }
     if (legacy && !final && !migration && redis.status==='ready' && Date.now()>=retryAfter) {
       migration = recoverActivity(pool,redis,legacy,Date.now(),()=>stopped,report).catch(()=>{
         migration = undefined;
@@ -406,7 +476,7 @@ export function activityWorker(pool: Pool, redis: Redis, prefix: string, secret:
       stopped = true;
       clearTimeout(timer);
       await running;
-      await migration;
+      await Promise.all([migration,reconciliation]);
       await run(true).catch(() => report('关停汇总未完成，下次启动将继续处理'));
     },
   };
@@ -419,14 +489,19 @@ export function activitySummary(values: Counts, minutes: number, flags: number) 
   const count = sent(values)+values.attachments+values.read_count+values.added+values.removed+
     historical+Number(minutes>0);
   const level = Math.max(Number(count>0),activityLevel({...values,minutes}));
-  return { count, level, historical, partial:historical>0 };
+  return { count, level, historical, partial:historical>0 || !!(flags & recoveredMessages) };
 }
 
 async function visibleConversations(db: PoolConnection, pool: Pool, viewer: string, account: string,
-  start: number): Promise<ConversationActivity[]> {
+  starts: number[], end: number) {
   const own = viewer===account;
-  // The current store creates direct conversations only. Reject broken pairs before
-  // aggregation. The viewer controls access, the subject determines the counterpart.
+  const start = starts[0]!;
+  // Reuse three prepared statement shapes. Repeated end bounds are outside the half-open window.
+  const width = starts.length===1 ? 1 : starts.length<=31 ? 31 : 366;
+  const bounds = starts.concat(Array<number>(width-starts.length).fill(end));
+  const slots = bounds.map(()=>'?').join(',');
+  // Keep day buckets until the private remainder and friendship overlap have
+  // been resolved. A pending send must not consume another day's private count.
   const [items] = await db.execute<RowDataPacket[]>(`WITH eligible AS (
       SELECT c.conversation_id,me.account_id,partner.account_id counterpart_id
       FROM conversation_members me JOIN conversation_members subject USING(conversation_id)
@@ -437,11 +512,12 @@ async function visibleConversations(db: PoolConnection, pool: Pool, viewer: stri
         AND NOT EXISTS (SELECT 1 FROM conversation_members extra
           WHERE extra.conversation_id=c.conversation_id
             AND extra.account_id NOT IN (subject.account_id,partner.account_id))
-    ), visible AS (
-      SELECT m.conversation_id,
+    ), events AS (
+      SELECT m.conversation_id,INTERVAL(UNIX_TIMESTAMP(m.created_at),${slots}) bucket,
         COUNT(DISTINCT IF(m.system_kind IS NULL,m.seq,NULL)) messages,
         COUNT(DISTINCT IF(m.system_kind='friend_added',m.seq,NULL)) friendships,
-        COUNT(IF(m.system_kind IS NULL,o.media_id,NULL)) attachments
+        COUNT(IF(m.system_kind IS NULL,o.media_id,NULL)) attachments,
+        0 reads_total,0 added,0 removed
       FROM eligible me JOIN messages m ON m.conversation_id=me.conversation_id
       LEFT JOIN message_visibility v ON v.conversation_id=m.conversation_id AND v.seq=m.seq AND v.account_id=UUID_TO_BIN(?)
       LEFT JOIN media_objects o ON o.conversation_id=m.conversation_id AND o.message_seq=m.seq
@@ -450,38 +526,100 @@ async function visibleConversations(db: PoolConnection, pool: Pool, viewer: stri
         AND ((m.system_kind IS NULL AND m.sender_account_id=UUID_TO_BIN(?)) OR m.system_kind='friend_added')
         AND (m.audience_account_id IS NULL OR m.audience_account_id=UUID_TO_BIN(?))
         ${readableBy(pool,'me.account_id')}
-      GROUP BY m.conversation_id
+      GROUP BY m.conversation_id,bucket
+      UNION ALL
+      SELECT conversation_id,INTERVAL(day_ms,${slots}),0,0,0,read_count,added,removed
+      FROM activity_context WHERE account_id=UUID_TO_BIN(?) AND zone=? AND day_ms>=? AND day_ms<? AND ?=1
+    ), daily AS (
+      SELECT conversation_id,bucket,SUM(messages) messages,SUM(attachments) attachments,
+        SUM(reads_total) reads_total,GREATEST(SUM(friendships),SUM(added)) added,SUM(removed) removed
+      FROM events GROUP BY conversation_id,bucket
+    ), totals AS (
+      SELECT conversation_id,SUM(messages) messages,SUM(attachments) attachments,
+        SUM(reads_total) reads_total,SUM(added) added,SUM(removed) removed
+      FROM daily GROUP BY conversation_id
     )
-    SELECT BIN_TO_UUID(e.conversation_id) id, BIN_TO_UUID(u.account_id) counterpart_id, u.username,
-      v.messages,v.attachments,v.friendships,a.read_count reads_total,a.added,a.removed
-    FROM eligible e
-    LEFT JOIN visible v USING(conversation_id)
-    LEFT JOIN activity_context a ON a.conversation_id=e.conversation_id AND a.account_id=UUID_TO_BIN(?)
-      AND a.zone=? AND a.day_ms=? AND ?=1
+    SELECT BIN_TO_UUID(t.conversation_id) id, BIN_TO_UUID(u.account_id) counterpart_id, u.username,
+      NULL bucket,t.messages,t.attachments,t.reads_total,t.added,t.removed
+    FROM totals t JOIN eligible e USING(conversation_id)
     LEFT JOIN users u ON u.account_id=e.counterpart_id AND u.account_id<>e.account_id AND u.status='active'
-    WHERE v.conversation_id IS NOT NULL OR a.conversation_id IS NOT NULL
-    ORDER BY messages DESC,id`,
-  [viewer,account,viewer,start,localDayStart(start,1),account,viewer,account,zone,start,Number(own)]);
-  return items.map((row): ConversationActivity => ({
-    id: String(row.id),
-    target: {
-      kind: 'direct',
-      counterpart: !own ? 'viewer' : row.counterpart_id
-        ? {accountId: String(row.counterpart_id), username: String(row.username)}
-        : null,
-    },
-    messages:Number(row.messages), attachments:Number(row.attachments),
-    added:Math.max(Number(row.friendships),Number(row.added)), removed:Number(row.removed), reads:Number(row.reads_total),
-  }));
+    UNION ALL
+    SELECT NULL,NULL,NULL,bucket,SUM(messages),SUM(attachments),0,SUM(added),0
+    FROM daily WHERE ?=0 GROUP BY bucket`,
+  [viewer,account,...bounds.map(ms=>ms/1000),viewer,start,end,account,viewer,...bounds,account,zone,start,end,Number(own),Number(own)]);
+  const visible = new Map<number,number>();
+  const conversations: Extract<ConversationActivity,{target:{kind:'direct'}}>[] = [];
+  for (const row of items) {
+    if (row.bucket!=null) {
+      visible.set(starts[Number(row.bucket)-1]!,Number(row.messages)+Number(row.attachments)+Number(row.added));
+      continue;
+    }
+    conversations.push({
+      id:String(row.id),
+      target: {
+        kind:'direct',
+        counterpart: !own ? 'viewer' : row.counterpart_id
+          ? {accountId:String(row.counterpart_id),username:String(row.username)}
+          : null,
+      },
+      messages:Number(row.messages), attachments:Number(row.attachments), reads:Number(row.reads_total),
+      added:Number(row.added), removed:Number(row.removed),
+    });
+  }
+  conversations.sort((a,b)=>b.messages-a.messages || a.id.localeCompare(b.id));
+  return { conversations, visible };
 }
 
-export async function readCalendar(pool: Pool, viewer: string, account: string, year: number, day?: string): Promise<ActivityCalendar> {
+export function activityPeriod(year: number, today: string, day?: string, window?: ActivityWindow) {
+  if (day !== undefined && window !== undefined) throw new DirectoryError('invalid_request');
+  if (day===undefined && window===undefined) return;
+  const selection = window ?? {from:day!,to:day!};
+  const month = typeof selection==='string'
+    ? year===Number(today.slice(0,4)) ? today.slice(0,7) : year+'-12'
+    : 'month' in selection ? selection.month : undefined;
+  const range = typeof selection==='object' && 'from' in selection ? selection : undefined;
+  const requested = range?.from ?? month+'-01';
+  const first = +new Date(requested+'T00:00:00');
+  const last = new Date(first);
+  last.setMonth(last.getMonth()+1,0);
+  const to = range?.to ?? (calendarDay(+last)>today ? today : calendarDay(+last));
+  const final = +new Date(to+'T00:00:00');
+  if (!requested.startsWith(year+'-') || calendarDay(first)!==requested || calendarDay(final)!==to ||
+      requested>to || to>today) throw new DirectoryError('invalid_request');
+  // Keep any full year together, even across New Year. Longer selections page back by calendar year.
+  const from = Date.parse(to)-Date.parse(requested)>=366*86400000 ? to.slice(0,4)+'-01-01' : requested;
+  const start = +new Date(from+'T00:00:00');
+  const monthStart = +new Date(from.slice(0,7)+'-01T00:00:00');
+  const starts: number[] = [];
+  for (let at=start; at<=final; at=localDayStart(at,1)) starts.push(at);
+  return { requested, from, to, start, end:localDayStart(final,1), starts, monthStart, month };
+}
+
+export function earlierActivity(period: NonNullable<ReturnType<typeof activityPeriod>>,
+  beforeMonth: number | null) {
+  if (period.requested<period.from) {
+    return {
+      rangeStart:period.requested,
+      previous:{from:period.requested,to:calendarDay(localDayStart(period.start,-1))},
+    };
+  }
+  // Calendar navigation is independent of activity. A sparse index can only offer shortcuts.
+  const month = calendarDay(localDayStart(period.monthStart,-1)).slice(0,7);
+  const active = beforeMonth == null ? undefined : calendarDay(beforeMonth).slice(0,7);
+  return {
+    ...(month>=activityFirstYear+'-01' ? {previous:{month}} : {}),
+    ...(active && active!==month ? {previousActiveMonth:active} : {}),
+  };
+}
+
+export async function readCalendar(pool: Pool, viewer: string, account: string, year: number,
+  day?: string, window?: ActivityWindow): Promise<ActivityCalendar> {
   const today = calendarDay(Date.now());
   const currentYear = Number(today.slice(0,4));
+  if (window==='current') year = currentYear;
   const own = viewer===account;
-  if (day && (!day.startsWith(year+'-') || day>today || calendarDay(+new Date(day+'T12:00:00'))!==day)) {
-    throw new DirectoryError('invalid_request');
-  }
+  const period = activityPeriod(year,today,day,window);
+  const annual = typeof window!=='object';
   const db = await pool.getConnection();
   try {
     await db.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
@@ -494,10 +632,14 @@ export async function readCalendar(pool: Pool, viewer: string, account: string, 
       if (!access.length) throw new DirectoryError('not_found',404);
       if (!access[0]!.enabled) return {year,today,firstYear:currentYear,days:[],hidden:true};
     }
-    const [first] = await db.execute<RowDataPacket[]>('SELECT MIN(day_ms) start FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?)',[zone,account]);
-    const [rows] = await db.execute<RowDataPacket[]>(`SELECT * FROM activity_daily
-      WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms>=? AND day_ms<? ORDER BY day_ms`,
-    [zone,account,+new Date(year,0,1),+new Date(year+1,0,1)]);
+    const [first] = await db.execute<RowDataPacket[]>(`SELECT
+      (SELECT MIN(day_ms) FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?)) start,
+      (SELECT day_ms FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms<?
+        AND text_count+media_count+attachments+read_count+added+removed+minutes+(legacy_flags & 7)>0
+        ORDER BY day_ms DESC LIMIT 1) earlier`,[zone,account,zone,account,period?.monthStart ?? 0]);
+    const [rows] = await db.execute<RowDataPacket[]>(`SELECT day_ms,${fields.join(',')},minutes,legacy_flags
+      FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms>=? AND day_ms<? ORDER BY day_ms`,
+    [zone,account,annual ? +new Date(year,0,1) : period!.start,annual ? +new Date(year+1,0,1) : period!.end]);
     const response: ActivityCalendar = {
       year,today,firstYear:new Date(Number(first[0]?.start ?? Date.now())).getFullYear(),
       days: rows.flatMap(row=>{
@@ -505,19 +647,35 @@ export async function readCalendar(pool: Pool, viewer: string, account: string, 
         return count ? [{ date:calendarDay(Number(row.day_ms)),count,level,partial }] : [];
       }),
     };
-    if (!day) return response;
-    const start = +new Date(day+'T00:00:00');
-    const record = rows.find(row=>Number(row.day_ms)===start);
-    const values = counts(record);
-    const minutes = Number(record?.minutes??0);
-    const { count,historical } = activitySummary(values,minutes,Number(record?.legacy_flags??0));
-    const conversations = await visibleConversations(db,pool,viewer,account,start);
-    const visible = conversations.reduce((total,c)=>total+c.messages+c.attachments+c.added+c.removed+c.reads,0);
-    const privateCount = own ? 0 : Math.max(0,count-visible);
+    if (!period) return response;
+    const { conversations,visible } = await visibleConversations(db,pool,viewer,account,period.starts,period.end);
+    const totals = { messages:0, attachments:0, reads:0, added:0, removed:0, minutes:0, historical:0 };
+    let privateCount = 0;
+    for (const row of rows) {
+      const at = Number(row.day_ms);
+      if (at<period.start || at>=period.end) continue;
+      const values = counts(row);
+      const minutes = Number(row.minutes);
+      const { count,historical } = activitySummary(values,minutes,Number(row.legacy_flags));
+      if (!own) {
+        privateCount += Math.max(0,count-(visible.get(at) ?? 0));
+        continue;
+      }
+      totals.messages += sent(values);
+      totals.attachments += values.attachments;
+      totals.reads += values.read_count;
+      totals.added += values.added;
+      totals.removed += values.removed;
+      totals.minutes += minutes;
+      totals.historical += historical;
+    }
+    const history = first[0]!;
     response.detail = {
-      date:day, private:privateCount>0, privateCount, conversations,
-      ...(own ? { own: { messages:sent(values),attachments:values.attachments,reads:values.read_count,
-        added:values.added,removed:values.removed,minutes,historical } } : {}),
+      date:period.from, private:privateCount>0, privateCount, conversations,
+      ...(window ? {endDate:period.to} : {}),
+      ...(period.month ? {month:period.month} : {}),
+      ...(window ? earlierActivity(period,history.earlier) : {}),
+      ...(own ? {own:totals} : {}),
     };
     return response;
   } finally {

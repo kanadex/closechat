@@ -288,17 +288,24 @@ export function AppCollapse({ open, id, labelledBy, children }: {
 
 const useChoiceStyles = makeStyles({
   trigger: { justifyContent: 'space-between', textAlign: 'start' },
+  inline: {
+    minWidth: 0, justifySelf: 'start', paddingInline: tokens.spacingHorizontalXS, marginInlineStart: '-4px',
+    gap: tokens.spacingHorizontalXS, whiteSpace: 'nowrap',
+    '& .fui-Button__icon': { fontSize: tokens.fontSizeBase300, width: 'auto' },
+    '& > span:first-child': { borderBottom: '1px dotted '+tokens.colorNeutralStroke1Hover },
+  },
   label: { minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
   list: { maxHeight: 'min(320px, 55vh)', maxWidth: 'min(360px, 85vw)', overflowY: 'auto', overflowWrap: 'anywhere' },
 });
 
-export function ChoiceMenu<Value extends string>({ options, value, onChange, selectedLabel, label, disabled }: {
+export function ChoiceMenu<Value extends string>({ options, value, onChange, selectedLabel, label, disabled, inline }: {
   options: readonly { value: Value; label: string }[];
   value: Value;
   onChange: (value: Value) => void;
   selectedLabel?: string;
   label?: string;
   disabled?: boolean;
+  inline?: boolean;
 }) {
   const styles = useChoiceStyles();
   const field = useFieldControlProps_unstable({}, { supportsLabelFor: true });
@@ -308,7 +315,8 @@ export function ChoiceMenu<Value extends string>({ options, value, onChange, sel
   }}>
     <MenuTrigger disableButtonEnhancement>
       <Button {...field} {...(label ? { 'aria-label': label } : {})} disabled={!!disabled}
-        data-choice-trigger={value} type="button" appearance="secondary" className={styles.trigger} icon={<ChevronDownRegular />} iconPosition="after">
+        data-choice-trigger={value} type="button" appearance={inline ? 'subtle' : 'secondary'}
+        className={inline ? styles.inline : styles.trigger} icon={<ChevronDownRegular />} iconPosition="after">
         <span className={styles.label}>{selectedLabel ?? options.find(option => option.value === value)?.label}</span>
       </Button>
     </MenuTrigger>

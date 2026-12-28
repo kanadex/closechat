@@ -11,12 +11,12 @@ import { parseEnv } from 'node:util';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { strictEqual } from 'node:assert/strict';
+import { deepStrictEqual, strictEqual } from 'node:assert/strict';
 import { readBuild } from './build/revision.ts';
 import { build } from 'esbuild';
 import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
-import { encodePlaintext, sealMessage } from '../packages/shared/src/crypto.ts';
+import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '../packages/shared/src/crypto.ts';
 import { AdminService, serviceChecks } from '../packages/api-server/src/admin/admin-service.ts';
 import { notices } from '../packages/api-server/src/clct.notices.ts';
 import { generateTotpSecret, sealMfaCredential, totpCode, totpStep } from '../packages/api-server/src/admin/mfa.ts';
@@ -699,7 +699,7 @@ async function openHost(page, path, adminRoute) {
       import { adminApi } from './admin/admin-api.ts';
       import { PersonalFields, DetailVisibility, DiscoveryFields } from './profile-fields.tsx';
       import { initialScopes, privacySummary } from '@closechat/shared/profile';
-      import { ProfilePage } from './pages/profile.tsx';
+      import { ProfilePage, ProfileCardPage, useProfileCard } from './pages/profile.tsx';
       import { DirectorySearch, FriendsPage, ClctNotices } from './pages/friends.tsx';
       import { AppThemeProvider } from './theme.tsx';
       import { AppToastProvider } from './feedback.tsx';
@@ -795,10 +795,10 @@ async function openHost(page, path, adminRoute) {
         };
         window.showNotice(true);
       }
-      if (location.pathname === '/community' || location.pathname === '/fixture-search') {
+      if (['/community','/fixture-profile','/fixture-search'].includes(location.pathname)) {
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
           device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}}));
-        api.directory = async () => window.communityData;
+        api.directory = async (_,packet) => window.calendarReply ? window.calendarReply(packet) : window.communityData;
         window.activityPeople = (viewer, peer) => {
           sessionStore.set(s=>({...s,profile:{...s.profile,avatar:viewer}}));
           conversationsStore.set(s=>({...s,conversations:[{
@@ -810,13 +810,21 @@ async function openHost(page, path, adminRoute) {
           tabResume.visit(sessionStore.get().identity.session_id,location.pathname);
           api.search = async () => window.searchData;
         }
-        api.profileOf = async username => ({username, nickname:'星野', bio:'在这里记录生活。', presence:'offline',
-          joinedAt:'2025-12-18T12:00:00Z',relationship:username==='fixture'?'self':'friend',avatar:null,
+        api.profileOf = async username => ({username, nickname:username==='solo'?undefined:username==='same'?username:'星野',
+          bio:'在这里记录生活。', presence:username==='solo'?'online':'offline',joinedAt:'2025-12-18T12:00:00Z',
+          relationship:username==='fixture'?'self':'friend',avatar:window.fixturePortrait ?? null,
           homepageAvailable:true,display:window.displayPacket});
         adminApi.pluginSchema = async () => ({
           version:'1.0.0',digest:'fixture-plan',packageHash:'fixture-package',blockers:[],
           actions:[{table:'records',sql:'CREATE TABLE fixture_records (id INTEGER)'}],
         });
+      }
+      function People() {
+        const profile = useProfileCard();
+        return <div style={{padding:24}}>
+          {['peer','same','solo'].map(user=><button key={user} onClick={e=>profile.show(user,e.currentTarget)}>{user}</button>)}
+          {profile.card}
+        </div>;
       }
       function Screen() {
         const path = usePath();
@@ -828,7 +836,13 @@ async function openHost(page, path, adminRoute) {
         if (path==='/community') return <PersonalFixture/>;
         if (path==='/fixture-table') return <PluginDatabasePage ready actor={{is_root:true}} bundle={{...bundle,
           storage:{tables:[{name:'records',scope:'account',columns:[{name:'id',type:'string'}],primary:['id']}]}}}/>;
-        if (path==='/fixture-profile') return <ProfilePage authenticated username="peer"/>;
+        if (path==='/fixture-people') return <People/>;
+        if (path.startsWith('/profiles/card/')) return <main style={{height:'100dvh',display:'flex',flexDirection:'column'}}>
+          <ProfileCardPage username={path.split('/').at(-1)}/></main>;
+        if (path==='/peer' || path==='/solo') return <ProfilePage authenticated username={path.slice(1)}/>;
+        if (path.split('?')[0]==='/fixture-profile') return <PageTransition path="/fixture-profile">
+          <ProfilePage authenticated username="peer"/>
+        </PageTransition>;
         if (path==='/fixture-owner') return <ProfilePage authenticated username="fixture"/>;
         if (path.startsWith('/messages/')) return null;
         if (path.startsWith('/friends')) return <main style={{height:'100dvh',display:'flex',flexDirection:'column'}}>
@@ -864,9 +878,11 @@ async function openHost(page, path, adminRoute) {
     if (adminRoute && target.startsWith('https://fixture.test/admin/api/v1/')) return adminRoute(route);
     // WebKit 也会把页面自产的 blob: 交给路由。让浏览器解析，不能按外部网络请求拦截。
     if (target.startsWith('blob:https://fixture.test/')) return route.continue();
-    if (target === url) return route.fulfill({ contentType:'text/html', body:
+    if (target === url || new URL(target).origin==='https://fixture.test' && new URL(target).pathname==='/fixture-profile') {
+      return route.fulfill({ contentType:'text/html', body:
       '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
       '<style>' + css + '</style><div id="root"></div><script type="module" src="/host.js"></script>' });
+    }
     if (target === 'https://fixture.test/host.js') return route.fulfill({ contentType:'text/javascript', body:js });
     if (target === 'https://fixture.test/symbol-worker.ts') return route.fulfill({contentType:'text/javascript',
       body:stripTypeScriptTypes(readFileSync(new URL('../packages/frontend/src/pages/symbol-worker.ts', import.meta.url), 'utf8'))});
@@ -1164,6 +1180,394 @@ check('community views show effective privacy changes in one flowing paragraph',
 });
 
 
+check('community views keep usernames distinct from nicknames in the profile and both card layouts', async page => {
+  await openHost(page,'/community');
+  const avatar = 'data:image/png;base64,'+(await sharp({create:{
+    width:48,height:48,channels:3,background:'#237b8a',
+  }}).png().toBuffer()).toString('base64');
+  await page.evaluate(({portrait,empty})=>{
+    window.fixturePortrait=portrait;
+    window.communityData=empty;
+    window.go('/fixture-people');
+  },{portrait:communityPacket({avatar}),empty:communityPacket({year:new Date().getFullYear(),
+    firstYear:2025,today:new Date().getFullYear()+'-12-31',hidden:true,days:[]})});
+  const button = name => page.getByRole('button',{name,exact:true});
+  const visit = path => page.evaluate(path=>window.go(path),path);
+  const preview = process.argv.includes('--navigation-preview');
+  const checkIdentity = async (mode,user,nickname) => {
+    const identity = page.locator('[data-profile-identity="'+mode+'"]');
+    await identity.getByText(user,{exact:true}).waitFor();
+    const rows = await identity.evaluate(node=>Array.from(node.children).map(el=>{
+      const style=getComputedStyle(el);
+      const box=el.getBoundingClientRect();
+      return {text:el.textContent,left:box.left,center:box.left+box.width/2,
+        top:box.top,bottom:box.bottom,size:parseFloat(style.fontSize),weight:Number(style.fontWeight)};
+    }));
+    const status = user==='solo' ? '在线' : '离线';
+    deepStrictEqual(rows.map(row=>row.text),nickname?[nickname,user,status]:[user,status]);
+    const handle=rows.at(-2);
+    assert(handle.weight===400 && (!nickname || rows[0].weight>handle.weight && rows[0].size>handle.size),
+      'username styled as a nickname');
+    const axis=mode==='page'?'center':'left';
+    assert(rows.every(row=>Math.abs(row[axis]-handle[axis])<1),'identity alignment '+JSON.stringify(rows));
+    const nameGap = mode==='page' ? 0 : 2;
+    const presenceGap = mode==='page' ? 8 : 2;
+    if(nickname) assert(Math.abs(handle.top-rows[0].bottom-nameGap)<1,'nickname spacing '+JSON.stringify(rows));
+    assert(Math.abs(rows.at(-1).top-handle.bottom-presenceGap)<1,'presence spacing '+JSON.stringify(rows));
+    if(mode==='page') {
+      const heading=identity.getByRole('heading');
+      assert(await heading.evaluate(node=>{
+        const style=getComputedStyle(node);
+        return style.marginTop==='0px' && style.marginBottom==='0px';
+      }),'profile heading has default margins');
+    }
+    const image = page.locator(mode==='page'?'article img':'[aria-label="打开个人主页"] img').first();
+    assert(await image.evaluate(async el=>{await el.decode();return el.naturalWidth===48;}),'card image');
+  };
+  await page.setViewportSize({width:960,height:700});
+  for (const user of ['peer','same','solo']) {
+    await button(user).click();
+    await checkIdentity('card',user,user==='peer'?'星野':null);
+    if (preview && user!=='same') await page.locator('.fui-PopoverSurface').screenshot({
+      path:'.local/diagnosis-profile-card-'+user+'.png',animations:'disabled'});
+    await button('打开个人主页').press('Escape');
+    await page.locator('[data-profile-identity="card"]').waitFor({state:'detached'});
+  }
+  for (const width of [320,428,720]) {
+    await page.setViewportSize({width,height:740});
+    const user=width===428?'solo':'peer';
+    await button(user).click();
+    await checkIdentity('mobile',user,user==='peer'?'星野':null);
+    await button('更多操作').waitFor();
+    const bio=await page.getByText('在这里记录生活。',{exact:true}).boundingBox();
+    const joined=await page.getByText(/^加入于/).boundingBox();
+    assert(bio && joined && Math.abs(joined.y-bio.y-bio.height-12)<1,'mobile profile detail spacing');
+    const send=button('发消息');
+    const bounds=await send.evaluate(node=>{
+      const rect=node.getBoundingClientRect();
+      const avatar=document.querySelector('[aria-label="打开个人主页"]').getBoundingClientRect();
+      return [rect.left,innerWidth-rect.right,avatar.left];
+    });
+    assert(bounds[0]>0 && Math.max(...bounds)-Math.min(...bounds)<1,'mobile action insets '+bounds.join(','));
+    if(preview && width===428) await page.screenshot({path:'.local/diagnosis-profile-contact.png',animations:'disabled'});
+    await button('打开个人主页').click();
+    await checkIdentity('page',user,user==='peer'?'星野':null);
+    if(preview && width!==320) await page.locator('article').screenshot({
+      path:width===720?'.local/diagnosis-profile-name.png':'.local/diagnosis-profile-online.png',animations:'disabled'});
+    assert(!(await page.title()).includes('@'));
+    await visit('/fixture-people');
+  }
+});
+
+function calendarMonthEnd(month,today) {
+  const [year,number] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(year,number,0)).toISOString().slice(0,10);
+  return last<today ? last : today;
+}
+
+async function serveCalendar(page, reply) {
+  await page.exposeFunction('calendarReply',async ciphertext=>{
+    const bytes = openMessage(Buffer.alloc(256,5),Buffer.from(ciphertext,'base64'),'client-to-server');
+    const {command} = JSON.parse(decodePlaintext(bytes).payload.toString('utf8'));
+    strictEqual(command.action,'activity');
+    return reply(command.window,command.year);
+  });
+}
+
+check('community views page through calendar months, gaps and selected ranges', async page => {
+  await openHost(page,'/community');
+  const button = name => page.getByRole('button',{name,exact:true});
+  const periods = page.locator('[data-activity-period]');
+  const dates = page.locator('[data-activity-calendar] button');
+  const calls = [];
+  let hidden = false;
+  let fail = false;
+  let release;
+  const pending = new Promise(resolve=>{release=resolve;});
+  const year = 2026;
+  const today = '2026-12-28';
+  const days = ['2026-01-01','2026-12-12',today].map(date=>({
+    date,count:date==='2026-12-12'?14:4,level:date==='2026-12-12'?3:2,partial:false,
+  }));
+  const result = {year,firstYear:2019,today};
+  await serveCalendar(page,async query=>{
+    calls.push(query);
+    if (hidden) return communityPacket({...result,days:[],hidden:true});
+    if (fail) throw Error('offline');
+    const month=typeof query==='string'?'2026-12':query.month;
+    const date=month?month+'-01':query.from;
+    const endDate=month ? calendarMonthEnd(month,today) : query.to;
+    const adjacent=new Date(Date.parse(date.slice(0,7)+'-01')-86400000).toISOString().slice(0,7);
+    const previous={month:adjacent};
+    const active=['2026-01','2025-12','2019-06'].find(m=>m<date.slice(0,7));
+    const previousActiveMonth=active===adjacent ? undefined : active;
+    if (query.from==='2026-01-03') await pending;
+    const empty=month==='2026-11';
+    const messages=month==='2026-01'?4:month?18:4;
+    const conversations=empty?[]:[{id:'one',target:{kind:'direct',counterpart:'viewer'},messages,
+      attachments:0,added:0,removed:0,reads:0}];
+    return communityPacket({...result,days:query==='current'?days:[],detail:{
+      date,endDate,month,previous,previousActiveMonth,
+      private:false,privateCount:0,conversations,
+    }});
+  });
+  await page.setViewportSize({width:1120,height:920});
+  await page.evaluate(()=>window.go('/fixture-profile'));
+  await page.getByRole('heading',{name:'2026年12月',exact:true}).waitFor();
+  deepStrictEqual(calls,['current']);
+  strictEqual(await dates.and(page.locator('[aria-pressed=true]')).count(),0);
+  await button('2026年12月28日有 4 次活动').click();
+  await page.getByRole('heading',{name:'2026年12月28日'}).waitFor();
+  assert(!new URL(page.url()).search,'a single day must not change the profile URL');
+  deepStrictEqual(calls.at(-1),{from:today,to:today});
+  fail=true;
+  await button('显示更多活动').click();
+  await button('重试').waitFor();
+  strictEqual(await periods.count(),1);
+  fail=false;
+  await button('重试').click();
+  await page.getByText('该月暂无活动记录').waitFor();
+  deepStrictEqual(calls.at(-1),{month:'2026-11'});
+  strictEqual(new URL(page.url()).search,'?from=2026-11-01&to=2026-11-30');
+  strictEqual(await periods.count(),2);
+  await button('跳至2026年1月').click();
+  await page.getByRole('heading',{name:'2026年1月',exact:true}).waitFor();
+  await button('显示更多活动').click();
+  await page.getByRole('heading',{name:'2025年12月'}).waitFor();
+  await button('跳至2019年6月').click();
+  await page.getByRole('heading',{name:'2019年6月'}).waitFor();
+  strictEqual(new URL(page.url()).search,'?from=2019-06-01&to=2019-06-30');
+  deepStrictEqual(await periods.evaluateAll(nodes=>nodes.map(el=>el.dataset.activityPeriod)),
+    [today,'2026-11','2026-01','2025-12','2019-06']);
+  await button('显示更多活动').waitFor();
+  if(process.argv.includes('--navigation-preview')) await page.locator('[data-settings-group="年度活动"]').screenshot({
+    path:'.local/diagnosis-activity-months.png',animations:'disabled'});
+  await button('查看整月').click();
+  await page.getByRole('heading',{name:'2026年12月',exact:true}).waitFor();
+  strictEqual(await periods.count(),1);
+  await dates.nth(2).click();
+  await page.waitForFunction(()=>document.querySelector('[aria-live="polite"][aria-busy=true]'));
+  const spinner=page.locator('[aria-live="polite"][aria-busy=true] [role="progressbar"]');
+  await spinner.waitFor();
+  // The scrollable heatmap has its own intrinsic width. The loader belongs to the panel.
+  const frame=await page.locator('[data-settings-group="年度活动"]').boundingBox();
+  const indicator=await spinner.boundingBox();
+  assert(Math.abs(frame.x+frame.width/2-indicator.x-indicator.width/2)<1,'loading indicator must be centered');
+  if(process.argv.includes('--navigation-preview')) await page.locator('[data-settings-group="年度活动"]').screenshot({
+    path:'.local/diagnosis-activity-loading.png',animations:'disabled'});
+  await dates.first().click();
+  await page.getByRole('heading',{name:'2026年1月1日',exact:true}).waitFor();
+  release();
+  await dates.nth(4).click({modifiers:['Shift']});
+  await page.getByRole('heading',{name:'2026年1月1日至5日'}).waitFor();
+  deepStrictEqual(calls.at(-1),{from:'2026-01-01',to:'2026-01-05'});
+  strictEqual(await dates.and(page.locator('[aria-pressed=true]')).count(),5);
+  await page.setViewportSize({width:320,height:740});
+  await button('选择时段').click();
+  await dates.nth(3).click();
+  await dates.first().click();
+  await page.getByRole('heading',{name:'2026年1月1日至4日'}).waitFor();
+  const heading = await periods.first().getByRole('heading').boundingBox();
+  const whole = await button('查看整月').boundingBox();
+  assert(heading.height<=24 && whole.height<=32,'wrapped date range or whole month action');
+  await button('显示更多活动').click();
+  await page.getByRole('heading',{name:'2025年12月'}).waitFor();
+  deepStrictEqual(calls.at(-1),{month:'2025-12'});
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth+1),'timeline overflow');
+  if(process.argv.includes('--navigation-preview')) await page.locator('[data-settings-group="年度活动"]').screenshot({
+    path:'.local/diagnosis-activity-range.png',animations:'disabled'});
+  hidden=true;
+  await button('显示更多活动').click();
+  await page.locator('[data-activity-calendar]').waitFor({state:'detached'});
+  strictEqual(await periods.count(),0);
+});
+
+check('community views select whole years, cross New Year and keep paging through a multi-year range',async page=>{
+  await page.emulateMedia({colorScheme:'dark'});
+  await openHost(page,'/community');
+  await page.locator('html[data-theme="dark"]').waitFor();
+  const button = name => page.getByRole('button',{name,exact:true});
+  const heading = name => page.getByRole('heading',{name,exact:true}).waitFor();
+  const periods = page.locator('[data-activity-period]');
+  const dates = page.locator('[data-activity-calendar] button');
+  const calls = [];
+  const today = '2026-12-28';
+  const history = Array.from({length:5},(_,i)=>2022+i).flatMap(y=>
+    ['01-04','04-01','05-22','09-02','11-22','12-11','12-31'].map((day,i)=>({
+      date:y+'-'+day,count:(i+1)*2,level:i%4+1,partial:false,
+    }))).filter(item=>item.date<=today);
+  await serveCalendar(page,(window,year)=>{
+    if(window==='current')year=2026;
+    calls.push(window);
+    const days = history.filter(d=>d.date.startsWith(year+'-'));
+    if (!window) return communityPacket({year,firstYear:2022,today,days});
+    const month = typeof window==='string' ? year+'-12' : window.month;
+    const rangeStart = window.from==='2023-12-31' && window.to>='2024-12-31' ? window.from : undefined;
+    const date = month ? month+'-01' : rangeStart ? window.to.slice(0,4)+'-01-01' : window.from;
+    const endDate = month ? calendarMonthEnd(month,today) : window.to;
+    const previous = rangeStart ? {from:rangeStart,to:(Number(date.slice(0,4))-1)+'-12-31'}
+      : {month:new Date(Date.parse(date.slice(0,7)+'-01')-86400000).toISOString().slice(0,7)};
+    const count = history.filter(d=>d.date>=date && d.date<=endDate).reduce((n,d)=>n+d.count,0);
+    return communityPacket({year,firstYear:2022,today,days,detail:{
+      date,endDate,month,rangeStart,previous,private:!!count,privateCount:count,conversations:[],
+    }});
+  });
+  async function switchYear(year) {
+    await button('活动年份').click();
+    await page.getByRole('menuitemradio',{name:year+' 年',exact:true}).click();
+    await heading(year+'年12月');
+  }
+  await page.setViewportSize({width:1120,height:920});
+  await page.evaluate(()=>window.go('/fixture-profile'));
+  await heading('2026年12月');
+  const pick=button('选择时段');
+  const controls=page.getByRole('group',{name:'活动时段'});
+  assert(await controls.evaluate(node=>!['transparent','rgba(0, 0, 0, 0)'].includes(getComputedStyle(node).backgroundColor)));
+  const left = await pick.boundingBox();
+  const right = await button('查看全年').boundingBox();
+  assert(left.height===right.height && left.y===right.y && right.x>left.x+left.width);
+  await button('查看全年').click();
+  await heading('2026年1月1日至12月28日');
+  deepStrictEqual(calls.at(-1),{from:'2026-01-01',to:today});
+  await switchYear(2024);
+  strictEqual(new URL(page.url()).search,'?from=2024-12-01&to=2024-12-31');
+  await page.reload();
+  await heading('2024年12月');
+  const before = calls.length;
+  await button('查看全年').click();
+  await heading('2024年1月1日至12月31日');
+  strictEqual(calls.length,before+1);
+  strictEqual(await dates.and(page.locator('[aria-pressed=true]')).count(),366);
+  strictEqual(await dates.and(page.locator('[data-boundary=true]')).count(),2);
+  await button('显示更多活动').click();
+  await heading('2023年12月');
+  strictEqual(await periods.count(),2);
+  if(process.argv.includes('--navigation-preview')) await page.locator('[data-settings-group="年度活动"]').screenshot({
+    path:'.local/diagnosis-activity-year.png',animations:'disabled'});
+  const link = new URL(page.url());
+  deepStrictEqual(Object.fromEntries(link.searchParams),{from:'2023-12-01',to:'2023-12-31'});
+  await page.goBack();
+  await heading('2024年1月1日至12月31日');
+  await page.getByRole('heading',{name:'2023年12月',exact:true}).waitFor({state:'detached'});
+  await page.goForward();
+  await heading('2023年12月');
+  const beforeRefresh=calls.length;
+  await page.reload();
+  await heading('2023年12月');
+  strictEqual(await periods.count(),1);
+  deepStrictEqual(calls.slice(beforeRefresh),[undefined,{month:'2023-12'}]);
+  await switchYear(2024);
+  await dates.last().click();
+  await heading('2024年12月31日');
+  if(process.argv.includes('--navigation-preview')) await page.locator('[data-settings-group="年度活动"]').screenshot({
+    path:'.local/diagnosis-activity-controls.png',animations:'disabled'});
+  await switchYear(2025);
+  await dates.nth(90).click({modifiers:['Shift']});
+  await heading('2024年12月31日至2025年4月1日');
+  deepStrictEqual(calls.at(-1),{from:'2024-12-31',to:'2025-04-01'});
+  strictEqual(new URL(page.url()).search,'?from=2024-12-31&to=2025-04-01');
+  await page.reload();
+  await heading('2024年12月31日至2025年4月1日');
+  deepStrictEqual(calls.at(-1),{from:'2024-12-31',to:'2025-04-01'});
+  await page.setViewportSize({width:320,height:740});
+  await pick.click();
+  await dates.last().click();
+  await switchYear(2023);
+  await dates.last().click();
+  await heading('2025年1月1日至12月31日');
+  deepStrictEqual(calls.at(-1),{from:'2023-12-31',to:'2025-12-31'});
+  await page.getByText('已选2023年12月31日至2025年12月31日').waitFor();
+  const title = await button('活动年份').locator('span').first().boundingBox();
+  const stats = await page.getByText('活跃 7 天，共有 56 次活动',{exact:true}).boundingBox();
+  assert(Math.abs(title.x-stats.x)<3,'narrow year and summary alignment');
+  await button('显示更多活动').click();
+  await heading('2024年1月1日至12月31日');
+  deepStrictEqual(calls.at(-1),{from:'2023-12-31',to:'2024-12-31'});
+  strictEqual(new URL(page.url()).search,'?from=2023-12-31&to=2024-12-31');
+  await button('显示更多活动').click();
+  await heading('2023年12月31日');
+  deepStrictEqual(calls.at(-1),{from:'2023-12-31',to:'2023-12-31'});
+  await button('显示更多活动').click();
+  await heading('2023年11月');
+  strictEqual(await periods.count(),4);
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth+1),'multi-year timeline overflow');
+  if(process.argv.includes('--navigation-preview')) await page.locator('[data-settings-group="年度活动"]').screenshot({
+    path:'.local/diagnosis-activity-years.png',animations:'disabled'});
+});
+
+check('community views page through empty months even before the earliest record',async page=>{
+  await openHost(page,'/community');
+  const base = {year:2026,firstYear:2026,today:'2026-12-28',days:[
+    {date:'2026-12-06',count:9,level:2,partial:false},
+    {date:'2026-12-27',count:75,level:4,partial:false},
+  ]};
+  const calls=[];
+  await serveCalendar(page,window=>{
+    calls.push(window);
+    if (!window) return communityPacket(base);
+    const month=typeof window==='string' ? '2026-12' : window.month;
+    const date=month ? month+'-01' : window.from;
+    const previous={month:new Date(Date.parse(date.slice(0,7)+'-01')-86400000).toISOString().slice(0,7)};
+    const endDate=month ? calendarMonthEnd(month,base.today) : window.to;
+    const total=base.days.filter(day=>day.date>=date && day.date<=endDate).reduce((sum,day)=>sum+day.count,0);
+    const conversations=date<='2026-12-27' && endDate>='2026-12-27'
+      ? [{id:'one',target:{kind:'direct',counterpart:'viewer'},messages:12,attachments:3,added:0,removed:0,reads:0}]
+      : [];
+    const privateCount=total-(conversations.length ? 15 : 0);
+    return communityPacket({...base,detail:{date,endDate,month,previous,
+      private:privateCount>0,privateCount,conversations}});
+  });
+  await page.setViewportSize({width:1100,height:920});
+  await page.evaluate(()=>window.go('/fixture-profile'));
+  await page.getByRole('heading',{name:'2026年12月',exact:true}).waitFor();
+  const tile=page.getByRole('button',{name:'2026年12月27日有 75 次活动'});
+  await tile.click();
+  const more=page.getByRole('button',{name:'显示更多活动'});
+  await more.waitFor();
+  const preview=process.argv.includes('--navigation-preview');
+  const calendar=page.locator('[data-settings-group="年度活动"]');
+  if(preview)await calendar.screenshot({path:'.local/diagnosis-activity-first.png',animations:'disabled'});
+  strictEqual(await calendar.getByRole('button',{name:/^追加/}).count(),0);
+  await more.click();
+  await page.getByRole('heading',{name:'2026年11月',exact:true}).waitFor();
+  await page.getByText('该月暂无活动记录').waitFor();
+  strictEqual(await tile.getAttribute('aria-pressed'),'true');
+  await page.getByText('60 次私有活动',{exact:true}).waitFor();
+  if(preview)await calendar.screenshot({path:'.local/diagnosis-activity-first-expanded.png',animations:'disabled'});
+  await more.click();
+  await page.getByRole('heading',{name:'2026年10月',exact:true}).waitFor();
+  strictEqual(await page.getByText('该月暂无活动记录').count(),2);
+  await more.waitFor();
+  if(preview)await calendar.screenshot({path:'.local/diagnosis-activity-empty.png',animations:'disabled'});
+  await page.getByRole('button',{name:'查看整月'}).click();
+  await page.getByRole('heading',{name:'2026年12月',exact:true}).waitFor();
+  deepStrictEqual(calls.at(-1),{month:'2026-12'});
+  await page.getByText('69 次私有活动',{exact:true}).waitFor();
+  strictEqual(await page.locator('[data-activity-period]').count(),1);
+  await page.getByRole('button',{name:'2026年12月24日没有活动'}).click();
+  await page.getByRole('heading',{name:'2026年12月24日',exact:true}).waitFor();
+  await page.getByText('当天暂无活动记录',{exact:true}).waitFor();
+  strictEqual(new URL(page.url()).search,'');
+  for (const [month,last] of [['11','30'],['10','31'],['09','30'],['08','31']]) {
+    const count=calls.length;
+    await more.click();
+    await page.getByRole('heading',{name:'2026年'+Number(month)+'月',exact:true}).waitFor();
+    strictEqual(new URL(page.url()).search,'?from=2026-'+month+'-01&to=2026-'+month+'-'+last);
+    deepStrictEqual(calls.slice(count),[{month:'2026-'+month}]);
+    if (preview && month==='09') await calendar.screenshot({
+      path:'.local/diagnosis-activity-september.png',animations:'disabled'});
+    if (preview) console.log('activity interval',new URL(page.url()).search,JSON.stringify(calls.at(-1)));
+  }
+  strictEqual(await page.locator('[data-activity-period]').count(),5);
+  const start=calls.length;
+  await page.reload();
+  await page.getByRole('heading',{name:'2026年8月',exact:true}).waitFor();
+  deepStrictEqual(calls.slice(start),[undefined,{month:'2026-08'}]);
+  if (preview) await calendar.screenshot({path:'.local/diagnosis-activity-refresh.png',animations:'disabled'});
+  strictEqual(await page.locator('[data-activity-period]').count(),1);
+});
+
+
 check('community views use the shared panel, birthday chooser, activity calendar and mobile requests', async page => {
   await openHost(page,'/community');
   const button = name => page.getByRole('button',{name,exact:true});
@@ -1235,7 +1639,7 @@ check('community views use the shared panel, birthday chooser, activity calendar
   const direct = {id:'one',target:{kind:'direct',counterpart:'viewer'},messages:3,attachments:1,added:1,reads:0,removed:0};
   const group = {id:'two',target:{kind:'group',title:'开发交流群'},messages:1,attachments:0,added:0,reads:0,removed:0};
   const calendar={year,firstYear:year-1,today:year+'-12-31',days,
-    detail:{date,private:true,privateCount:3,conversations:[direct,group]}};
+    detail:{date,endDate:date,private:true,privateCount:3,conversations:[direct,group]}};
   const display=sealMessage(Buffer.alloc(256,5),encodePlaintext({
     salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0,
   },Buffer.from(JSON.stringify({gender:'female',monthDay:'02-29',zodiac:'双鱼座',region:'星河'}))),'server-to-client').toString('base64');
@@ -1246,7 +1650,7 @@ check('community views use the shared panel, birthday chooser, activity calendar
   await page.getByText('星河',{exact:true}).waitFor();
   assert(!(await page.locator('[aria-label="基本资料"]').innerText()).includes('岁'),'hidden age on profile');
   const identity = page.locator('article').filter({has:page.getByRole('heading',{name:'星野'})});
-  await identity.getByText('@peer',{exact:true}).waitFor();
+  await identity.getByText('peer',{exact:true}).waitFor();
   const checkProfile = async minimum => {
     assert(await identity.evaluate((el,min)=>{
       const avatar=el.querySelector('.fui-Avatar').getBoundingClientRect();
@@ -1258,13 +1662,14 @@ check('community views use the shared panel, birthday chooser, activity calendar
     },minimum),'profile portrait, heading or panel');
   };
   await checkProfile(128);
+  await page.locator('[data-activity-calendar]').waitFor();
   if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-profile-mobile.png',animations:'disabled'});
   await page.setViewportSize({width:1120,height:1000});
   await checkProfile(192);
   if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-profile.png',animations:'disabled'});
   await page.setViewportSize({width:320,height:780});
   const total = days.reduce((sum,day)=>sum+day.count,0);
-  await page.getByText(year+' 年活跃 '+days.length+' 天，至少有 '+total+' 次活动',{exact:true}).waitFor();
+  await page.getByText('活跃 '+days.length+' 天，至少有 '+total+' 次活动',{exact:true}).waitFor();
   const tile=button(year+'年1月1日有 9 次活动');
   await tile.hover();
   await page.getByRole('tooltip').filter({hasText:'9 次活动'}).waitFor();
@@ -1308,7 +1713,7 @@ check('community views use the shared panel, birthday chooser, activity calendar
   assert(count===(Date.UTC(year+1,0,1)-Date.UTC(year,0,1))/86400000,'calendar date count');
   await action('messages','发给你').click();
   await page.waitForURL(url=>url.pathname==='/messages/one');
-  const owner = {...calendar,detail:{date,private:false,privateCount:0,
+  const owner = {...calendar,detail:{date,endDate:date,private:false,privateCount:0,
     own:{messages:3,attachments:1,added:1,removed:1,reads:3,minutes:0,historical:0},
     conversations:[{...direct,target:{kind:'direct',counterpart:{accountId:'peer-id',username:'peer'}},
       removed:1,reads:3}]}};
@@ -1324,7 +1729,7 @@ check('community views use the shared panel, birthday chooser, activity calendar
     await page.screenshot({path:'.local/diagnosis-activity-owner.png',animations:'disabled'});
   }
   const nextDay=year+'-01-03';
-  const fallback={...calendar,detail:{...calendar.detail,date:nextDay,conversations:[
+  const fallback={...calendar,detail:{...calendar.detail,date:nextDay,endDate:nextDay,conversations:[
     {...direct,target:{kind:'direct',counterpart:{accountId:'different',username:'other'}}},
     {...group,target:undefined,peer:'legacy-peer'},
     {...direct,id:'gone',target:{kind:'direct',counterpart:null},messages:0,added:0},
@@ -1404,6 +1809,7 @@ check('community views use the shared panel, birthday chooser, activity calendar
   };
   await reapply();
   const application=page.getByRole('dialog',{name:'申请添加好友'});
+  strictEqual(await application.locator('[data-profile-identity="request"]').innerText(),entries[12].username);
   const message=application.getByRole('textbox',{name:'验证信息'});
   strictEqual(await message.inputValue(),entries[12].request.verification);
   await message.fill('只修改草稿');

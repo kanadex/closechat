@@ -396,6 +396,19 @@ const receiptChoice = z.object({
 }).strict();
 export type ReceiptChoice = z.infer<typeof receiptChoice>;
 
+export const activityFirstYear = 1900;
+const activityDate = z.string().regex(/^\d{4}-\d\d-\d\d$/).refine(value => {
+  const time = Date.parse(value+'T00:00:00Z');
+  return value >= activityFirstYear+'-01-01' && Number.isFinite(time) && new Date(time).toISOString().startsWith(value);
+});
+export const activityWindow = z.union([
+  z.literal('current'), z.literal('year'),
+  z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).strict(),
+  z.object({ from: activityDate, to: activityDate }).strict().refine(({from,to}) => from <= to),
+]);
+export type ActivityWindow = z.infer<typeof activityWindow>;
+export type ActivitySlice = Exclude<ActivityWindow,string>;
+
 export const directoryCommand = z.discriminatedUnion('action', [
   z.object({
     action: z.enum(['people', 'requests', 'contacts']),
@@ -411,7 +424,7 @@ export const directoryCommand = z.discriminatedUnion('action', [
     items: z.array(receiptChoice).min(1).max(32),
   }).strict(),
   z.object({ action: z.literal('activity'), username: z.string().max(39),
-    year: z.number().int().min(1900).max(9999), day: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional() }).strict(),
+    year: z.number().int().min(activityFirstYear).max(9999), day: activityDate.optional(), window: activityWindow.optional() }).strict(),
 ]);
 export type DirectoryCommand = z.infer<typeof directoryCommand>;
 export type DirectoryScope = 'people' | 'requests' | 'contacts';
@@ -470,6 +483,12 @@ export interface ActivityCalendar {
   days: ActivityDayCell[];
   detail?: {
     date: string;
+    endDate?: string;
+    month?: string;
+    /** Earlier than date only while paging through a multi-year selection. */
+    rangeStart?: string;
+    previous?: ActivitySlice;
+    previousActiveMonth?: string;
     private: boolean;
     privateCount: number;
     conversations: ConversationActivity[];

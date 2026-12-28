@@ -181,7 +181,7 @@ export function App() {
           account={{ username: session.profile.username, nickname: session.profile.nickname, avatar: session.profile.avatar }}
           onSignOut={() => setSignOutOpen(true)}
         >
-          <PageTransition path={chatPlugin || pluginPage ? path.split('?')[0]! : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
+          <PageTransition path={username || chatPlugin || pluginPage ? path.split('?')[0]! : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
         </AppShell>
         {overlay && <DirectorySearch key={overlay} scope={overlay} wide/>}
         <ClctNotices />

@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createVisits, resumePath, pluginSettingsTarget, tabResume, profileHref, profileUsername, settingsDocument, settingsSection } from '../../packages/frontend/src/route-path.ts';
+import { activityPath, activityRange, activityRoute } from '../../packages/frontend/src/activity-route.ts';
+
+test('a profile URL describes just the requested date interval', () => {
+  const today = '2026-12-28';
+  const original = '/profiles/settings?other=1&year=2026&from=2026-12-24&to=2026-12-24&more=4';
+  const month = activityRange({month:'2026-09'},today);
+  const path = activityPath(original,month);
+  assert.equal(path,'/profiles/settings?other=1&from=2026-09-01&to=2026-09-30');
+  assert.equal(profileUsername(path),'settings');
+  assert.deepEqual(activityRoute(path),month);
+  assert.equal(activityPath(path),'/profiles/settings?other=1');
+  assert.equal(activityRange({month:'2024-02'},today).to,'2024-02-29');
+  assert.equal(activityRange({month:'2026-12'},today).to,today);
+  const range = {from:'2023-12-31',to:'2025-12-31'};
+  assert.deepEqual(activityRoute(activityPath('/peer',range)),range);
+  for (const invalid of ['from=2025-02-29&to=2025-03-01','from=2024-01-01','to=2024-05-01',
+    'from=2024-01-01&to=2023-12-31','from=2020-01-01&from=2020-01-04&to=2020-01-05']) {
+    assert.equal(activityRoute('/peer?'+invalid),undefined);
+  }
+});
 
 test('the same URL retains a reading position only for a return or tab switch', () => {
   const visits = createVisits('/messages');

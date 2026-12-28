@@ -34,7 +34,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-type NavigationOptions = { replace?: boolean; returnTo?: string; intent?: 'tab' | 'back' };
+type NavigationOptions = { samePage?: boolean; replace?: boolean; returnTo?: string; intent?: 'tab' | 'back' };
 export function navigate(to: string, options: NavigationOptions = {}): void {
   if (typeof window === 'undefined') return;
   const history = window.history;
@@ -45,8 +45,11 @@ export function navigate(to: string, options: NavigationOptions = {}): void {
   if (url.origin !== window.location.origin) throw new Error('只能在站内导航');
   const path = url.pathname + url.search;
   if (path === currentPath() && !options.replace) return;
-  const entry = routeVisits.move(path, options.intent ?? (options.replace ? 'replace' : 'open'));
-  const state = { visit: entry.id, ...(options.returnTo ? { returnTo: options.returnTo } : !options.replace && !options.intent ? { internal: true } : {}) };
+  const samePage = options.samePage && url.pathname===window.location.pathname;
+  const entry = routeVisits.move(path, options.intent ?? (options.replace ? 'replace' : 'open'),
+    samePage ? routeVisits.get().id : undefined);
+  const state = samePage ? { ...history.state, visit:entry.id }
+    : { visit: entry.id, ...(options.returnTo ? { returnTo: options.returnTo } : !options.replace && !options.intent ? { internal: true } : {}) };
   if (options.replace) history.replaceState(state, '', to);
   else history.pushState(state, '', to);
   notify();

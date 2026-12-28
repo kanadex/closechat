@@ -25,9 +25,12 @@ import { useContribution } from './plugins/runtime.ts';
 
 export const useSettingsStyles = makeStyles({
   viewport: { flexGrow: 1, minHeight: 0, minWidth: 0, width: '100%', overflowY: 'auto' },
-  body: { minHeight: '100%', display: 'flex', flexDirection: 'column', gap: '24px',
-    padding: '20px 24px 32px', width: '100%', maxWidth: '960px', margin: '0 auto', boxSizing: 'border-box',
-    '@media (max-width: 600px)': { padding: '16px 12px 24px', gap: '20px' } },
+  contentWidth: { boxSizing: 'border-box', width: '100%', maxWidth: '960px', marginInline: 'auto',
+    paddingInline: tokens.spacingHorizontalXXL,
+    '@media (max-width: 600px)': { paddingInline: tokens.spacingHorizontalM } },
+  body: { minHeight: '100%', display: 'flex', flexDirection: 'column',
+    gap: '24px', paddingBlock: '20px 32px',
+    '@media (max-width: 600px)': { paddingBlock: '16px 24px', gap: '20px' } },
   group: { minWidth: 0, flexShrink: 0, width: '100%', containerType: 'inline-size', containerName: 'setting-group' },
   heading: { margin: '0 2px 8px', fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400,
     fontWeight: tokens.fontWeightSemibold, color: tokens.colorNeutralForeground1 },
@@ -92,7 +95,7 @@ export function SettingsBody({ children, bodyRef, className, loading, scrollRead
   const styles = useSettingsStyles();
   const scroll = useRouteScroll({ anchor: 'data-settings-group', ready: !loading && scrollReady });
   return <div {...attributes} ref={bodyRef ?? scroll} className={styles.viewport} data-settings-body="">
-    <div className={mergeClasses(styles.body, className)} data-settings-content="">{loading ? <PageSpinner/> : children}</div>
+    <div className={mergeClasses(styles.contentWidth, styles.body, className)} data-settings-content="">{loading ? <PageSpinner/> : children}</div>
   </div>;
 }
 
@@ -237,10 +240,11 @@ export function AvatarView({ name, src, size = 36 }: { name: string; src?: strin
 
 export type Presence = 'online' | 'offline' | 'unknown';
 
-export function PresenceBadge({ presence }: { presence: Presence }) {
+export function PresenceBadge({ presence, className }: { presence: Presence; className?: string | undefined }) {
   const label = presence === 'online' ? '在线' : presence === 'offline' ? '离线' : '未知';
   return (
-    <Text size={200} style={{ color: presence === 'online' ? tokens.colorPaletteGreenForeground1 : tokens.colorNeutralForeground3 }}>
+    <Text size={200} className={className}
+      style={{ color: presence === 'online' ? tokens.colorPaletteGreenForeground1 : tokens.colorNeutralForeground3 }}>
       {label}
     </Text>
   );

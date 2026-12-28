@@ -3,10 +3,11 @@ import { claimExpired, cloudFiles } from '../src/media/cloud.ts';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import { calendarDay, localDayStart } from '@closechat/shared/time-format';
 import { createPool } from 'mysql2/promise';
 import { runSchemaCommand } from '../src/schema-cli.ts';
 import { communityCapabilities, communityCommand, readMySqlSchema } from '../src/schema-reconcile.ts';
-import { drainActivity, mergeSketch, recordDelta, readCalendar, recoverActivity } from '../src/activity/persistence.ts';
+import { drainActivity, mergeSketch, recordDelta, readCalendar, recoverActivity, recoverMessageActivity } from '../src/activity/persistence.ts';
 import { AccountActivity, persistentReport } from '../src/activity/accounts.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -550,11 +551,105 @@ test('schema source is replayable and supports registration transactions', async
         assert.equal(JSON.stringify(visible).includes('Fixture'),false);
         assert.equal(JSON.stringify(visible).includes(other),false);
         assert.equal(JSON.stringify(visible).includes(alias+'2'),false);
+        // An old day without a Redis aggregate can have a full timeline and no daily row.
+        const missingAt = localDayStart(at,-1) + 3600000;
+        const missingYear = new Date(missingAt).getFullYear();
+        const missingDate = calendarDay(missingAt);
+        const snapshot = () => readCalendar(business,viewer,target,missingYear,missingDate);
+        const messages = Array.from({length:60}, (_,i)=>i+10);
+        await business.execute(`INSERT INTO messages(conversation_id,seq,message_id,sender_account_id,sender_device_id,
+          client_msg_id,body_ciphertext,key_version,created_at) VALUES
+          ${messages.map(() => "(UUID_TO_BIN(?),?,UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),?,X'01',1,FROM_UNIXTIME(?/1000))").join(',')}`,
+        messages.flatMap(seq=>[shared,seq,randomUUID(),target,device,randomUUID(),missingAt]));
+        const attachments = messages.slice(0,27);
+        await business.execute(`INSERT INTO media_objects(media_id,conversation_id,owner_id,message_seq,backend_id,
+          key_prefix,descriptor,expires_at) VALUES
+          ${attachments.map(() => "(UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),?,'fixture','activity',JSON_OBJECT(),NOW(3))").join(',')}`,
+        attachments.flatMap(seq=>[randomUUID(),shared,target,seq]));
+        const before = await snapshot();
+        assert.equal(before.days.find(item=>item.date===missingDate),undefined);
+        assert.equal(before.detail?.conversations[0]?.messages,60);
+        assert.equal(before.detail?.conversations[0]?.attachments,27);
+        const period = () => readCalendar(business,viewer,target,missingYear,undefined,{from:missingDate,to:date});
+        assert.equal((await period()).detail?.privateCount,3,'an unmerged day cannot offset another day');
+        const queue = await business.getConnection();
+        try {
+          await recordDelta(queue,target,missingAt,{text_count:1,media_count:1,attachments:1});
+        } finally { queue.release(); }
+        await Promise.all([recoverMessageActivity(business,()=>false),recoverMessageActivity(business,()=>false)]);
+        await drainActivity(business,randomUUID(),now);
+        await recoverMessageActivity(business,()=>false);
+        await restore();
+        const recovered = await snapshot();
+        assert.deepEqual(recovered.days.find(item=>item.date===missingDate),
+          {date:missingDate,count:87,level:4,partial:true});
+        assert.equal(recovered.detail?.privateCount,0);
+        assert.equal(recovered.detail?.own,undefined);
+        const totals = (await readCalendar(business,target,target,missingYear,missingDate)).detail!.own!;
+        assert.equal(totals.messages,60);
+        assert.equal(totals.attachments,27);
+        assert.equal(totals.minutes,0);
+        assert.equal(totals.reads,0);
+        assert.equal((await readCalendar(business,target,target,year,date)).days.find(item=>item.date===date)?.count,4);
+        const pair = await period();
+        assert.equal(pair.days.length,2);
+        assert.equal(pair.detail?.conversations.length,1);
+        assert.equal(pair.detail?.conversations[0]?.messages,61);
+        assert.equal(pair.detail?.conversations[0]?.attachments,27);
+        assert.equal(pair.detail?.privateCount,3);
+        assert.equal(pair.detail?.own,undefined);
+        assert.deepEqual(pair.detail?.conversations[0]?.target,recipient);
+        const month = date.slice(0,7);
+        const monthly = () => readCalendar(business,viewer,target,year,undefined,{month});
+        assert.equal((await monthly()).detail?.conversations[0]?.messages,missingDate.startsWith(month) ? 61 : 1);
+        const overview = await readCalendar(business,viewer,target,year,undefined,'current');
+        assert.equal(overview.detail?.month,overview.today.slice(0,7));
+        assert.equal(overview.detail?.endDate,overview.today);
+        assert.deepEqual(overview.days,(await readCalendar(business,viewer,target,overview.year)).days);
+        await business.execute('DELETE FROM media_objects WHERE conversation_id=UUID_TO_BIN(?)',[shared]);
         const db = await business.getConnection();
         try {
           await recordDelta(db,target,at,{read_count:4},shared);
           await recordDelta(db,target,at,{removed:1},other);
+          const old = new Date(year-4,11,20).getTime();
+          await recordDelta(db,target,old,{read_count:2},shared);
           await drainActivity(business,randomUUID(),now);
+          const jan = await readCalendar(business,viewer,target,year-1,undefined,{month:(year-1)+'-01'});
+          assert.equal(jan.days.length,0);
+          assert.deepEqual(jan.detail?.conversations,[]);
+          assert.deepEqual(jan.detail?.previous,{month:(year-2)+'-12'});
+          assert.equal(jan.detail?.previousActiveMonth,(year-4)+'-12');
+          const earliest = await readCalendar(business,viewer,target,year-4,undefined,'year');
+          assert.equal(earliest.detail?.privateCount,2);
+          const november = {month:(year-4)+'-11'};
+          assert.deepEqual(earliest.detail?.previous,november);
+          const empty = await readCalendar(business,viewer,target,year-4,undefined,november);
+          assert.equal(empty.detail?.privateCount,0);
+          assert.deepEqual(empty.detail?.conversations,[]);
+          assert.deepEqual(empty.detail?.previous,{month:(year-4)+'-10'});
+          assert.equal(empty.detail?.previousActiveMonth,undefined);
+          const lastDay = (year-4)+'-12-27';
+          const selected = await readCalendar(business,viewer,target,year-4,undefined,{from:lastDay,to:lastDay});
+          assert.deepEqual(selected.detail?.previous,november);
+          const rest = await readCalendar(business,viewer,target,year-4,undefined,{month:(year-4)+'-12'});
+          assert.equal(rest.detail?.privateCount,2);
+          assert.deepEqual(rest.detail?.previous,november);
+          const yearStart = (year-4)+'-01-01';
+          const annual = await readCalendar(business,viewer,target,year-4,undefined,{from:yearStart,to:(year-4)+'-12-31'});
+          assert.equal(annual.detail?.privateCount,2);
+          assert.equal(annual.detail?.date,yearStart);
+          const cross = await readCalendar(business,viewer,target,year-4,undefined,
+            {from:(year-4)+'-12-01',to:(year-3)+'-11-30'});
+          assert.equal(cross.detail?.privateCount,2);
+          const multiple = await readCalendar(business,viewer,target,year-4,undefined,{from:yearStart,to:date});
+          assert.equal(multiple.detail?.rangeStart,yearStart);
+          assert.equal(multiple.detail?.date,year+'-01-01');
+          assert.deepEqual(multiple.detail?.previous,{from:yearStart,to:(year-1)+'-12-31'});
+          assert.equal(multiple.detail?.conversations[0]?.messages,missingYear===year?61:1);
+          const self = await readCalendar(business,target,target,missingYear,undefined,{from:missingDate,to:date});
+          assert.equal(self.detail?.own?.messages,64);
+          assert.equal(self.detail?.own?.reads,4);
+          assert.equal(self.detail?.conversations.find(row=>row.id===shared)?.reads,4);
           const ownDay = (await readCalendar(business,target,target,year,date)).detail!;
           const direct = ownDay.conversations.find(row=>row.id===shared)!;
           assert.deepEqual(direct.target,{kind:'direct',counterpart:{accountId:viewer,username:alias+'1'}});
@@ -571,6 +666,7 @@ test('schema source is replayable and supports registration transactions', async
           await db.execute(`INSERT INTO plugin_guards(account_id,conversation_id,seq,plugin_id)
             VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),1,'fixture.calendar')`,[viewer,shared]);
           assert.deepEqual((await calendar()).detail?.conversations,[]);
+          assert.equal((await monthly()).detail?.conversations[0]?.messages ?? 0,missingDate.startsWith(month) ? 60 : 0);
           await db.execute("DELETE FROM plugin_guards WHERE account_id=UUID_TO_BIN(?) AND plugin_id='fixture.calendar'",[viewer]);
           assert.equal((await calendar()).detail?.conversations.length,1);
           await db.execute(`INSERT INTO message_visibility(account_id,conversation_id,seq,deleted_at)
@@ -584,6 +680,8 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(closed.hidden,true);
           assert.deepEqual(closed.days,[]);
           assert.equal(closed.detail,undefined);
+          assert.equal((await monthly()).detail,undefined);
+          assert.equal((await period()).hidden,true);
           assert.equal((await readCalendar(business,target,target,year,date)).detail?.own?.messages,4);
           await db.execute("UPDATE users SET profile_visibility='self' WHERE account_id=UUID_TO_BIN(?)",[target]);
           await assert.rejects(calendar(),/not_found/);
