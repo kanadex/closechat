@@ -29,6 +29,10 @@ export const useConversationListStyles = makeStyles({
   rowTitle: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 },
   compactHidden: { '@container conversation-list (max-width: 160px)': { display: 'none' } },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+  summary: {
+    color: tokens.colorNeutralForeground3,
+    '& [data-sticker-slot]': { width: '1lh', height: '1lh', verticalAlign: 'top' },
+  },
   rowMeta: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px', flexShrink: 0 },
   rowMetaNarrow: { '@container conversation-list (max-width: 160px)': { position: 'absolute', top: '3px', insetInlineEnd: '3px', gap: 0 } },
   rowMainNarrow: { '@container conversation-list (max-width: 160px)': { alignItems: 'center', width: '100%' } },
@@ -63,7 +67,7 @@ function ConversationIdentity({ conversation, accountId, now, avatarButton, onPr
         <Text weight="semibold" className={styles.ellipsis}>{conversation.peer_username}</Text>
         {conversation.is_friend ? null : <Badge size="small" className={styles.compactHidden} appearance="outline" color="warning">非好友</Badge>}
       </span>
-      <Text size={200} className={mergeClasses(styles.ellipsis, styles.compactHidden)} style={{ color: tokens.colorNeutralForeground3 }}>
+      <Text size={200} className={mergeClasses(styles.ellipsis, styles.compactHidden, styles.summary)}>
         {conversation.unread > 0 && Boolean(conversation.last_message?.navigation?.reply)
           ? <span data-unread-reply="" style={{ color: tokens.colorPaletteRedForeground1, fontWeight: tokens.fontWeightSemibold, marginInlineEnd: 4 }}>[有新回复]</span> : null}
         {conversation.last_message?.covers && !conversation.last_message.protected_by
@@ -144,7 +148,7 @@ export function ConversationPickerDialog({ conversations, accountId, onResult, a
 function ConversationChoices({ conversations, value, accountId, onChange }: PickerProps) {
   const styles = useConversationListStyles();
   const now = useCalendarClock();
-  return <List className={styles.pickerList} aria-label="选择目标会话" selectionMode="single"
+  return <List data-sticker-viewport="" className={styles.pickerList} aria-label="选择目标会话" selectionMode="single"
     selectedItems={value ? [value] : []} onSelectionChange={(_, data) => {
       const selected = data.selectedItems[0];
       onChange(typeof selected === 'string' ? selected : '');

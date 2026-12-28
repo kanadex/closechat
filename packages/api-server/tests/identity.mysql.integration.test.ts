@@ -1287,6 +1287,8 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(decode(rich!).text,item.lottie.alt);
           assert.deepEqual(decode(rich!).attachment.lottie,item.lottie);
           assert.equal(decode(rich!).attachment.outline,item.outline);
+          const summary = (await store.conversationFor(peer, conversationId))!.last_message;
+          assert.deepEqual(summary?.covers, [{ id: media.id, offset: 0, alt: item.lottie.alt, outline: item.outline }]);
           const copy = await openUpload<ImageAttachment>(await send());
           assert.notEqual(copy.id,media.id);
           assert.deepEqual(copy.lottie,item.lottie);
@@ -2181,8 +2183,9 @@ test('schema source is replayable and supports registration transactions', async
               const message = await store.append({...send,body:'你好'+item.lottie.alt+'世界',clientMsgId:'pack-guard',
                 inlineMedia:[{offset:2,media_id:animation.id}]});
               const seq = message.stored.seq;
+              const covers = [{id:animation.id,offset:2,alt:item.lottie.alt,outline:item.outline}];
+              assert.deepEqual((await store.conversationFor(fwdB,sourceConv))?.last_message?.covers,covers);
               const quote = await store.append({...send,body:'引用',clientMsgId:'pack-quote',replySeq:seq});
-              const covers = [{id:animation.id,offset:2,alt:item.lottie.alt}];
               assert.deepEqual((await store.projectedContent(quote.stored,other)).reply_to?.covers,covers);
               const session = sessions.verifyAccess(credentials.get(fwdB)!.token)!.sessionId;
               const execute = (input:unknown)=>plugins.command(fwdB,other,input,'','closechat.veil',session);

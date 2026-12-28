@@ -1,6 +1,7 @@
 /** Library thumbnails and animations share one admission queue, one encrypted cache and one device lifetime. */
 import { memo, useEffect, useRef, useState } from 'react';
 import { makeStyles, SkeletonItem, tokens } from '@fluentui/react-components';
+import { StickerRegular } from '@fluentui/react-icons';
 import type { StickerList, PackSticker } from '@closechat/shared/protocol';
 import { api, mediaReadDelay } from '../api.ts';
 import { mediaCache } from '../media-cache.ts';
@@ -59,20 +60,24 @@ const usePosterStyles = makeStyles({
     '@media (prefers-reduced-motion: no-preference)': {transition:'opacity 160ms ease-out'}},
 });
 
-export function StickerPoster({item,url,alt = item.lottie?.alt ?? '',fitted}:{
-  item:LibraryItem; url:string; alt?:string; fitted?:boolean;
+export function StickerCoverFallback() {
+  return <StickerRegular aria-hidden style={{ display: 'block', width: '100%', height: '100%' }} />;
+}
+
+export function StickerPoster({item,url,alt = item.lottie?.alt ?? '',fitted,inlineCover}:{
+  item: Pick<LibraryItem,'width'|'height'|'outline'|'lottie'>; url:string; alt?:string; fitted?:boolean; inlineCover?:boolean;
 }) {
   const styles = usePosterStyles();
   const [loaded,show] = useState(false);
   const [settled,finish] = useState(false);
   const [failed,fail] = useState(false);
-  if (failed) return <>{alt}</>;
+  if (failed) return inlineCover ? <StickerCoverFallback /> : <>{alt}</>;
   return <span className={styles.frame}>
     {!settled && <span className={styles.image} style={{display:'grid',placeItems:'center',opacity:loaded?0:1}}>
       <StickerSkeleton item={item} fitted={!!fitted}/>
     </span>}
     <img width="100%" height="100%" decoding="async" src={url} draggable={false} alt={alt}
-      className={styles.image} style={{opacity:loaded?1:0}}
+      data-sticker-cover={inlineCover ? '' : undefined} className={styles.image} style={{opacity:loaded?1:0}}
       onLoad={()=>{
         show(true);
         if (matchMedia('(prefers-reduced-motion: reduce)').matches) finish(true);
@@ -103,24 +108,29 @@ function createViewport(root: Element | Document) {
   };
 }
 
-function useArtwork(item: LibraryItem, animated: boolean, supplied?: string) {
+export function useStickerViewport() {
   const root = useRef<HTMLSpanElement>(null);
+  const [near, setNear] = useState(false);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const node = root.current!;
+    const container = node.closest('[data-pack-grid], [data-pack-list], [data-sticker-viewport]') ?? document;
+    const watch = viewports.get(container) ?? createViewport(container);
+    viewports.set(container, watch);
+    return watch(node, { near: setNear, visible: setVisible });
+  }, []);
+  return { root, near, visible };
+}
+
+function useArtwork(item: LibraryItem, animated: boolean, supplied?: string) {
+  const { root, near, visible } = useStickerViewport();
   const key = useStore(sessionStore).device?.authKey;
-  const [near,setNear] = useState(false);
-  const [visible,setVisible] = useState(false);
   const [poster,setPreview] = useState<{id:string; key:Uint8Array; blob:Blob; url:string} | null>();
   const preview = poster && (poster.key !== key || poster.id !== item.id) ? undefined : poster;
   // Leave the decoded poster mounted on scroll. Only the expensive player follows visibility.
   const admitted = near || !!preview;
   const [motion,setMotion] = useState<Blob>();
   const [attempt,retry] = useState(0);
-  useEffect(() => {
-    const node = root.current!;
-    const container = node.closest('[data-pack-grid], [data-pack-list]') ?? document;
-    const watch = viewports.get(container) ?? createViewport(container);
-    viewports.set(container,watch);
-    return watch(node,{near:setNear,visible:setVisible});
-  },[]);
   useEffect(() => {
     setPreview(undefined);
     if (!admitted || !key || supplied) return;

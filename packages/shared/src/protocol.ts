@@ -16,7 +16,8 @@ export interface DeviceCiphertext { ciphertext: string }
 export type VisibilityMark = [conversation: string, seq: number, provider: string];
 export type VisibilitySnapshot = { marks: VisibilityMark[] };
 
-export type StickerCover = { id: string; offset: number; alt: string };
+/** 摘要与回复只携带可见贴纸的静态预览引用。旧快照可能没有轮廓。 */
+export type StickerCover = Pick<ImageAttachment, 'id' | 'outline'> & { offset: number; alt: string };
 export interface MessageReplyHeader {
   covers?: StickerCover[];
   reply_to_msg_id: number;
@@ -262,8 +263,10 @@ export function replyMedia(content: MessageContent): Pick<MessageReplyHeader, 'r
   if (content.is_recalled || content.protected_by) return {};
   const images = placedImages(content);
   const type = mediaSummaryType(images.filter(entry => !entry.attachment.lottie).map(entry => entry.attachment));
-  const covers = images.flatMap(({ offset, attachment: { id, lottie } }) =>
-    lottie && offset + lottie.alt.length <= 240 ? [{ id, offset, alt: lottie.alt }] : []);
+  const covers = images.flatMap(({ offset, attachment: { id, lottie, outline } }) =>
+    lottie && offset + lottie.alt.length <= 240
+      ? [{ id, offset, alt: lottie.alt, ...(outline ? { outline } : {}) }]
+      : []);
   return { ...(type ? {reply_media: type} : {}), ...(covers.length ? {covers} : {}) };
 }
 

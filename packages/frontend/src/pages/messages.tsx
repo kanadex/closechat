@@ -140,7 +140,7 @@ export function MessagesPage({ conversationId, forwardGroupId, search }: { searc
       <section ref={listPane} aria-label="会话列表" className={mergeClasses(styles.listPane, conversationId ? styles.hiddenNarrow : '')}>
         <div className={styles.listHeader}><PageHeader title="消息" actions={<ConnectionStatus />} /></div>
         <SearchBox active={!!search} />
-        <div ref={listBody} className={styles.listBody}>
+        <div ref={listBody} className={styles.listBody} data-sticker-viewport="">
           {state.phase === 'loading' || state.phase === 'idle' ? <LoadingState label="正在加载会话" /> : null}
           {state.phase === 'error' ? <ErrorState message={state.error || '会话列表加载失败'} onRetry={() => void load()} /> : null}
           {state.phase === 'ready' && state.conversations.length === 0

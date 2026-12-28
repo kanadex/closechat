@@ -17,6 +17,9 @@ import { build } from 'esbuild';
 import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '../packages/shared/src/crypto.ts';
+import { projectConversation } from '../packages/shared/src/projection.ts';
+import { messageSummary, summaryCovers } from '../packages/shared/src/protocol.ts';
+import { encodeOutline } from '../packages/shared/src/sticker-format.ts';
 import { AdminService, serviceChecks } from '../packages/api-server/src/admin/admin-service.ts';
 import { notices } from '../packages/api-server/src/clct.notices.ts';
 import { generateTotpSecret, sealMfaCredential, totpCode, totpStep } from '../packages/api-server/src/admin/mfa.ts';
@@ -707,6 +710,7 @@ async function openHost(page, path, adminRoute) {
       import { SettingsPage } from './pages/settings.tsx';
       import { ChatComposer } from './pages/chat-composer.tsx';
       import { ChatPane } from './pages/chat-pane.tsx';
+      import { MessagesPage } from './pages/messages.tsx';
       import { ConversationRow } from './pages/conversation-list.tsx';
       import { SocketProvider } from './socket-context.tsx';
       import { sharedChat } from './session-channel.ts';
@@ -747,7 +751,8 @@ async function openHost(page, path, adminRoute) {
         if (location.pathname !== '/settings/privacy') window.deliverPreferences();
       }
       const workspace = location.pathname === '/settings/data';
-      if (location.pathname === '/reading') {
+      if (location.pathname === '/reading' || location.pathname === '/summaries') {
+        if (location.pathname === '/summaries') Object.assign(api, window.summaryFixture);
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
           device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}}));
         socketStore.set({state:'ready',synced:true,attempt:0,problem:''});
@@ -847,6 +852,7 @@ async function openHost(page, path, adminRoute) {
         if (path.startsWith('/messages/')) return null;
         if (path.startsWith('/friends')) return <main style={{height:'100dvh',display:'flex',flexDirection:'column'}}>
           <FriendsPage path={path}/></main>;
+        if(path === '/summaries') return <SocketProvider><div style={{height:'100dvh'}}><MessagesPage/></div></SocketProvider>;
         if(path === '/reading') return <Reading/>;
         if(path === '/media-cache') return null;
         if(path === '/library') return <div style={{width:360,height:390}}>
@@ -2797,6 +2803,190 @@ check('symbol worker follows mounted rows, leaves usable placeholders and skips 
   assert(new Set(batches.map(row=>row.join())).size===batches.length, 'duplicate glyph batch');
 });
 
+check('sticker covers preserve conversation geometry through loading, errors and scrolling', async page => {
+  await page.setViewportSize({width:440,height:824});
+  await page.emulateMedia({colorScheme:'dark',reducedMotion:'no-preference'});
+  const artwork = async symbol => {
+    const source = new URL('../stickers/builtin/smileys-people/thumbs/'+symbol+'.svg', import.meta.url);
+    const webp = await sharp(readFileSync(source)).resize(160,160).webp({quality:90}).toBuffer();
+    const alpha = await sharp(webp).resize(24,24,{fit:'fill'}).extractChannel('alpha').raw().toBuffer();
+    return { webp: webp.toString('base64'), outline: encodeOutline(alpha).toString('base64') };
+  };
+  const eyes = await artwork('1f440');
+  const glasses = await artwork('1f913');
+  const attachment = (id,alt,outline) => ({
+    id, kind:'image', presentation:'sticker', mime:'application/x-tgsticker',
+    width:512, height:512, bytes:120, lottie:{pack:'fixture',item:id,alt}, outline,
+  });
+  const one = (id,alt,outline) => ({text:alt,attachment:attachment(id,alt,outline)});
+  const samples = [
+    {text:'普通消息'},
+    one('eyes','👀',eyes.outline),
+    {text:'👀 和 [看一看]👀',inline_media:[
+      {offset:5,attachment:attachment('eyes','[看一看]',eyes.outline)},
+      {offset:10,attachment:attachment('eyes','👀',eyes.outline)},
+    ]},
+    one('missing','[这是一个很长的贴纸名称]'),
+    one('corrupt','👨‍👩‍👧‍👦','invalid'),
+    {text:'👀'},
+    {...one('protected','[不可见]',eyes.outline),protected_by:'hidden'},
+    one('eyes','👀',eyes.outline),
+    one('glasses','👀',glasses.outline),
+  ];
+  const device = Buffer.alloc(256,5);
+  const seal = async (_,bytes) => sealMessage(device,encodePlaintext(
+    {salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},Buffer.from(bytes)),'server-to-client').toString('base64');
+  const now = Date.now();
+  const conversations = await Promise.all(Array.from({length:320},(_,i)=>{
+    const content = samples[i] ?? one(i<160?'eyes':'distant','👀',eyes.outline);
+    return projectConversation({
+      conversation_id:String(i),peer_username:'peer'+i,peer_account_id:'account'+i,peer_avatar:null,
+      is_friend:true,last_message_at:now-i,last_seq:12,unread:i===7 ? 12 : 0,
+      last_message:{seq:12,at:now-i,sender_account_id:i%2 ? 'fixture' : 'other',
+        text:messageSummary(content),...summaryCovers(content),protected_by:content.protected_by,
+        navigation:i===7 ? {first:1,last:12,reply:12,pivot:0,above:0,above_reply:0} : undefined},
+    },'offline','fixture',seal);
+  }));
+  await page.addInitScript(({conversations,images})=>{
+    const hold = new Promise(resolve=>{window.releaseCovers=resolve;});
+    window.coverReads=[];
+    window.summaryFixture={
+      conversations:async()=>({conversations}),
+      image:async(id,variant)=>{
+        window.coverReads.push([id,variant]);
+        await hold;
+        if(id==='missing') throw Error('unavailable');
+        if(id==='corrupt') return new Blob(['bad'],{type:'image/webp'});
+        const data=Uint8Array.from(atob(images[id]),c=>c.charCodeAt(0));
+        return new Blob([data],{type:'image/webp'});
+      },
+    };
+  },{conversations,images:{eyes:eyes.webp,glasses:glasses.webp,distant:eyes.webp}});
+  await openHost(page,'/summaries');
+  const rows=page.locator('[data-conversation]');
+  const loaded=index=>page.waitForFunction(i=>{
+    const image=document.querySelector('[data-conversation="'+i+'"] img[data-sticker-cover]');
+    return image?.naturalWidth && getComputedStyle(image).opacity==='1';
+  },index);
+  const geometry=jump=>rows.evaluateAll((nodes,index)=>{
+    const list=nodes[0].parentElement;
+    if(index!==undefined) list.scrollTop=nodes[index].offsetTop-nodes[0].offsetTop+7;
+    return {height:list.scrollHeight,scroll:list.scrollTop,rows:nodes.map(node=>{
+      const row=node.getBoundingClientRect();
+      return [row.y,row.height];
+    })};
+  },jump);
+  const compare=async before=>{
+    const after=await geometry();
+    strictEqual(after.rows.length,before.rows.length);
+    const moved=after.rows.filter(([y,h],i)=>y!==before.rows[i][0] || h!==before.rows[i][1]).length;
+    const delta={moved,height:after.height-before.height,scroll:after.scroll-before.scroll};
+    if (process.argv.includes('--navigation-preview')) {
+      console.log('conversation geometry',page.viewportSize().width,before.rows.length,before.height,before.scroll,delta);
+    }
+    deepStrictEqual(delta,{moved:0,height:0,scroll:0});
+  };
+  const capture=async state=>{
+    if (!process.argv.includes('--navigation-preview')) return;
+    if (state==='waiting') {
+      // Capture the highlight across the actual mask, without cancelling the running wave.
+      await page.waitForFunction(()=>{
+        const node=document.querySelector('[data-conversation="1"] [data-sticker-outline="alpha"]');
+        const transform=getComputedStyle(node,'::after').transform;
+        return transform!=='none' && Math.abs(new DOMMatrixReadOnly(transform).m41)<node.offsetWidth/4;
+      });
+    }
+    const engine=page.context().browser().browserType().name();
+    await page.screenshot({path:'.local/diagnosis-summary-outline-'+engine+'-'+state+'-3x.png'});
+  };
+  const row=i=>page.locator('[data-conversation="'+i+'"]');
+  let before;
+  try {
+    await page.waitForFunction(()=>window.coverReads.length>=4);
+    before=await geometry();
+    strictEqual(before.rows.length,320);
+    assert(before.rows.every(([,h])=>h===before.rows[0][1]),'waiting rows differ from text');
+    const shape = i=>row(i).locator('[data-sticker-outline="alpha"]').first();
+    const mask = i=>shape(i).evaluate(node=>getComputedStyle(node).maskImage);
+    const original = await mask(1);
+    assert(original.includes('data:image/svg+xml'),'missing alpha mask');
+    strictEqual(await mask(2),original);
+    strictEqual(await row(2).locator('[data-sticker-outline="alpha"]').count(),2);
+    assert(await mask(8)!==original,'different stickers with the same alt must not share a mask');
+    const wave = await shape(1).evaluate(node=>{
+      const style=getComputedStyle(node,'::after');
+      return {gradient:style.backgroundImage,transform:style.transform};
+    });
+    assert(wave.gradient.includes('linear-gradient'),'missing Fluent skeleton gradient');
+    await page.waitForFunction(previous=>{
+      const mask=document.querySelector('[data-conversation="1"] [data-sticker-outline="alpha"]');
+      return mask && getComputedStyle(mask,'::after').transform!==previous;
+    },wave.transform);
+    for (const i of [3,4]) await row(i).locator('[data-sticker-outline="bounds"]').waitFor();
+    strictEqual(await row(245).locator('[data-sticker-outline]').count(),0);
+    assert(!(await row(3).innerText()).includes('[这是一个很长的贴纸名称]'),'fallback text visible');
+    await row(3).getByRole('img',{name:'贴纸 [这是一个很长的贴纸名称]'}).waitFor();
+    await capture('waiting');
+    // Sample the transition too. An intermediate resize can move Safari's scroll anchor.
+    await rows.evaluateAll(nodes=>{
+      const targets=[...nodes,...document.querySelectorAll('[data-sticker-slot]')];
+      const initial=new Map(targets.map(node=>[node,node.getBoundingClientRect()]));
+      const changed=new Set();
+      const observer=new ResizeObserver(entries=>{
+        for (const {target} of entries) {
+          const a=initial.get(target), b=target.getBoundingClientRect();
+          if (a.width!==b.width || a.height!==b.height) changed.add(target);
+        }
+      });
+      for (const target of targets) observer.observe(target);
+      window.finishCoverCheck=()=>{
+        observer.disconnect();
+        return changed.size;
+      };
+    });
+  } finally {
+    await page.evaluate(()=>window.releaseCovers());
+  }
+  await loaded(1);
+  for (const i of [3,4]) await row(i).locator('[data-sticker-slot] svg').waitFor();
+  await page.waitForFunction(()=>!document.querySelector('[data-conversation="1"] [data-sticker-outline]'));
+  strictEqual(await page.evaluate(()=>window.finishCoverCheck()),0,'transient row or slot resize');
+  await capture('ready');
+  await compare(before);
+  strictEqual(await row(2).locator('img[data-sticker-cover]').count(),2);
+  assert((await row(2).innerText()).includes('👀 和'),'plain emoji replaced');
+  strictEqual(await row(5).locator('[data-sticker-slot]').count(),0);
+  strictEqual(await row(6).locator('[data-sticker-slot]').count(),0);
+  await row(7).locator('[data-unread-reply]').waitFor();
+  await row(7).getByLabel('未读 12').waitFor();
+  const reads=await page.evaluate(()=>window.coverReads);
+  assert(reads.every(([,variant])=>variant==='preview'),'animation fetched for a summary');
+  deepStrictEqual(reads.map(([id])=>id).sort(),['corrupt','eyes','glasses','missing']);
+  for (const width of [320,600,960]) {
+    await page.setViewportSize({width,height:740});
+    await page.emulateMedia({colorScheme:width===320?'dark':'light',reducedMotion:width===600?'reduce':'no-preference'});
+    if(width===960) {
+      const split=page.getByRole('separator',{name:'调整会话列表宽度'});
+      await split.waitFor();
+      await page.waitForFunction(()=>!document.querySelector('[data-conversation] img[data-sticker-cover]'));
+      const handle=await split.boundingBox();
+      await page.mouse.move(handle.x+4,handle.y+20);
+      await page.mouse.down();
+      await page.mouse.move(handle.x+244,handle.y+20);
+      await page.mouse.up();
+      assert(Number(await split.getAttribute('aria-valuenow'))>300,'desktop list still collapsed');
+    }
+    await rows.first().evaluate(node=>node.parentElement.scrollTop=0);
+    await loaded(1);
+    const scrolled=await geometry(244);
+    assert(scrolled.scroll>10000,'deep scroll not exercised');
+    await loaded(245);
+    await compare(scrolled);
+    assert(await rows.locator('img[data-sticker-cover]').count()<32,'offscreen covers retained');
+  }
+  strictEqual(await page.evaluate(()=>window.coverReads.filter(([id])=>id==='distant').length),1,'warm cover re-fetched');
+}, {deviceScaleFactor:3});
+
 check('sticker library paints the cached outline before validation and reuses a verified preview across reloads', async page => {
   await openHost(page,'/media-cache');
   const device = Buffer.alloc(256,5);
@@ -4431,6 +4621,7 @@ async function runEngine(engine, browser) {
     if (process.argv.includes('--about-only') && !/^(chat about|admin console)/.test(name)) continue;
     if (process.argv.includes('--navigation-only') && !/^(workspace navigation|admin console|community views)/.test(name)) continue;
     if (process.argv.includes('--community-only') && !name.startsWith('community views')) continue;
+    if (process.argv.includes('--stickers-only') && !name.startsWith('sticker ')) continue;
     if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;
     const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
     const page = await context.newPage();

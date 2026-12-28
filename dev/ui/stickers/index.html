@@ -25,9 +25,45 @@ small{display:block;opacity:.7;font-weight:400}
 .primary{background:#1064ac;color:#fff}
 .center{display:grid;place-content:center;text-align:center}
 nav{overflow:auto;white-space:nowrap}
-@media(max-width:767px){main{padding:0}article{width:100%;height:100dvh;border:0;border-radius:0}article+article{position:fixed;inset:0}}
+@media(max-width:767px){main{padding:0}article{width:100%;height:100dvh;border:0;border-radius:0}#detail{position:fixed;inset:0}}
+  #summaries { display:none }
+  #summaries:target { display:flex }
+  #summaries:target ~ article { display:none }
+  #summaries section { display:block; padding:10px 0; line-height:20px }
+  #summaries small { margin-top:2px; font:12px/16px system-ui; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .cover {
+    --art:url(../../../stickers/builtin/smileys-people/thumbs/1f440.svg);
+    display:inline-block;
+    width:16px;
+    height:16px;
+    vertical-align:top;
+    background:var(--art) center/contain no-repeat;
+  }
+  .cover.glasses { --art:url(../../../stickers/builtin/smileys-people/thumbs/1f913.svg) }
+  [data-mode="waiting"] .cover {
+    filter:brightness(0) invert(.55);
+    mask:linear-gradient(90deg,#0008,#000 50%,#0008) 100% 0/200% 100%;
+  }
+  @media(prefers-reduced-motion:no-preference) {
+    [data-mode="waiting"] .cover { animation:wave 3s ease-in-out infinite }
+  }
+  @keyframes wave { to { mask-position:-100% 0 } }
+  [data-mode="failed"] .cover { background:none; border:1px solid currentColor; border-bottom-right-radius:9px }
 </style>
 <main>
+<article id="summaries" data-mode="waiting">
+  <header><strong>会话摘要（示例）</strong></header>
+  <div>
+    <section>林舟<small>普通消息</small></section>
+    <section>晴川<small>我：<span class="cover" role="img" aria-label="贴纸 👀"></span></small></section>
+    <section>阿遥<small>👀 和 <span class="cover glasses" role="img" aria-label="贴纸 [看一看]"></span> 都在这里</small></section>
+  </div>
+  <footer>
+    <button data-state="waiting" aria-pressed="true">加载中</button>
+    <button data-state="ready" aria-pressed="false">已加载</button>
+    <button data-state="failed" aria-pressed="false">失败</button>
+  </footer>
+</article>
 <article>
 <header><button aria-label="热门表情" id="browse">＋</button><strong id="current">贴纸</strong><button id="settings" aria-label="贴纸与表情">⚙</button></header>
 <div id="empty" class="center"><strong>还没有贴纸包</strong><small>点击左上角的加号，从热门表情中添加</small></div>
@@ -45,6 +81,11 @@ nav{overflow:auto;white-space:nowrap}
 </main>
 <script>
 const node=id=>document.getElementById(id);
+const states=document.querySelectorAll('#summaries button');
+for(const button of states) button.onclick=()=>{
+  node('summaries').dataset.mode=button.dataset.state;
+  for(const option of states) option.setAttribute('aria-pressed',String(button===option));
+};
 let state='empty', page='热门表情';
 const groups=['😀😃😄😁🤣😂🥲😊','😍🥰😘😚😋😜🤪🥳'];
 function sample(grid,group){

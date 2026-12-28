@@ -29,6 +29,8 @@ Start-Process ./dev/ui/settings/index.html
 
 [贴纸原型](stickers/index.html)用合成数据演示第三个页签、空库、两层弹窗、归档与恢复。缩到 320 像素后，热门表情切换为独立页。实际设备票据、播放和消息配额由[正式夹具](../../docs/media/STICKER-PACKS.md)验证。
 
+[会话摘要示例](stickers/index.html#summaries)可在浏览器离线打开。依次点「加载中」「已加载」「失败」，对照普通消息、单张贴纸和同字混排的行高。示例用内置封面的透明区域演示轮廓和渐变。正式[会话列表](../../packages/frontend/src/pages/conversation-list.tsx)与转发目标共用摘要，使用可见消息的静态预览。长列表、解码失败与滚动位置由[浏览器夹具](../../scripts/check-browser-fixture.mjs)验证。
+
 用 `Start-Process ./dev/ui/chat/index.html` 打开聊天页。桌面在历史区与编辑区之间拖动图片，对照高亮、收件人确认、取消和草稿保留。桌面打开浮层，窄屏打开底栏面板。在两个宽度分别切换表情符号和 GIF 后刷新，核对还原上次页签。原型只写入 `closechat.prototype.input-tab.v1`。用原型的 320 和 600 像素按钮检查左侧图形跟随按钮、右侧图片轮廓在 40 像素点击区内居中，检查输入后的图标变化。窄屏符号页可用左下角关闭、右下角退格，关闭后核对草稿仍在且没有主动聚焦。正式页面另测 548 像素宽度。另用 `Start-Process ./dev/ui/settings/index.html` 核对设置开关。
 
 在 960 像素下清空正文，点 GIF 页的合成表情，不再点编辑器，直接打字。字符应出现在图片右边。在 320 和 600 像素下从已聚焦的正文打开面板，点符号后面板保持打开，点键盘键后焦点回到正文。关闭途中重开，旧动画不得移走新面板。原型仅演示面板尺寸和焦点归属，文件选择器返回、视觉视口平移和软键盘高度按[正式验收步骤](../../docs/ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md#可见高度与阅读位置)另测。

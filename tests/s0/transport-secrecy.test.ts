@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { projectAvatar, projectConversation } from '../../packages/shared/src/projection.ts';
 import { messageContent, type StoredConversationState } from '../../packages/shared/src/chat-store.ts';
+import { maskedReply, messageSummary, replyMedia, summaryCovers, type ImageAttachment } from '../../packages/shared/src/protocol.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -33,6 +34,38 @@ test('conversation projection never exposes the summary text or avatar data URL'
   assert.equal(typeof wire.peer_avatar?.ciphertext, 'string');
   assert.deepEqual(unseal(wire.last_message!.ciphertext), { text: '这他妈是明文' });
   assert.deepEqual(unseal(wire.peer_avatar!.ciphertext), { avatar: 'data:image/webp;base64,AAAA' });
+});
+
+test('only visible sticker spans carry their own outline inside the device preview', async () => {
+  const sticker: ImageAttachment = {
+    id: 'cover-a', kind: 'image', mime: 'application/x-tgsticker', presentation: 'sticker',
+    width: 512, height: 512, bytes: 42, lottie: { pack: 'people', item: 'eyes', alt: '👀' },
+  };
+  const outline = Buffer.alloc(72, 42).toString('base64');
+  const content = { text: '👀👀👀', inline_media: [
+    { offset: 0, attachment: { ...sticker, outline } },
+    { offset: 2, attachment: { ...sticker, id: 'legacy' } },
+    { offset: 6, attachment: { id: 'photo', kind: 'image' as const, mime: 'image/webp' as const, width: 48, height: 48, bytes: 120 } },
+  ] };
+  const reply = replyMedia(content);
+  assert.deepEqual(reply.covers, [
+    { id: 'cover-a', offset: 0, alt: '👀', outline },
+    { id: 'legacy', offset: 2, alt: '👀' },
+  ]);
+  const text = messageSummary(content);
+  assert.equal(text, '[图片] 👀👀👀');
+  const preview = { ...state().last_message!, text, ...summaryCovers(content) };
+  const wire = await projectConversation(state({ last_message: preview }), 'offline', 'device-a', fakeSeal);
+  assert.doesNotMatch(JSON.stringify(wire), /outline|cover-a|covers/);
+  assert.deepEqual(unseal(wire.last_message!.ciphertext), { text, covers: [
+    { id: 'cover-a', offset: 5, alt: '👀', outline },
+    { id: 'legacy', offset: 7, alt: '👀' },
+  ] });
+  const hidden = await projectConversation(state({ last_message: { ...preview, protected_by: 'lock' } }), 'offline', 'device-a', fakeSeal);
+  assert.deepEqual(unseal(hidden.last_message!.ciphertext), { text: '', protected_by: 'lock' });
+  assert.deepEqual(summaryCovers({ ...content, is_recalled: true }), {});
+  assert.deepEqual(summaryCovers({ ...content, protected_by: 'lock' }), {});
+  assert.equal(maskedReply({ ...reply, quote_text: text, sender_account_id: 'peer', reply_to_msg_id: 1 }, 'lock').covers, undefined);
 });
 
 test('the same state is sealed per device and stays readable after the seal', async () => {

@@ -1,17 +1,17 @@
 /* Chat image frames reserve space before loading. The full-screen viewer fetches and scales the uncropped image. */
 import { observeTransition } from '../telemetry.ts';
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Button, DialogSurface, Spinner, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { AddRegular, ArrowDownloadRegular, DismissRegular, StickerAddRegular, SubtractRegular } from '@fluentui/react-icons';
 import { formatBytes } from '../format.ts';
 import { mediaCache } from '../media-cache.ts';
-import { MAX_GIF_AUTO_BYTES, type ImageAttachment } from '@closechat/shared/protocol';
+import { MAX_GIF_AUTO_BYTES, type ImageAttachment, type StickerCover } from '@closechat/shared/protocol';
 import { api, mediaReadDelay } from '../api.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
 import { sessionStore, useStore } from '../stores.ts';
 import { MotionSticker } from '../media/lottie.tsx';
 import { usePlaybackSurface } from '../media/playback.ts';
-import { DraftSticker, StickerPoster, StickerSkeleton } from '../media/sticker-assets.tsx';
+import { DraftSticker, StickerCoverFallback, StickerPoster, StickerSkeleton, useStickerViewport } from '../media/sticker-assets.tsx';
 import { AppDialog } from '../surface-motion.tsx';
 import { ErrorState } from '../ui.tsx';
 import { resolveImagePreview } from './chat-timeline.ts';
@@ -28,6 +28,9 @@ const useStyles = makeStyles({
     backgroundColor: 'transparent', borderRadius: 0,
     '& img': { objectFit: 'contain' },
     '& button:not(:disabled)': { backgroundColor: 'transparent' },
+  },
+  cover: {
+    display: 'inline-block', verticalAlign: 'middle', width: '20px', height: '20px', overflow: 'hidden',
   },
   thumbnailState: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' },
   imageButton: { position: 'absolute', inset: 0, padding: 0, width: '100%', height: '100%', minWidth: 0, border: 0, overflow: 'hidden' },
@@ -275,20 +278,26 @@ function PreviewImage({ attachment, onOpen, thumbnail, onSize, visible }: { atta
   </Button>;
 }
 
-
-function Cover({ id, alt }: { id:string; alt:string }) {
-  const image = useImageUrl(id,'preview');
-  return image.url ? <img width={20} height={20} alt={alt} src={image.url} data-sticker-cover=""
-    style={{verticalAlign:'middle',objectFit:'contain'}} /> : <>{alt}</>;
+function Cover({ id, alt, outline }: StickerCover) {
+  const styles = useStyles();
+  const { root, near, visible } = useStickerViewport();
+  const image = useImageUrl(id, 'preview', undefined, visible, near);
+  const item = useMemo(() => outline ? { ...stickerCanvas, outline } : stickerCanvas, [outline]);
+  return <span ref={root} className={styles.cover} data-sticker-slot="" role="img" aria-label={'贴纸 ' + alt} title={alt}>
+    {near && (image.failed ? <StickerCoverFallback />
+      : image.url ? <StickerPoster key={image.url} item={item} url={image.url} alt={alt} inlineCover />
+      : <StickerSkeleton item={item} />)}
+  </span>;
 }
 
-export function CoveredText({ text, covers }: {text:string; covers?: import('@closechat/shared/protocol').StickerCover[] | undefined}) {
+export function CoveredText({ text, covers }: { text: string; covers?: StickerCover[] | undefined }) {
   if (!covers?.length) return <>{text}</>;
   let start = 0;
   const pieces = [];
-  for (const {id,offset,alt} of covers) {
-    if (offset < start || !text.startsWith(alt,offset)) continue;
-    pieces.push(text.slice(start,offset),<Cover key={offset} id={id} alt={alt} />);
+  for (const cover of covers) {
+    const { offset, alt } = cover;
+    if (offset < start || !text.startsWith(alt, offset)) continue;
+    pieces.push(text.slice(start, offset), <Cover key={offset} {...cover} />);
     start = offset + alt.length;
   }
   return <>{pieces}{text.slice(start)}</>;
