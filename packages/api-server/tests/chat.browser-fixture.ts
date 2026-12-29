@@ -756,8 +756,10 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   }
   await mobile.getByRole('button', { name: '回到最新消息' }).click();
   mark('quote jump');
-  const quote = list.getByRole('button', { name: /远端引用锚点/ });
-  await quote.click();
+  const quote = list.locator('[data-reply-to="128"]');
+  await quote.getByText('远端引用锚点', { exact: true }).click();
+  assert.equal(await mobile.getByRole('button', { name: '返回引用消息' }).count(), 0);
+  await quote.getByRole('button', { name: '定位原消息' }).click();
   await list.getByText('远端引用锚点', { exact: true }).waitFor();
   await assertViewport('far quote leaves rows inside the viewport');
   mark('pagination');
@@ -787,8 +789,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
         throw new Error('floating clock does not match first visible message');
     });
   }
-  // The browser now owns the scroller: every loaded row exists, off-screen ones are skipped
-  // by content-visibility instead of being swapped for spacer blocks.
+  // Native scrolling owns the position even when measured rows leave the DOM.
   // Parked 40 px above the newest row (inside the follow threshold) the viewport must stay put:
   // a finger or a fling still owns the scroller, so no content write may teleport it down.
   const parked = await list.evaluate(async node => {
@@ -797,10 +798,13 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     return Math.round(node.scrollHeight - node.scrollTop - node.clientHeight);
   });
   assert.ok(parked >= 36, 'a position 40 px above the newest row must not snap to the bottom: ' + parked);
+  await assertViewport('parked near the newest row');
   const mounted = await list.locator('[data-seq]').count();
-  assert.ok(mounted >= 50, 'loaded history is rendered: ' + mounted);
-  const hasSpacer = await list.locator('[data-timeline-row]').evaluateAll(rows => rows.some(row => row.getBoundingClientRect().height === 0));
-  assert.equal(hasSpacer, false, 'no row is collapsed to a spacer');
+  assert.ok(mounted > 0 && mounted < 90, 'mounted rows should follow the viewport: ' + mounted);
+  assert.ok(await list.locator('[data-history-space]').count(), 'distant history should retain its measured space');
+  const collapsed = await list.locator('[data-timeline-row], [data-history-space]').evaluateAll(rows =>
+    rows.some(row => row.getBoundingClientRect().height <= 0));
+  assert.equal(collapsed, false, 'every mounted row and measured span has a positive height');
   mark('return to quote');
   await mobile.getByRole('button', { name: '返回引用消息' }).click();
   await list.getByText('第三页回复', { exact: true }).waitFor();
@@ -823,14 +827,14 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     const menu = row.getByRole('button', { name: '更多消息操作' });
     await waitForNumber(() => menu.evaluate(button => Number(getComputedStyle(button.parentElement!).opacity)),
       opacity => opacity === 1, 'desktop actions appear over ' + text);
-    const time = await row.locator('time').boundingBox();
+    const time = await row.locator('time.closechat-message-stamp').boundingBox();
     const actions = await menu.boundingBox();
     assert.ok(time && actions && (own ? time.x >= actions.x + actions.width : time.x + time.width <= actions.x),
       'desktop timestamp order for ' + text + ': ' + JSON.stringify({ time, actions }));
     await desktop.mouse.move(0, 0);
     await waitForNumber(() => menu.evaluate(button => Number(getComputedStyle(button.parentElement!).opacity)),
       opacity => opacity === 0, 'desktop actions hide when leaving ' + text);
-    const idleTime = await row.locator('time').boundingBox();
+    const idleTime = await row.locator('time.closechat-message-stamp').boundingBox();
     assert.ok(idleTime && Math.abs(idleTime.x - time.x) <= 1, 'hiding the actions does not shift the time');
   }
   const editor = desktop.getByRole('textbox', { name: '输入消息' });
@@ -850,7 +854,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
     'send button stays right of the editor column');
   assert.equal(await mobile.getByRole('separator', { name: '调整发送区域高度' }).isVisible(), false);
   // 移动端不显示精确时间，但必须保留它的盒子：气泡区高度不能因为隐藏文字而变矮。
-  const mobileStamp = mobile.getByLabel('消息历史').locator('time').first();
+  const mobileStamp = mobile.getByLabel('消息历史').locator('time.closechat-message-stamp').first();
   const mobileStampBox = await mobileStamp.boundingBox();
   const mobileStampStyle = await mobileStamp.evaluate(node => {
     const style = getComputedStyle(node);
@@ -925,7 +929,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   // 失败后的重试入口就在气泡上，输入区已经让给下一条消息。
   await retryFailed.click();
   assert.equal((await init).status(), 201, 'media initialization must succeed');
-  const photoRow = (page: Page) => page.locator('[data-seq]').filter({ has: page.getByText('浏览器图文夹具', { exact: true }) });
+  const photoRow = (page: Page) => page.locator('[data-seq]:has([data-media-preview])').filter({ has: page.getByText('浏览器图文夹具', { exact: true }) });
   const incomingPhoto = photoRow(mobile);
   mark('image upload');
   const caption = incomingPhoto.getByText('浏览器图文夹具', { exact: true });
@@ -1038,6 +1042,11 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await replyRow.hover();
   await replyRow.getByRole('button', { name: '回复', exact: true }).click();
   await desktop.getByRole('button', { name: '取消回复' }).waitFor();
+  const preview = desktop.locator('[data-input-pill] [data-composer-reply]');
+  await preview.locator('time').waitFor();
+  await waitForNumber(() => preview.evaluate(el => el.getBoundingClientRect().bottom -
+    el.closest('[data-input-pill]')!.querySelector('[contenteditable]')!.getBoundingClientRect().top),
+    delta => delta <= 1, '回复摘要和可编辑区不得相互覆盖');
   assert.equal(await focusEditor.evaluate(editor => document.activeElement === editor), true,
     'desktop reply must focus the editor');
   await focusEditor.evaluate(editor => (editor as HTMLElement).blur());
@@ -1111,6 +1120,7 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const viewer = mobile.getByRole('dialog', { name: '聊天图片' });
   const full = viewer.getByAltText('聊天图片大图');
   await full.evaluate(image => (image as HTMLImageElement).decode());
+  const originalWidth = await full.evaluate(image => (image as HTMLImageElement).naturalWidth);
   if (endpoint) {
     assert.ok(directOriginals > 0, 'full-size image uses the storage GET');
     assert.equal(relayOriginals, 0, 'successful direct GET must not use relay');
@@ -1150,11 +1160,30 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const own = photoRow(desktop);
   mark('desktop action order for sent messages');
   await assertDesktopActions('浏览器图文夹具', true);
+  mark('encrypted quote, cached preview and live recall');
+  const photoSeq = await own.getAttribute('data-seq');
+  const quoted = list.locator('[data-reply-to="' + photoSeq + '"]');
+  await own.hover();
+  await own.getByRole('button', { name: '回复', exact: true }).click();
+  await editor.fill('图文回复专项');
+  await editor.press('Enter');
+  await mobile.setViewportSize({ width: 390, height: 780 });
+  await quoted.getByAltText('引用图片').evaluate(image => (image as HTMLImageElement).decode());
+  await quoted.getByText('浏览器图文夹具', { exact: true }).waitFor();
+  await quoted.getByRole('button', { name: '查看引用图片' }).click();
+  await full.evaluate(image => (image as HTMLImageElement).decode());
+  assert.equal(await full.evaluate(image => (image as HTMLImageElement).naturalWidth), originalWidth);
   await own.getByText('浏览器图文夹具', { exact: true }).hover();
   await own.getByRole('button', { name: '更多消息操作' }).click();
   await desktop.getByRole('menuitem', { name: '撤回' }).click();
   await caption.waitFor({ state: 'detached' });
   await list.getByText(/撤回了一条消息$/u).last().waitFor();
+  await viewer.waitFor({ state: 'detached' });
+  for (const target of [quoted, desktopList.locator('[data-reply-to="' + photoSeq + '"]')]) {
+    await target.getByText('原消息已撤回', { exact: true }).waitFor();
+    assert.equal(await target.textContent(), '原消息已撤回');
+    assert.equal(await target.locator('button, img, time').count(), 0);
+  }
   await mobile.setViewportSize({ width: 320, height: 780 });
   const mobileInput = mobile.getByRole('textbox', { name: '输入消息' });
   const mobileSend = mobile.getByRole('button', { name: '发送', exact: true });

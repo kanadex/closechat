@@ -71,11 +71,20 @@
   .bubble.own { background:var(--accent-soft); }
 
   /* 引用内容块（QQ式极简） */
-  .quoted-content { background:var(--surface); border-radius:4px; padding:6px 10px; font-size:12px; color:var(--muted); cursor:pointer; user-select:none; max-width:100%; display:flex; gap:4px; align-items:center; opacity:0.85;}
-  :root[data-theme="dark"] .quoted-content { background:rgba(0,0,0,0.2); }
-  .quoted-content:hover { opacity:1; }
+  .quoted-content { position:relative; background:rgba(0,0,0,0.06); border-radius:6px; padding:7px 10px; margin-bottom:6px; font-size:12px; color:inherit; user-select:none; max-width:100%; display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
+  :root[data-theme="dark"] .quoted-content { background:rgba(0,0,0,0.12); }
+  .quoted-content .quoted-name { padding-right:26px; font-weight:400; }
+  .quoted-content time { opacity:0.8; }
   .quoted-name { font-weight:600; flex:none; }
-  .quoted-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .quoted-text, .quoted-name, .reply-preview strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .quoted-content .image-frame { width:min(100%,calc(var(--preview-width) / 2)); }
+  .quote-jump { position:absolute; inset:0; display:flex; align-items:flex-start; justify-content:flex-end; background:transparent; border:0; color:inherit; opacity:0.75; cursor:pointer; font-size:18px; padding:5px 9px; }
+  .quote-jump:hover { opacity:1; }
+  .compact .quote-jump { left:auto; bottom:auto; width:36px; height:36px; }
+  @media (hover:hover) and (pointer:fine) {
+    .frame:not(.compact) .quoted-content:has(> .quote-jump:hover) { background:var(--hover); }
+    .frame:not(.compact) .quoted-content:has(> .quote-jump:active) { background:rgba(0,0,0,.2); }
+  }
 
   /* 图片与图文混排 */
   .image-frame { position:relative; width:min(var(--preview-width), 56cqw); max-width:100%; aspect-ratio:var(--preview-ratio); overflow:hidden; border-radius:6px; background:var(--panel2); }
@@ -142,13 +151,18 @@
   .toolbar-sep { width:1px; height:14px; background:var(--line); margin:0 4px; }
 
   /* 输入框上方引用预览 */
-  .reply-preview { display:flex; align-items:center; gap:8px; background:var(--panel); border-radius:6px; padding:6px 12px; font-size:12px; margin:8px 12px 0; }
-  .reply-preview .text { color:var(--muted); flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .reply-preview { display:flex; align-items:center; gap:8px; border-radius:8px; padding:4px 8px; background:var(--panel); font-size:14px; max-width:100%; width:fit-content; line-height:20px; color:var(--accent); }
+  .reply-preview svg { fill:currentColor; width:22px; height:22px; flex:none; }
+  .reply-preview .text { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .reply-info { flex:1; min-width:0; }
+  .reply-info header { display:flex; color:var(--ink); gap:8px; align-items:baseline; }
+  .reply-info time { color:var(--muted); flex:none; font-size:12px; }
   .reply-preview .close-btn { border:none; background:transparent; cursor:pointer; color:var(--muted); padding:0 4px; font-size:14px;}
   .reply-preview .close-btn:hover { color:var(--ink); }
 
   /* 输入行 */
-  .composer-row { display:flex; gap:8px; align-items:flex-end; padding:8px 12px 12px; position:relative; }
+  .composer-row { display:flex; flex-direction:column; min-width:0; gap:4px; padding:8px 12px 12px; position:relative; }
+  .composer-controls { display:flex; min-height:0; align-items:stretch; gap:8px; flex:1; }
   .input { flex:1; min-height:36px; max-height:160px; border:1px solid var(--line); border-radius:8px; padding:8px 12px; background:var(--surface); color:inherit; font:inherit; resize:none; outline:none; overflow-y:auto; line-height:1.4; }
   .input:focus { border-color:var(--accent); }
   
@@ -184,7 +198,8 @@
   .frame.compact .mobile-add-btn { display:flex; }
   .frame.compact .send { height:36px; padding:0 12px; }
   .frame.compact .msg-actions { display:none !important; }
-  .frame.compact .reply-preview { margin:4px 8px 0; padding:4px 8px; }
+  .frame.compact .reply-preview { width:100%; background:none; padding:4px 8px; }
+  .frame.compact .composer-controls { align-items:flex-end; gap:2px; }
   .frame.compact .messages { padding:10px 12px calc(10px + var(--overlap,0px)); margin-bottom:calc(0px - var(--overlap,0px)); scroll-padding-bottom:var(--overlap,0px); scroll-behavior:auto }
   .frame.compact .composer { border:0; background:transparent }
   .compact .picker.open { padding-bottom:0; border-radius:18px 18px 0 0 }
@@ -428,9 +443,13 @@
     // 重构引用块：极简内嵌，去边框
     let quoteHtml = '';
     if (msg.quote) {
-      quoteHtml = `<div class="quoted-content" data-target="${msg.quote.id}" onclick="jumpToQuote('${msg.quote.id}')" title="点击定位原消息">
-        <span class="quoted-name">${msg.quote.name}:</span>
-        <span class="quoted-text">${escapeText(msg.quote.text)}</span>
+      const original = msgStore.get(msg.quote.id);
+      const photo = original?.imgUrl && !original.parts;
+      quoteHtml = `<div class="quoted-content" data-target="${msg.quote.id}">
+        <span class="quoted-name">${escapeText(msg.quote.name)} <time>${original?.time || ''}</time></span>
+        <span class="quoted-text">${escapeText(photo ? original.text || '' : msg.quote.text)}</span>
+        ${photo ? imageFrame(original) : ''}
+        <button class="quote-jump" aria-label="定位原消息" onclick="jumpToQuote('${msg.quote.id}')">⤒</button>
       </div>`;
     }
 
@@ -539,11 +558,6 @@
           <button title="图片" type="button" onclick="pickAttach('image')"><svg><use href="#icon-image"/></svg></button>
         </div>
         
-        <div class="reply-preview" id="reply-preview" style="display:none;">
-          <span style="font-weight:600;" id="reply-author"></span>
-          <span class="text" id="reply-text"></span>
-          <button class="close-btn" onclick="cancelReply()">✕</button>
-        </div>
 
         <div class="bottom-panel" id="bottom-panel">
           <div class="panel-view panel-attach" id="panel-attach">
@@ -563,6 +577,15 @@
 
         <div class="draft-shelf" id="draft-shelf" aria-label="待发送图片"></div>
         <div class="composer-row">
+          <div class="reply-preview" id="reply-preview" style="display:none;">
+            <svg aria-hidden="true"><use href="#icon-reply"/></svg>
+            <div class="reply-info">
+              <header><strong id="reply-author"></strong><time id="reply-time"></time></header>
+              <div class="text" id="reply-text"></div>
+            </div>
+            <button class="close-btn" onpointerdown="event.preventDefault()" aria-label="取消回复" onclick="cancelReply()">✕</button>
+          </div>
+          <div class="composer-controls">
           <button class="mobile-add-btn" id="btn-add" type="button" aria-label="表情" onpointerdown="event.preventDefault()" onclick="togglePicker()">☻</button>
           <div class="input" id="msg-input" role="textbox" aria-label="输入消息" contenteditable="true"></div>
           <button class="mobile-add-btn" type="button" aria-label="选择图片" onpointerdown="event.preventDefault()" onclick="insertDraftImage()">
@@ -576,6 +599,7 @@
             <button class="expand-btn" id="btn-expand" type="button" title="全屏编辑" aria-label="全屏编辑" onclick="toggleEdit()"><svg><use href="#icon-fullscreen"/></svg></button>
             <button class="send" id="btn-send" type="button" aria-label="发送"><span>发送</span></button>
           </div>
+        </div>
         </div>
         <section class="picker"><div class="keys"></div><footer role="group" aria-label="输入面板"><button onclick="pickTab(false)">表情符号</button><button onclick="pickTab(true)">GIF</button></footer><button class="corner dismiss" aria-label="关闭表情符号" onclick="togglePicker(false)">×</button><button class="corner erase" aria-label="退格" onclick="eraseSymbol()">⌫</button></section>
         <dialog class="dropDialog"><form method="dialog"><h3>发送给 lin-ux</h3><p>合成图片.gif　2.4 MiB</p><button>取消</button> <button class="send" value="send">发送</button></form></dialog>
@@ -591,7 +615,8 @@
   function startReply(id, author, text) {
     replyTarget = { id, author, text };
     document.getElementById('reply-preview').style.display = 'flex';
-    document.getElementById('reply-author').textContent = author + ':';
+    document.getElementById('reply-author').textContent = '回复 ' + author;
+    document.getElementById('reply-time').textContent = msgStore.get(id)?.time || '';
     document.getElementById('reply-text').textContent = text;
     const compact = frame.classList.contains('compact');
     if (compact && pane.querySelector('.picker.open')) togglePicker(false);
@@ -769,11 +794,10 @@
     notice.textContent = '你撤回了一条消息';
     row.parentElement.insertBefore(notice, row);
     row.remove();
+    if (replyTarget?.id === id) cancelReply();
     container.querySelectorAll('.quoted-content[data-target="' + id + '"]').forEach(quote => {
       quote.setAttribute('aria-disabled', 'true');
-      quote.removeAttribute('onclick');
-      const text = quote.querySelector('.quoted-text');
-      text.textContent = '原消息已撤回 · ' + text.textContent;
+      quote.textContent = '原消息已撤回';
     });
     msg.recalled = true;
     closePanel();
@@ -1081,7 +1105,7 @@
     }
     container.addEventListener('click', (e) => {
       if (longPressOpened) { longPressOpened = false; e.preventDefault(); e.stopPropagation(); return; }
-      if (e.target.closest('.quoted-content,button')) return;
+      if (e.target.closest('button') || (e.target.closest('.quoted-content') && !e.target.closest('.image-frame'))) return;
       const image = e.target.closest('.image-frame img');
       if (image?.src) {
         const viewer = document.createElement('dialog');

@@ -18,7 +18,7 @@ test('presentation follows sticker materialization independently of MIME, dedupl
     assert.equal(messageSummary({ text: '', attachment }), '[图片]');
     const content = { text: '收到', attachment: { ...attachment, presentation: 'sticker' as const } };
     assert.equal(messageSummary(content), '[动画表情] 收到');
-    assert.deepEqual(replyMedia(content), { reply_media: 'sticker' });
+    assert.deepEqual(replyMedia(content), { reply_media: 'sticker', image: { id: image.id, width: 4, height: 4 } });
     const source = { content, seq: 2, senderName: 'A', senderAccountId: 'acc-a', at: 42, conversationId: 'c' };
     assert.equal(messageSummary(buildForwardContent(source, false)), '[动画表情] 收到');
     const record = buildForwardGroup({ title: '聊天', depth: 1, sources: [source] }).body.items[0]!;
@@ -28,6 +28,7 @@ test('presentation follows sticker materialization independently of MIME, dedupl
   }
   const both = { text: '', inline_media: [{ offset: 0, attachment: gif }, { offset: 0, attachment: sticker }] };
   assert.equal(messageSummary(both), '[图片][动画表情]');
+  assert.deepEqual(replyMedia(both), { reply_media: 'mixed', image_count: 2 });
   assert.equal(forwardItemBody({ text: forwardItemText(both), images: [gif, sticker] }), '');
   assert.equal(forwardItemBody({ text: '[图片]', images: [gif] }), '');
   assert.equal(forwardItemBody({ text: '[动画表情] 本文', images: [] }), '[动画表情] 本文');

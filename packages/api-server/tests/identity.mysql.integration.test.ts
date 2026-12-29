@@ -1435,6 +1435,9 @@ test('schema source is replayable and supports registration transactions', async
       store.onActivity=(account,event)=>observed.push([account,event]);
       const quote = await store.append({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
         clientMsgId: 'reply', chatType: 'cloud', body: 'Received', replySeq: localMessage.stored.seq, now: Date.now() });
+      const { id, width, height } = localImage;
+      assert.deepEqual(quote.stored.content?.reply_to?.image, { id, width, height });
+      assert.equal(quote.stored.content?.reply_to?.at, localMessage.stored.created_at);
       const afterReply = await store.append({ conversationId, senderAccountId: peer, senderDeviceId: credentials.get(peer)!.deviceId,
         clientMsgId: 'after-reply', chatType: 'cloud', body: 'Newest', now: Date.now() });
       const reader = credentials.get(owner)!.deviceId;
@@ -1474,6 +1477,8 @@ test('schema source is replayable and supports registration transactions', async
       assert.equal((await request(EP.media.download(localImage.id, 'preview'), peer)).status, 404);
       const page = await readHistoryWindow(store, conversationId, { ...resolveHistoryQuery({}), viewerId: peer }, recalled.find(Boolean)!.seq, quote.stored.seq);
       assert.ok(page?.messages.find(row => row.seq === quote.stored.seq)?.content?.reply_recalled);
+      assert.deepEqual(page?.messages.find(row => row.seq === quote.stored.seq)?.content?.reply_to,
+        { reply_to_msg_id: localMessage.stored.seq, sender_account_id: localMessage.stored.sender_account_id, quote_text: '' });
       assert.equal(page?.messages.find(row => row.seq === localMessage.stored.seq)?.content?.attachment, undefined);
       // A synthetic read cursor used to poison the account: every later message counted as read.
       await store.markRead(owner, conversationId, Number.MAX_SAFE_INTEGER);
@@ -2024,7 +2029,7 @@ test('schema source is replayable and supports registration transactions', async
               && seq === sent.stored.seq && owner === 'closechat.veil'));
           assert.equal(await guarded(fwdA), true);
           assert.equal(await guarded(fwdB), false);
-          const readable = { ...link, quote_text:'墨与迹' };
+          const readable = { ...link, at:sent.stored.created_at, quote_text:'墨与迹' };
           const searchReply = async () => (await store.search.run(fwdA, {...hits,text:'引用关系验证'})).hits[0]?.content.reply_to;
           assert.deepEqual((await store.projectedContent(quoting.stored,device)).reply_to,withheld);
           assert.deepEqual((await store.projectedContent(quoting.stored,other)).reply_to,readable);

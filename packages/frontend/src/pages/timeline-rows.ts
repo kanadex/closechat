@@ -6,9 +6,8 @@
  * block, and inside one day only a real silence does. System rows ride the same decision,
  * so a recall or a friend event can never split or duplicate a day.
  */
-import { placedImages } from '@closechat/shared/protocol';
 import { calendarDay, separatorKind, type SeparatorKind } from '@closechat/shared/time-format';
-import { resolveImagePreview, type TimelineMessage } from './chat-timeline.ts';
+import type { TimelineMessage } from './chat-timeline.ts';
 
 export type DisplayRow = (
   | { kind: 'edge'; edge: 'older' | 'start' }
@@ -73,6 +72,25 @@ function rowFor(message: TimelineMessage): DisplayRow {
   return { ...base, kind: 'message', message };
 }
 
+// Paging changes the predecessor at the join. Keep the other calendar decisions
+// with their immutable messages, without retaining a discarded conversation.
+const separators = new WeakMap<TimelineMessage, RowOptions & {
+  previous: number | null; at: number; divider: DisplayRow | undefined;
+}>();
+
+function dividerBefore(message: TimelineMessage, previous: number | null, options: RowOptions) {
+  const saved = separators.get(message);
+  if (options.timeZone && saved && saved.previous === previous && saved.at === message.at &&
+      saved.timeZone === options.timeZone && saved.gapMs === options.gapMs) return saved.divider;
+  const kind = separatorKind(previous, message.at, options);
+  const divider: DisplayRow | undefined = kind ? {
+    kind: 'divider', separator: kind, at: message.at,
+    key: kind === 'day' ? 'day:' + calendarDay(message.at, options.timeZone) : 'gap:' + message.at,
+  } : undefined;
+  if (options.timeZone) separators.set(message, { ...options, previous, at: message.at, divider });
+  return divider;
+}
+
 /**
  * A recall row is the event carrier: the redacted message renders its own line, so the
  * carrier is never shown twice. Other system rows pinned to an anchor move next to it,
@@ -91,14 +109,8 @@ export function buildDisplayRows(messages: readonly TimelineMessage[], options: 
   const rows: DisplayRow[] = [];
   let previousAt: number | null = null;
   const place = (message: TimelineMessage) => {
-    const kind = separatorKind(previousAt, message.at, options);
-    if (kind) {
-      const day = calendarDay(message.at, options.timeZone);
-      rows.push({
-        kind: 'divider', separator: kind, at: message.at,
-        key: kind === 'day' && day ? 'day:' + day : 'gap:' + message.at,
-      });
-    }
+    const divider = dividerBefore(message, previousAt, options);
+    if (divider) rows.push(divider);
     rows.push(rowFor(message));
     // Out-of-order anchored rows must not invent a negative silence for the next one.
     // A non-finite instant leaves the cursor untouched: letting NaN in would make every

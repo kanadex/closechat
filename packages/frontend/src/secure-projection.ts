@@ -74,7 +74,9 @@ export async function searchCloud(command: SearchCommand, signal?: AbortSignal):
   const response = await api.search({ ciphertext }, signal);
   signal?.throwIfAborted();
   if (currentDeviceKey() !== key) throw new Error('设备已切换，请重新搜索');
-  return openDeviceValue<SearchResult>(key, response).catch(() => { throw new Error('无法读取搜索结果，请重新搜索'); });
+  const result = await openDeviceValue<SearchResult>(key, response).catch(() => { throw new Error('无法读取搜索结果，请重新搜索'); });
+  for (const hit of result.hits) hit.content = restoreMessageContent(hit.content);
+  return result;
 }
 
 export async function openForwardMeta(authKey: Uint8Array, packet: string): Promise<ForwardGroupMeta> {

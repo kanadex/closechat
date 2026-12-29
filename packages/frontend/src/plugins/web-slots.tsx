@@ -16,7 +16,7 @@ import {getPasskeyAssertion,passkeysSupported} from './passkeys.ts';
 import {useExpiry,passkeyFailure} from '../plugin-web.tsx';
 import {interact,selectProtectedRows} from '../../../plugin-loader/isolate.ts';
 import type {TimelineMessage} from '../pages/chat-timeline.ts';
-import { mediaSummaryLabel, type MessageContent, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { mediaSummaryLabel, projectReply, type MessageContent, type MessageReplyHeader } from '@closechat/shared/protocol';
 
 import type {InteractionItem,Interactions,InteractionReply} from '@closechat/shared/plugins';
 import {usePluginLocal} from './preferences.ts';
@@ -307,15 +307,18 @@ function WithheldPreview({provider}: {provider:string}) {
   return <>{binding?.bubble?.masked?.placeholder || '预览不可用'}</>;
 }
 
-export function ReplyPreview({reply}: {reply:MessageReplyHeader}) {
+export function ReplyPreview({reply, showMedia = true}: {reply:MessageReplyHeader; showMedia?: boolean}) {
   if (reply.protected_by) return <WithheldPreview provider={reply.protected_by} />;
-  return <>{reply.reply_media ? mediaSummaryLabel(reply.reply_media) + ' ' : ''}<CoveredText text={reply.quote_text} covers={reply.covers} /></>;
+  const count = reply.image_count;
+  const label = count && count > 1
+    ? '[' + count + (reply.reply_media === 'sticker' ? ' 个动画表情' : reply.reply_media === 'mixed' ? ' 个附件' : ' 张图片') + ']'
+    : mediaSummaryLabel(reply.reply_media);
+  return <>{showMedia && label ? label + ' ' : ''}<CoveredText text={reply.quote_text} covers={reply.covers} /></>;
 }
-
-export function useDisplayTicket(message:TimelineMessage|undefined) {
+export function useTemporaryMessage(message:TimelineMessage|undefined) {
   const scopes=useContext(Scopes);
   if(message?.protected_by && !message.is_recalled)
-    return scopes.find(s=>s.entry.bundle.id===message.protected_by)?.visible.get(message.seq)?.ticket;
+    return scopes.find(s=>s.entry.hasServer && s.entry.bundle.id===message.protected_by)?.visible.get(message.seq);
 }
 
 export function useMessageBubble(message:TimelineMessage, interactive:boolean, readOnly=false) {
@@ -324,7 +327,8 @@ export function useMessageBubble(message:TimelineMessage, interactive:boolean, r
   const owner=message.protected_by;
   const eligible=message.status==='sent' && !message.system && !message.is_recalled;
   // Authorized display works even for a provider with no bubble contribution.
-  const temporary=eligible && owner && !readOnly ? scopes.find(s=>s.entry.hasServer&&s.entry.bundle.id===owner)?.visible.get(message.seq):undefined;
+  const granted=useTemporaryMessage(message);
+  const temporary=eligible && !readOnly ? granted : undefined;
   const candidates=eligible ? entries.flatMap(entry=>{
     if(owner && (entry.bundle.id!==owner || !entry.hasServer))return [];
     const scope=scopes.find(s=>s.entry===entry);
@@ -413,12 +417,23 @@ function Actions({ctx,selection}:{ctx:Scope;selection?:TimelineMessage[]|undefin
   </AppMenu>;
 }
 
-export function ChatScopeSlot({children,...props}:Props){
+export function ChatScopeSlot({children,recalled,...props}:Props & {recalled:ReadonlySet<number>}){
   const available=usePluginEntries();
   const entries=useMemo(()=>available.filter(e=>e.active&&e.bundle.client?.interactions),[available]);
   // Keep the composer mounted when a late catalog changes the number of providers.
   const [scopes,publish]=useState<Scope[]>([]);
-  const ordered=useMemo(()=>scopes.filter(scope=>entries.includes(scope.entry)),[scopes,entries]);
+  // A temporary view of a protected reply can outlive the page containing its original.
+  const ordered=useMemo(()=>scopes.filter(scope=>entries.includes(scope.entry)).map(scope=>{
+    if (!recalled.size || !scope.visible.size) return scope;
+    let visible: Map<number, Temporary> | undefined;
+    for (const [seq, temporary] of scope.visible) {
+      const target = temporary.content.reply_to?.reply_to_msg_id;
+      if (target === undefined || !recalled.has(target)) continue;
+      visible ??= new Map(scope.visible);
+      visible.set(seq, { ...temporary, content: projectReply(temporary.content, true) });
+    }
+    return visible ? { ...scope, visible } : scope;
+  }),[scopes,entries,recalled]);
   return <Scopes.Provider value={ordered}>
     <MenuMessages.Provider value={props.messages}>{children}</MenuMessages.Provider>
     {entries.map(entry=><Layer key={entry.bundle.id+entry.bundle.version+props.conversation} entry={entry} messages={props.messages} conversation={props.conversation} publish={publish}/>)}

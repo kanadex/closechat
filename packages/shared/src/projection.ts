@@ -2,7 +2,7 @@
  * Builds the wire projection of conversation metadata. Plaintext summaries and avatars
  * exist only inside the server; the wire form carries them as per-device ciphertext.
  */
-import { placedImages, validateStickerRanges, type ConversationState, type DeviceCiphertext, type MessageContent, type MessagePreview, type Presence, type StickerIdentity } from './protocol.ts';
+import { placedImages, projectReply, validateStickerRanges, type ConversationState, type DeviceCiphertext, type MessageContent, type MessagePreview, type Presence, type StickerIdentity } from './protocol.ts';
 import type { StoredConversationState } from './chat-store.ts';
 
 export type DeviceSealer = (deviceId: string, plaintext: Uint8Array) => Promise<string>;
@@ -14,6 +14,7 @@ const encoder = new TextEncoder();
 type DisplayMessage = MessageContent & { sticker_spans?: Array<StickerIdentity | null> };
 
 export function projectMessageContent(content: MessageContent, inlineStickers: boolean): DisplayMessage {
+  content = projectReply(content);
   if (inlineStickers || (!content.attachment?.lottie && !content.inline_media?.some(row => row.attachment.lottie))) return content;
   const images = placedImages(content);
   validateStickerRanges(content.text, images);
@@ -35,6 +36,7 @@ export function projectMessageContent(content: MessageContent, inlineStickers: b
 // A page can be newer than the SharedWorker that negotiated its socket. Restore
 // explicit spans by placement index only. Never infer identity from the text.
 export function restoreMessageContent(value: DisplayMessage): MessageContent {
+  value = projectReply(value);
   if (!value.sticker_spans) return value;
   const { sticker_spans, ...content } = value;
   const images = placedImages(content);

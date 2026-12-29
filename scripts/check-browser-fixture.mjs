@@ -18,7 +18,7 @@ import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '../packages/shared/src/crypto.ts';
 import { projectConversation } from '../packages/shared/src/projection.ts';
-import { messageSummary, summaryCovers } from '../packages/shared/src/protocol.ts';
+import { defaultSearchPreferences, messageSummary, summaryCovers } from '../packages/shared/src/protocol.ts';
 import { encodeOutline } from '../packages/shared/src/sticker-format.ts';
 import { AdminService, serviceChecks } from '../packages/api-server/src/admin/admin-service.ts';
 import { notices } from '../packages/api-server/src/clct.notices.ts';
@@ -410,7 +410,7 @@ check('mobile replies and images land at the released composer boundary in eithe
     body { margin:0; font:16px/22px sans-serif; display:flex; flex-direction:column; height:100vh }
     main { flex:1; display:flex; flex-direction:column; justify-content:flex-end; overflow:hidden }
     footer { padding:6px; }
-    section { height:42px; padding:0 42px; display:flex; align-items:center }
+    section { grid-template-rows:0px 42px; padding:0 42px; display:grid; align-items:center }
     [data-row-key] { display:flex; flex-direction:row-reverse; gap:10px; padding:0 16px 8px }
     [data-message-bubble] { width:204px; background:#dfd; border-radius:8px; overflow:hidden }
     .short > div { display:flex; flex-direction:row-reverse; width:fit-content }
@@ -418,7 +418,7 @@ check('mobile replies and images land at the released composer boundary in eithe
       background:linear-gradient(33deg, #bbc, #dfd); border-radius:15px 2px 9px 8px; box-shadow:1px 2px 3px #aaa }
     [data-reply-to] { height:30px } [data-media-preview] { height:140px }
   </style><main data-message-history></main>
-  <footer><aside></aside><section><div contenteditable>发送</div></section></footer>`);
+  <footer><aside></aside><section><span></span><div contenteditable>发送</div></section></footer>`);
   const results = await page.evaluate(async code => {
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     const motion = await import(url).finally(() => URL.revokeObjectURL(url));
@@ -426,23 +426,30 @@ check('mobile replies and images land at the released composer boundary in eithe
     const pane = document.querySelector('footer');
     const editor = pane.querySelector('[contenteditable]');
     const shelf = pane.querySelector('aside');
+    const pill = editor.parentElement;
     const samples = [];
-    for (const early of [false, true]) for (const height of [0, 36, 91, 127]) {
+    for (const early of [false, true]) for (const [replyHeight, shelfHeight] of [[0,0], [52,0], [0,91], [52,91]]) {
       const id = String(samples.length);
       list.replaceChildren();
-      shelf.style.height = height + 'px';
+      const height = replyHeight + shelfHeight;
+      shelf.style.height = shelfHeight + 'px';
+      pill.style.transition = 'none';
+      pill.style.gridTemplateRows = replyHeight + 'px 42px';
       let accepted = false;
       const accept = () => { accepted = true; };
       const release = () => {
         shelf.style.height = '0px';
+        pill.style.transition = 'grid-template-rows 100ms ease-out';
+        pill.style.gridTemplateRows = '0px 42px';
         motion.composerReleased(pane, id);
+        if (pill.offsetHeight !== 42) throw Error('send measured before reply row collapsed');
       };
       motion.measureSend(pane, editor, id, accept);
       if (early) { accept(); release(); }
       list.innerHTML = '<div data-row-key="local:' + id + '" data-send-state="sending">' +
         '<span style="width:36px"></span><div><div><div data-message-bubble>' +
-        (height === 91 ? '' : '<div data-reply-to>对方</div><span data-send-text>发送</span>') +
-        (height === 36 ? '' : '<div data-media-preview></div>') +
+        (!replyHeight ? '' : '<div data-reply-to>对方</div><span data-send-text>发送</span>') +
+        (!shelfHeight ? '' : '<div data-media-preview></div>') +
         '</div></div><div style="height:26px"></div></div></div>';
       if (!height) {
         list.firstElementChild.classList.add('short');
@@ -1061,7 +1068,8 @@ check('community views keep user lookup aligned with search results and carry th
   await page.evaluate(({search,directory}) => {
     window.searchData = search;
     window.communityData = directory;
-  },{search:communityPacket({contacts:[peer],records:[{...peer,id:'other',username:'book'}]}),
+  },{search:communityPacket({preferences:defaultSearchPreferences, contacts:[peer],
+      records:[{...peer,id:'other',username:'book'}], hits:[]}),
     directory:communityPacket({items:[],total:0,next:null})});
   const input = page.getByRole('textbox',{name:'搜索联系人和聊天记录'});
   const panel = page.locator('[data-search-results]');
@@ -2612,6 +2620,113 @@ check('cumulative HTTP read clears 39 legacy messages and refreshes the tail wit
   assert(JSON.stringify(receipts)===JSON.stringify([['test',39],['test',40]]),'unexpected reads '+JSON.stringify(receipts));
 });
 
+for (const width of [320,600,960]) check('long chat history keeps measured rows, media and local jumps at '+width, async page => {
+  await openHost(page,'/reading');
+  const key=Buffer.alloc(256,5);
+  const seal=content=>sealMessage(key,encodePlaintext({salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},
+    Buffer.from(JSON.stringify(content))),'server-to-client').toString('base64');
+  const history=Array.from({length:350},(_,index)=>{
+    const seq=index+1;
+    const content={text:'第'+seq+'条 '+(seq%13===0?'自动换行的正文'.repeat(31):'普通消息')};
+    if(seq===350) content.reply_to={reply_to_msg_id:16,sender_account_id:'peer',quote_text:'第16条'};
+    if(seq===348 || seq===349) content.attachment={
+      id:'history-'+seq, kind:'image', width:136, height:92, mime:'image/webp', bytes:100,
+      ...(seq===349?{presentation:'sticker'}:{}),
+    };
+    return {seq,at:1700000000000+seq*1000,sender:'peer',ciphertext:seal(content)};
+  });
+  await page.evaluate(async history=>{
+    const f=window.readFixture;
+    f.pages=[];
+    f.media=[];
+    const poster=await new Promise(done=>document.createElement('canvas').toBlob(done));
+    f.api.image=async (id,kind)=>{f.media.push([id,kind]); return poster;};
+    const listeners=new Set();
+    f.sharedChat.subscribe=fn=>{listeners.add(fn);return ()=>listeners.delete(fn);};
+    f.recall=ciphertext=>listeners.forEach(fn=>fn({type:'message.new',message:{
+      conversation_id:'test',seq:351,created_at:Date.now(),sender_account_id:'peer',ciphertext}}));
+    f.api.history=async(_,opts)=>{
+      f.pages.push(opts);
+      const end=opts.before_seq?opts.before_seq-1:history.length;
+      const start=Math.max(0,end-50);
+      return {messages:history.slice(start,end),next_before:start+1,next_after:end,has_more:start>0,has_newer:false};
+    };
+    f.conversationsStore.set({phase:'ready',error:'',conversations:[{conversation_id:'test',peer_account_id:'peer',
+      peer_username:'Peer',peer_nickname:'Peer',peer_avatar:null,is_friend:true,presence:'unknown',unread:0,
+      last_seq:history.length,last_message_at:history.at(-1).at,last_message:null}]});
+  },history);
+  const list=page.locator('[data-message-history]');
+  const posters=list.locator('[data-media-preview] img');
+  const loaded=()=>page.waitForFunction(()=>document.querySelectorAll('[data-message-history] [data-media-preview] img').length===2);
+  await loaded();
+  const scroll=ratio=>list.evaluate(async (el,ratio)=>{
+    if(!ratio) el.dispatchEvent(new Event('touchstart'));
+    el.scrollTop=(el.scrollHeight-el.clientHeight)*ratio;
+    const top=el.scrollTop;
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    const rect=el.getBoundingClientRect();
+    const rows=Array.from(el.querySelectorAll('[data-seq]'));
+    const first=rows.find(node=>node.getBoundingClientRect().bottom>rect.top);
+    if(!first || first.getBoundingClientRect().top>=rect.bottom) throw Error('empty viewport at '+ratio);
+    if(Math.abs(el.scrollTop-top)>1) throw Error('scroll position overridden at '+ratio);
+    const clock=el.querySelector('[data-floating-time]');
+    if(ratio && (clock.hidden || first.querySelector('time')?.textContent!==clock.textContent)) throw Error('stale clock at '+ratio);
+    return {seq:Number(first.dataset.seq),height:el.scrollHeight,rows:rows.length,offset:first.getBoundingClientRect().top-rect.top};
+  },ratio);
+  for(let seq=301;seq>1;seq-=50) {
+    const before=await scroll(0);
+    assert(before.seq===seq,'wrong page at head: '+before.seq);
+    await page.waitForFunction(seq=>window.readFixture.pages.some(p=>p.before_seq===seq),seq);
+    await list.evaluate(el=>el.dispatchEvent(Object.assign(new Event('touchend'),{touches:[]})));
+    await page.waitForFunction(()=>document.querySelector('[data-message-history][aria-busy="false"]'));
+    const anchor=list.locator('[data-seq="'+seq+'"]');
+    const after=await anchor.evaluate(async node=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      return node.getBoundingClientRect().top-node.closest('[data-message-history]').getBoundingClientRect().top;
+    });
+    assert(Math.abs(after-before.offset)<=2,'prepend displaced '+seq+' by '+(after-before.offset));
+  }
+  const requests=await page.evaluate(()=>window.readFixture.pages.length);
+  assert(await posters.count()===0,'offscreen image nodes retained');
+  const height=await list.evaluate(el=>el.scrollHeight);
+  if(width===320) await list.evaluate(async el=>{
+    const height=el.scrollHeight;
+    const box=el.getBoundingClientRect();
+    const start=performance.now();
+    let step=el.clientHeight/5;
+    el.dispatchEvent(new Event('touchstart'));
+    do {
+      if(el.scrollTop>height-el.clientHeight*3) step=-Math.abs(step);
+      if(el.scrollTop<el.clientHeight*2) step=Math.abs(step);
+      el.scrollTop+=step;
+      const expected=el.scrollTop;
+      await new Promise(requestAnimationFrame);
+      const visible=Array.from(el.querySelectorAll('[data-seq]')).some(node=>{
+        const rect=node.getBoundingClientRect();
+        return rect.bottom>box.top && rect.top<box.bottom;
+      });
+      if(!visible || el.scrollHeight!==height || Math.abs(el.scrollTop-expected)>1)
+        throw Error('drag interrupted at '+expected+' observed '+el.scrollTop+' visible '+visible);
+    } while(performance.now()-start<3000);
+    el.dispatchEvent(Object.assign(new Event('touchend'),{touches:[]}));
+  });
+  for(const ratio of [.82,.3,.99,.1,.56,1]) {
+    const sample=await scroll(ratio);
+    assert(sample.height===height && sample.rows<80,'unexpected history geometry '+JSON.stringify(sample));
+  }
+  await loaded();
+  assert(await page.evaluate(()=>window.readFixture.media.length===2),'return to media fetched it twice');
+  const quote=list.locator('[data-reply-to="16"]');
+  await quote.getByRole('button',{name:'定位原消息'}).click();
+  await list.locator('[data-seq="16"]:focus').waitFor();
+  assert(await quote.count()===0,'far jump left the whole list mounted');
+  await page.evaluate(data=>window.readFixture.recall(data),seal({text:'',system:{kind:'recall',target_seq:16}}));
+  await list.locator('[data-seq="16"]').getByText('撤回了一条消息').waitFor();
+  await page.getByRole('button',{name:'返回引用消息'}).click();
+  await quote.getByText('原消息已撤回').waitFor();
+  assert(await page.evaluate(n=>window.readFixture.pages.length===n,requests),'already loaded jump requested more history');
+}, width===960?{}:{...phone,viewport:{width,height:844}});
+
 for (const mobile of [false,true]) check('unread replies follow visible rows and reuse quote jumps '+(mobile?'touch':'desktop'), async page => {
   await openHost(page,'/reading');
   await page.bringToFront();
@@ -4043,11 +4158,95 @@ check('repeated media IDs obtain independent tickets and share only verified cip
   assert(reads===5 && tickets===12,'device scope retained another account’s envelope');
 });
 
+for (const width of [960, 320]) check('reply image, jump and live recall at '+width, async page => {
+  await openHost(page,'/reading');
+  const at = Date.now() - 86400000;
+  const link = { reply_to_msg_id:1, sender_account_id:'peer', at, quote_text:'单图说明' };
+  const image = { id:'original', width:84, height:110 };
+  const encrypted = content => sealMessage(Buffer.alloc(256,5),encodePlaintext(
+    {salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},Buffer.from(JSON.stringify(content))),
+    'server-to-client').toString('base64');
+  const rows = [
+    {text:'原消息'},
+    {text:'多图回复',reply_to:{...link,reply_media:'image',image_count:3,quote_text:'多图说明'}},
+    {text:'回复正文',reply_to:{...link,reply_media:'sticker',image}},
+  ].map((content,i)=>({seq:i+1,at:at+i*1000,sender:i===1?'fixture':'peer',ciphertext:encrypted(content)}));
+  await page.evaluate(async rows=>{
+    const f=window.readFixture;
+    const canvas=document.createElement('canvas');
+    canvas.width=84; canvas.height=110;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#235686'; ctx.fillRect(0,0,84,110);
+    ctx.fillStyle='#ffdd88'; ctx.beginPath(); ctx.arc(42,55,26,0,Math.PI*2); ctx.fill();
+    const blob=await new Promise(done=>canvas.toBlob(done));
+    f.media=[];
+    f.api.image=async (id,kind)=>{ f.media.push([id,kind]); return blob; };
+    const listeners=new Set();
+    f.sharedChat.subscribe=fn=>{listeners.add(fn);return ()=>listeners.delete(fn);};
+    f.recall=ciphertext=>listeners.forEach(fn=>fn({type:'message.new',message:{
+      conversation_id:'test',seq:4,created_at:Date.now(),sender_account_id:'peer',ciphertext}}));
+    f.api.history=async()=>({messages:rows,next_before:1,next_after:3,has_more:false,has_newer:false});
+    f.conversationsStore.set({phase:'ready',error:'',conversations:[{conversation_id:'test',peer_account_id:'peer',
+      peer_username:'Peer',peer_nickname:'Peer',peer_avatar:null,is_friend:true,presence:'unknown',unread:0,
+      last_seq:3,last_message_at:rows[2].at,last_message:null}]});
+  },rows);
+  const card = page.locator('[data-seq="3"] [data-reply-to]');
+  await card.locator('img').waitFor({timeout:6000});
+  await card.locator('time').waitFor();
+  const multiple=page.locator('[data-seq="2"] [data-reply-to]');
+  assert(!(await multiple.locator('img').count()) && (await multiple.textContent()).includes('3 张图片'),'multi-image summary');
+  assert(await page.evaluate(()=>JSON.stringify(window.readFixture.media))==='[["original","preview"]]','quote loaded other media');
+  if (width===960) {
+    for (const colorScheme of ['light','dark']) {
+      await page.emulateMedia({colorScheme});
+      for (const quote of [card,multiple]) {
+        const jump=quote.getByRole('button',{name:'定位原消息'});
+        const background=()=>quote.evaluate(node=>getComputedStyle(node).backgroundColor);
+        await page.mouse.move(1,1);
+        const rest=await background();
+        await jump.hover();
+        const hover=await background();
+        const readable=await jump.evaluate(button=>{
+          const block=button.closest('[data-reply-to]');
+          const time=block.querySelector('time');
+          const text=getComputedStyle(block.closest('[data-message-bubble]')).color;
+          return button.matches(':hover') && getComputedStyle(button).backgroundColor==='rgba(0, 0, 0, 0)'
+            && [button,time,time.previousElementSibling].every(el=>getComputedStyle(el).color===text);
+        });
+        assert(readable,'jump covered quote or replaced bubble colors on hover in '+colorScheme);
+        await page.mouse.down();
+        const pressed=await background();
+        await page.mouse.move(1,1);
+        await page.mouse.up();
+        assert(/^rgba\(0, 0, 0, 0\.\d+\)$/.test(rest) && new Set([rest,hover,pressed]).size===3 && await background()===rest,
+          'quote surface must change on hover and press, then restore: '+JSON.stringify({colorScheme,rest,hover,pressed}));
+      }
+    }
+    if (process.argv.includes('--navigation-preview')) await multiple.getByRole('button').hover();
+  }
+  if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-reply-'+width+'.png'});
+  if (width===320) {
+    await card.getByText('单图说明').tap();
+    assert(!await page.getByRole('button',{name:'返回引用消息'}).count(),'caption jumped');
+    await card.getByRole('button',{name:'查看引用图片'}).tap();
+    await page.getByRole('group',{name:'动画表情查看工具'}).waitFor({timeout:5000});
+    await page.waitForFunction(()=>window.readFixture.media.some(([id,kind])=>id==='original'&&kind==='original'));
+  } else {
+    const box=await card.locator('img').boundingBox();
+    await page.mouse.click(box.x+5,box.y+5);
+    await page.getByRole('button',{name:'返回引用消息'}).waitFor({timeout:5000});
+  }
+  await page.evaluate(data=>window.readFixture.recall(data),encrypted({text:'',system:{kind:'recall',target_seq:1}}));
+  await card.getByText('原消息已撤回').waitFor({timeout:5000});
+  assert((await multiple.textContent())==='原消息已撤回' && !(await card.locator('img,button,time').count()),'recalled quote leaked');
+  assert(!await page.getByRole('group',{name:'动画表情查看工具'}).count(),'recalled viewer still open');
+}, width===960?{}:{...phone,viewport:{width,height:844}});
+
 for (const width of [960,320,600]) check('reply always focuses the editor and preserves the draft at '+width, async page => {
   await openHost(page,'/reading');
   const rows = [1,2].map(seq=>({seq,at:1700000000000+seq*1000,sender:'peer',
     ciphertext:sealMessage(Buffer.alloc(256,5),encodePlaintext({salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},
-      Buffer.from(JSON.stringify({text:'回复目标 '+seq}))),'server-to-client').toString('base64')}));
+      Buffer.from(JSON.stringify({text:seq===1?'超长摘要'.repeat(100):'回复目标 '+seq}))),'server-to-client').toString('base64')}));
   await page.evaluate(rows=>{
     const f=window.readFixture;
     f.sharedChat.subscribe=()=>()=>{};
@@ -4062,11 +4261,23 @@ for (const width of [960,320,600]) check('reply always focuses the editor and pr
   const preview=page.getByRole('button',{name:'取消回复'});
   const focused=()=>field.evaluate(el=>document.activeElement===el);
   await row(2).waitFor();
+  const baseline=await field.boundingBox();
+  const checkReply = async () => {
+    const slot=page.locator('[data-input-pill] [data-composer-reply]');
+    await slot.locator('time').waitFor();
+    const pill=page.locator('[data-input-pill]');
+    await pill.evaluate(async el=>{await Promise.allSettled(el.getAnimations().map(a=>a.finished));});
+    const [box,editor,cancel,bounds]=await Promise.all([slot,field,preview,pill].map(el=>el.boundingBox()));
+    assert(box.y+box.height<=editor.y+1 && cancel.x+cancel.width<=bounds.x+bounds.width+1,'long quote displaced editor or dismiss');
+    if(width<768) assert(Math.abs(baseline.y-editor.y)<1,'reply moved the bottom input row');
+    if(process.argv.includes('--navigation-preview')) await pill.screenshot({path:'.local/diagnosis-composer-'+width+'.png'});
+  };
   if(width>767) {
     const quick=seq=>row(seq).getByRole('button',{name:'回复',exact:true}).click();
     await field.evaluate(el=>el.blur());
     await quick(1);
     await preview.waitFor();
+    await checkReply();
     assert(await focused(),'desktop reply did not activate the editor');
     await field.evaluate(el=>el.blur());
     await quick(1);
@@ -4094,6 +4305,66 @@ for (const width of [960,320,600]) check('reply always focuses the editor and pr
     assert(await focused(),'keyboard menu reply lost editor focus');
     await page.keyboard.insertText('字');
     assert(await field.textContent()==='一新字三','keyboard menu reply moved the insertion point');
+
+    await preview.click();
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    const settle = () => page.locator('[data-input-pill]').evaluate(async pill=>{
+      await Promise.allSettled(pill.getAnimations().map(animation=>animation.finished));
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    });
+    await settle();
+    await field.fill('长草稿'.repeat(200));
+    await field.evaluate(el=>{
+      getSelection().collapse(el.firstChild,el.firstChild.length);
+      el.scrollTop=el.scrollHeight;
+    });
+    await quick(2);
+    await settle();
+    const caret=await field.evaluate(el=>{
+      const range=getSelection().getRangeAt(0);
+      const rect=range.getBoundingClientRect(), box=el.getBoundingClientRect();
+      return {inside:el.contains(range.startContainer),top:rect.top-box.top,bottom:rect.bottom-box.bottom,height:rect.height};
+    });
+    assert(caret.inside && caret.height>0 && caret.top>=-1 && caret.bottom<=1,
+      'reply clipped the caret below the editor: '+JSON.stringify(caret));
+
+    // An active editing host can lack a document selection after a native selection change.
+    await field.fill('前后');
+    await field.evaluate(el=>getSelection().collapse(el.firstChild,1));
+    await page.waitForFunction(()=>getSelection().focusOffset===1);
+    await settle();
+    await field.evaluate(()=>getSelection().removeAllRanges());
+    await quick(2);
+    await settle();
+    const restored=await field.evaluate(el=>document.activeElement===el && el.contains(getSelection().focusNode));
+    await page.keyboard.insertText('中');
+    const draft=await field.textContent();
+    assert(restored && draft==='前中后','reply lost the insertion point: '+JSON.stringify({restored,draft}));
+
+    // A pointer can still move over the fading menu between mouseup and the next keystroke.
+    const menu=page.locator('[data-bubble-menu]');
+    let typed='';
+    for(const [i,seq] of [1,2,2,1].entries()) {
+      await row(seq).getByRole('button',{name:'更多消息操作'}).click();
+      await reply.hover();
+      const box=await reply.boundingBox();
+      await reply.click();
+      await page.mouse.move(box.x+box.width*.58,box.y+box.height*.6);
+      assert(await focused(),'closing reply menu reclaimed focus on mousemove');
+      if(i%2) await menu.waitFor({state:'detached'});
+      const key='abcd'[i];
+      await page.keyboard.press(key);
+      typed+=key;
+      await menu.waitFor({state:'detached'});
+      assert(await focused() && await field.textContent()==='前中'+typed+'后',
+        'menu reply lost the next keystroke or changed its position at step '+(i+1));
+    }
+    const trigger=row(1).getByRole('button',{name:'更多消息操作'});
+    await trigger.click();
+    await reply.waitFor();
+    await page.keyboard.press('Escape');
+    await menu.waitFor({state:'detached'});
+    assert(await trigger.evaluate(el=>el===document.activeElement),'dismissing without a reply lost the menu trigger');
     return;
   }
   const meta = page.locator('meta[name=viewport]');
@@ -4120,6 +4391,7 @@ for (const width of [960,320,600]) check('reply always focuses the editor and pr
     assert(await focused(),'touch reply lost focus after menu exit');
   };
   await touchReply(1);
+  await checkReply();
   await field.fill('保留草稿');
   await field.evaluate(el=>getSelection().setBaseAndExtent(el.firstChild,0,el.firstChild,2));
   await touchReply(1);
@@ -4685,6 +4957,8 @@ async function runEngine(engine, browser) {
     if (process.argv.includes('--community-only') && !name.startsWith('community views')) continue;
     if (process.argv.includes('--stickers-only') && !name.startsWith('sticker ')) continue;
     if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;
+    if (process.argv.includes('--reply-only') && !/^(reply |chat prototype|mobile replies )/.test(name)) continue;
+    if (process.argv.includes('--history-only') && !/^(long chat history|unread replies|cumulative HTTP|chat clock|history cache|reply |mobile replies )/.test(name)) continue;
     const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });
     const page = await context.newPage();
     const label = engine + ' · ' + name;

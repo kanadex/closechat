@@ -55,6 +55,10 @@ export function composerReleased(pane: HTMLElement, id: string) {
   if (!list) return;
   const source = origins.get(list);
   if (source?.id !== id) return;
+  // 发送时由气泡接管位移。先把回复行交到收起的终点，避免在过渡中途量到旧落点。
+  for (const animation of source.editor.parentElement?.getAnimations() ?? []) {
+    if (animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-rows') animation.finish();
+  }
   source.released = true;
   playSendMotion(list);
 }

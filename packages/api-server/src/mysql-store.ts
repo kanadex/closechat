@@ -16,7 +16,7 @@ import { CloudSearch } from './search/cloud-search.ts';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
 import { projectMessageContent } from '@closechat/shared/projection';
 import { promotePacks } from './media/sticker-packs.ts';
-import { validateStickerRanges, summaryCovers, forwardCardPreview, messageSummary, placedImages, replyMedia, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { validateStickerRanges, summaryCovers, forwardCardPreview, messageSummary, placedImages, projectReply, replySnapshot, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
 import { buildForwardContent, buildForwardSource, forwardItemText, isForwardable } from '@closechat/shared/forward';
@@ -210,10 +210,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         // at rest and apply each recipient's visibility rules when sealing delivery.
         if (!target || target.system_kind || target.recalled_at) throw new Error('invalid_reply');
         const original = this.readContent(target);
-        content.reply_to = {
-          reply_to_msg_id: input.replySeq, quote_text: original.text.slice(0, 240), sender_account_id: target.sender_account_id,
-          ...replyMedia(original),
-        };
+        content.reply_to = replySnapshot(original, input.replySeq, target.sender_account_id, Number(target.created_at_ms));
       }
       const placed: NonNullable<MessageContent['inline_media']> = [];
       for (const image of [...images].sort((left, right) => left.media_id.localeCompare(right.media_id))) {
@@ -848,8 +845,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
   }
 
   private mapStored(row: Record<string, any>): StoredMessage {
-    const content = row.recalled_at ? { text: '', is_recalled: true } : this.readContent(row);
-    if (row.reply_recalled_at && content.reply_to) content.reply_recalled = true;
+    const content = row.recalled_at ? { text: '', is_recalled: true }
+      : projectReply(this.readContent(row), Boolean(row.reply_recalled_at));
     return {
       conversation_id: row.conversation_id, server_msg_id: row.message_id, client_msg_id: row.client_msg_id, seq: Number(row.seq),
       sender_account_id: row.sender_account_id, sender_device_id: row.sender_device_id,

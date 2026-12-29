@@ -5,10 +5,11 @@
  */
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ChevronDownRegular, ChevronUpRegular, DismissRegular, Image28Regular, ImageRegular, SoundWaveCircleRegular } from '@fluentui/react-icons';
+import { ArrowReplyRegular, ChevronDownRegular, ChevronUpRegular, DismissRegular, Image28Regular, ImageRegular, SoundWaveCircleRegular } from '@fluentui/react-icons';
 import { imageSelectionError, imageTypes, type ImageAttachment, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
-import { normalizeMessageEnding } from '../format.ts';
+import { formatMessageStamp, normalizeMessageEnding } from '../format.ts';
+import { useCalendarClock } from '../calendar-clock.ts';
 import { randomUuid } from '../platform-crypto.ts';
 import { createPortal } from 'react-dom';
 import { DraftSticker } from '../media/sticker-assets.tsx';
@@ -34,12 +35,14 @@ const draftPreviewFrame = { position: 'relative', width: 'var(--preview-width)',
 const draftPreviewImage = { ...croppedPreviewImage, position: 'absolute', inset: 0 } as const;
 
 const mobileQuery = '(max-width: 767px)';
+const touchInputQuery = mobileQuery + ', (pointer: coarse)';
 const narrow = '@media ' + mobileQuery;
 const minimumHeight = composerHeightBounds.min;
 const minimumHistory = 130;
 const useStyles = makeStyles({
   pane: { position: 'relative', flexShrink: 0, display: 'flex', flexDirection: 'column',
     height: 'var(--chat-composer-height)', minHeight: minimumHeight + 'px', maxHeight: '65dvh', borderTop: '1px solid ' + tokens.colorNeutralStroke2,
+    '@media (min-width: 768px)': { '&[data-replying]': { minHeight: '136px' } },
     [narrow]: { height: 'auto', minHeight: 0, maxHeight: 'calc(100% - 64px)', borderTop: 0,
       pointerEvents: 'none', '& > *': { pointerEvents: 'auto' },
       '--picker-edge': '6px',
@@ -55,16 +58,22 @@ const useStyles = makeStyles({
   split: { position: 'absolute', zIndex: 1, insetInline: 0, top: '-5px', height: '9px', cursor: 'ns-resize', touchAction: 'none',
     ':focus-visible': { outline: '1px solid ' + tokens.colorBrandStroke1, outlineOffset: '-2px' },
     [narrow]: { display: 'none' } },
-  editing: { display: 'grid', flex: '1 1 auto', minHeight: 0, minWidth: 0, gap: '4px 8px', padding: '2px 12px 8px',
-    gridTemplateAreas: '"tools tools" "editor send"', gridTemplateColumns: 'minmax(0, 1fr) auto', gridTemplateRows: 'auto minmax(0, 1fr)',
-    [narrow]: { position: 'relative', margin: '6px 7px var(--picker-edge)', padding: '3px', borderRadius: '24px', gap: '2px',
+  editing: { display: 'grid', flex: '1 1 auto', minHeight: 0, minWidth: 0, columnGap: '8px', padding: '2px 12px 8px',
+    gridTemplateAreas: '"tools tools" "reply reply" "editor send"', gridTemplateColumns: 'minmax(0, 1fr) auto',
+    gridTemplateRows: 'auto 0px minmax(0, 1fr)',
+    '&[data-replying]': { gridTemplateRows: 'auto 54px minmax(0, 1fr)' },
+    '@media (prefers-reduced-motion: no-preference)': {
+      transitionProperty: 'grid-template-rows', transitionDuration: tokens.durationFaster, transitionTimingFunction: tokens.curveDecelerateMid,
+    },
+    [narrow]: { position: 'relative', margin: '6px 7px var(--picker-edge)', padding: '3px', borderRadius: '24px', columnGap: '2px',
       backgroundColor: 'color-mix(in srgb, ' + tokens.colorNeutralBackground3 + ' 77%, transparent)',
       backdropFilter: 'blur(18px) saturate(135%)', border: '1px solid ' + tokens.colorNeutralStroke2,
       '&[data-panel-open]': { marginBottom: '6px' },
-      gridTemplateAreas: '"tools editor image send"', gridTemplateColumns: '40px minmax(0, 1fr) auto 40px',
-      gridTemplateRows: 'minmax(40px, 1fr)', alignItems: 'end', flexShrink: 0 } },
-  tools: { gridArea: 'tools', justifySelf: 'start', display: 'flex', alignItems: 'center', gap: '2px',
-    [narrow]: { width: '40px', minWidth: '40px', height: '40px', padding: 0 } },
+      gridTemplateAreas: '"reply reply reply reply" "tools editor image send"', gridTemplateColumns: '40px minmax(0, 1fr) auto 40px',
+      gridTemplateRows: '0px minmax(40px, auto)', alignItems: 'end', flexShrink: 0,
+      '&[data-replying]': { gridTemplateRows: '52px minmax(40px, auto)' } } },
+  tools: { gridArea: 'tools', justifySelf: 'start', display: 'flex', alignItems: 'center', gap: '2px', marginBottom: '4px',
+    [narrow]: { width: '40px', minWidth: '40px', height: '40px', padding: 0, marginBottom: 0 } },
   toolButton: { position: 'relative', [narrow]: { width: '40px', minWidth: '40px', height: '40px', padding: 0, borderRadius: '50%' } },
   mobileImageIcon: { width: '28px', height: '28px', fontSize: '28px', flexShrink: 0,
     '& svg': { width: '28px', height: '28px', flexShrink: 0 } },
@@ -140,7 +149,19 @@ const useStyles = makeStyles({
   attachmentImage: draftPreviewImage,
   removeImage: { position: 'absolute', top: 0, insetInlineEnd: 0, minWidth: '24px', minHeight: '24px', width: '24px', height: '24px', padding: 0 },
   accessory: { position: 'relative', display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, padding: '0 12px', backgroundColor: tokens.colorNeutralBackground2 },
-  quoteName: { color: tokens.colorBrandForeground1, fontWeight: tokens.fontWeightSemibold, flexShrink: 0 },
+  replySlot: { gridArea: 'reply', minWidth: 0, minHeight: 0, alignSelf: 'stretch', overflow: 'hidden' },
+  reply: {
+    display: 'grid', gridTemplateColumns: '36px minmax(0, 1fr) 36px', alignItems: 'center',
+    backgroundColor: tokens.colorNeutralBackground4, borderRadius: tokens.borderRadiusLarge,
+    width: 'fit-content', maxWidth: '100%', height: '48px', color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase300, lineHeight: '20px',
+    '& > svg': { color: tokens.colorBrandForeground1, fontSize: '24px', justifySelf: 'center' },
+    '& > button': { justifySelf: 'center' },
+    [narrow]: { width: '100%', gridTemplateColumns: '40px minmax(0, 1fr) 40px', height: '52px',
+      columnGap: '4px', backgroundColor: 'transparent', '& > button': { width: '40px', height: '40px' } },
+  },
+  replyHeading: { display: 'flex', alignItems: 'baseline', gap: '8px', color: tokens.colorNeutralForeground1,
+    '& time': { flexShrink: 0, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, whiteSpace: 'nowrap' } },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
 });
 
@@ -171,6 +192,30 @@ function readDraft(root: Node, images: ReadonlyMap<string, DraftImage>) {
   }
   root.childNodes.forEach(append);
   return { text, placements };
+}
+
+function editorRange(element: HTMLElement) {
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+  return range && element.contains(range.commonAncestorContainer) ? range : undefined;
+}
+
+// 回复行会缩短桌面编辑区。只滚动编辑器，不移动选区、会话或整个页面。
+function revealCaret(element: HTMLElement | null) {
+  if (!element || element !== document.activeElement || element.scrollHeight <= element.clientHeight) return;
+  if (matchMedia(touchInputQuery).matches) return;
+  const selection = window.getSelection();
+  if (!selection?.focusNode || !element.contains(selection.focusNode)) return;
+  const end = document.createRange();
+  end.setStart(selection.focusNode, selection.focusOffset);
+  const caret = end.getBoundingClientRect();
+  if (!caret.height) {
+    if (end.startContainer === element && end.startOffset === element.childNodes.length) element.scrollTop = element.scrollHeight;
+    return;
+  }
+  const box = element.getBoundingClientRect();
+  if (caret.top < box.top) element.scrollTop -= box.top - caret.top;
+  else if (caret.bottom > box.bottom) element.scrollTop += caret.bottom - box.bottom;
 }
 
 // 光标在编辑区内容的最开头（折叠选区、前面没有文字、图片或换行）。
@@ -207,11 +252,13 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   const [draftImages, setDraftImages] = useState<Array<{ id: string; image: DraftImage }>>([]);
   const hasDraft = hasText || draftImages.length > 0;
   const [height, saveHeight] = useLayoutPreference('composerHeight');
+  const now = useCalendarClock();
   const [sendMode, setSendMode] = useSendMode();
   const pane = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range>();
+  const composing = useRef(false);
   const focusEditorAtSavedRange = useCallback((options: FocusOptions = { preventScroll: true }) => {
     const element = editor.current;
     if (!element) return;
@@ -279,9 +326,20 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
 
   useEffect(() => {
     function rememberSelection() {
+      const element = editor.current;
+      if (!element) return;
+      const range = editorRange(element);
+      if (range) {
+        savedRange.current = range.cloneRange();
+        return;
+      }
+      // 编辑器仍有焦点但没有选区时，Chromium 可能在下一次点击前自动跳到行首。
+      // 只补回当前桌面草稿的有效选区，不夺取焦点或干涉输入法组字。
+      const saved = savedRange.current;
+      if (document.activeElement !== element || composing.current || !saved || !element.contains(saved.commonAncestorContainer)) return;
       const selection = window.getSelection();
-      if (selection?.rangeCount && editor.current?.contains(selection.getRangeAt(0).commonAncestorContainer)) {
-        savedRange.current = selection.getRangeAt(0).cloneRange();
+      if (selection?.rangeCount === 0 && !matchMedia(touchInputQuery).matches) {
+        selection.addRange(saved.cloneRange());
       }
     }
     document.addEventListener('selectionchange', rememberSelection);
@@ -298,9 +356,18 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
 
   // 在菜单点击的用户激活期间请求键盘。重复引用同一条消息也会再次执行，预览刷新不会。
   useImperativeHandle(replyFocus, () => () => {
-    if (panel.mobile || matchMedia('(pointer: coarse)').matches) panel.requestKeyboard();
-    else if (document.activeElement !== editor.current) focusEditorAtSavedRange();
+    if (panel.mobile || matchMedia('(pointer: coarse)').matches) return panel.requestKeyboard();
+    const element = editor.current;
+    if (!element || (composing.current && document.activeElement === element)) return;
+    if (document.activeElement !== element || !editorRange(element)) {
+      focusEditorAtSavedRange();
+      if (!editorRange(element)) window.getSelection()?.collapse(element, element.childNodes.length);
+    }
   }, [panel.mobile, panel.requestKeyboard, focusEditorAtSavedRange]);
+
+  useLayoutEffect(() => {
+    if (reply && !panel.mobile) revealCaret(editor.current);
+  }, [reply, panel.mobile]);
 
   const replyLatest = useRef(reply);
   replyLatest.current = reply;
@@ -342,9 +409,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
     if (!element || !isFriend || !files.length) return;
     const problem = imageSelectionError(files, MAX_MESSAGE_IMAGES);
     if (problem) { toast.notify('error', '无法选择图片', problem); return; }
-    const selection = window.getSelection();
-    const liveRange = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
-    let range = liveRange && element.contains(liveRange.commonAncestorContainer) ? liveRange.cloneRange() : savedRange.current;
+    let range = editorRange(element)?.cloneRange() ?? savedRange.current;
     if (!range || !element.contains(range.commonAncestorContainer)) {
       range = document.createRange();
       range.selectNodeContents(element);
@@ -518,16 +583,11 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   const showGif = panel.tab === 'gif' && !hasDraft && !panel.open;
   const showPack = panel.tab === 'packs' && !panel.open;
   const expandButton = panel.open && !hasDraft && (panel.tab !== 'symbols' || panel.expanded);
-  return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer
+  return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer data-replying={!!reply || undefined}
     onClick={selection ? undefined : focusEditorFromBlank}>
     <div className={styles.split} role="separator" aria-label="调整发送区域高度" aria-orientation="horizontal" tabIndex={0}
       aria-valuemin={composerHeightBounds.min} aria-valuemax={composerHeightBounds.max} aria-valuenow={Math.round(split.value)} {...split.handle} />
     {blockedReason ? <Text size={200} className={styles.accessory}>{blockedReason}</Text> : null}
-    {reply ? <div className={styles.accessory}>
-      <span className={styles.quoteName}>{reply.sender_account_id === accountId ? selfName : peerName}</span>
-      <span className={styles.ellipsis}><ReplyPreview reply={reply} /></span>
-      <Button appearance="subtle" size="small" icon={<DismissRegular />} aria-label="取消回复" onClick={onClearReply} />
-    </div> : null}
     {draftImages.map(({id,image}) => image.chip && image.sticker
       ? createPortal(<DraftSticker item={image.sticker} poster={image.url}/>,image.chip,id) : null)}
     {draftImages.length ? <div className={styles.attachmentStrip} aria-label="待发送图片">
@@ -544,7 +604,10 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
           }} />
       </div>)}
     </div> : null}
-    <div className={styles.editing} data-input-pill data-panel-open={panel.open || undefined}>
+    <div className={styles.editing} data-input-pill data-replying={!!reply || undefined} data-panel-open={panel.open || undefined}
+      onTransitionEnd={reply && !panel.mobile ? event => {
+        if (event.target === event.currentTarget && event.propertyName === 'grid-template-rows') revealCaret(editor.current);
+      } : undefined}>
       <input hidden type="file" multiple accept={imageTypes.join(',')} ref={fileInput}
         onChange={event => { insertImages(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />
       <div className={styles.tools}>
@@ -566,9 +629,25 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
           {picker}
         </>}
       </div>
+      <div className={styles.replySlot}>
+        {reply && <div className={styles.reply} data-composer-reply>
+          <ArrowReplyRegular aria-hidden />
+          <div>
+            <div className={styles.replyHeading}>
+              <strong className={styles.ellipsis}>回复 {reply.sender_account_id === accountId ? selfName : peerName}</strong>
+              {reply.at && <time>{formatMessageStamp(reply.at, now)}</time>}
+            </div>
+            <div className={styles.ellipsis}><ReplyPreview reply={reply} /></div>
+          </div>
+          <Button appearance="subtle" shape="circular" icon={<DismissRegular />} aria-label="取消回复"
+            onPointerDown={event => event.preventDefault()} onClick={onClearReply} />
+        </div>}
+      </div>
       {panel.mobile && pickImage}
       <div ref={editor} className={styles.editor} contentEditable={isFriend} role="textbox"
         onFocus={panel.open ? panel.keyboard : undefined}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
         aria-multiline="true" aria-label="输入消息" aria-disabled={!isFriend}
         onInput={() => updateDraft()} onPaste={paste} onDrop={event => event.preventDefault()} onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;

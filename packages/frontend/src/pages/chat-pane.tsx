@@ -110,8 +110,11 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation, resumeKey, status.synced);
   const { above, below, target: unreadTarget, reply: unreadReply } = timeline.reading;
   // Keep only the link in the composer. Never retain text from a temporary display.
-  const target = replyLink && timeline.messages.find(row => row.seq === replyLink.reply_to_msg_id);
-  const reply = useMemo(() => replyLink && replyPreview(replyLink, target), [replyLink, target]);
+  const target = useMemo(() => replyLink && timeline.messages.find(row => row.seq === replyLink.reply_to_msg_id),
+    [replyLink, timeline.messages]);
+  const recalled = !!replyLink && timeline.recalledTargets.has(replyLink.reply_to_msg_id);
+  const reply = useMemo(() => replyLink && !recalled ? replyPreview(replyLink, target) : undefined, [replyLink, target, recalled]);
+  useEffect(() => { if (recalled) setReply(undefined); }, [recalled]);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
   const startSelection = useCallback((seq: number) => {
@@ -256,7 +259,8 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       : !status.synced ? '正在同步历史，稍后即可发送' : '';
   const showReturn = returnTo !== undefined;
   const showBottom = (!timeline.following || timeline.hasNewer) && timeline.busy !== 'latest';
-  const selectedMessages = timeline.messages.filter(message => selectedSeqs.has(message.seq));
+  const selectedMessages = useMemo(() => selectedSeqs.size
+    ? timeline.messages.filter(message => selectedSeqs.has(message.seq)) : [], [timeline.messages, selectedSeqs]);
   const protectedSelection = selectedMessages.some(m => m.protected_by);
   const selectedCopyable = !protectedSelection && selectedMessages.some(message => Boolean(message.text));
   const canRecallSelected = selectedSeqs.size > 0 && selectedMessages.length === selectedSeqs.size
@@ -269,7 +273,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
   };
 
-  return <ChatScopeSlot key={conversationId} conversation={conversationId} messages={timeline.messages}>
+  return <ChatScopeSlot key={conversationId} conversation={conversationId} messages={timeline.messages} recalled={timeline.recalledTargets}>
     <PageHeader actions={<><ShortcutToolbar /><ChatToolbarSlot /></>}
       title={<span className={styles.headerTitle}>
         <Button className={styles.onlyNarrow} appearance="secondary" size="small"

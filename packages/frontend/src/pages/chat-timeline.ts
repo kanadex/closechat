@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { randomUuid } from '../platform-crypto.ts';
 import type { DeviceSession } from '@closechat/shared/client-crypto';
-import { maskedReply, replyMedia, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame, type VisibilitySnapshot } from '@closechat/shared/protocol';
+import { maskedReply, projectReply, replySnapshot, type MessageContent, type MessageReplyHeader, type SendMessageBody, type ServerFrame, type VisibilitySnapshot } from '@closechat/shared/protocol';
 import { upsertConversation } from '../stores.ts';
 import { currentDeviceKey, openConversation, openDeviceMessage, openDeviceValue } from '../secure-projection.ts';
 import { mediaCache } from '../media-cache.ts';
@@ -40,10 +40,8 @@ type Direction = 'latest' | 'older' | 'newer' | 'around';
 
 /** Drafts keep a link, never a second copy of the targeted message. */
 export function replyPreview(link: MessageReplyHeader, target?: TimelineMessage): MessageReplyHeader {
-  if (!target || target.seq !== link.reply_to_msg_id || target.is_recalled) return link;
-  if (target.protected_by) return maskedReply(link, target.protected_by);
-  return { reply_to_msg_id: target.seq, sender_account_id: link.sender_account_id, quote_text: target.text.slice(0, 240),
-    ...replyMedia(target) };
+  if (!target || target.seq !== link.reply_to_msg_id) return link;
+  return replySnapshot(target, target.seq, link.sender_account_id, target.at);
 }
 
 export function acknowledgePending(row: TimelineMessage, seq: number): TimelineMessage {
@@ -52,14 +50,15 @@ export function acknowledgePending(row: TimelineMessage, seq: number): TimelineM
 }
 
 // ACK 只补序号。待发和已确认的本地链接都从当前窗口投影，绝不把预览写回发件箱。
-export function projectLocalReplies(windowRows: TimelineMessage[], pending: TimelineMessage[]): TimelineMessage[] {
+export function projectLocalReplies(windowRows: TimelineMessage[], pending: TimelineMessage[], recalled?: ReadonlySet<number>): TimelineMessage[] {
   let targets: Map<number, TimelineMessage> | undefined;
   function project(row: TimelineMessage) {
     const link = row.reply_to;
+    if (link && recalled?.has(link.reply_to_msg_id)) return projectReply(row, true);
     if (!link || link.protected_by || row.protected_by || row.reply_recalled || row.is_recalled) return row;
     targets ??= new Map(windowRows.map(item => [item.seq, item]));
     const target = targets.get(link.reply_to_msg_id);
-    if (target?.is_recalled) return { ...row, reply_recalled: true };
+    if (target?.is_recalled) return projectReply(row, true);
     const preview = replyPreview(link, target);
     return preview === link ? row : { ...row, reply_to: preview };
   }
@@ -95,7 +94,7 @@ function maskRows(rows: TimelineMessage[], ownerOf: (seq: number, current?: stri
       next[index] = { key, seq, own, from, at, status, protected_by: provider, text: '' };
     } else if (row.reply_to) {
       const owner = ownerOf(row.reply_to.reply_to_msg_id, row.reply_to.protected_by);
-      if (!owner) return;
+      if (!owner || row.reply_recalled) return;
       if (row.reply_to.protected_by === owner && !row.reply_to.quote_text && !row.reply_to.reply_media) return;
       next ??= rows.slice();
       next[index] = { ...row, reply_to: maskedReply(row.reply_to, owner) };
@@ -129,7 +128,24 @@ export function resolveImagePreview(width: number, height: number): { width: num
 const pendingTimeoutMs = 8000;
 const maxLiveBuffer = 200;
 
-export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage[], recalled: ReadonlySet<number>): TimelineMessage[] {
+// A recall may arrive outside the reading window or in a redacted reply before the event.
+function rememberRecall(known: Set<number>, row: TimelineMessage) {
+  if (row.system?.kind === 'recall') known.add(row.system.target_seq);
+  if (row.is_recalled) known.add(row.seq);
+  if (row.reply_recalled && row.reply_to) known.add(row.reply_to.reply_to_msg_id);
+}
+
+function combineRows(previous: TimelineMessage[], rows: TimelineMessage[]): TimelineMessage[] {
+  // Disjoint cursor pages arrive sorted. Only overlapping/replayed rows and
+  // optimistic identities need a lookup and a sort of the merged history.
+  const ordered = (page: TimelineMessage[]) => page.every((row, i) =>
+    row.seq < Number.MAX_SAFE_INTEGER && (i === 0 || page[i - 1]!.seq < row.seq));
+  if (rows.length && previous.length &&
+      (rows.at(-1)!.seq < previous[0]!.seq || rows[0]!.seq > previous.at(-1)!.seq) &&
+      ordered(rows) && ordered(previous)) {
+    const page = rows.map(row => projectReply(row));
+    return page[0]!.seq < previous[0]!.seq ? page.concat(previous) : previous.concat(page);
+  }
   // 身份只认服务端序号：历史行没有幂等键，若按 clientMsgId 认行，同一消息会以两种身份各占一行。
   // 发送中的行还没有序号，才退回本地键。
   const identity = (row: TimelineMessage) => row.seq === Number.MAX_SAFE_INTEGER
@@ -143,14 +159,20 @@ export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage
     if (current && !current.awaitingReplyProjection && row.awaitingReplyProjection) continue;
     // A committed server row keeps the optimistic row's React key so ACK/new/history
     // arrival order changes props in place instead of unmounting and reinserting the bubble.
-    merged.set(key, { ...row, ...(current ? { key: current.key } : {}) });
+    const next = projectReply(row, current?.reply_recalled);
+    merged.set(key, current ? { ...next, key: current.key } : next);
   }
-  return [...merged.values()].sort((a, b) => a.seq - b.seq).map(row => {
+  return [...merged.values()].sort((a, b) => a.seq - b.seq);
+}
+
+export function mergeTimeline(previous: TimelineMessage[], rows: TimelineMessage[], recalled: ReadonlySet<number>): TimelineMessage[] {
+  const combined = combineRows(previous, rows);
+  if (!recalled.size) return combined;
+  return combined.map(row => {
     if (recalled.has(row.seq) && !row.is_recalled) {
       return { key: row.key, seq: row.seq, own: row.own, from: row.from, at: row.at, status: row.status, text: '', is_recalled: true };
     }
-    if (row.reply_to && recalled.has(row.reply_to.reply_to_msg_id) && !row.reply_recalled) return { ...row, reply_recalled: true };
-    return row;
+    return !row.reply_recalled && row.reply_to && recalled.has(row.reply_to.reply_to_msg_id) ? projectReply(row, true) : row;
   });
 }
 
@@ -407,11 +429,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
 
   const apply = useCallback((rows: TimelineMessage[], replace = false) => {
     const visible = rows.filter(row => !deletedSeqs.current.has(row.seq));
-    for (const row of visible) {
-      if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
-      if (row.is_recalled) recalled.current.add(row.seq);
-      if (row.reply_recalled && row.reply_to) recalled.current.add(row.reply_to.reply_to_msg_id);
-    }
+    for (const row of visible) rememberRecall(recalled.current, row);
     const affected = new Set(recalled.current);
     setRows(previous => mergeTimeline(replace ? [] : previous, visible, affected));
   }, []);
@@ -587,6 +605,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
           const recovered = new Set<number>();
           for (const row of decoded) {
             refresh.delete(row.seq);
+            rememberRecall(recalled.current, row);
             if (restoring.delete(row.seq)) recovered.add(row.seq);
           }
           restoring.delete(seq);
@@ -715,8 +734,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
             const result = decoded[index]!;
             if (result.status === 'rejected') { reportProblem('收到了一条无法解密的消息'); continue; }
             const row = result.value;
-            if (row.system?.kind === 'recall') recalled.current.add(row.system.target_seq);
-            if (row.is_recalled) recalled.current.add(row.seq);
+            rememberRecall(recalled.current, row);
             let committed = row;
             if (message.client_msg_id) {
               const pending = pendingById.current.get(message.client_msg_id);
@@ -939,11 +957,12 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
   }
 
   // 稳定的数组身份：列表的投影与行布局以它做记忆化，不能每帧都换新数组。
-  const messages = useMemo(() => projectLocalReplies(windowRows, hasNewer ? [] : pendingRows),
-    [hasNewer, pendingRows, windowRows]);
+  const recalledTargets = useMemo<ReadonlySet<number>>(() => new Set(recalled.current), [recalled.current.size]);
+  const messages = useMemo(() => projectLocalReplies(windowRows, hasNewer ? [] : pendingRows, recalledTargets),
+    [hasNewer, pendingRows, windowRows, recalledTargets]);
   useEffect(() => { reportRead(); }, [isFollowing, messages, reportRead, conversation.unread, lastSeq, synced, retry, hasNewer]);
 
-  return { resume, resumeKey, messages, reading, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
+  return { resume, resumeKey, messages, recalledTargets, reading, phase, problem, problemKind, notice, clearNotice: () => setNotice(''),
     commitOlder, pageError, busy, hasOlder, hasNewer, needsLatest, following: isFollowing, follow, scroll, load, locate, applyOutbox, materialize,
     pinTick, requestRecall, recallPending, requestRecallMany, recallBatchPending,
     requestDelete, deletePending, deleteBatchPending };

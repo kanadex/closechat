@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { projectAvatar, projectConversation } from '../../packages/shared/src/projection.ts';
+import { projectAvatar, projectMessageContent, restoreMessageContent, projectConversation } from '../../packages/shared/src/projection.ts';
 import { messageContent, type StoredConversationState } from '../../packages/shared/src/chat-store.ts';
 import { maskedReply, messageSummary, replyMedia, summaryCovers, type ImageAttachment } from '../../packages/shared/src/protocol.ts';
 
@@ -48,6 +48,7 @@ test('only visible sticker spans carry their own outline inside the device previ
     { offset: 6, attachment: { id: 'photo', kind: 'image' as const, mime: 'image/webp' as const, width: 48, height: 48, bytes: 120 } },
   ] };
   const reply = replyMedia(content);
+  assert.deepEqual(reply.image, { id: 'photo', width: 48, height: 48 });
   assert.deepEqual(reply.covers, [
     { id: 'cover-a', offset: 0, alt: '👀', outline },
     { id: 'legacy', offset: 2, alt: '👀' },
@@ -66,6 +67,17 @@ test('only visible sticker spans carry their own outline inside the device previ
   assert.deepEqual(summaryCovers({ ...content, is_recalled: true }), {});
   assert.deepEqual(summaryCovers({ ...content, protected_by: 'lock' }), {});
   assert.equal(maskedReply({ ...reply, quote_text: text, sender_account_id: 'peer', reply_to_msg_id: 1 }, 'lock').covers, undefined);
+});
+
+test('recall strips every preview field before sealing and after opening older device packets', () => {
+  const link = { reply_to_msg_id: 7, sender_account_id: 'peer' };
+  const stale = { text: 'reply', reply_recalled: true, reply_to: { ...link, at: 100, quote_text: 'private',
+    image: {id:'private-image', width:4, height:8}, covers:[{id:'private-pack',offset:0,alt:'p'}],
+    protected_by:'provider', future_field:'private' } };
+  const redacted = { text:'reply', reply_recalled:true, reply_to:{...link, quote_text:''} };
+  for (const inline of [true,false]) assert.deepEqual(projectMessageContent(stale, inline), redacted);
+  assert.deepEqual(restoreMessageContent(stale), redacted);
+  assert.equal(stale.reply_to.quote_text, 'private');
 });
 
 test('the same state is sealed per device and stays readable after the seal', async () => {

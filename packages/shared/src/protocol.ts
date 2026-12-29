@@ -24,14 +24,27 @@ export interface MessageReplyHeader {
   quote_text: string;
   sender_account_id: string;
   reply_media?: 'image' | 'sticker' | 'mixed';
+  /** Legacy snapshots may only have a media label. Never duplicate the full attachment. */
+  at?: number;
+  image?: Pick<ImageAttachment, 'id' | 'width' | 'height'>;
+  image_count?: number;
   /** The target is still addressable. Only its snapshot is withheld for this viewer. */
   protected_by?: string;
 }
 
 /** Allow-list link metadata so future preview fields cannot escape a protected target. */
-export function maskedReply(reply: MessageReplyHeader, provider: string): MessageReplyHeader {
+export function maskedReply(reply: MessageReplyHeader, provider?: string): MessageReplyHeader {
   return { reply_to_msg_id: reply.reply_to_msg_id, sender_account_id: reply.sender_account_id,
-    quote_text: '', protected_by: provider };
+    quote_text: '', ...(provider ? { protected_by: provider } : {}) };
+}
+
+/** Recall takes precedence over temporary access and over stale encrypted snapshots. */
+export function projectReply<T extends MessageContent>(content: T, recalled = false, provider?: string | null): T {
+  if (!content.reply_to) return content;
+  if (recalled || content.reply_recalled) {
+    return { ...content, reply_to: maskedReply(content.reply_to), reply_recalled: true };
+  }
+  return provider ? { ...content, reply_to: maskedReply(content.reply_to, provider) } : content;
 }
 
 export type SystemMessage =
@@ -259,15 +272,30 @@ export function validateStickerRanges(text: string, images: NonNullable<MessageC
   }
 }
 
-export function replyMedia(content: MessageContent): Pick<MessageReplyHeader, 'reply_media' | 'covers'> {
+export function replyMedia(content: MessageContent): Pick<MessageReplyHeader, 'reply_media' | 'covers' | 'image' | 'image_count'> {
   if (content.is_recalled || content.protected_by) return {};
   const images = placedImages(content);
-  const type = mediaSummaryType(images.filter(entry => !entry.attachment.lottie).map(entry => entry.attachment));
+  const media = images.filter(entry => !entry.attachment.lottie).map(entry => entry.attachment);
+  const type = mediaSummaryType(media);
+  const single = media.length === 1 ? media[0] : undefined;
   const covers = images.flatMap(({ offset, attachment: { id, lottie, outline } }) =>
     lottie && offset + lottie.alt.length <= 240
       ? [{ id, offset, alt: lottie.alt, ...(outline ? { outline } : {}) }]
       : []);
-  return { ...(type ? {reply_media: type} : {}), ...(covers.length ? {covers} : {}) };
+  return {
+    ...(type ? { reply_media: type } : {}),
+    ...(covers.length ? { covers } : {}),
+    ...(single ? { image: { id: single.id, width: single.width, height: single.height } } : {}),
+    ...(media.length > 1 ? { image_count: media.length } : {}),
+  };
+}
+
+export function replySnapshot(content: MessageContent, seq: number, sender: string, at: number): MessageReplyHeader {
+  const link = { reply_to_msg_id: seq, sender_account_id: sender, quote_text: '' };
+  if (content.is_recalled) return link;
+  if (content.protected_by) return maskedReply(link, content.protected_by);
+  const quote_text = content.text.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
+  return { ...link, at, quote_text, ...replyMedia(content) };
 }
 
 export function summaryCovers(content: MessageContent) {

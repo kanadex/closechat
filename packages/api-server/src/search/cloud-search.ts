@@ -5,7 +5,7 @@
 import { readableBy, replyGuard } from '../plugins/loader.ts';
 import { createHmac } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
-import { defaultSearchPreferences, maskedReply, type MessageContent, type SearchCommand, type SearchHit,
+import { defaultSearchPreferences, projectReply, type MessageContent, type SearchCommand, type SearchHit,
   type SearchPeer, type SearchPreferences, type SearchResult } from '@closechat/shared/protocol';
 import { characters, indexTerms, matchSnapshot, matchText, overflowTerm, queryTerms, type SnapshotTree } from './matching.ts';
 
@@ -221,9 +221,7 @@ export class CloudSearch {
     for await (const row of this.candidates(account, command, letters, preferences.groups, cancelled)) {
       const peer = peers.get(row.id);
       if (!peer) continue;
-      const content = this.codec.content(row);
-      if (row.reply_guard && content.reply_to) content.reply_to = maskedReply(content.reply_to, row.reply_guard);
-      if (row.reply_recalled && content.reply_to) content.reply_recalled = true;
+      const content = projectReply(this.codec.content(row), Boolean(row.reply_recalled), row.reply_guard);
       const tree = this.tree(row);
       const nested = tree && matchSnapshot(tree, letters, preferences.gap);
       const match = nested ?? matchText(content.text, letters, preferences.gap);

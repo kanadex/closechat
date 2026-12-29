@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readingShift, buildDisplayRows, rowSequence, type DisplayRow } from '../../packages/frontend/src/pages/timeline-rows.ts';
+import { TimelineLayout } from '../../packages/frontend/src/pages/timeline-layout.ts';
 import { timelineGapMs } from '../../packages/shared/src/time-format.ts';
 import { acknowledgePending, maskTimeline, mergeTimeline, projectLocalReplies, replyPreview, windowVisibility, type TimelineMessage } from '../../packages/frontend/src/pages/chat-timeline.ts';
 
@@ -89,6 +90,7 @@ test('local ACK previews respect visibility changes, recalls and unloaded target
     assert.equal(row.reply_to?.quote_text, '');
   }
   assert.equal(projectLocalReplies([ack], [pending]).some(row => row.reply_to?.quote_text), false);
+  assert.ok(projectLocalReplies([ack], [pending], new Set([1])).every(row => row.reply_recalled && !row.reply_to?.quote_text));
   assert.equal(projectLocalReplies([peer, maskTimeline([ack], new Set([2]))[0]!], [])[1]?.reply_to, undefined);
   assert.equal(acknowledgePending(message(2), 3).awaitingReplyProjection, undefined);
 });
@@ -215,4 +217,58 @@ test('reading anchor follows the next surviving row across reflows, removals and
   assert.equal(readingShift(before,[...sizes(['older',72]),...before,...sizes(['later',77])],1300),72);
   assert.equal(readingShift(before,sizes(['other',120]),120),0);
   assert.equal(readingShift(before,[...before,...sizes(['later',77])],2400),0);
+});
+
+test('measured history preserves every pixel across distant scrolls and offscreen jumps', () => {
+  const rows = buildDisplayRows(Array.from({ length: 3650 }, (_, i) => message(i + 1)), { timeZone: 'UTC' });
+  const layout = new TimelineLayout(rows);
+  const heights = new Map(rows.map((row, i) => [row.key, i % 13 ? 54.5 : 450.75]));
+  const total = [...heights.values()].reduce((sum, height) => sum + height, 0);
+  assert.equal(layout.viewport(0, 844), undefined);
+  assert.ok(layout.measure(heights));
+  assert.equal(layout.measuredHeight, total);
+  const original = layout.extents;
+  for (const top of [0, total / 2, total - 844, 3700.5]) {
+    const visible = layout.viewport(top, 844)!;
+    const slots = layout.slots(visible, 1827);
+    assert.ok(slots.length <= 80);
+    assert.ok(slots.some(row => row.kind === 'message' && row.message.seq === 1827));
+    assert.ok(slots.some(row => row.kind === 'divider'));
+    let offset = 0;
+    for (const row of slots) {
+      const height = row.kind === 'space' ? row.height : heights.get(row.key)!;
+      assert.ok(height > 0);
+      if (offset < top + 844 && offset + height > top) assert.notEqual(row.kind, 'space');
+      offset += height;
+    }
+    assert.equal(offset, total);
+    assert.equal(layout.viewport(top + 30, 844), undefined);
+  }
+  layout.measure(heights);
+  assert.equal(layout.extents, original);
+  layout.measure([['message:2', 94.5]]);
+  assert.equal(readingShift(original, layout.extents, 1300), 40);
+});
+
+test('page joins keep measurements by key, recheck calendar boundaries and project recalls', () => {
+  const rows = Array.from({length: 150}, (_, i) => message(i + 2));
+  const options = { timeZone: 'UTC' };
+  const body = buildDisplayRows(rows, options);
+  const layout = new TimelineLayout(body);
+  layout.measure(body.map(row => [row.key, 58] as const));
+  const visible = layout.viewport(3000, 600)!;
+  const reply = message(1, { reply_to: { reply_to_msg_id: 20, sender_account_id: 'b', quote_text: 'old' } });
+  const merged = mergeTimeline(rows, [reply], new Set([20]));
+  assert.equal(merged[0]!.reply_to!.quote_text, '');
+  assert.ok(merged[19]!.is_recalled);
+  const next = buildDisplayRows(merged, options);
+  assert.equal(next.filter(row => row.kind === 'divider').length, 1);
+  assert.equal(next[0]!.at, reply.at);
+  const changed = new TimelineLayout(next, layout);
+  assert.ok(changed.slots(visible).some(row => row.key === reply.key));
+  assert.equal(changed.measure([[reply.key, 0]]), false);
+  assert.equal(changed.measure([[reply.key, 98]]), true);
+  assert.equal(changed.extents[2]!.height, 58);
+  assert.equal(readingShift(layout.extents, changed.extents, 3000), 98);
+  assert.equal(buildDisplayRows(rows.slice(0, 2), { ...options, gapMs: 500 })[2]!.kind, 'divider');
 });

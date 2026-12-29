@@ -4,7 +4,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
-import { messageSummary, replyMedia, type ForwardGroupBody, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
+import { messageSummary, projectReply, replySnapshot, type ForwardGroupBody, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import { buildForwardContent, buildForwardGroup, isForwardable } from '@closechat/shared/forward';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 
@@ -100,10 +100,7 @@ export class MemoryStore implements MessageStore {
     const target = input.replySeq === undefined ? undefined : this.messages.get(input.conversationId)?.find(row => row.seq === input.replySeq);
     if (input.replySeq !== undefined && (!target || target.content?.system || this.recalled.has(target.server_msg_id))) throw new Error('invalid_reply');
     const content: MessageContent = { text: input.body };
-    if (target) content.reply_to = {
-      reply_to_msg_id: target.seq, quote_text: target.body.slice(0, 240), sender_account_id: target.sender_account_id,
-      ...replyMedia(messageContent(target)),
-    };
+    if (target) content.reply_to = replySnapshot(messageContent(target), target.seq, target.sender_account_id, target.created_at);
     if (input.inlineMedia) content.inline_media = images;
     else if (images[0]) content.attachment = images[0].attachment;
     const stored = this.insert(input, content);
@@ -251,7 +248,7 @@ export class MemoryStore implements MessageStore {
     if (this.recalled.has(message.server_msg_id)) return { ...message, body: '', content: { text: '', is_recalled: true } };
     const content = message.content;
     const target = content?.reply_to && this.messages.get(message.conversation_id)?.find(row => row.seq === content.reply_to?.reply_to_msg_id);
-    return target && this.recalled.has(target.server_msg_id) ? { ...message, content: { ...content!, reply_recalled: true } } : message;
+    return target && this.recalled.has(target.server_msg_id) ? { ...message, content: projectReply(content!, true) } : message;
   }
 
   private insert(input: AppendInput, content?: MessageContent, audienceAccountId?: string, anchorSeq?: number): StoredMessage {

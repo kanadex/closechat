@@ -3,7 +3,7 @@
  * 一次性校正位置，滚动过程中不逐帧改写 scrollTop。
  */
 import { flushSync } from 'react-dom';
-import { MessageMenuSlot, ReplyPreview, useMessageBubble, useDisplayTicket, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
+import { MessageMenuSlot, ReplyPreview, useMessageBubble, useTemporaryMessage, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
 import { ShortcutMessageItems } from '../plugins/shortcuts.tsx';
 import { cancelSendMotion, playSendMotion } from './send-motion.ts';
 import {
@@ -14,7 +14,7 @@ import {
   MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
 import {
-  ArrowForwardRegular, ArrowReplyRegular, ArrowUndoRegular, ChatRegular, CheckmarkRegular, CopyRegular, DeleteRegular,
+  ArrowForwardRegular, ArrowReplyRegular, ArrowUpRegular, ArrowUndoRegular, ChatRegular, CheckmarkRegular, CopyRegular, DeleteRegular,
   ChevronDownRegular, ChevronUpRegular, ImageRegular, MoreHorizontalRegular, StickerAddRegular,
 } from '@fluentui/react-icons';
 import { placedImages, type SearchRange, type ImageAttachment } from '@closechat/shared/protocol';
@@ -28,8 +28,9 @@ import { AvatarView, ConfirmDialog, EmptyState, ErrorState, LoadingState } from 
 import { separatorLabel, type SeparatorKind } from '@closechat/shared/time-format';
 import { browserTimeZone, formatMessageStamp, normalizeMessageEnding } from '../format.ts';
 import type { ChatTimeline, TimelineMessage } from './chat-timeline.ts';
-import { ImageFrame, ImageViewer, MediaAccess } from './chat-images.tsx';
+import { ImageFrame, ReplyImage, ImageViewer, MediaAccess } from './chat-images.tsx';
 import { buildDisplayRows, readingShift, type RowExtent, type DisplayRow } from './timeline-rows.ts';
+import { TimelineLayout, type HistorySlot } from './timeline-layout.ts';
 import { useLargeEmoji } from '../media/sticker-library.ts';
 import { bubbleMenuOffset, isBareImageMessage, isLargeEmoji } from './message-presentation.ts';
 import { useCalendarClock } from '../calendar-clock.ts';
@@ -92,6 +93,13 @@ function useForwardSourceProfile(username: string | undefined): ForwardSourcePro
 
 const touchMenuQuery = '(pointer: coarse), (max-width: 767px)';
 type MenuAnchor = HTMLElement | { contextElement: HTMLElement; getBoundingClientRect: () => DOMRect };
+
+const quoteFeedback = (hover: string, pressed: string) => ({
+  '@media (min-width: 768px) and (hover: hover) and (pointer: fine)': {
+    ':has(> button:hover)': { backgroundColor: hover },
+    ':has(> button:active)': { backgroundColor: pressed },
+  },
+});
 
 const useStyles = makeStyles({
   scroller: {
@@ -201,11 +209,23 @@ const useStyles = makeStyles({
   forwardLabel: { fontSize: tokens.fontSizeBase100, color: tokens.colorNeutralForeground3 },
   systemActor: { border: 0, background: 'none', color: tokens.colorBrandForegroundLink, cursor: 'pointer', padding: 0, font: 'inherit' },
   quote: {
-    display: 'flex', justifyContent: 'flex-start', gap: '6px', alignItems: 'center', lineHeight: '20px',
-    textAlign: 'start', width: '100%', minWidth: 0, maxWidth: '100%', fontSize: tokens.fontSizeBase200,
-    backgroundColor: tokens.colorNeutralBackgroundAlpha, padding: '2px 6px', marginBottom: '4px',
+    position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '4px',
+    boxSizing: 'border-box', maxWidth: '100%', minWidth: 0, padding: '7px 10px', marginBottom: '6px',
+    backgroundColor: tokens.colorNeutralShadowAmbientLighter, borderRadius: tokens.borderRadiusMedium,
+    fontSize: tokens.fontSizeBase200, lineHeight: '18px', whiteSpace: 'normal', textAlign: 'start',
   },
-  quoteName: { color: tokens.colorBrandForeground1, flexShrink: 0, fontWeight: tokens.fontWeightSemibold },
+  quotePeer: quoteFeedback(tokens.colorNeutralBackground2Hover, tokens.colorNeutralBackground2Pressed),
+  quoteOwn: quoteFeedback(tokens.colorBrandBackground2Hover, tokens.colorBrandBackground2Pressed),
+  quoteHeading: { display: 'flex', alignItems: 'baseline', gap: '6px', paddingInlineEnd: '26px', minWidth: 0,
+    '& time': { whiteSpace: 'nowrap', flexShrink: 0, opacity: 0.8 } },
+  quoteJump: {
+    position: 'absolute', inset: 0, display: 'flex', justifyContent: 'flex-end', alignItems: 'flex-start',
+    backgroundColor: 'transparent', color: 'inherit', border: 0, borderRadius: 'inherit',
+    padding: '7px 8px', fontSize: '18px', cursor: 'pointer',
+    opacity: 0.75, ':hover': { opacity: 1 },
+    ':focus-visible': { outline: '2px solid currentColor', outlineOffset: '-2px' },
+    '@media (pointer: coarse), (max-width: 767px)': { insetInlineStart: 'auto', bottom: 'auto', width: '36px', height: '36px' },
+  },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   mediaCopy: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   bubbleImage: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '7px', padding: '9px', width: 'max-content', minWidth: 0 },
@@ -221,6 +241,7 @@ interface MessageRowProps {
   message: TimelineMessage;
   /** Reference instant for calendar labels; changes only when the local day changes. */
   now: number;
+  replyName?: string;
   highlighted: boolean;
   canReply?: boolean;
   canRecall?: boolean;
@@ -247,7 +268,7 @@ interface MessageRowProps {
   onDiscard?: (message: TimelineMessage) => void;
   onCopy?: (message: TimelineMessage) => void;
   onQuoteJump?: (sourceSeq: number, targetSeq: number) => void;
-  onOpenImage?: (id: string, seq: number) => void;
+  onOpenImage?: (id: string, seq: number, quote?: boolean) => void;
   onCollectSticker?: (mediaId: string) => void;
   /** Read-only bubbles are shared by chat-record and message-trash previews; capabilities come from available handlers. */
   readOnly?: boolean;
@@ -295,7 +316,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         {avatarContent}
       </Button>;
   const quote = message.reply_to;
-  const quoteName = quote?.sender_account_id === accountId ? selfName : peerName;
+  const quoteName = props.replyName ?? (quote?.sender_account_id === accountId ? selfName : peerName);
   const images = placedImages(message);
   const emoji = !message.reply_to && !message.forward_group && !message.protected_by && isLargeEmoji(message.text)
     && images.every(({attachment}) => attachment.lottie);
@@ -389,7 +410,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     setMenuTarget(anchor);
     setMenuOpen(true);
   }
-  return <><AppMenu open={menuOpen && !selecting} onOpenChange={(_, data) => setMenuOpen(data.open)}
+  const menuVisible = menuOpen && !selecting;
+  return <><AppMenu open={menuVisible} onOpenChange={(_, data) => setMenuOpen(data.open)}
     {...(menuTarget ? { positioning: menuTarget instanceof HTMLElement ? { target: menuTarget }
       : { target: menuTarget, position: 'below', align: 'center', offset: 6, overflowBoundaryPadding: 8 } } : {})}>
     <div className={mergeClasses(styles.bubbleRow, styles.messageInteractive, own && styles.bubbleRowOwn, highlighted && styles.highlighted,
@@ -422,7 +444,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
             if (suppressTap.current) { suppressTap.current = false; event.preventDefault(); event.stopPropagation(); return; }
             if (selecting || !hasMenuActions) return;
             if (!window.matchMedia(touchMenuQuery).matches) return;
-            if (event.target instanceof Element && event.target.closest('button, a')) return;
+            if (event.target instanceof Element && event.target.closest('button, a, [data-reply-to]')) return;
             const selection = window.getSelection();
             if (selection?.rangeCount && !selection.isCollapsed) {
               // 选取聊天记录时保留原生操作。编辑器中的草稿选区不占用气泡的点击。
@@ -491,12 +513,26 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               <span className={styles.forwardLabel}>{message.forward_group.depth >= 3 ? '聊天记录（已达打开层级上限）' : '聊天记录'}</span>
             </button>
           ) : <>
-            {quote ? <Button appearance="subtle" size="small" className={styles.quote} data-reply-to={quote.reply_to_msg_id}
-              disabled={selecting || Boolean(message.reply_recalled) || !props.onQuoteJump}
-              onClick={() => props.onQuoteJump?.(message.seq, quote.reply_to_msg_id)}>
-              <span className={styles.quoteName}>{quoteName}</span>
-              <span className={styles.ellipsis}>{message.reply_recalled ? '原消息已撤回 ' : ''}<ReplyPreview reply={quote} /></span>
-            </Button> : null}
+            {quote && <div className={mergeClasses(styles.quote, own ? styles.quoteOwn : styles.quotePeer)} data-reply-to={quote.reply_to_msg_id}>
+              {message.reply_recalled ? '原消息已撤回' : <>
+                <div className={styles.quoteHeading}>
+                  <span className={styles.ellipsis}>{quoteName}</span>
+                  {quote.at && <time>{formatMessageStamp(quote.at, now)}</time>}
+                </div>
+                <MediaAccess.Provider value={props.mediaTicket ?? contribution.temporary?.ticket}>
+                  {(!quote.image || quote.quote_text) && <span className={styles.ellipsis}>
+                    <ReplyPreview reply={quote} showMedia={!quote.image} />
+                  </span>}
+                  {quote.image && !quote.protected_by && <ReplyImage image={quote.image}
+                    {...(sent && !selecting && props.onOpenImage && !props.readOnly
+                      ? { onOpen: () => props.onOpenImage!(quote.image!.id, message.seq, true) } : {})} />}
+                </MediaAccess.Provider>
+                {!selecting && props.onQuoteJump && <button type="button" className={styles.quoteJump} aria-label="定位原消息"
+                  onClick={() => props.onQuoteJump?.(message.seq, quote.reply_to_msg_id)}>
+                  <ArrowUpRegular />
+                </button>}
+              </>}
+            </div>}
             {images.map(({ attachment, offset }, index) => {
               const text = message.text.slice(after(index - 1), offset);
               const sourceId = !sent && attachment.lottie && message.stickerSources?.[index];
@@ -551,7 +587,9 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         </div>
       </div>
     </div>
-    <MenuPopover className={styles.menu} data-bubble-menu={menuTarget ? menuTarget instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}><MenuList>
+    {/* 退场期间仍保留菜单，但不能让 Fluent 菜单项在鼠标移动时重新聚焦。 */}
+    <MenuPopover className={styles.menu} ref={(node: HTMLDivElement | null) => { if (node) node.inert = !menuVisible; }}
+      data-bubble-menu={menuTarget ? menuTarget instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}><MenuList>
       {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)}
         onClick={() => props.onReply?.(source)}>回复</MenuItem> : null}
       {sent && !props.readOnly ? <MessageMenuSlot message={source} /> : null}
@@ -582,8 +620,9 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   </>;
 });
 
-export function ReadOnlyMessage({ message, now, ranges, senderName, avatar = null, onOpenGroup, onCopy, onOpenImage, mediaTicket }: {
+export function ReadOnlyMessage({ message, now, ranges, senderName, replyName, avatar = null, onOpenGroup, onCopy, onOpenImage, mediaTicket }: {
   mediaTicket?:string | undefined;
+  replyName?: string;
   message: TimelineMessage; now: number; ranges?: SearchRange[]; senderName: string; avatar?: string | null;
   onOpenGroup?: (groupId: string) => void;
   onCopy?: (message: TimelineMessage) => void;
@@ -600,6 +639,7 @@ export function ReadOnlyMessage({ message, now, ranges, senderName, avatar = nul
   return <MessageRow mediaTicket={mediaTicket} message={message} now={now} {...(ranges ? { ranges } : {})} highlighted={false} accountId=""
     selfName={resolvedName} selfAvatar={resolvedAvatar} peerName={resolvedName} peerAvatar={resolvedAvatar} readOnly
     displayName={resolvedName} avatarOverride={resolvedAvatar}
+    {...(replyName !== undefined ? { replyName } : {})}
     {...(profileLink ? { profileLink } : {})}
     {...(onOpenGroup ? { onOpenGroup } : {})}
     {...(onCopy ? { onCopy } : {})}
@@ -727,15 +767,15 @@ export interface MessageListViewProps {
 
 // Keep viewer transitions local. A click must not reconcile the entire timeline or
 // mark hidden messages read while the exit animation is still covering the scroller.
-type ViewerHandle = { open(id: string, seq: number): void };
+type ViewerHandle = { open(id: string, seq: number, quote?: boolean): void };
 const TimelineViewer = forwardRef<ViewerHandle, {
   container: React.RefObject<HTMLDivElement>;
   timeline: ChatTimeline;
-  rows: readonly DisplayRow[];
+  rows: readonly HistorySlot[];
   onCollectSticker: MessageListViewProps['onCollectSticker'];
 }>(function TimelineViewer({container, timeline, rows, onCollectSticker}, ref) {
-  const [viewer, setViewer] = useState<{ id: string; seq: number; open: boolean }>();
-  useImperativeHandle(ref, () => ({open: (id, seq) => setViewer({id,seq,open:true})}), []);
+  const [viewer, setViewer] = useState<{ id: string; seq: number; open: boolean; quote: boolean }>();
+  useImperativeHandle(ref, () => ({open: (id, seq, quote = false) => setViewer({id,seq,quote,open:true})}), []);
   const covered = !!viewer;
   const reportWindow = timeline.reading.reportWindow;
   const trackUnread = timeline.reading.tracking;
@@ -765,8 +805,11 @@ const TimelineViewer = forwardRef<ViewerHandle, {
   }, [reportWindow, rows, timeline.phase, trackUnread, covered, container]);
 
   const viewed=viewer && timeline.messages.find(message=>message.seq===viewer.seq);
-  const viewerTicket=useDisplayTicket(viewed);
-  const unavailable=Boolean((viewer && !viewed) || viewed?.is_recalled || (viewed?.protected_by && !viewerTicket));
+  const temporary=useTemporaryMessage(viewed);
+  const viewerTicket=temporary?.ticket;
+  const content=temporary?.content ?? viewed;
+  const unavailable = Boolean((viewer && !viewed) || viewed?.is_recalled || (viewed?.protected_by && !viewerTicket)
+    || (viewer?.quote && (content?.reply_recalled || content?.reply_to?.image?.id !== viewer.id)));
   useLayoutEffect(() => {
     if (!viewer) return;
     const close = () => setViewer(undefined);
@@ -775,9 +818,9 @@ const TimelineViewer = forwardRef<ViewerHandle, {
     return () => window.removeEventListener('closechat:invalidate', close);
   }, [unavailable, viewer]);
   if (!viewer || unavailable || !viewed) return null;
-  const media = placedImages(viewed).find(({attachment}) => attachment.id === viewer.id)?.attachment;
+  const media = viewer.quote ? undefined : placedImages(viewed).find(({attachment}) => attachment.id === viewer.id)?.attachment;
   return <MediaAccess.Provider value={viewerTicket}>
-    <ImageViewer key={viewer.id} id={viewer.id} open={viewer.open} sticker={media?.presentation === 'sticker'}
+    <ImageViewer key={viewer.id} id={viewer.id} open={viewer.open} sticker={viewer.quote ? content?.reply_to?.reply_media === 'sticker' : media?.presentation === 'sticker'}
       onClose={() => setViewer({ ...viewer, open: false })} onExited={() => setViewer(undefined)}
       {...(!viewed.protected_by && media && !media.lottie && onCollectSticker ? { onCollect: () => onCollectSticker(viewer.id) } : {})} />
   </MediaAccess.Provider>;
@@ -791,6 +834,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const now = useCalendarClock();
   const container = useRef<HTMLDivElement>(null);
   const [target, setTarget] = useState<number>();
+  const historyBody = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState<number>();
   const viewer = useRef<ViewerHandle>(null);
   const focusedTarget = useRef<number>();
@@ -808,7 +852,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     extents.current = [];
     pendingShift.current = 0;
     // Rebaseline even when locating another row in an unchanged window.
-    const body = container.current?.querySelector('[data-history-body]');
+    const body = historyBody.current;
     if (body && observer.current) {
       observer.current.unobserve(body);
       observer.current.observe(body);
@@ -858,7 +902,9 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         signal.removeEventListener('abort',cancel);
         if(signal.aborted){resolve();return;}
         try{
-          const anchor=element.querySelector<HTMLElement>('[data-seq]');
+          const top = element.getBoundingClientRect().top;
+          const anchor = Array.from(element.querySelectorAll<HTMLElement>('[data-seq]'))
+            .find(node => node.getBoundingClientRect().bottom > top);
           const before=anchor?.getBoundingClientRect().top;
           const oldHeight=element.scrollHeight;
           const origin=element.scrollTop;
@@ -901,7 +947,34 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       key: 'edge:' + (timeline.hasOlder ? 'older' : 'start'), at: body[0]!.at };
     return [edge, ...body];
   }, [timeline.hasOlder, timeline.messages]);
-  const floating = useTimelineClock(container, rows, now);
+  const selectionAnchor = useRef<{ bubble: HTMLElement; top: number }>();
+  const measured = useRef<TimelineLayout>();
+  const layout = useMemo(() => new TimelineLayout(rows, measured.current), [rows]);
+  useLayoutEffect(() => {
+    measured.current = layout;
+    if (historyBody.current) historyBody.current.style.minHeight = layout.measuredHeight + 'px';
+  }, [layout]);
+  const [visible, setVisible] = useState<ReadonlySet<string>>();
+  const slots = useMemo(() => layout.slots(visible, target), [layout, visible, target]);
+  const floating = useTimelineClock(container, slots, now);
+
+  const renderViewport = useCallback((element: HTMLElement, jumped = false) => {
+    const keys = measured.current?.viewport(element.scrollTop, element.clientHeight);
+    if (!keys) return;
+    // A focused control, open menu or native text selection must not be removed
+    // just because the user scrolled. Multi-selection itself lives in ChatPane.
+    const selection = window.getSelection();
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : undefined;
+    for (const row of element.querySelectorAll<HTMLElement>('[data-timeline-row]')) {
+      if (row.contains(document.activeElement) || row.querySelector('[aria-expanded="true"]') ||
+          row.contains(selectionAnchor.current?.bubble ?? null) || range?.intersectsNode(row)) {
+        keys.add(row.dataset.timelineRow!);
+      }
+    }
+    // WebKit may defer a non-urgent render beyond the next paint on a scrollbar jump.
+    if (jumped) flushSync(() => setVisible(keys));
+    else setVisible(keys);
+  }, []);
   const mediaTarget = useRef<string | undefined>(undefined);
   const jumpTo = useCallback((seq: number, media?: string) => {
     discardShift();
@@ -924,6 +997,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       }
       if (element) {
         element.scrollTop = element.scrollHeight;
+        renderViewport(element);
         lastScrollTop.current = element.scrollTop;
         pinnedTop.current = element.scrollTop;
       }
@@ -931,7 +1005,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       atBottom.current = true;
       timelineRef.current.follow(true);
     },
-  }), [jumpTo]);
+  }), [jumpTo, renderViewport]);
 
   function scrolled(): void {
     const element = container.current;
@@ -943,6 +1017,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         Math.abs(element.scrollTop-limit) <= 1 && extents.current.length) return;
     if(outside(element))return;
     const movement = element.scrollTop - lastScrollTop.current;
+    renderViewport(element, Math.abs(movement) >= element.clientHeight);
     if (movement) pinnedTop.current = undefined;
     // 自己写入的滚动位置已同步到 ref。事件到达时可见高度可能已经是下一帧的值。
     if (movement === 0 && element.style.getPropertyValue('--chat-overlap')) return;
@@ -1027,10 +1102,11 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (!pin) return;
     discardShift();
     element.scrollTop = element.scrollHeight;
+    renderViewport(element);
     lastScrollTop.current = element.scrollTop;
     pinnedTop.current = element.scrollTop;
     atBottom.current = !timeline.hasNewer;
-  }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, timeline.following, target]);
+  }, [rows, timeline.hasNewer, timeline.pinTick, timeline.phase, timeline.follow, timeline.following, target, renderViewport]);
 
   useLayoutEffect(() => {
     if (container.current) playSendMotion(container.current);
@@ -1058,14 +1134,14 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       atBottom.current = false;
       media?.animate([{ outline: '3px solid Highlight' }, { outline: '3px solid transparent' }], 1600);
       node.focus({ preventScroll: true });
+      renderViewport(element!);
       setHighlight(target);
       window.clearTimeout(glowTimer.current);
       glowTimer.current = window.setTimeout(() => setHighlight(undefined), 1500);
       setTarget(undefined);
     }
-  }, [target, rows, timeline.pageError]);
+  }, [target, rows, timeline.pageError, renderViewport]);
 
-  const selectionAnchor = useRef<{ bubble: HTMLElement; top: number }>();
   const anchorFrame = useRef<number>();
   const correctSelectionAnchor = useCallback(() => {
     const anchor = selectionAnchor.current;
@@ -1105,18 +1181,21 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   // One observer for the entire window. Its border-box records already contain
   // the sizes, including row padding. No layout scan on scroll or text updates.
   const observed = useRef(new Set<HTMLElement>());
-  const ordered = useRef<{node:HTMLElement; key:string; message:boolean}[]>([]);
   const locating = useRef(false);
   useLayoutEffect(() => {
     const element = container.current;
-    const body = element?.querySelector<HTMLElement>('[data-history-body]');
+    const body = historyBody.current;
     if (!element || !body) return;
     let width = element.clientWidth;
     let visibleHeight = element.parentElement?.clientHeight ?? element.clientHeight;
-    const sizes = new WeakMap<Element,number>();
     const watch = new ResizeObserver(changes => {
+      const history = measured.current;
+      if (!history) return;
+      const heights: [string, number][] = [];
       for (const change of changes) {
-        sizes.set(change.target, change.borderBoxSize?.[0]?.blockSize ?? (change.target as HTMLElement).offsetHeight);
+        const node = change.target as HTMLElement;
+        if (!observed.current.has(node)) continue;
+        heights.push([node.dataset.timelineRow!, change.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height]);
       }
       const viewport = changes.find(entry => entry.target === element);
       const resized = viewport && Math.abs(visibleHeight - viewport.contentRect.height) > .01;
@@ -1133,16 +1212,17 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         element.scrollTop = element.scrollHeight;
         lastScrollTop.current = element.scrollTop;
       }
-      const next:RowExtent[] = [];
-      for (const {node,key,message} of ordered.current) {
-        const height = sizes.get(node);
-        if (height === undefined) return; // wait for the first full observation
-        next.push({key,message,height});
-      }
+      if (!history.measure(heights)) return;
+      // React removes old rows before inserting their spacers. A layout read in
+      // between can make WebKit clamp scrollTop to that transient shorter list.
+      if (history.extents !== extents.current) body.style.minHeight = history.measuredHeight + 'px';
+      renderViewport(element);
+      const next = history.extents;
       const before = extents.current;
       extents.current = next;
       const reflow = width !== element.clientWidth;
       width = element.clientWidth;
+      if (before === next && !resized) return;
       if (selectionAnchor.current && element.contains(selectionAnchor.current.bubble)) {
         correctSelectionAnchor();
         return;
@@ -1174,22 +1254,20 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       observed.current.clear();
       discardShift();
     };
-  }, [conversationId, correctSelectionAnchor]);
+  }, [conversationId, correctSelectionAnchor, renderViewport]);
   useLayoutEffect(() => {
     locating.current = target !== undefined;
-    const body = container.current?.querySelector('[data-history-body]');
+    const body = historyBody.current;
     const watch = observer.current;
     if (!body || !watch) return;
     const nodes = body.querySelectorAll<HTMLElement>(':scope > [data-timeline-row]');
     const current = new Set(Array.from(nodes));
     for (const node of observed.current) if (!current.has(node)) watch.unobserve(node);
-    ordered.current = Array.from(nodes, (node,index) => {
+    for (const node of current) {
       if (!observed.current.has(node)) watch.observe(node, {box:'border-box'});
-      const row = rows[index]!;
-      return {node,key:row.key,message:row.kind==='message'||row.kind==='notice'};
-    });
+    }
     observed.current = current;
-  }, [rows, target, conversationId]);
+  }, [slots, target, conversationId]);
   useEffect(() => () => {
     if (anchorFrame.current !== undefined) window.cancelAnimationFrame(anchorFrame.current);
   }, []);
@@ -1235,7 +1313,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       void navigator.clipboard.writeText(normalizeMessageEnding(message.text, true)).then(() => toast.success('已复制消息'))
         .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
     },
-    openImage: (id: string, seq: number) => viewer.current?.open(id, seq),
+    openImage: (id: string, seq: number, quote?: boolean) => viewer.current?.open(id, seq, quote),
     quote: (sourceSeq: number, targetSeq: number) => { props.onQuoteJump(sourceSeq); jumpTo(targetSeq); },
   }), [jumpTo, props.onQuoteJump, toast]);
 
@@ -1271,13 +1349,15 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       <div className={styles.clockLayer} aria-hidden="true">
         <span ref={floating} hidden className={styles.dividerText} data-floating-time="" />
       </div>
-      <div data-history-body="">
+      <div ref={historyBody} data-history-body="">
       {timeline.phase === 'loading' ? <LoadingState label="正在加载历史" /> : null}
       {timeline.phase === 'error' ? <ErrorState message={timeline.problem || '历史消息加载失败'} onRetry={() => void timeline.load('latest')} /> : null}
       {empty ? <EmptyState title="发条消息开始聊天" description={conversation.is_friend ? '按 Enter 发送，Shift+Enter 换行' : '重新成为好友后才能发送'} /> : null}
-      {rows.map(row => <div key={row.key} className={styles.measuredRow} data-timeline-row={row.key}>
-        {renderRow(row)}
-      </div>)}
+      {slots.map(row => row.kind === 'space'
+        ? <div key={row.key} aria-hidden="true" data-history-space="" style={{ height: row.height }} />
+        : <div key={row.key} className={styles.measuredRow} data-timeline-row={row.key}>
+            {renderRow(row)}
+          </div>)}
       {timeline.hasNewer ? <div className={styles.hanchor}>
         <Button size="small" appearance="subtle" aria-label="加载更新的消息" disabled={Boolean(timeline.busy)}
           icon={<ChevronDownRegular />} onClick={() => void timeline.load('newer')} />
@@ -1287,6 +1367,6 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     </div>
     {timeline.pageError ? <ErrorState message={timeline.pageError.message}
       onRetry={() => { const error = timeline.pageError!; if (error.direction === 'around') setTarget(error.seq); void timeline.load(error.direction, error.seq); }} /> : null}
-    <TimelineViewer ref={viewer} container={container} timeline={timeline} rows={rows} onCollectSticker={props.onCollectSticker} />
+    <TimelineViewer ref={viewer} container={container} timeline={timeline} rows={slots} onCollectSticker={props.onCollectSticker} />
   </>;
 });

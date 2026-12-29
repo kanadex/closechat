@@ -245,9 +245,14 @@ test('text, image and mixed recall use the same encrypted online and offline del
   const text = await send('text', { text: 'old text' });
   const image = await send('image', { text: '', media_id: mediaIds[0] });
   const mixed = await send('mixed', { text: 'caption', media_id: mediaIds[1] });
-  await send('quote', { text: 'reply', reply_to: { reply_to_msg_id: image.seq } });
+  const quote = await send('quote', { text: 'reply', reply_to: { reply_to_msg_id: image.seq } });
   const received = await b.next(frame => frame.type === 'message.new' && frame.message.seq === mixed.seq, 'mixed media metadata');
   assert.equal(content('dev-b', received.message.ciphertext).attachment.width, 2000);
+  const delivered = await b.next(frame => frame.type === 'message.new' && frame.message.seq === quote.seq, 'encrypted quote');
+  assert.equal(JSON.stringify(delivered).includes(mediaIds[0]!), false);
+  const snapshot = content('dev-b', delivered.message.ciphertext).reply_to;
+  assert.deepEqual(snapshot.image, { id: mediaIds[0], width: 2000, height: 120 });
+  assert.ok(snapshot.at > 0);
   const recall = (client: Client, device: string, id: string, seq: number) => client.send({ type: 'message.recall', request_id: id,
     conversation_id: 'conv-1', seq, ciphertext: cipher(client, device, { action: 'recall', conversation_id: 'conv-1', seq }) });
   recall(b, 'dev-b', 'foreign', text.seq);
@@ -272,7 +277,7 @@ test('text, image and mixed recall use the same encrypted online and offline del
   assert.equal(bodies.filter((body: { system?: { kind: string } }) => body.system?.kind === 'recall').length, 3);
   assert.deepEqual(bodies.slice(0, 3), Array.from({ length: 3 }, () => ({ text: '', is_recalled: true })));
   assert.equal(bodies[3].reply_recalled, true);
-  assert.equal(bodies[3].reply_to.reply_media, 'image');
+  assert.deepEqual(bodies[3].reply_to, { reply_to_msg_id: image.seq, sender_account_id: 'acc-a', quote_text: '' });
 });
 
 test('inline images retain text positions across the encrypted message and idempotent retry', async t => {

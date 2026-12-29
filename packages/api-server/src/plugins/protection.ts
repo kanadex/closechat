@@ -7,7 +7,7 @@ import { ActiveViews, DisplayGrants } from './display.ts';
 import { SettingsSessions } from './settings-session.ts';
 import { createHash,randomBytes,randomUUID } from 'node:crypto';
 import type { Pool,PoolConnection } from 'mysql2/promise';
-import { maskedReply, type MessageContent } from '@closechat/shared/protocol';
+import { projectReply, type MessageContent } from '@closechat/shared/protocol';
 import { replyGuard } from './loader.ts';
 import { accessCommand, protectionResultSchema, type AccessResult, type AccessMode } from '@closechat/shared/plugins';
 import { invoke, invokeProtection } from '../../../plugin-loader/isolate.ts';
@@ -154,9 +154,7 @@ export class ProtectionService {
           ${guarded} AND m.conversation_id=UUID_TO_BIN(?) AND m.seq IN (${command.seqs.map(()=>'?').join(',')})
           ORDER BY m.seq FOR SHARE`,[account,plugin,plugin,conversation,...command.seqs]);
         const rows=(found as (HistoryRow&{reply_guard:string|null;reply_recalled:unknown})[]).map(m=>{
-          const content=codec.content(m);
-          if(m.reply_guard&&content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
-          if(content.reply_to&&m.reply_recalled)content.reply_recalled=true;
+          const content=projectReply(codec.content(m),Boolean(m.reply_recalled),m.reply_guard);
           return {seq:Number(m.seq),content};
         });
         count=rows.length;
@@ -199,9 +197,7 @@ export class ProtectionService {
             AND NOT EXISTS(SELECT 1 FROM plugin_guards g WHERE ${guardMatch} AND g.plugin_id<>?) ORDER BY m.seq FOR SHARE`,
             [account,conversation,...[...batch].flat(),plugin,plugin]);
           for(const m of found as (HistoryRow&{reply_guard:string|null;reply_recalled:unknown})[]){
-            const content=codec.content(m);
-            if(m.reply_guard && content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
-            if(content.reply_to&&m.reply_recalled)content.reply_recalled=true;
+            const content=projectReply(codec.content(m),Boolean(m.reply_recalled),m.reply_guard);
             selected.set(Number(m.seq),content);
           }
           count=selected.size;
@@ -239,9 +235,7 @@ export class ProtectionService {
           ORDER BY m.created_at DESC,m.conversation_id DESC,m.seq DESC LIMIT 21`,params);
         const page=found as (HistoryRow&{sent_at:number;reply_guard:string|null;reply_recalled:unknown})[];
         const rows=page.slice(0,20).map(m=>{
-          const content=codec.content(m);
-          if(m.reply_guard&&content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
-          if(content.reply_to&&m.reply_recalled)content.reply_recalled=true;
+          const content=projectReply(codec.content(m),Boolean(m.reply_recalled),m.reply_guard);
           return {conversation:m.conversation_id.toLowerCase(),seq:Number(m.seq),sentAt:Number(m.sent_at),
             sender:m.sender.toLowerCase(),content};
         });
@@ -423,10 +417,8 @@ export class ProtectionService {
               eligible.add(command.conversation+':'+m.seq);
               if(!m.guarded && kind!=='mark')throw Error('access_unavailable');
               if(!revealing)return {seq:Number(m.seq),guarded:Boolean(m.guarded),content:{text:''}};
-              const content=codec.content(m);
+              const content=projectReply(codec.content(m),Boolean(m.reply_recalled),m.reply_guard);
               if(display){
-                if(m.reply_guard && content.reply_to)content.reply_to=maskedReply(content.reply_to,m.reply_guard);
-                if(content.reply_to && m.reply_recalled)content.reply_recalled=true;
                 selected.set(Number(m.seq),content);
                 // Only the host composes the device projection. No media descriptor crosses the guest boundary.
                 return {seq:Number(m.seq),guarded:true,content:{text:''}};

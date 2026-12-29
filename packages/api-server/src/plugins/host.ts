@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { messageContent, type StoredMessage } from '@closechat/shared/chat-store';
 import type { MessageContent } from '@closechat/shared/protocol';
-import { maskedReply, placedImages } from '@closechat/shared/protocol';
+import { projectReply, placedImages } from '@closechat/shared/protocol';
 import { runIsolatedCommand } from './command-worker.ts';
 import { checkServerEntry, invokeHostedHook, validateMessage } from '../../../plugin-loader/isolate.ts';
 import type { HostCall } from '../../../plugin-loader/isolate.ts';
@@ -259,7 +259,7 @@ export class PluginHost extends PluginRegistry {
       const owner = guards.get(prefix + message.seq);
       if (owner) return { text: '', protected_by: owner };
       const target = content.reply_to && guards.get(prefix + content.reply_to.reply_to_msg_id);
-      return target && content.reply_to ? { ...content, reply_to: maskedReply(content.reply_to, target) } : content;
+      return projectReply(content, false, target);
     });
   }
 

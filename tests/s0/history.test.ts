@@ -73,14 +73,16 @@ test('a quote on page 3 locates page 71 in two bounded queries then pages in eit
   assert.equal(await readHistoryWindow(loader, 'conv-1', resolveHistoryQuery({}), lastSeq, 9999), null);
 });
 
-test('recall redaction wins over a stale history response and preserves dependent snapshots', () => {
+test('recall redaction wins over a stale history response and removes dependent snapshots', () => {
   const target: TimelineMessage = { seq: 2, key: 'message:2', own: true, at: 1, status: 'sent', text: 'secret' };
   const reply: TimelineMessage = { ...target, seq: 9, key: 'message:9', text: 'reply',
-    reply_to: { reply_to_msg_id: 2, quote_text: 'selected quote', sender_account_id: 'acc-a' } };
+    reply_to: { reply_to_msg_id: 2, quote_text: 'selected quote', sender_account_id: 'acc-a',
+      image: { id: 'private', width: 10, height: 20 }, covers: [{id:'private', offset:0, alt:'s'}], at: 1 } };
   const recalled = new Set([2]);
   const rows = mergeTimeline([target, reply], [], recalled);
   assert.equal(rows[0]?.text, '');
-  assert.equal(rows[1]?.reply_to?.quote_text, 'selected quote');
+  assert.deepEqual(rows[1]?.reply_to, { reply_to_msg_id: 2, sender_account_id: 'acc-a', quote_text: '' });
+  assert.deepEqual(mergeTimeline(rows, [reply], new Set())[1]?.reply_to, rows[1]?.reply_to);
   assert.equal(rows[1]?.reply_recalled, true);
   assert.equal(mergeTimeline(rows, [target], recalled)[0]?.is_recalled, true);
 });

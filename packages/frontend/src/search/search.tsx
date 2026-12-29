@@ -18,6 +18,7 @@ import type { SearchRoute } from '../route-path.ts';
 import { currentPath, navigate, tabResume } from '../router.tsx';
 import { currentDeviceKey, openConversation, searchCloud } from '../secure-projection.ts';
 import { conversationsStore, sessionStore, upsertConversation, useStore } from '../stores.ts';
+import { sharedChat } from '../session-channel.ts';
 import { AppDialog, AppMenu, AppPopover } from '../surface-motion.tsx';
 import { AvatarView, ErrorState, PageHeader } from '../ui.tsx';
 import { desktopLayout } from '../ui-preferences/layout.ts';
@@ -98,8 +99,13 @@ function useResults(enabled: boolean, text: string, scope: Scope, conversation?:
       setRev(n => n + 1);
     };
     window.addEventListener('closechat:invalidate', invalidate);
-    return () => window.removeEventListener('closechat:invalidate', invalidate);
-  }, []);
+    // Anchored system rows can invalidate even a quote whose target is outside the result page.
+    const stop = enabled && scope === 'hits' && conversation ? sharedChat.subscribe(frame => {
+      const rows = frame.type === 'message.new' ? [frame.message] : frame.type === 'message.batch' ? frame.messages : [];
+      if (rows.some(row => row.conversation_id === conversation && row.anchor_seq !== undefined)) invalidate();
+    }) : undefined;
+    return () => { stop?.(); window.removeEventListener('closechat:invalidate', invalidate); };
+  }, [enabled, scope, conversation]);
   const term = text.trim();
   async function request(previous?: SearchResult) {
     task.current?.abort();
@@ -334,6 +340,7 @@ function Records({ id, text }: { id: string; text: string }) {
   const container = useRef<HTMLDivElement>(null);
   const [viewer, setViewer] = useState<{ id: string; open: boolean }>();
   const session = useStore(sessionStore);
+  useLayoutEffect(() => { if (!page.data) setViewer(undefined); }, [page.data]);
   const conversation = useStore(conversationsStore).conversations.find(row => row.conversation_id === id);
   const rows = useMemo(() => {
     const messages = (page.data?.hits ?? []).map((hit): TimelineMessage => ({
@@ -379,6 +386,7 @@ function Records({ id, text }: { id: string; text: string }) {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void chat(id, msg.seq); }
           }}>
           <ReadOnlyMessage message={msg} now={now} senderName={sender ?? ''} ranges={snapshot ? [] : hit.ranges}
+            replyName={(msg.reply_to?.sender_account_id === session.identity?.account_id ? session.profile?.username : peer?.username) ?? ''}
             avatar={msg.own ? session.profile?.avatar ?? null : conversation?.peer_avatar ?? null}
             onOpenImage={imageId => setViewer({ id: imageId, open: true })} />
           {snapshot ? <div className={styles.snapshot}>

@@ -5,7 +5,7 @@ import { Button, DialogSurface, Spinner, makeStyles, mergeClasses, tokens } from
 import { AddRegular, ArrowDownloadRegular, DismissRegular, StickerAddRegular, SubtractRegular } from '@fluentui/react-icons';
 import { formatBytes } from '../format.ts';
 import { mediaCache } from '../media-cache.ts';
-import { MAX_GIF_AUTO_BYTES, type ImageAttachment, type StickerCover } from '@closechat/shared/protocol';
+import { MAX_GIF_AUTO_BYTES, type MessageReplyHeader, type ImageAttachment, type StickerCover } from '@closechat/shared/protocol';
 import { api, mediaReadDelay } from '../api.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
 import { sessionStore, useStore } from '../stores.ts';
@@ -29,6 +29,8 @@ const useStyles = makeStyles({
     '& img': { objectFit: 'contain' },
     '& button:not(:disabled)': { backgroundColor: 'transparent' },
   },
+  openQuote: { display: 'none', position: 'absolute', inset: 0, padding: 0, border: 0, backgroundColor: 'transparent',
+    '@media (pointer: coarse), (max-width: 767px)': { display: 'block' } },
   cover: {
     display: 'inline-block', verticalAlign: 'middle', width: '20px', height: '20px', overflow: 'hidden',
   },
@@ -276,6 +278,21 @@ function PreviewImage({ attachment, onOpen, thumbnail, onSize, visible }: { atta
           <StickerSkeleton item={attachment} fitted/>
         </span> : null}
   </Button>;
+}
+
+// Quotes load just the poster. The viewer requests the original through the same media session.
+export function ReplyImage({ image, onOpen }: {
+  image: NonNullable<MessageReplyHeader['image']>; onOpen?: () => void;
+}) {
+  const styles = useStyles();
+  const { root, near, visible } = useStickerViewport();
+  const preview = useImageUrl(image.id, 'preview', undefined, visible, near);
+  return <span ref={root} className={styles.imageFrame} data-reply-image
+    style={previewSize(image.width, image.height, .5) as CSSProperties}>
+    {preview.url ? <img className={styles.previewImage} src={preview.url} alt="引用图片" draggable={false} />
+      : preview.failed ? '[图片]' : near ? <Spinner size="tiny" aria-label="加载引用图片" /> : null}
+    {onOpen && <button type="button" className={styles.openQuote} aria-label="查看引用图片" onClick={onOpen} />}
+  </span>;
 }
 
 function Cover({ id, alt, outline }: StickerCover) {
