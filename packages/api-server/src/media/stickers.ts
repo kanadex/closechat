@@ -81,9 +81,10 @@ export class ChatStickers {
   }
 
   /** Validate shipped archives before listening. Existing history has independent media objects. */
-  async start(): Promise<void> {
+  async start(changed?:()=>Promise<void>): Promise<void> {
     try { this.packs.warm(); }
     catch { log('sticker', '贴纸归档校验失败，请检查 stickers/dist 并重启聊天服务'); }
+    if (changed) this.packs.follow(changed);
     this.cleanupTimer = setInterval(() => {
       this.cleanupTask ??= this.cleanExpired()
         .catch(() => log('sticker', '清理过期表情上传失败，将在下一轮重试'))
@@ -93,7 +94,7 @@ export class ChatStickers {
 
   async close(): Promise<void> {
     clearInterval(this.cleanupTimer);
-    await this.cleanupTask;
+    await Promise.all([this.cleanupTask,this.packs.close()]);
   }
 
   private libraryItem(descriptor: Descriptor): StickerList['stickers'][number] {
@@ -256,7 +257,7 @@ export class ChatStickers {
         this.activeReads++;
         try {
           const id = first!;
-          const row = packAsset.test(id) ? await this.packs.download(id, variant)
+          const row = packAsset.test(id) ? await this.packs.download(id, variant, 'read')
             : await this.download(claims.sub, id, variant);
           const ciphertext = 'bytes' in row ? row.bytes
             : await this.storage.get(row.backend_id, keyFor(row.key_prefix, variant), row.info.size, row.info.sha256);
@@ -327,7 +328,7 @@ export class ChatStickers {
     try {
       const parts = new FormData();
       const objects = await this.mapPack(items,async ([id,variant])=>{
-        const row = await this.packs.download(id, variant);
+        const row = await this.packs.download(id, variant, 'read');
         if (row.info.size > MAX_PACK_OBJECT_BYTES) throw new UploadError(413, 'media_too_large');
         return row.bytes;
       });

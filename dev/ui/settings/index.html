@@ -220,11 +220,17 @@
           <div class="row between"><span id="imageCount">已用 61.2 MiB，共 3 项</span>
             <button type="button" class="button" data-action="images" aria-haspopup="menu">清理范围 ⌄</button>
           </div>
-          <span class="notice" id="clearNotice">清理图片副本会保留聊天记录和云端文件。</span></div>
+          <label class="row between">缓存来源
+            <select id="cacheSource" class="button">
+              <option value="all">全部</option><option value="chat">聊天图片</option>
+              <option value="personal">个人表情</option><option value="pack">贴纸包</option>
+            </select>
+          </label>
+          <span class="notice" id="clearNotice">清理范围适用于所有来源，保留聊天记录和云端文件。</span></div>
         <div id="cacheRows">
-          <div class="cache-row" data-age="8"><span><span class="pill">预览图</span> 7df3c1a2…</span><span>12.4 MiB</span><span class="muted">上周使用</span></div>
-          <div class="cache-row" data-age="31"><span><span class="pill">原图</span> 2bc8a1d0…</span><span>39.7 MiB</span><span class="muted">30 天前使用</span></div>
-          <div class="cache-row" data-age="0"><span><span class="pill">预览图</span> 4e10b7a9…</span><span>9.1 MiB</span><span class="muted">刚刚使用</span></div>
+          <div class="cache-row" data-age="8" data-source="chat"><span><span class="pill">预览图</span> 7df3c1a2…</span><span>12.4 MiB</span><span class="muted">上周使用</span></div>
+          <div class="cache-row" data-age="31" data-source="personal"><span><span class="pill">个人表情 · 原图</span> 2bc8a1d0…</span><span>39.7 MiB</span><span class="muted">30 天前使用</span></div>
+          <div class="cache-row" data-age="0" data-source="pack"><span><span class="pill">贴纸包 · 动画</span> 4e10b7a9…</span><span>9.1 MiB</span><span class="muted">刚刚使用</span></div>
         </div>
       </section>
       <section data-view="messages" class="hidden">
@@ -319,6 +325,12 @@
     });
     window.addEventListener('resize', () => dismiss(false));
     const titles = { home: '设置', profile: '资料与账户', privacy: '隐私与可见范围', security: '安全与密码学指纹', data: '本地缓存', cache: '缓存内容', history: '聊天记录缓存', messages: '消息', trash: '消息回收站', appearance: '个性化', about: '关于 CloseChat' };
+    const cacheSource = document.getElementById('cacheSource');
+    cacheSource.onchange = () => {
+      for (const entry of document.querySelectorAll('#cacheRows .cache-row')) {
+        entry.classList.toggle('hidden',cacheSource.value !== 'all' && entry.dataset.source !== cacheSource.value);
+      }
+    };
     const cacheDialog = document.getElementById('cacheConfirm');
     const checkedChats = new Set();
     const selectChats = document.getElementById('selectChats');

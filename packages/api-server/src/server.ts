@@ -309,7 +309,9 @@ async function main(): Promise<void> {
     if (redis.status === 'ready') await directoryBus.start(() => { void gateway.refreshDirectory(); });
     if (mediaReady) {
       await media.start();
-      await stickers.start();
+      await stickers.start(async () => {
+        await Promise.all([gateway.refreshStickers(),gateway.refreshReactions()]);
+      });
     }
     if (limiter.currentMode === 'redis') log('redis', '← 连接正常', { address: redisHost });
     if (stopping) return;

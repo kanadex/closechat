@@ -94,7 +94,7 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 
 [设置原型](settings/index.html) 是离线静态页，覆盖桌面左栏与移动列表两种布局、资料概要、隐私、安全、本地缓存、缓存内容、个性化与关于。点击设置导航或卡片切换页面；窄屏进入子页后左栏隐藏，标题栏出现返回设置的入口。缓存页可以模拟清理本地缓存，个性化页可切换主题卡片和强调色，关于页的标志可拖动或用方向键旋转。正式设置缓存页还会用 `tabResume` 保存页号和滚动锚点，原型只演示视觉。
 
-本地缓存页头“清理缓存”覆盖所有本机副本。进入“查看缓存内容”，在图片卡展开“清理范围”，取消应保留三项，确认清理 30 天未使用的图片应剩两项，返回后聊天记录用量不变。原型以 12 月 24 日为模拟日期，刷新即复原。[正式页面](../../packages/frontend/src/pages/settings.tsx)按实际最近使用时间操作[本地加密缓存](../../docs/media/ENCRYPTED-MEDIA-CACHE.md#设置页入口)。
+本地缓存页头“清理缓存”覆盖所有本机副本。进入“查看缓存内容”，切换聊天图片、个人表情和贴纸包，每种来源各显示一项。切回全部，在图片卡展开“清理范围”，取消应保留三项，确认清理 30 天未使用的图片应剩两项，返回后聊天记录用量不变。原型以 12 月 24 日为模拟日期，刷新即复原。[正式页面](../../packages/frontend/src/pages/settings.tsx)按实际最近使用时间操作[本地加密缓存](../../docs/media/ENCRYPTED-MEDIA-CACHE.md#设置页入口)。
 
 设置原型的“消息”项目包含转发来源隐私、合并卡片预览和消息回收站入口；回收站合成数据允许逐条恢复。恢复仅演示当前账号的消息可见性变化，不操作媒体或云空间。正式目标路由为 `/settings/messages` 与 `/settings/messages/trash`，实现状态以[设置设计](../../docs/settings/SETTINGS-AND-PERSONALIZATION.md)和[消息卡片设计](../../docs/chat/MESSAGE-CARDS-AND-FORWARDING.md)为准。
 
@@ -104,7 +104,7 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 | 账户卡片、资料概要、编辑资料 | 设置页的 `/settings/profile` 与 `/settings/profile/edit`，复用 `profile-fields.tsx`；右侧正文与文件页一样限宽居中，子页切换只过渡右侧内容区 |
 | 隐私可见范围 | `/settings/privacy` 调用 `api.updateProfile({ privacy })`，字段来自服务端真实隐私契约 |
 | 安全与服务器指纹 | `/settings/security` 与 `/settings/security/fingerprint`，读取 `rememberedFingerprint()` |
-| 本地缓存占用与清理 | `/settings/data` 与 `/settings/data/cache-content`，数据来自 `mediaCache.stats()` 与 `mediaCache.list()`；缩略图复用共享 `ImageFrame`/内存 Blob 缓存并分页 |
+| 本地缓存占用与清理 | `/settings/data` 与 `/settings/data/cache-content`，从 `mediaCache.inspectImages()` 取得同一快照的统计与明细。聊天图片复用 `ImageFrame`，个人表情与贴纸包按可见范围检查本机副本 |
 | 消息设置与回收站 | `/settings/messages` 与 `/settings/messages/trash` 分别由 [消息设置及回收站](../../packages/frontend/src/pages/message-settings.tsx) 提供，原型只演示本页状态 |
 | 外观模式与强调色 | [theme.tsx](../../packages/frontend/src/theme.tsx)，写入 `closechat.theme` 与 `closechat.accent` |
 | 关于页仓库入口、版本、技术栈、开发者 | [about.tsx](../../packages/frontend/src/pages/about.tsx)，版本号下方、技术栈上方展示带 GitHub 图标的仓库地址 https://github.com/kanadex/closechat 和复制地址按钮；版本由构建注入，开发者顺序为 xfy2412、ddddqe2、kanadex；前两位链接 GitHub 并使用简洁 Octocat 矢量标记，kanadex 链接个人主页并使用音乐音符标记 |

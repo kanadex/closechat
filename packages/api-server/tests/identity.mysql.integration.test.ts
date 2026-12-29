@@ -23,6 +23,7 @@ import { createAdmissionRedis, AdmissionLimiter } from '../src/rate-limit.ts';
 import { createCredentialVerifier, registerAccount } from '../src/registration.ts';
 import { ChatStickers } from '../src/media/stickers.ts';
 import { ChatImages, fingerprint } from '../src/media/images.ts';
+import { StickerPacks } from '../src/media/sticker-packs.ts';
 import { LocalMediaStore, MediaStorage, S3MediaStore, multipartThreshold } from '../src/media/storage.ts';
 import { ChatSessions } from '../src/session.ts';
 import { AuditStore } from '../src/admin/audit-store.ts';
@@ -1415,6 +1416,35 @@ test('schema source is replayable and supports registration transactions', async
         const firstRouter = new MediaStorage(localStore, first);
         await firstRouter.start();
         mediaTest.after(() => firstRouter.close());
+        await mediaTest.test('archive origin publishes encrypted tracks to MinIO and repairs a missing object', async () => {
+          const key = randomBytes(32);
+          const packs = new StickerPacks(business,firstRouter,key);
+          const item = (await packs.list(owner)).packs.find(pack => pack.id === 'smileys-people')!.featured[0]!;
+          const track = item.reaction!.around;
+          const requests = await Promise.all(Array.from({length:12},()=>packs.download(track,'original')));
+          const firstRead = requests[0]!;
+          assert.ok(requests.every(result=>result.backend_id===first.id && result.info.sha256===firstRead.info.sha256));
+          const object = firstRead.key_prefix+'/original.enc';
+          try {
+            const signed = await first.presignGet(object);
+            assert.equal(new URL(signed).origin,testS3);
+            const response = await fetch(signed);
+            assert.equal(response.status,200);
+            const ciphertext = Buffer.from(await response.arrayBuffer());
+            assert.equal(createHash('sha256').update(ciphertext).digest('hex'),firstRead.info.sha256);
+            assert.notEqual('pack-'+firstRead.info.sha256,track);
+            assert.equal(await localStore.get(object,ciphertext.length),null);
+            await first.delete(object);
+            assert.equal(await first.get(object,ciphertext.length),null);
+            const repaired = await packs.download(track,'original','read');
+            assert.equal(repaired.backend_id,first.id);
+            assert.deepEqual(await first.get(object,ciphertext.length),ciphertext);
+          } finally {
+            await first.delete(object);
+            await packs.close();
+            key.fill(0);
+          }
+        });
         active = makeImages(firstRouter);
         await gifRoundTrip('bucket', 50);
         // Lossless noise exercises multipart independently of the browser encoder's compression ratio.

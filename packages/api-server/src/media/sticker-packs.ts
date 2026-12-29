@@ -1,10 +1,12 @@
 /** The library contains only account preferences and pack IDs. A committed send promotes a pack under the same row lock. */
+import { watch, type FSWatcher } from 'node:fs';
+import { log } from '../log.ts';
 import { hkdfSync } from 'node:crypto';
 import { join } from 'node:path';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { MAX_STICKER_PACKS, type StickerLibrary, type StickerDirectory, type ImageAttachment } from '@closechat/shared/protocol';
 import { workspaceRoot } from '../config.ts';
-import { loadPacks, hash, packId } from './sticker-archive.ts';
+import { loadPacks, readPackIndex, hash, packId } from './sticker-archive.ts';
 import { UploadError, fingerprint, sealVariant, openVariant, keyFor, type Descriptor, type Variant } from './images.ts';
 import type { MediaStorage } from './storage.ts';
 
@@ -67,6 +69,52 @@ export class StickerPacks {
   }
 
   private invalid = false;
+  private watcher?: FSWatcher;
+  private settle?: NodeJS.Timeout;
+  private notifying: Promise<void> = Promise.resolve();
+
+  // Publish only a complete validated snapshot. The old one remains usable on a
+  // partial deployment. Watching the directory survives atomic index replacement.
+  reload() {
+    const source = readPackIndex(this.directory);
+    if (this.index?.indexDigest === hash(source)) return false;
+    const next = loadPacks(this.directory,source);
+    this.index = next;
+    this.invalid = false;
+    return true;
+  }
+
+  follow(changed:()=>Promise<void>) {
+    if (this.watcher) return;
+    const unavailable = () => log('sticker','无法跟踪贴纸索引，请检查目录和文件监听权限');
+    const schedule = () => {
+      clearTimeout(this.settle);
+      this.settle = setTimeout(()=>{
+        try {
+          if (!this.ready || !this.reload()) return;
+          this.notifying = this.notifying.then(changed).catch(()=>{
+            log('sticker','贴纸目录已更新，在线通知失败');
+          });
+        } catch {
+          log('sticker','新贴纸索引或归档不可用，保留上次校验结果');
+        }
+      },180).unref();
+    };
+    try {
+      this.watcher = watch(this.directory,{persistent:false},(_,file)=>{
+        if (!file || file === 'index.json' || file.endsWith('.ccpack')) schedule();
+      });
+      this.watcher.on('error',unavailable);
+      schedule();
+    } catch { unavailable(); }
+  }
+
+  async close() {
+    this.watcher?.close();
+    delete this.watcher;
+    clearTimeout(this.settle);
+    await this.notifying;
+  }
 
   warm() {
     if (!this.ready) return;
@@ -124,14 +172,14 @@ export class StickerPacks {
     const item = this.packs.assets.get(id);
     if (!item || (sendingOwner && !(await readPackLibrary(this.pool, sendingOwner)).installed.includes(item.attachment.lottie.pack)))
       throw new UploadError(404, 'not_found');
-    const [original, preview] = await Promise.all([this.download(id, 'original'), this.download(id, 'preview')]);
+    const [original, preview] = await Promise.all([this.download(id, 'original', 'read'), this.download(id, 'preview', 'read')]);
     const descriptor: Descriptor = { ...original.descriptor, ready: true,
       variants: { original: original.info, preview: preview.info } };
     return { backend_id: original.backend_id, key_prefix: original.key_prefix, descriptor,
       objects: {original:original.bytes, preview:preview.bytes} };
   }
 
-  async download(id: string, variant: Variant) {
+  async download(id: string, variant: Variant, purpose: 'ticket' | 'read' = 'ticket') {
     const item = this.packs.assets.get(id);
     const plain = item?.[variant] ?? (variant === 'original' ? this.packs.tracks.get(id) : undefined);
     if (!plain) throw new UploadError(404, 'not_found');
@@ -142,13 +190,21 @@ export class StickerPacks {
     try {
       const prefix = 'packs/' + hash(key);
       const path = keyFor(prefix, variant);
-      const { backend, bytes } = await this.storage.localPackObject(path, plain.length + 29,
-        () => sealVariant(key, path, plain));
-      if (!openVariant(key,path,bytes).equals(plain)) throw Error('invalid_pack_object');
+      const { backend, bytes, sha256 } = await this.storage.origin({
+        key: path, size: plain.length + 29,
+        seal: () => sealVariant(key, path, plain),
+        verify: candidate => openVariant(key, path, candidate).equals(plain),
+      }, purpose);
+      if (!this.packs.assets.has(id) && !this.packs.tracks.has(id))
+        throw new UploadError(404, 'not_found');
       const descriptor = { attachment, ...fingerprint(item?.original ?? plain),
         ...(item ? { previewDigest: hash(item.preview) } : {}),
         key: sealVariant(this.key, 'sticker-key/' + id, key).toString('base64') };
-      return { backend_id: backend, key_prefix: prefix, descriptor, bytes, info: { backend, size: bytes.length, sha256: hash(bytes) } };
+      return { backend_id: backend, key_prefix: prefix, descriptor, bytes, info: { backend, size: bytes.length, sha256 } };
+    } catch (error) {
+      if (error instanceof Error && error.message === 'media_origin_busy')
+        throw new UploadError(503, 'media_read_busy');
+      throw error;
     } finally { key.fill(0); }
   }
 }

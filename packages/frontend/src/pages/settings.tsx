@@ -10,7 +10,7 @@ import {
 } from '@fluentui/react-components';
 import { LoginDevices } from './devices.tsx';
 import { PhoneLaptopRegular, ChatRegular, ChevronRightRegular, DocumentSearchRegular, FolderRegular, PeopleRegular,
-  ArrowClockwiseRegular, ArrowDownRegular, ArrowUpRegular, ChevronDownRegular, DeleteRegular, ImageRegular, MoreHorizontalRegular,
+  StickerRegular, ArrowClockwiseRegular, ArrowDownRegular, ArrowUpRegular, ChevronDownRegular, DeleteRegular, ImageRegular, MoreHorizontalRegular,
   ShieldCheckmarkRegular, SignOutRegular, WeatherSunnyRegular } from '@fluentui/react-icons';
 import { ApiError, api, type UserProfile } from '../api.ts';
 import { privacySettings, type PersonalOptions, type PrivacySettings, type NoticeState } from '@closechat/shared/profile';
@@ -35,6 +35,8 @@ import { TelemetrySettings } from '../telemetry-settings.tsx';
 import { socketStore } from '../socket.ts';
 import { AboutPage } from './about.tsx';
 import { PageTransition } from '../motion.tsx';
+import { readsFor, useStickerViewport } from '../media/sticker-assets.tsx';
+import { MotionSticker } from '../media/lottie.tsx';
 import { ImageFrame, ImageViewer } from './chat-images.tsx';
 import { captureScroll, restoreScroll, type ScrollSnapshot } from '../scroll-resume.ts';
 import { MessageSettingsPage, MessageTrashPage } from './message-settings.tsx';
@@ -94,7 +96,11 @@ const useStyles = makeStyles({
     border: '1px solid ' + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge,
     backgroundColor: tokens.colorNeutralBackground1 },
   cacheThumb: { width: '76px', height: '76px', flexShrink: 0, overflow: 'hidden', borderRadius: tokens.borderRadiusMedium },
-  cacheMain: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '150px', flexGrow: 1 },
+  stickerThumb:{width:'100%',height:'100%',display:'grid',placeItems:'center',fontSize:'26px',
+    backgroundColor:tokens.colorNeutralBackground2,color:tokens.colorNeutralForeground3,
+    '& img':{width:'100%',height:'100%',objectFit:'contain'}},
+  inspect:{display:'grid',placeItems:'center',width:'100%',height:'100%',minWidth:0,padding:'2px',fontSize:'26px'},
+  cacheMain: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 'min(150px,100%)', flex:'1 1 150px' },
   danger: { color: tokens.colorPaletteRedForeground1 },
   usage: { display: 'flex', flexDirection: 'column', gap: '12px', padding: 'var(--setting-inset)', minWidth: 0,
     borderRadius: tokens.borderRadiusXLarge, color: 'inherit', textDecoration: 'none',
@@ -375,7 +381,51 @@ function SecurityPage({ fingerprint, onClear }: { fingerprint: string | null; on
   </>;
 }
 
-type CacheView = { page: number; order: string[] } & ScrollSnapshot;
+const cacheKinds = { all:'全部', chat:'聊天图片', personal:'个人表情', pack:'贴纸包' };
+type CacheKind = keyof typeof cacheKinds;
+function cacheKind(id:string): Exclude<CacheKind,'all'> {
+  if (id.startsWith('sticker/pack-')) return 'pack';
+  return id.startsWith('sticker/') ? 'personal' : 'chat';
+}
+
+// A preview must reflect a stored variant. Never download an absent cover or
+// turn an inspection into an access that prevents age-based cleanup.
+function CachedSticker({entry,hasCover}: {entry:MediaCacheEntry;hasCover:boolean}) {
+  const styles = useStyles();
+  const {root,visible} = useStickerViewport();
+  const auth = useStore(sessionStore).device?.authKey;
+  const [play,setPlay] = useState(false);
+  const [attempt,retry] = useState(0);
+  const [result,setResult] = useState<{auth:Uint8Array; variant:string; blob:Blob; url:string} | null>();
+  const original = entry.variant === 'original';
+  const variant = play ? entry.variant : hasCover ? 'preview' : undefined;
+  const id = entry.mediaId.slice('sticker/'.length);
+  const current = result?.auth === auth && result?.variant === variant ? result : undefined;
+  useEffect(()=>{
+    setResult(undefined);
+    if (!visible) { setPlay(false); return; }
+    if (!auth || !variant) return;
+    let url = '';
+    const release = readsFor(auth).subscribe(id,variant,blob=>{
+      if (!blob) { setResult(null); return; }
+      if (blob.type !== 'application/x-tgsticker') url = URL.createObjectURL(blob);
+      setResult({auth,variant,blob,url});
+    },()=>true,undefined,'inspect');
+    return ()=>{ release(); if (url) URL.revokeObjectURL(url); };
+  },[auth,id,visible,variant,attempt]);
+  const label = result === null ? '重试缓存预览' : play ? '停止预览' : '预览本机副本';
+  const content = current ? current.url
+    ? <img alt="" src={current.url} decoding="async" />
+    : <MotionSticker blob={current.blob} grid label="缓存动画"/>
+    : result === null ? <ArrowClockwiseRegular/> : variant && auth ? <Spinner size="tiny"/> : <StickerRegular/>;
+  return <span ref={root} className={styles.stickerThumb}>
+    {original || result === null ? <Button className={styles.inspect} appearance="subtle"
+      aria-label={label} title={label} aria-pressed={play}
+      onClick={()=>result === null ? retry(n=>n+1) : setPlay(!play)}>{content}</Button> : content}
+  </span>;
+}
+
+type CacheView = { page: number; order: string[]; kind?:CacheKind } & ScrollSnapshot;
 const imagePageSize = 24;
 const imageEntryKey = (entry: MediaCacheEntry) => entry.variant + ':' + entry.mediaId;
 
@@ -479,20 +529,36 @@ function CacheContentPage() {
   const [stats, setStats] = useState<Awaited<ReturnType<typeof mediaCache.stats>> | null>(null);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(saved?.page ?? 0);
+  const [kind,setKind] = useState<CacheKind>(saved?.kind ?? 'all');
   const [viewer, setViewer] = useState<{ id: string; open: boolean } | undefined>();
-  const refresh = async (view?: CacheView) => {
+  const refresh = async () => {
     setLoading(true);
     try {
       const {entries:list, stats:current} = await mediaCache.inspectImages();
-      setEntries(resumeImageOrder(list, view)); setStats(current);
+      setEntries(list); setStats(current);
     } finally { setLoading(false); }
   };
-  useCacheRefresh(() => refresh(saved));
+  useCacheRefresh(refresh);
   const cleanup = useCacheOperations({ images: true, empty: !stats?.available || !stats.entries || loading, refresh });
 
-  const pageCount = Math.max(1, Math.ceil(entries.length / imagePageSize));
+  const categories = useMemo(()=> {
+    const counts = {all:entries.length,chat:0,personal:0,pack:0};
+    const covers = new Set<string>();
+    for (const entry of entries) {
+      counts[cacheKind(entry.mediaId)]++;
+      if (entry.variant === 'preview') covers.add(entry.mediaId);
+    }
+    const options = (Object.keys(cacheKinds) as CacheKind[]).map(value=>({
+      value,label:cacheKinds[value]+' ('+counts[value]+')',
+    }));
+    return {options,covers};
+  },[entries]);
+  const filtered = useMemo(()=>resumeImageOrder(
+    kind === 'all' ? entries : entries.filter(entry=>cacheKind(entry.mediaId)===kind),
+    kind === (saved?.kind ?? 'all') ? saved : undefined),[entries,kind,saved]);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / imagePageSize));
   const currentPage = Math.min(page, pageCount - 1);
-  const visibleEntries = entries.slice(currentPage * imagePageSize, (currentPage + 1) * imagePageSize);
+  const visibleEntries = filtered.slice(currentPage * imagePageSize, (currentPage + 1) * imagePageSize);
 
   // 返回同一页时先重建列表，再把视口放回上次读到的卡片；卡片消失时退回像素位置。
   useLayoutEffect(() => {
@@ -503,13 +569,13 @@ function CacheContentPage() {
     restoreScroll(root, view, '[data-cache-entry]', 'data-cache-entry');
   }, [loading, visibleEntries.length]);
 
-  const latest = useRef({ page: currentPage, loaded: !loading, visibleEntries });
-  useLayoutEffect(() => { latest.current = { page: currentPage, loaded: !loading, visibleEntries }; });
+  const latest = useRef({ page: currentPage, kind, loaded: !loading, visibleEntries });
+  useLayoutEffect(() => { latest.current = { page: currentPage, kind, loaded: !loading, visibleEntries }; });
   useLayoutEffect(() => () => {
     const root = bodyRef.current;
     const state = latest.current;
     if (!root || !state.loaded) return;
-    tabResume.save(cacheRoute, { page: state.page, order: state.visibleEntries.map(imageEntryKey),
+    tabResume.save(cacheRoute, { page: state.page, kind:state.kind, order: state.visibleEntries.map(imageEntryKey),
       ...captureScroll(root, '[data-cache-entry]', 'data-cache-entry') });
   }, [cacheRoute]);
 
@@ -526,25 +592,38 @@ function CacheContentPage() {
           <Text>预览图 {formatBytes(stats.preview.bytes)}</Text>
           <Text>原图 {formatBytes(stats.original.bytes)}</Text>
         </div>}
-        <Text size={200} className={styles.muted}>含表情图片。预览前会向服务器确认读取权限。清理图片副本会保留聊天记录和云端文件。</Text>
+        {stats?.available && <div className={styles.rowBetween}>
+          <Text>缓存来源</Text>
+          <ChoiceMenu<CacheKind> inline label="筛选缓存来源" options={categories.options} value={kind}
+            onChange={value=>{setKind(value);setPage(0);bodyRef.current?.scrollTo({top:0});}}/>
+        </div>}
+        <Text size={200} className={styles.muted}>贴纸包包含封面、动画和回应效果。预览需确认读取权限。清理范围适用于所有来源，保留聊天记录和云端文件。</Text>
       </SettingsGroup>
       {loading ? <LoadingState label="正在读取本地缓存" /> : stats && !stats.available
         ? <ErrorState message={cacheMessages[stats.issue ?? 'read']} onRetry={() => void refresh()} />
-        : entries.length === 0 ? <SettingsGroup title="暂无可预览的聊天图片">
-          <Text size={200} className={styles.muted}>在聊天或文件页打开图片后，经过验证的图片副本会加密保存在本机。</Text></SettingsGroup>
+        : filtered.length === 0 ? <SettingsGroup title="暂无缓存内容">
+          <Text size={200} className={styles.muted}>{entries.length ? '这个来源没有缓存。可以切换来源查看其他副本。' : '查看图片、表情或贴纸后，验证通过的副本会加密保存在本机。'}</Text></SettingsGroup>
         : <div className={styles.cacheList} role="list" aria-label="缓存内容列表">
           {visibleEntries.map(entry => {
+            const source = cacheKind(entry.mediaId);
             const attachment: ImageAttachment = { id: entry.mediaId, kind: 'image', width: 512, height: 512,
               bytes: entry.bytes, mime: 'image/webp' };
             return <div className={styles.cacheRow} role="listitem" data-cache-entry={imageEntryKey(entry)}
-              key={imageEntryKey(entry)}>
+              data-cache-kind={source} key={imageEntryKey(entry)}>
               <div className={styles.cacheThumb}>
-                <ImageFrame thumbnail attachment={attachment} onOpen={() => setViewer({ id: entry.mediaId, open: true })} />
+                {source === 'chat'
+                  ? <ImageFrame thumbnail attachment={attachment} onOpen={() => setViewer({ id: entry.mediaId, open: true })} />
+                  : <CachedSticker entry={entry} hasCover={categories.covers.has(entry.mediaId)} />}
               </div>
               <div className={styles.cacheMain}>
                 <div className={styles.cacheMeta}>
-                  <Badge appearance="outline">{entry.variant === 'preview' ? '预览图' : '原图'}</Badge>
-                  <Text className={styles.mono}>{entry.mediaId}</Text>
+                  {source !== 'chat' && <Badge appearance="outline">{cacheKinds[source]}</Badge>}
+                  <Badge appearance="outline">{source === 'pack'
+                    ? entry.variant === 'preview' ? '封面' : '动画'
+                    : entry.variant === 'preview' ? '预览图' : '原图'}</Badge>
+                  <Text className={styles.mono} title={entry.mediaId}>{source === 'pack'
+                    ? entry.mediaId.slice(13,25)+'…'+entry.mediaId.slice(-6)
+                    : entry.mediaId.replace(/^sticker\//,'')}</Text>
                 </div>
                 <div className={mergeClasses(styles.cacheMeta, styles.muted)}>
                   <Text size={200}>{formatBytes(entry.storedBytes)}</Text>
@@ -555,7 +634,7 @@ function CacheContentPage() {
             </div>;
           })}
         </div>}
-      {entries.length > imagePageSize ? <div className={styles.pager}>
+      {filtered.length > imagePageSize ? <div className={styles.pager}>
         <Button appearance="secondary" disabled={currentPage === 0} onClick={() => { setPage(currentPage - 1); bodyRef.current?.scrollTo({ top: 0 }); }}>上一页</Button>
         <Text size={200} className={styles.muted}>第 {currentPage + 1} / {pageCount} 页</Text>
         <Button appearance="secondary" disabled={currentPage >= pageCount - 1} onClick={() => { setPage(currentPage + 1); bodyRef.current?.scrollTo({ top: 0 }); }}>下一页</Button>

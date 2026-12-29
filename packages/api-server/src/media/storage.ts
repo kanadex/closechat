@@ -14,6 +14,7 @@ import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMult
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { mediaDataRoot } from '../local-paths.ts';
 import { log } from '../log.ts';
+import { isOriginKey, MediaOrigins, type MediaOrigin, type OriginObject } from './origin.ts';
 
 export interface MediaStore {
   readonly id: string;
@@ -63,7 +64,7 @@ export function sameMediaVariants(a: VariantInfo, b: VariantInfo) {
 }
 
 function objectKey(key: string): string {
-  if (!validKey.test(key) && !/^packs\/[a-f0-9]{64}\/(?:original|preview)\.enc$/.test(key)) throw new Error('invalid_media_key');
+  if (!validKey.test(key) && !isOriginKey(key)) throw new Error('invalid_media_key');
   return key;
 }
 
@@ -368,6 +369,7 @@ export class MediaStorage {
 
   async close(): Promise<void> {
     this.verified.clear();
+    await this.origins.close();
     clearInterval(this.probeTimer);
     await this.recovery;
   }
@@ -451,21 +453,30 @@ export class MediaStorage {
     return backendId === this.local.id;
   }
 
-  /** Concurrent pack readers keep the first atomic publication, including its random nonce. */
-  async localPackObject(key: string, size: number, create: () => Buffer) {
-    let bytes = await this.local.get(key, size);
-    if (!bytes) {
-      const fresh = create();
+  private readonly origins = new MediaOrigins(
+    visit => this.routeOrigin(visit),
+    backend => backend === (this.primary && Date.now() >= this.resumeAt ? this.primary : this.local).id,
+  );
+
+  origin(source: MediaOrigin, purpose:'ticket'|'read') {
+    return this.origins.resolve(source,purpose);
+  }
+
+  private async routeOrigin(visit: (store:MediaStore)=>Promise<OriginObject>) {
+    await this.recoverPrimary();
+    if (this.primary && !this.resumeAt) {
       try {
-        await this.local.put(key, fresh);
-        bytes = fresh;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        bytes = await this.local.get(key, size);
-        if (!bytes) throw error;
+        const object = await visit(this.primary);
+        this.failures = 0;
+        return object;
+      } catch {
+        if (++this.failures >= failureThreshold && !this.resumeAt) {
+          this.resumeAt = Date.now() + retryAfter;
+          log('media', '归档对象存储暂不可用，转用本地密文');
+        }
       }
     }
-    return { backend: this.local.id, bytes };
+    return visit(this.local);
   }
 
   async writeLocal(key: string, bytes: Buffer): Promise<void> {

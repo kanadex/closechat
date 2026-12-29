@@ -302,6 +302,79 @@ function remote(id: string) {
   return { store, control, objects };
 }
 
+test('immutable origins coalesce cold reads and repair a lost replica without changing the advertised envelope', async () => {
+  const primary = remote('primary');
+  const local = remote('local');
+  const storage = new MediaStorage(local.store,primary.store);
+  let sealed = 0;
+  const object = 'packs/' + '1'.repeat(64) + '/original.enc';
+  const encrypted = Buffer.alloc(60, 42);
+  const source = {key:object, size:encrypted.length, seal:()=>{ sealed++; return encrypted; },
+    verify:(candidate:Buffer)=>candidate.equals(encrypted)};
+  const load = () => storage.origin(source, 'read');
+  const ticket = () => storage.origin(source, 'ticket');
+  const initial = await Promise.all(Array.from({length:50},ticket));
+  const digest = hash(encrypted);
+  for (const result of initial) assert.deepEqual(result,{backend:'primary',bytes:encrypted,sha256:digest});
+  assert.equal((await ticket()).sha256,digest);
+  assert.equal(primary.control.writes,1);
+  assert.equal(primary.control.reads,1);
+  assert.equal(local.control.reads,0);
+  primary.objects.clear();
+  const repair = await Promise.all([load(),load(),ticket()]);
+  assert.ok(repair.every(item=>item.sha256===digest));
+  assert.equal(primary.control.writes,2);
+  assert.equal(sealed,1);
+  primary.objects.clear();
+  primary.control.unavailable = true;
+  assert.equal((await load()).backend,'local');
+  assert.equal(local.control.writes,1);
+  primary.control.unavailable = false;
+  const winner = Buffer.from(encrypted);
+  primary.store.put = async key => {
+    primary.objects.set(key,winner);
+    throw Error('precondition_failed');
+  };
+  assert.equal((await ticket()).bytes,winner);
+  const restarted = new MediaStorage(local.store, primary.store);
+  assert.equal((await restarted.origin(source,'ticket')).bytes,winner);
+  assert.equal(sealed,1);
+  await restarted.close();
+  primary.objects.set(object, Buffer.alloc(60,13));
+  assert.equal((await load()).backend,'local');
+  assert.equal(primary.objects.get(object)![0],13,'never overwrite an unverified object');
+  local.objects.set(object,Buffer.alloc(60,0));
+  await assert.rejects(load(),/invalid_origin_object/);
+  await assert.rejects(storage.origin({...source,key},'ticket'),/invalid_media_origin/);
+  await storage.close();
+});
+
+test('origin work stays bounded across different keys and failed fills do not poison a later read', async () => {
+  const local = remote('local');
+  const storage = new MediaStorage(local.store);
+  const get = local.store.get;
+  let active = 0, peak = 0;
+  local.store.get = async (key,size)=>{
+    active++;
+    peak = Math.max(active,peak);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--;
+    return get(key,size);
+  };
+  const inputs = Array.from({length:48},(_,i)=>({
+    key:'packs/'+hash(String(i))+'/preview.enc',size:100,
+    seal:()=>Buffer.alloc(100,i),verify:(candidate:Buffer)=>candidate.equals(Buffer.alloc(100,i)),
+  }));
+  local.control.unavailable = true;
+  await assert.rejects(storage.origin(inputs[0]!,'ticket'),/offline/);
+  local.control.unavailable = false;
+  const results = await Promise.all(inputs.map(item=>storage.origin(item,'ticket')));
+  assert.ok(peak>1 && peak<=8);
+  assert.equal(local.objects.size,inputs.length);
+  for(const [i,result] of results.entries()) assert.equal(result.bytes[0],i);
+  await storage.close();
+});
+
 test('identical outbox parts wait for readiness but obtain independent attachment IDs even after a failed upload', async () => {
   const order: number[] = [];
   const controller = new AbortController();

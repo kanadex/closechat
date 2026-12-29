@@ -1124,7 +1124,7 @@ export class EncryptedMediaCache {
           stats.plaintextBytes += bytes;
           stats[variant].entries++;
           stats[variant].bytes += storedBytes;
-          if (includeList && !mediaId.startsWith('sticker/')) {
+          if (includeList) {
             entries.push({mediaId,variant,digest,bytes,storedBytes,createdAt,lastAccessed});
           }
         }

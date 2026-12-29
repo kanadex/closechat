@@ -1,13 +1,15 @@
 /** Exercise the author's CLI and the actual catalog reader on a pack outside the workspace. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { compilePack } from '../../dev/sticker-kit/compiler.mjs';
 import { serve, snapshot } from '../../dev/sticker-kit/preview.mjs';
 import { loadPacks, openPack, hash, packLimits } from '../../packages/api-server/src/media/sticker-archive.ts';
+import { StickerPacks } from '../../packages/api-server/src/media/sticker-packs.ts';
+import { MediaStorage, LocalMediaStore } from '../../packages/api-server/src/media/storage.ts';
 import { readArchive } from '../../packages/shared/src/sticker-format.ts';
 import { packZip, unpackZip } from '../../packages/shared/src/stored-zip.ts';
 
@@ -171,4 +173,59 @@ test('kit: reaction tracks, independent stop pose, legacy output and preview mat
   assert.equal(hash(host.effects.get(reaction.center!)!),pack.manifest.items[0].center);
   assert.equal(host.summary.featured[0]!.id,openPack(plain.archive).summary.featured[0]!.id);
   assert.ok(openPack(plain.archive).summary.featured[0]!.reaction?.around);
+
+  // A catalogue replacement changes only the addressed tracks that changed.
+  const dist = join(directory,'shipped');
+  mkdirSync(dist);
+  const index = (revision:string) => {
+    const tmp = join(dist,'index.tmp');
+    writeFileSync(tmp,JSON.stringify([{id:'test-set',version:'1.0.0',sha256:revision}]));
+    renameSync(tmp,join(dist,'index.json'));
+  };
+  const publish = (archive:Buffer) => {
+    const revision = hash(archive);
+    writeFileSync(join(dist,revision+'.ccpack'),archive);
+    index(revision);
+  };
+  publish(fallback.archive);
+  const replica = new LocalMediaStore(join(directory,'replica'));
+  const storage = new MediaStorage(replica);
+  const service = new StickerPacks({} as ConstructorParameters<typeof StickerPacks>[0],storage,Buffer.alloc(32,8),dist);
+  try {
+    service.warm();
+    const id = host.summary.featured[0]!.id;
+    const before = service.sticker(id)!.reaction!.around;
+    const base = await service.download(id,'original');
+    const old = await service.download(before,'original');
+    assert.notEqual(hash(old.bytes),before.slice(5));
+    const object = old.key_prefix+'/original.enc';
+    assert.deepEqual(await replica.get(object,old.info.size),old.bytes);
+    await replica.delete(object);
+    assert.equal((await service.download(before,'original','read')).info.sha256,old.info.sha256);
+    assert.deepEqual(await replica.get(object,old.info.size),old.bytes);
+    index('f'.repeat(64));
+    assert.throws(()=>service.reload());
+    assert.equal(service.sticker(id)!.reaction!.around,before);
+    let changes = 0;
+    let complete!:()=>void;
+    const changed = new Promise<void>(resolve=>{complete=resolve;});
+    service.follow(async ()=>{ changes++; complete(); });
+    publish(pack.archive);
+    const timeout = setTimeout(()=>complete(),4000);
+    await changed;
+    clearTimeout(timeout);
+    assert.equal(changes,1);
+    assert.equal(service.reload(),false);
+    assert.equal(service.sticker(id)!.reaction!.around,reaction.around);
+    assert.equal((await service.download(id,'original')).info.sha256,base.info.sha256);
+    assert.notEqual((await service.download(reaction.around,'original')).info.sha256,old.info.sha256);
+    await assert.rejects(service.download(before,'original'),/not_found/);
+    await assert.rejects(service.download(reaction.around,'preview'),/not_found/);
+    publish(fallback.archive);
+    assert.equal(service.reload(),true);
+    assert.equal((await service.download(before,'original')).info.sha256,old.info.sha256);
+  } finally {
+    await service.close();
+    await storage.close();
+  }
 });

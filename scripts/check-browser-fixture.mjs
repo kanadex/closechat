@@ -572,6 +572,9 @@ check('cache prototype separates per-conversation actions from image cleanup', a
   await page.locator('.back').click();
   assert((await page.locator('#historyTotal').innerText()).includes('29 MiB / 320 MiB'), 'lost directory total');
   await page.locator('[data-page=cache]').click();
+  await page.locator('#cacheSource').selectOption('pack');
+  strictEqual(await page.locator('#cacheRows .cache-row:visible').count(),1);
+  await page.locator('#cacheRows .cache-row:visible').getByText(/贴纸包/).waitFor();
   await page.getByRole('button',{name:'图片缓存操作'}).click();
   await page.getByRole('menuitem',{name:/30 天/}).click();
   await page.getByRole('dialog').getByRole('button',{name:'取消'}).click();
@@ -3188,6 +3191,80 @@ check('sticker covers preserve conversation geometry through loading, errors and
   strictEqual(await page.evaluate(()=>window.coverReads.filter(([id])=>id==='distant').length),1,'warm cover re-fetched');
 }, {deviceScaleFactor:3});
 
+check('sticker pack cache exposes stored covers and effects without downloading or extending the cleanup age',async page=>{
+  await openHost(page,'/media-cache');
+  const seal = value => ({ciphertext:sealMessage(Buffer.alloc(256,5),encodePlaintext(
+    {salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},Buffer.from(JSON.stringify(value))),'server-to-client').toString('base64')});
+  const poster = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA','base64');
+  const effect = gzipSync(readFileSync(new URL('../dev/sticker-kit/default.json',import.meta.url)));
+  const key = Buffer.alloc(32,15).toString('base64');
+  const records = [];
+  for (const [digit,variant,data] of [['a','preview',poster],['b','original',effect]]) {
+    const sticker_id = 'pack-'+digit.repeat(64);
+    const object_key = 'packs/'+sticker_id.slice(5)+'/'+variant+'.enc';
+    const {envelope,sha256} = await encryptImageVariant(key,object_key,Uint8Array.from(data).buffer);
+    records.push({ticket:{sticker_id,variant,key,object_key,sha256,size:envelope.size,direct_url:null,
+      mime:variant==='preview'?'image/webp':'application/x-tgsticker'},
+      bytes:Array.from(new Uint8Array(await envelope.arrayBuffer()))});
+  }
+  const tickets = [];
+  await page.exposeFunction('inspectTickets',(request_id,items)=>{
+    tickets.push(...items);
+    return seal({account:'account',request_id,tickets:items.map(([id,v])=>
+      records.find(r=>r.ticket.sticker_id===id && r.ticket.variant===v)?.ticket ?? null)});
+  });
+  const before = await page.evaluate(async records=>{
+    const {mediaCache:cache,sessionStore,socketStore,sharedChat}=window.fixtureMedia;
+    await cache.activateScope('account:device','generation');
+    sessionStore.set({phase:'authenticated',identity:{account_id:'account',device_id:'device',session_id:'session'},
+      profile:{account_id:'account',username:'fixture',nickname:'Fixture'},
+      device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}});
+    socketStore.set({...socketStore.get(),synced:true,packTickets:true});
+    const listeners = new Set();
+    sharedChat.subscribe=fn=>{listeners.add(fn);return ()=>listeners.delete(fn);};
+    let count = 0;
+    sharedChat.packBatch=items=>{
+      const request_id='inspect-'+(++count);
+      window.inspectTickets(request_id,items).then(data=>listeners.forEach(fn=>fn({type:'stickers.tickets.result',request_id,data})));
+      return request_id;
+    };
+    for(const {ticket,bytes} of records){
+      const mediaId='sticker/'+ticket.sticker_id;
+      if(!await cache.write({mediaId,source:mediaId,digest:ticket.sha256,variant:ticket.variant},
+        new Blob([new Uint8Array(bytes)]))) throw Error('missing stored envelope');
+    }
+    const before=await cache.list();
+    const fetch=window.fetch;
+    window.unexpectedReads=[];
+    window.fetch=(url,...rest)=>{
+      if(String(url).includes('stickers')) window.unexpectedReads.push(String(url));
+      return fetch(url,...rest);
+    };
+    window.go('/settings/data/cache-content');
+    return before;
+  },records);
+  strictEqual(before.length,2);
+  const rows=page.locator('[data-cache-kind="pack"]');
+  await rows.filter({hasText:'封面'}).locator('img').waitFor();
+  strictEqual(await rows.count(),2);
+  strictEqual(tickets.length,1,'do not open an animation to list its metadata');
+  await rows.filter({hasText:'动画'}).getByRole('button',{name:'预览本机副本'}).click();
+  await rows.locator('[data-motion-sticker="playing"]').waitFor();
+  await rows.getByRole('button',{name:'停止预览'}).click();
+  strictEqual(tickets.length,2);
+  assert((await page.evaluate(()=>window.unexpectedReads)).length===0,'cache browser downloaded a new object');
+  const after = await page.evaluate(()=>window.fixtureMedia.mediaCache.list());
+  strictEqual(JSON.stringify(before),JSON.stringify(after),'inspection changed age or ownership');
+  await page.getByRole('button',{name:'筛选缓存来源'}).click();
+  await page.locator('[data-choice-value="chat"]').click();
+  await page.getByText('暂无缓存内容',{exact:true}).waitFor();
+  strictEqual(await rows.count(),0);
+  await page.getByRole('button',{name:'筛选缓存来源'}).click();
+  await page.locator('[data-choice-value="pack"]').click();
+  await rows.first().waitFor();
+  assert(await rows.first().evaluate(node=>node.scrollWidth<=node.clientWidth),'narrow pack card overflow');
+},{viewport:{width:320,height:780}});
+
 check('sticker pack cache keeps concurrent grids inside the scope and clear barriers',async page=>{
   await openHost(page,'/media-cache');
   const stats=await page.evaluate(async()=>{
@@ -3768,6 +3845,7 @@ for (const mobile of [false,true]) check('visible cache cleanup preserves histor
   const card = page.locator('[data-settings-group="加密图片缓存"]');
   const ranges = card.getByRole('button',{name:'清理范围',exact:true});
   await card.getByText(/共 3 项/).waitFor();
+  strictEqual(await page.locator('[data-cache-kind="personal"]').count(),3);
   assert((await ranges.innerText()).includes('清理范围') &&
     await card.evaluate(el=>el.scrollWidth<=el.clientWidth), 'missing range control or horizontal overflow');
   const dialog = page.getByRole('dialog');
