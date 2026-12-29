@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { resolveDatabaseTargets } from '../src/database.ts';
 import { chatMessageExtensionColumns, databaseSchema } from '../src/schema.ts';
-import { checkStartupSchema, SchemaReviewRequired, isDeferredMessageColumn, isPendingChatMessageExtension,
+import { communityPlan, reactionsReady, type Snapshot, checkStartupSchema, SchemaReviewRequired, isDeferredMessageColumn, isPendingChatMessageExtension,
   planSchema, pluginTableNames } from '../src/schema-reconcile.ts';
 import type { TableDefinition } from '../src/schema.ts';
 
@@ -21,6 +21,28 @@ test('sparse read receipts are an additive business upgrade and never permit oth
   assert.throws(() => checkStartupSchema('business', {actions:[{...action,sql:'ALTER TABLE message_seen DROP COLUMN seq'}], blockers:[]}), SchemaReviewRequired);
 });
 
+test('admin plan and runtime recheck use the installer reaction table without exposing message columns', () => {
+  const parent = {columns:new Map(),primary:[],uniques:[],constraints:new Set<string>(),engine:'InnoDB'};
+  const snapshot:Snapshot = new Map([['messages',parent],['conversation_members',parent]]);
+  const {plan,definitions}=communityPlan(snapshot);
+  const reaction=definitions.find(row=>row.name==='message_reactions')!;
+  assert.ok(reaction && !definitions.some(row=>row.name==='messages'));
+  const action=plan.actions.find(row=>row.table===reaction.name)!;
+  assert.deepEqual(action,planSchema('mysql',databaseSchema.business,new Map()).actions.find(row=>row.table===reaction.name));
+  assert.doesNotThrow(()=>checkStartupSchema('business',{actions:[action],blockers:[]}));
+  assert.equal(reactionsReady(snapshot),false);
+  const columns=new Map(Object.entries(reaction.columns).map(([key,type])=>[key,{
+    type:type.split(' NOT NULL')[0]!.replace(/ NULL$/,''),required:type.includes('NOT NULL'),
+  }]));
+  snapshot.set(reaction.name,{...parent,columns,primary:['conversation_id','seq','account_id'],
+    constraints:new Set(['reaction_member_fk','reaction_message_fk'])});
+  assert.equal(reactionsReady(snapshot),true);
+  assert.ok(!communityPlan(snapshot).plan.actions.some(row=>row.table===reaction.name));
+  snapshot.get(reaction.name)!.constraints.clear();
+  assert.equal(reactionsReady(snapshot),false);
+  assert.ok(communityPlan(snapshot).plan.blockers.length);
+});
+
 test('schema ownership stays separate across renderers', () => {
   for (const client of ['mysql', 'postgresql', 'sqlite'] as const) {
     const business = planSchema(client, databaseSchema.business, new Map());
@@ -29,6 +51,8 @@ test('schema ownership stays separate across renderers', () => {
     assert.ok(business.actions.some(action => action.table === 'devices'));
     assert.ok(business.actions.some(action => action.table === 'chat_refresh_sessions'));
     assert.ok(business.actions.some(action => action.table === 'stickers'));
+    assert.ok(business.actions.some(action => action.table === 'message_reactions'));
+    assert.ok(!keys.actions.some(action => action.table === 'message_reactions'));
     assert.ok(!business.actions.some(action => action.table === 'device_auth_keys' || action.table === 'account_message_keys'));
     assert.ok(keys.actions.some(action => action.table === 'device_auth_keys'));
     assert.ok(audit.actions.every(action => action.table === 'admin_audit_events'));

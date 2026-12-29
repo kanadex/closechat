@@ -1,6 +1,8 @@
 /* Opens server-to-device projections. Plain profile models stay inside browser memory only. */
 import { base64ToBytes, bytesToBase64, sealMessage, openMessage } from '@closechat/shared/client-crypto';
 import type { SearchCommand, SearchResult, DeviceCiphertext, ForwardGroupMeta, FriendRequestState, FriendState, MessageContent } from '@closechat/shared/protocol';
+import { igeDecryptPortable } from '@closechat/shared/aes';
+import type { BlockRequest, BlockResult } from './projection-worker.ts';
 import { restoreMessageContent } from '@closechat/shared/projection';
 import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
@@ -13,8 +15,71 @@ export function currentDeviceKey(): Uint8Array | undefined {
   return sessionStore.get().device?.authKey;
 }
 
+// Only the per-packet block operation leaves the page. A worker startup failure
+// uses the same portable core. A bad result must still fail openMessage's integrity check.
+type Work = { finish:(bytes?:Uint8Array)=>void; timeout:number };
+const pending = new Map<number, Work>();
+let decryptor: Worker | undefined;
+let nextBlock = 0;
+let idle: number | undefined;
+let unavailable = false;
+function releaseDecryptor(worker: Worker) {
+  if (worker !== decryptor) return;
+  clearTimeout(idle);
+  worker.terminate();
+  decryptor = undefined;
+  for (const task of pending.values()) {
+    clearTimeout(task.timeout);
+    task.finish();
+  }
+  pending.clear();
+}
+
+function createDecryptor() {
+  const worker = new Worker(new URL('./projection-worker.ts', import.meta.url), {type:'module'});
+  worker.onmessage = ({data}:MessageEvent<BlockResult>) => {
+    const task = pending.get(data.id);
+    if (worker !== decryptor || !task) return;
+    clearTimeout(task.timeout);
+    pending.delete(data.id);
+    task.finish(data.bytes);
+    if (!pending.size) idle = window.setTimeout(()=>releaseDecryptor(worker),30_000);
+  };
+  worker.onerror = worker.onmessageerror = () => {
+    if (worker !== decryptor) return;
+    unavailable = true;
+    releaseDecryptor(worker);
+  };
+  return worker;
+}
+
+function projectionBlocks(key:Uint8Array, iv:Uint8Array, body:Uint8Array) {
+  if (body.length < 4096 || typeof window === 'undefined' || typeof Worker !== 'function' || unavailable)
+    return igeDecryptPortable(key,iv,body);
+  try {
+    decryptor ??= createDecryptor();
+  } catch {
+    unavailable = true;
+    return igeDecryptPortable(key,iv,body);
+  }
+  const worker = decryptor;
+  const id = ++nextBlock;
+  clearTimeout(idle);
+  return new Promise<Uint8Array>((resolve,reject) => {
+    const timeout = window.setTimeout(()=>releaseDecryptor(worker),15_000);
+    pending.set(id,{timeout,finish:bytes=>{
+      try {
+        resolve(bytes ?? igeDecryptPortable(key,iv,body));
+      } catch (error) { reject(error); }
+      finally { key.fill(0); iv.fill(0); }
+    }});
+    try { worker.postMessage({id,key,iv,body} satisfies BlockRequest); }
+    catch { releaseDecryptor(worker); }
+  });
+}
+
 export async function openDeviceValue<T>(authKey: Uint8Array, sealed: DeviceCiphertext): Promise<T> {
-  const plaintext = await openMessage(authKey, base64ToBytes(sealed.ciphertext), 'server-to-client');
+  const plaintext = await openMessage(authKey, base64ToBytes(sealed.ciphertext), 'server-to-client', projectionBlocks);
   return JSON.parse(new TextDecoder().decode(plaintext)) as T;
 }
 

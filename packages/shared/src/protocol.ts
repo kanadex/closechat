@@ -345,6 +345,48 @@ export type PackSticker = ImageAttachment & {
   lottie: StickerIdentity; name: string; group: number; outline: string;
   reaction?: { around: string; center?: string; restFrame: number };
 };
+export type ReactionCommand = { conversation_id: string } & (
+  | { action: 'reaction.list'; seqs: number[] }
+  | { action: 'reaction.set'; seq: number; previous: number; sticker: string | null }
+  | { action: 'reaction.seen'; seen: [seq: number, revision: number][] }
+);
+
+export interface ReactionSnapshot {
+  seq: number;
+  revision: number;
+  mine: number;
+  seen: number;
+  groups: { sticker: PackSticker; count: number; chosen: boolean; latest: number; actors?: string[] }[];
+}
+
+export interface ReactionUpdate {
+  account: string;
+  conversation_id: string;
+  reactions: ReactionSnapshot[];
+}
+
+export function parseReaction(value: unknown): ReactionCommand | null {
+  const body = value as Record<string, unknown> | null;
+  if (!body || typeof body.conversation_id !== 'string'
+    || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(body.conversation_id)) return null;
+  const valid = (n: unknown) => validMessageSequence(n) && n !== Number.MAX_SAFE_INTEGER;
+  switch (body.action) {
+    case 'reaction.list':
+      if (Array.isArray(body.seqs) && body.seqs.length && body.seqs.length <= 50
+        && body.seqs.every(valid) && new Set(body.seqs).size === body.seqs.length) return value as ReactionCommand;
+      break;
+    case 'reaction.set':
+      if (valid(body.seq) && (body.previous === 0 || valid(body.previous))
+        && (body.sticker === null || (typeof body.sticker === 'string' && /^pack-[a-f0-9]{64}$/.test(body.sticker)))) return value as ReactionCommand;
+      break;
+    case 'reaction.seen':
+      if (Array.isArray(body.seen) && body.seen.length && body.seen.length <= 50
+        && body.seen.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(valid))
+        && new Set(body.seen.map(pair => pair[0])).size === body.seen.length) return value as ReactionCommand;
+  }
+  return null;
+}
+
 export interface StickerPackSummary {
   id: string;
   title: string;
@@ -377,6 +419,22 @@ export interface StickerList {
 export type StickerUpdate = StickerList
   | { revision: string; unchanged: true }
   | { revision: string; base: string; order: string[]; added: StickerList['stickers'] };
+
+export const MAX_PACK_TICKETS = 32;
+export const MAX_PACK_OBJECTS = 8;
+export const MAX_PACK_OBJECT_BYTES = 256 * 1024;
+export type PackRequest = [id: string, variant: 'preview' | 'original'];
+export type PackTicketResult = { tickets: (StickerDownloadTicket | null)[] } | { retryAfter: number };
+
+export function parsePackRequests(value: unknown, action: 'stickers.objects' | 'stickers.tickets' = 'stickers.tickets'): PackRequest[] | null {
+  const body = value as {action?:string; items?:unknown};
+  if (body?.action !== action || !Array.isArray(body.items)
+    || !body.items.length || body.items.length > (action === 'stickers.tickets' ? MAX_PACK_TICKETS : MAX_PACK_OBJECTS)) return null;
+  if (!body.items.every(pair => Array.isArray(pair) && pair.length === 2
+    && typeof pair[0] === 'string' && /^pack-[a-f0-9]{64}$/.test(pair[0])
+    && (pair[1] === 'preview' || pair[1] === 'original'))) return null;
+  return new Set(body.items.map(pair => pair.join('/'))).size === body.items.length ? body.items : null;
+}
 
 export interface StickerDownloadTicket {
   gif_tag?: string;
@@ -430,6 +488,8 @@ export type ClientFrame =
   | { type: 'auth'; request_id: string; token: string; device_id: string; protocol: number; inline_stickers?: boolean }
   | { type: 'sync.request'; request_id: string; cursors: Array<{ conversation_id: string; after_seq: number }>; bounded?: true }
   | { type: 'sync.accept'; request_id: string; token: string }
+  | { type: 'stickers.tickets'; request_id: string; ciphertext: string }
+  | { type: 'message.reaction'; request_id: string; ciphertext: string }
   | { type: 'message.view'; request_id: string; conversation_id: string; ciphertext: string }
   | { type: 'message.send'; request_id: string; client_msg_id: string; conversation_id: string; chat_type: ChatType; ciphertext: string }
   | { type: 'message.recall'; request_id: string; conversation_id: string; seq: number; ciphertext: string }
@@ -442,11 +502,13 @@ export type ClientFrame =
   | { type: 'ping'; nonce: string };
 
 export type ServerFrame =
-  | { type: 'connection.ready'; request_id: string; session_id: string; device_id: string; server_salt: string; protocol: number }
+  | { type: 'connection.ready'; request_id: string; session_id: string; device_id: string; server_salt: string; protocol: number; pack_tickets?: boolean }
   | { type: 'sync.response'; request_id: string; messages: DeliveredMessage[]; conversations: ConversationState[]; deleted_messages?: DeletedMessageMark[];
       visibility?: DeviceCiphertext; more_pending?: true; checkpoint?: DeviceCiphertext;
       friends: FriendState[]; requests: FriendRequestState[]; presence: Record<string, Presence>; cursor: number }
   | { type: 'message.ack'; request_id: string; client_msg_id: string; server_msg_id: string; seq: number; duplicate?: boolean }
+  | { type: 'stickers.tickets.result'; request_id: string; data: DeviceCiphertext }
+  | { type: 'message.reaction.changed'; request_id?: string; data: DeviceCiphertext }
   | { type: 'message.recall.ack'; request_id: string }
   | { type: 'message.forward.ack'; request_id: string; seqs: number[]; duplicate?: boolean }
   | { type: 'message.delete.ack'; request_id: string; conversation_id: string; seqs: number[] }
@@ -475,7 +537,7 @@ export type ErrorCode =
   | 'auth_required' | 'auth_failed' | 'protocol_mismatch' | 'invalid_frame'
   | 'not_a_member' | 'not_friends' | 'secret_unsupported' | 'duplicate_conflict' | 'rate_limited'
   | 'plugin_limit' | 'invalid_reply' | 'invalid_attachment' | 'quota_exceeded' | 'recall_forbidden' | 'message_upgrade_pending' | 'server_busy' | 'internal'
-  | 'invalid_forward' | 'forward_too_deep' | 'invalid_selection' | 'delete_forbidden';
+  | 'reaction_unavailable' | 'reaction_changed' | 'invalid_forward' | 'forward_too_deep' | 'invalid_selection' | 'delete_forbidden';
 
 export interface DeletedMessageMark {
   conversation_id: string;
@@ -595,6 +657,10 @@ export function parseClientFrame(input: unknown): ClientFrame | null {
       return limit(frame.request_id, 64) && typeof frame.token === 'string' && frame.token.length <= 4096
         && (frame.inline_stickers === undefined || typeof frame.inline_stickers === 'boolean')
         && limit(frame.device_id, 64) && frame.protocol === PROTOCOL_VERSION ? frame as ClientFrame : null;
+    case 'stickers.tickets':
+    case 'message.reaction':
+      return limit(frame.request_id, 64) && limit(frame.ciphertext, 8192)
+        && Object.keys(frame).length === 3 ? frame as ClientFrame : null;
     case 'message.view':
       return limit(frame.request_id, 64) && limit(frame.conversation_id, 64) && limit(frame.ciphertext, 4096) ? frame as ClientFrame : null;
     case 'sync.accept':

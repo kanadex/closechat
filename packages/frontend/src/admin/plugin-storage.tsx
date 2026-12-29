@@ -146,6 +146,7 @@ export function PluginDatabasePage({ actor, ask, ready, bundle }: Props) {
 }
 
 const purposes: Record<string,string> = {
+  message_reactions: '消息回应与可见回执',
   profile_options: '资料展示与搜索偏好',
   friend_applications: '好友申请时间与验证信息',
   notice_receipts: '服务通知回执',
@@ -252,13 +253,16 @@ export function DatabasePage({ state, ask }: { state: ReturnType<typeof useDatab
           <div className={styles.heading}>
             <div className={s.row}>
               <DatabaseRegular/>
-              <Text weight="semibold">好友申请、扩展资料、服务通知与活跃统计</Text>
+              <Text weight="semibold">业务扩展表（{plan.tables.length} 张）</Text>
               <Badge appearance="tint" color={problem?'danger':blocked?'danger':pending?'warning':'success'}>
                 {problem?'需重新检查':checking?'检查中':blocked?'存在阻塞':pending?'待同步':'结构一致'}
               </Badge>
             </div>
             <Text size={200} className={s.muted}>上次检查 {formatDateTime(plan.checkedAt)}</Text>
           </div>
+          <Text size={200} className={s.muted}>仅检查下方列出的扩展表。完整结构请用 pnpm run db:plan 核对。</Text>
+          {!plan.tables.some(table => table.name === 'message_reactions') &&
+            <Text className={styles.attention}>本次未检查消息回应表，请核对管理服务版本和业务库基础表。</Text>}
           <div className={styles.metrics}>
             {(['已就绪','待应用','阻塞项'] as const).map((label,i) => <div key={label} className={styles.metric}>
               <Text size={200} className={s.muted}>{label}</Text>
@@ -278,7 +282,7 @@ export function DatabasePage({ state, ask }: { state: ReturnType<typeof useDatab
                 {busy?'等待验证与复查':'验证并同步 '+plan.actions.length+' 项'}
               </Button>
             </div>
-          </> : consistent && !problem ? <Text role="status">{plan.applied ? '本次已应用 '+plan.applied+' 项，复查无差异。' : '所有业务扩展表均已就绪。'}聊天节点将在复查后自动启用相关功能。</Text> : null}
+          </> : consistent && !problem ? <Text role="status">{plan.applied ? '本次已应用 '+plan.applied+' 项，复查无差异。' : '本次检查的扩展表均已就绪。'}聊天节点将在复查后自动启用相关功能。</Text> : null}
           <AppDisclosure title="核对计划摘要">
             <code className={styles.digest}>{plan.digest}</code>
           </AppDisclosure>

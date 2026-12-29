@@ -9,7 +9,7 @@ import { updateLibrary } from '../../packages/api-server/src/media/sticker-packs
 import { packZip } from '../../packages/shared/src/stored-zip.ts';
 import { validateAnimation, openPack, hash, packLimits } from '../../packages/api-server/src/media/sticker-archive.ts';
 import { gzipSync } from 'node:zlib';
-import { MAX_STICKER_PACKS } from '../../packages/shared/src/protocol.ts';
+import { MAX_STICKER_PACKS, parsePackRequests, type StickerDownloadTicket } from '../../packages/shared/src/protocol.ts';
 import { CLOUD_QUOTA, planRelease } from '../../packages/api-server/src/media/cloud.ts';
 
 test('cloud quota: same bytes once per sender, even across a multi-image retry', () => {
@@ -59,7 +59,7 @@ test('cloud quota: legacy overage preserves reads and repeats; evict only unprot
 });
 import { deliverOnPublicBase, LocalMediaStore, MediaStorage, S3MediaStore, type MediaStore } from '../../packages/api-server/src/media/storage.ts';
 
-import { encodePlaintext, sealMessage } from '../../packages/shared/src/crypto.ts';
+import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '../../packages/shared/src/crypto.ts';
 import { encryptImageVariant, prepareInOrder, uploadImageVariants } from '../../packages/frontend/src/image-upload.ts';
 import { api, ApiError } from '../../packages/frontend/src/api.ts';
 import { imageSelectionError, MAX_GIF_AUTO_BYTES, normalizeGif } from '../../packages/shared/src/protocol.ts';
@@ -482,6 +482,89 @@ test('animation archive rejects malformed data, external references and expansio
 import { MediaScheduler } from '../../packages/frontend/src/media-scheduler.ts';
 import { mediaDownloadBudget } from '../../packages/api-server/src/rate-limit.ts';
 
+test('pack reads: 200 previews and 200 originals share 13 device requests and no requests on revisit', async t => {
+  const batches: number[] = [];
+  let reads = 0;
+  const scheduler = new MediaScheduler(async (id, variant, _signal, reserve, _grant, _only, ticket) => {
+    assert.equal(ticket?.sticker_id, id);
+    assert.equal(ticket?.variant, variant);
+    reads++;
+    await reserve(8192);
+    return new Blob([id]);
+  }, () => 0, () => async items => {
+    assert.deepEqual(parsePackRequests({action:'stickers.tickets', items}), items);
+    batches.push(items.length);
+    return items.map(([sticker_id, variant]) => ({sticker_id,variant} as StickerDownloadTicket));
+  });
+  t.after(() => scheduler.dispose());
+  const load = () => Promise.all(Array.from({length:400}, (_,i) => new Promise<Blob|null>(resolve => {
+    scheduler.subscribe('pack-'+String(i%200).padStart(64,'0'), i<200?'preview':'original', resolve, () => true);
+  })));
+  const [first, parallel] = await Promise.all([load(), load()]);
+  assert.ok(first.every((blob,i) => blob && blob === parallel[i]));
+  assert.deepEqual(await load(), first);
+  assert.equal(reads,400);
+  assert.deepEqual(batches,[...Array(12).fill(32),16]);
+});
+
+test('an envelope replacement refreshes one batch only and cache inspection never repopulates memory', async t=>{
+  const id = 'pack-'+'f'.repeat(64);
+  let tickets = 0;
+  let damaged = false;
+  const scheduler = new MediaScheduler(async (_,variant,_signal,_reserve,_display,mode,ticket)=>{
+    assert.equal(ticket?.sticker_id,id);
+    if (damaged || tickets === 1) throw Error('invalid_image_digest');
+    return new Blob([String(mode)+'/'+variant]);
+  },()=>0,()=>async items=>{
+    tickets++;
+    assert.equal(items.length,1);
+    return items.map(([sticker_id,variant])=>({sticker_id,variant} as StickerDownloadTicket));
+  });
+  t.after(()=>scheduler.dispose());
+  const read = (mode:false|'inspect') => new Promise<Blob|null>(resolve=>
+    scheduler.subscribe(id,'preview',resolve,()=>true,undefined,mode));
+  assert.equal(await (await read('inspect'))?.text(),'inspect/preview');
+  assert.equal(tickets,2);
+  assert.equal(scheduler.has(id,'preview'),false);
+  const [normal,inspection] = await Promise.all([read(false),read('inspect')]);
+  assert.equal(await normal?.text(),'false/preview');
+  assert.equal(await inspection?.text(),'inspect/preview');
+  assert.equal(tickets,3);
+  damaged = true;
+  assert.equal(await read('inspect'),null);
+  assert.equal(tickets,5);
+});
+
+test('pack reads: bounded retry, cancelled demand and unavailable items stay isolated from message grants', async t => {
+  let attempts = 0;
+  const ids = ['a','b','c'].map(x => 'pack-'+x.repeat(64));
+  const singles: string[] = [];
+  const scheduler = new MediaScheduler(async (id, _variant, _signal, _reserve, _grant, _only, ticket) => {
+    if (ticket === null) throw Object.assign(Error(),{status:404});
+    if (ticket === undefined) singles.push(id);
+    return new Blob([id]);
+  }, () => 0, () => async items => {
+    if (!attempts++) throw Object.assign(Error(),{status:429,retryAfterMs:10});
+    assert.deepEqual(items.map(item=>item[0]),ids.slice(0,2));
+    return [{sticker_id:ids[0]!,variant:'preview'} as StickerDownloadTicket,null];
+  });
+  t.after(() => scheduler.dispose());
+  const read = (id:string, display?:string) => new Promise<Blob|null>(resolve =>
+    scheduler.subscribe(id,'preview',resolve,()=>true,display));
+  scheduler.subscribe(ids[2]!,'preview',()=>assert.fail('cancelled preview'),()=>true)();
+  const [a,b] = await Promise.all([read(ids[0]!),read(ids[1]!),read('personal'),read(ids[2]!,'temporary')]);
+  assert.ok(a);
+  assert.equal(b,null);
+  assert.equal(attempts,2);
+  assert.deepEqual(singles,['personal',ids[2]]);
+  const pair = [ids[0],'preview'];
+  for (const items of [[], [pair,pair], [['message','original']], [pair.slice(0,1)], [null],
+    Array.from({length:33}, (_,i) => ['pack-'+String(i).padStart(64,'0'),'preview'])]) {
+    assert.equal(parsePackRequests({action:'stickers.tickets',items}),null);
+  }
+  assert.equal(parsePackRequests({action:'stickers.objects',items:[pair]}),null);
+});
+
 test('media scheduler: preview byte window refills immediately when a transfer finishes', async () => {
   const releases = new Map<string, () => void>();
   let reserved = 0;
@@ -669,6 +752,42 @@ test('sticker API requests use the sticker endpoints and payloads', async t => {
     variants: { original: { size: 100 }, preview: { size: 50 } }, multipart: true, local: false });
   assert.deepEqual(JSON.parse(seen[3]!.body!), { sha256: { original: 'a'.repeat(64), preview: 'b'.repeat(64) } });
   assert.deepEqual(JSON.parse(seen[4]!.body!), { conversation_id: 'conversation-1' });
+});
+
+test('cold pack relay opens one device command and authenticates each independently addressed part', async t => {
+  const device = Buffer.alloc(256,8);
+  const key = Buffer.alloc(32,9).toString('base64');
+  const entries = await Promise.all(Array.from({length:8},async (_,i) => {
+    const id = 'pack-'+String(i).repeat(64);
+    const object = 'packs/'+id.slice(5)+'/original.enc';
+    const {envelope,sha256} = await encryptImageVariant(key,object,new TextEncoder().encode('item-'+i).buffer);
+    const ticket:StickerDownloadTicket = {sticker_id:id,key,object_key:object,variant:'original',
+      size:envelope.size,sha256,direct_url:null,mime:'application/x-tgsticker'};
+    return {ticket,envelope};
+  }));
+  let requests = 0;
+  t.mock.method(globalThis,'fetch',async (path:string,init:RequestInit) => {
+    requests++;
+    assert.equal(path,EP.stickers.packObjects);
+    const body = JSON.parse(String(init.body));
+    assert.deepEqual(Object.keys(body),['ciphertext']);
+    const packet = openMessage(device,Buffer.from(body.ciphertext,'base64'),'client-to-server');
+    const items = parsePackRequests(JSON.parse(decodePlaintext(packet).payload.toString()),'stickers.objects');
+    assert.ok(items);
+    const parts = new FormData();
+    for (const [index,[id]] of [...items.entries()].reverse()) {
+      const item = entries.findIndex(x=>x.ticket.sticker_id===id);
+      if (item === 1) continue;
+      const bytes = entries[item === 2 ? 3 : item]!.envelope;
+      parts.append(String(index),new Blob([bytes],{type:'application/octet-stream'}),'object');
+    }
+    return new Response(parts);
+  });
+  const result = await Promise.allSettled(entries.map(({ticket}) => api.sticker(ticket.sticker_id,
+    ticket.variant,device,new AbortController().signal,undefined,undefined,false,ticket).then(blob => blob.text())));
+  assert.equal(requests,1);
+  assert.deepEqual(result.map(item=>item.status==='fulfilled'?item.value:item.reason.message),
+    ['item-0','贴纸不存在','invalid_image_digest','item-3','item-4','item-5','item-6','item-7']);
 });
 
 test('sticker ticket decrypts direct and relay ciphertext like chat images', async t => {

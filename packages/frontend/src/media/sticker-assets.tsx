@@ -1,9 +1,12 @@
 /** Library thumbnails and animations share one admission queue, one encrypted cache and one device lifetime. */
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, startTransition, useEffect, useRef, useState } from 'react';
 import { makeStyles, SkeletonItem, tokens } from '@fluentui/react-components';
 import { StickerRegular } from '@fluentui/react-icons';
-import type { StickerList, PackSticker } from '@closechat/shared/protocol';
-import { api, mediaReadDelay } from '../api.ts';
+import type { StickerList, PackSticker, PackRequest, PackTicketResult } from '@closechat/shared/protocol';
+import { openDeviceValue } from '../secure-projection.ts';
+import { sharedChat } from '../session-channel.ts';
+import { socketStore } from '../socket.ts';
+import { api, ApiError, mediaReadDelay } from '../api.ts';
 import { mediaCache } from '../media-cache.ts';
 import { MediaScheduler } from '../media-scheduler.ts';
 import { sessionStore, useStore } from '../stores.ts';
@@ -14,11 +17,63 @@ mediaCache.onImagesCleared(cutoff => {
   const key = sessionStore.get().device?.authKey;
   if (key) stickerReads.get(key)?.clearBefore(cutoff);
 });
+async function packTickets(authKey: Uint8Array, items: PackRequest[], signal: AbortSignal) {
+  const session = sessionStore.get();
+  if (session.device?.authKey !== authKey || !session.identity) throw Error('device_changed');
+  const account = session.identity.account_id;
+  const request = sharedChat.packBatch(items);
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  type Result = PackTicketResult & { account: string; request_id: string };
+  const result = await new Promise<Result>((resolve, reject) => {
+    const stop = () => { unsubscribe(); reject(timeout.reason); };
+    const unsubscribe = sharedChat.subscribe(frame => {
+      if ((frame.type !== 'stickers.tickets.result' && frame.type !== 'error') || frame.request_id !== request) return;
+      unsubscribe();
+      timeout.removeEventListener('abort', stop);
+      if (frame.type === 'error') {
+        reject(new ApiError(frame.code, frame.code === 'rate_limited' ? 429 : 503, '贴纸暂时无法加载'));
+        return;
+      }
+      resolve(openDeviceValue<Result>(authKey, frame.data));
+    });
+    timeout.addEventListener('abort', stop, {once:true});
+  });
+  timeout.throwIfAborted();
+  if (sessionStore.get().device?.authKey !== authKey || sessionStore.get().identity?.account_id !== account
+    || result.account !== account || result.request_id !== request) throw Error('stale_pack_tickets');
+  if ('retryAfter' in result) throw new ApiError('rate_limited', 429, '请稍后重试', {}, String(result.retryAfter));
+  if (!Array.isArray(result.tickets) || result.tickets.length !== items.length || result.tickets.some((ticket,i) =>
+    ticket !== null && (ticket.sticker_id !== items[i]![0] || ticket.variant !== items[i]![1]))) throw Error('invalid_pack_tickets');
+  return result.tickets;
+}
+
 export function readsFor(authKey: Uint8Array): MediaScheduler {
   let reads = stickerReads.get(authKey);
   if (!reads) {
-    reads = new MediaScheduler((stickerId, variant, signal, reserve, display, cacheOnly) =>
-      api.sticker(stickerId, variant, authKey, signal, reserve, display, cacheOnly), mediaReadDelay);
+    const prepare = async (items: PackRequest[], signal: AbortSignal) => {
+      if (!socketStore.get().synced) {
+        const timeout = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+        await new Promise<void>((resolve,reject) => {
+          const cancel = () => { unsubscribe(); reject(timeout.reason); };
+          const unsubscribe = socketStore.subscribe(() => {
+            if (!socketStore.get().synced) return;
+            unsubscribe();
+            timeout.removeEventListener('abort',cancel);
+            resolve();
+          });
+          timeout.addEventListener('abort',cancel,{once:true});
+        });
+      }
+      if (!socketStore.get().packTickets) throw new ApiError('connecting',429,'正在连接',{},'0.1');
+      return packTickets(authKey, items, signal);
+    };
+    reads = new MediaScheduler((id, variant, signal, reserve, display, cacheOnly, ticket) =>
+      api.sticker(id, variant, authKey, signal, reserve, display, cacheOnly, ticket), mediaReadDelay, () => {
+        const status = socketStore.get();
+        if (status.synced) return status.packTickets ? prepare : undefined;
+        return status.packTickets || status.state === 'connecting' || status.state === 'authenticating'
+          || status.state === 'ready' ? prepare : undefined;
+      });
     stickerReads.set(authKey, reads);
   }
   return reads;
@@ -91,7 +146,9 @@ const viewports = new WeakMap<Element | Document,ReturnType<typeof createViewpor
 function createViewport(root: Element | Document) {
   const callbacks = new Map<Element,TileVisibility>();
   const observe = (kind:keyof TileVisibility, rootMargin:string) => new IntersectionObserver(entries => {
-    for (const entry of entries) callbacks.get(entry.target)?.[kind](entry.isIntersecting);
+    startTransition(() => {
+      for (const entry of entries) callbacks.get(entry.target)?.[kind](entry.isIntersecting);
+    });
   },{root:root === document ? null : root,rootMargin});
   const margin = observe('near','100px 0px');
   const viewport = observe('visible','0px');
@@ -129,6 +186,11 @@ function useArtwork(item: LibraryItem, animated: boolean, supplied?: string) {
   const preview = poster && (poster.key !== key || poster.id !== item.id) ? undefined : poster;
   // Leave the decoded poster mounted on scroll. Only the expensive player follows visibility.
   const admitted = near || !!preview;
+  const inView = useRef(visible);
+  inView.current = visible;
+  useEffect(()=>{
+    if (visible && key) stickerReads.get(key)?.requestPump();
+  },[visible,key]);
   const [motion,setMotion] = useState<Blob>();
   const [attempt,retry] = useState(0);
   useEffect(() => {
@@ -138,24 +200,25 @@ function useArtwork(item: LibraryItem, animated: boolean, supplied?: string) {
     const release = readsFor(key).subscribe(item.id,'preview',blob => {
       if (!blob) return setPreview(null);
       url = URL.createObjectURL(blob);
-      setPreview({id:item.id,key,blob,url});
-    },() => true);
+      startTransition(() => setPreview({id:item.id,key,blob,url}));
+    },() => inView.current);
     return () => { release(); if (url) URL.revokeObjectURL(url); };
   },[item.id,key,admitted,attempt,supplied]);
+  const canAnimate = !!supplied || !!preview || (item.id.startsWith('pack-') && preview !== null);
   useEffect(() => {
     setMotion(undefined);
-    if (!key || !visible || !animated || (!preview && !supplied)) return;
+    if (!key || !visible || !animated || !canAnimate) return;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     let release: (()=>void) | undefined;
     const sync = () => {
       release?.();
       setMotion(undefined);
-      if (!reduced.matches) release = readsFor(key).subscribe(item.id,'original',blob => setMotion(blob ?? undefined),() => true);
+      if (!reduced.matches) release = readsFor(key).subscribe(item.id,'original',blob => startTransition(() => setMotion(blob ?? undefined)),() => true);
     };
-    const timer = readsFor(key).has(item.id,'original') ? (sync(), undefined) : window.setTimeout(sync,140);
+    const timer = item.id.startsWith('pack-') || readsFor(key).has(item.id,'original') ? (sync(), undefined) : window.setTimeout(sync,140);
     reduced.addEventListener('change',sync);
     return () => { clearTimeout(timer); release?.(); reduced.removeEventListener('change',sync); };
-  },[key,item.id,preview,visible,animated,supplied]);
+  },[key,item.id,canAnimate,visible,animated]);
 
   const url = supplied ?? preview?.url;
   const alt = item.lottie?.alt ?? '';
@@ -172,13 +235,13 @@ export function DraftSticker({item, poster}: {item:LibraryItem; poster?:string})
   return useArtwork(item,true,poster).tile;
 }
 
-export const PackTile = memo(function PackTile({item, choose, disabled, animated = true}: {
-  item: PackSticker; choose?: (item: PackSticker, preview: Blob) => void; disabled?: boolean; animated?: boolean;
+export const PackTile = memo(function PackTile({item, choose, disabled, pressed, animated = true}: {
+  item: PackSticker; choose?: (item: PackSticker, preview: Blob, tile: HTMLButtonElement) => void; disabled?: boolean; animated?: boolean; pressed?: boolean;
 }) {
   const {tile,preview,retry} = useArtwork(item,animated);
-  return choose ? <button type="button" data-pack-tile={item.id} title={item.name}
+  return choose ? <button type="button" data-pack-tile={item.id} aria-pressed={pressed} title={item.name}
     aria-label={preview === null ? '重试加载' + item.name : item.name} disabled={disabled || preview === undefined}
-    onPointerDown={e => e.preventDefault()} onClick={() => preview ? choose(item,preview.blob) : retry(n=>n+1)}>
+    onPointerDown={e => e.preventDefault()} onClick={event => preview ? choose(item,preview.blob,event.currentTarget) : retry(n=>n+1)}>
     {tile}
   </button> : tile;
 });

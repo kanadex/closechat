@@ -12,8 +12,8 @@ import type { Context } from 'koa';
 import type { Pool, PoolConnection, ResultSetHeader } from 'mysql2/promise';
 import { EP, pathWithin } from '@closechat/shared/endpoints';
 import {
-  MAX_IMAGE_UPLOAD_BYTES, MAX_STICKERS_PER_ACCOUNT, type ImageAttachment,
-  type StickerDownloadTicket, type StickerUploadTicket, type StickerList,
+  MAX_IMAGE_UPLOAD_BYTES, MAX_STICKERS_PER_ACCOUNT, MAX_PACK_OBJECT_BYTES, parsePackRequests, type ImageAttachment,
+  type PackRequest, type PackTicketResult, type StickerDownloadTicket, type StickerUploadTicket, type StickerList,
 } from '@closechat/shared/protocol';
 import type { DeviceKeyStore, MessageStore } from '@closechat/shared/chat-store';
 import type { AdmissionLimiter } from '../rate-limit.ts';
@@ -54,7 +54,7 @@ const libraryId = (id: string) => uploadPattern.test(id) || packAsset.test(id);
 export class ChatStickers {
   readonly packs: StickerPacks;
   private readonly pool: Pool;
-  private readonly chat: Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice'>;
+  private readonly chat: Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice' | 'openFromDevice'>;
   private readonly storage: MediaStorage;
   private readonly admission: Pick<AdmissionLimiter, 'stickerLibrary' | 'mediaUpload' | 'mediaDownload'>;
   private readonly key: Buffer;
@@ -66,7 +66,7 @@ export class ChatStickers {
   private cleanupTask?: Promise<void>;
   private readonly manifests = new Map<string, Set<string>>();
 
-  constructor(pool: Pool, chat: Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice'>,
+  constructor(pool: Pool, chat: Pick<MessageStore, 'participants' | 'isFriend'> & Pick<DeviceKeyStore, 'sealForDevice' | 'openFromDevice'>,
     storage: MediaStorage, admission: Pick<AdmissionLimiter, 'stickerLibrary' | 'mediaUpload' | 'mediaDownload'>,
     messageKey: string, downloadMode: 'direct' | 'relay' = 'direct') {
     this.pool = pool;
@@ -176,6 +176,10 @@ export class ChatStickers {
     ctx.set('Cache-Control', 'no-store');
     const project = (value: unknown) => sealValue((id, data) => this.chat.sealForDevice(id, Buffer.from(data)), claims.deviceId, value);
     try {
+      if (ctx.method === 'POST' && path === EP.stickers.packObjects) {
+        await this.relayPackObjects(ctx, claims);
+        return true;
+      }
       if (path === EP.stickers.packs) {
         if (ctx.method === 'GET') {
           await this.admitDownload(ctx, claims.sub, false);
@@ -242,18 +246,20 @@ export class ChatStickers {
         const variant: Variant = second;
         if (third === 'ticket') {
           await this.admitDownload(ctx, claims.sub, false);
-          const row = await this.authorizeSticker(claims.sub, first!);
-          const ciphertext = await this.downloadTicket(claims, first!, variant, row);
-          ctx.body = { code: 0, message: 'ok', data: { ciphertext } };
+          const row = await this.download(claims.sub, first!, variant);
+          const ticket = await this.downloadTicket(claims.deviceId, first!, variant, row);
+          ctx.body = { code: 0, message: 'ok', data: await project(ticket) };
           return true;
         }
         await this.admitDownload(ctx, claims.sub, true);
         if (this.activeReads >= 24) throw new UploadError(503, 'media_read_busy');
         this.activeReads++;
         try {
-          const row = await this.authorizeSticker(claims.sub, first!);
-          const info = row.descriptor.variants[variant];
-          const ciphertext = await this.storage.get(row.backend_id, keyFor(row.key_prefix, variant), info.size, info.sha256);
+          const id = first!;
+          const row = packAsset.test(id) ? await this.packs.download(id, variant)
+            : await this.download(claims.sub, id, variant);
+          const ciphertext = 'bytes' in row ? row.bytes
+            : await this.storage.get(row.backend_id, keyFor(row.key_prefix, variant), row.info.size, row.info.sha256);
           if (!ciphertext) throw new UploadError(404, 'not_found');
           if (!packAsset.test(first!)) await this.authorizeSticker(claims.sub, first!);
           ctx.body = ciphertext;
@@ -284,8 +290,64 @@ export class ChatStickers {
     }
   }
 
+  // Keep four reads in flight without making an entire group wait for its slowest member.
+  private async mapPack<T>(items:PackRequest[], read:(item:PackRequest)=>Promise<T>) {
+    const results: (T|null)[] = new Array(items.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < items.length) {
+        const index = next++;
+        try { results[index] = await read(items[index]!); }
+        catch (error) {
+          if (error instanceof UploadError && error.status === 404) results[index] = null;
+          else { next = items.length; throw error; }
+        }
+      }
+    };
+    const completed = await Promise.allSettled(Array.from({length:Math.min(items.length,4)},worker));
+    for (const task of completed) if (task.status === 'rejected') throw task.reason;
+    return results;
+  }
+
+  private async relayPackObjects(ctx: Context, claims: AccessClaims) {
+    await this.admitDownload(ctx, claims.sub, true);
+    if (this.activeReads >= 24) throw new UploadError(503, 'media_read_busy');
+    const { ciphertext } = await readJson(ctx);
+    if (typeof ciphertext !== 'string' || ciphertext.length > 4096) throw new UploadError(400, 'invalid_request');
+    let items: PackRequest[] | null;
+    try {
+      const packet = await this.chat.openFromDevice(claims.deviceId, Buffer.from(ciphertext, 'base64'));
+      items = parsePackRequests(JSON.parse(packet.payload.toString('utf8')), 'stickers.objects');
+    } catch { throw new UploadError(400, 'invalid_request'); }
+    if (!items) throw new UploadError(400, 'invalid_request');
+
+    // Multipart contains only the original storage envelopes. No grants, keys or paths.
+    if (this.activeReads >= 24) throw new UploadError(503, 'media_read_busy');
+    this.activeReads++;
+    try {
+      const parts = new FormData();
+      const objects = await this.mapPack(items,async ([id,variant])=>{
+        const row = await this.packs.download(id, variant);
+        if (row.info.size > MAX_PACK_OBJECT_BYTES) throw new UploadError(413, 'media_too_large');
+        return row.bytes;
+      });
+      for (const [index,bytes] of objects.entries()) {
+        if (bytes) parts.append(String(index), new Blob([Uint8Array.from(bytes)], {type:'application/octet-stream'}), 'object');
+      }
+      const response = new Response(parts);
+      ctx.body = Buffer.from(await response.arrayBuffer());
+      ctx.set('Content-Type', response.headers.get('content-type')!);
+      ctx.set('X-Content-Type-Options', 'nosniff');
+    } finally { this.activeReads--; }
+  }
+
+  private async download(account: string, id: string, variant: Variant) {
+    if (packAsset.test(id)) return this.packs.download(id, variant);
+    const row = await this.authorizeSticker(account, id);
+    return { ...row, info: row.descriptor.variants[variant] };
+  }
+
   private async authorizeSticker(accountId: string, stickerId: string): Promise<Location> {
-    if (packAsset.test(stickerId)) return this.packs.location(stickerId);
     const [rows] = await this.pool.execute(
       'SELECT s.backend_id, s.key_prefix, s.descriptor FROM stickers s JOIN users u ON u.account_id = s.owner_id ' +
       "WHERE s.sticker_id = UUID_TO_BIN(?) AND s.owner_id = UUID_TO_BIN(?) AND s.ready = TRUE AND u.status = 'active' LIMIT 1",
@@ -298,20 +360,35 @@ export class ChatStickers {
     return row;
   }
 
-  private async downloadTicket(claims: AccessClaims, stickerId: string, variant: Variant, row: Location): Promise<string> {
+  async packTickets(address: string, account: string, device: string, items: PackRequest[]): Promise<PackTicketResult> {
+    const allowance = await this.admission.mediaDownload(address,account,false);
+    if (!allowance.allowed) return {retryAfter:allowance.retryAfterSeconds ?? 1};
+    if (this.activeReads >= 24) return {retryAfter:1};
+    this.activeReads++;
+    try {
+      const tickets = await this.mapPack(items,async ([id,variant]) =>
+        this.downloadTicket(device,id,variant,await this.packs.download(id,variant)));
+      return {tickets};
+    } catch (error) {
+      if (error instanceof UploadError && error.status === 503) return {retryAfter:1};
+      throw error;
+    } finally { this.activeReads--; }
+  }
+
+  private async downloadTicket(deviceId: string, stickerId: string, variant: Variant, row: Awaited<ReturnType<ChatStickers['download']>>): Promise<StickerDownloadTicket> {
     const objectKey = keyFor(row.key_prefix, variant);
-    const info = row.descriptor.variants[variant];
+    const info = row.info;
     const directUrl = downloadPreference(this.downloadMode) === 'direct'
       ? await this.storage.signDownload(row.backend_id, objectKey).catch(() => null) : null;
     const key = openVariant(this.key, 'sticker-key/' + stickerId, Buffer.from(row.descriptor.key!, 'base64'));
     try {
       const ticket: StickerDownloadTicket = {
         sticker_id: stickerId, variant, key: key.toString('base64'), object_key: objectKey,
-        ...mediaCacheTag(claims.deviceId, variant, row.descriptor),
+        ...mediaCacheTag(deviceId, variant, row.descriptor),
         mime: variant === 'original' ? row.descriptor.attachment.mime : 'image/webp',
         size: info.size, sha256: info.sha256, direct_url: directUrl,
       };
-      return await this.chat.sealForDevice(claims.deviceId, Buffer.from(JSON.stringify(ticket)));
+      return ticket;
     } finally { key.fill(0); }
   }
 
@@ -662,8 +739,8 @@ export class ChatStickers {
     await this.ensureCanMaterialize(ctx, claims, conversationId);
     this.activeUploads++;
     try {
-      const row = packAsset.test(stickerId) ? await this.packs.location(stickerId, claims.sub)
-        : await this.authorizeSticker(claims.sub, stickerId);
+      const pack = packAsset.test(stickerId) ? await this.packs.location(stickerId, claims.sub) : undefined;
+      const row = pack ?? await this.authorizeSticker(claims.sub, stickerId);
       const descriptor = row.descriptor;
       if (!descriptor.key || !descriptor.ready) throw new UploadError(404, 'not_found');
       const now = Date.now();
@@ -693,7 +770,8 @@ export class ChatStickers {
         for (const variant of variants) {
           const info = descriptor.variants[variant];
           const oldKey = keyFor(row.key_prefix, variant);
-          const ciphertext = await this.storage.get(row.backend_id, oldKey, info.size, info.sha256);
+          const ciphertext = pack ? pack.objects[variant]
+            : await this.storage.get(info.backend ?? row.backend_id, oldKey, info.size, info.sha256);
           if (!ciphertext) throw new UploadError(404, 'not_found');
           plain[variant] = openVariant(stickerKey, oldKey, ciphertext);
         }

@@ -129,6 +129,10 @@ test('schema source is replayable and supports registration transactions', async
     await apply();
     assert.match(await apply(), /applied=0 /);
     const business = pools[0]!;
+    const adminPlan = await communityCommand(business);
+    assert.ok(adminPlan.tables.some(row=>row.name==='message_reactions' && row.exists));
+    assert.ok(!adminPlan.tables.some(row=>row.name==='messages'));
+    assert.deepEqual(adminPlan.actions,[]);
     const code = 'schema-' + randomUUID();
     const digest = createHash('sha256').update(code).digest();
     await business.execute('INSERT INTO invitations (invitation_id, code_digest, max_uses, used_count, expires_at, revoked_at, created_by) VALUES (UUID_TO_BIN(?), ?, 1, 0, NULL, NULL, UUID_TO_BIN(?))', [randomUUID(), digest, randomUUID()]);
@@ -1318,6 +1322,56 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(decode(rich!).attachment.outline,item.outline);
           const summary = (await store.conversationFor(peer, conversationId))!.last_message;
           assert.deepEqual(summary?.covers, [{ id: media.id, offset: 0, alt: item.lottie.alt, outline: item.outline }]);
+          const seq = history[0]!.seq;
+          const packStore = stickers.packs;
+          const set = (account:string, sticker:string | null, previous=0) => store.reactions.execute(account,{
+            action:'reaction.set',conversation_id:conversationId,seq,previous,sticker,
+          },packStore);
+          const list = async (account:string) => (await store.reactions.execute(account,{
+            action:'reaction.list',conversation_id:conversationId,seqs:[seq],
+          },packStore)).reactions;
+          const seen = async (version:number) => (await store.reactions.execute(peer,{
+            action:'reaction.seen',conversation_id:conversationId,seen:[[seq,version]],
+          },packStore)).reactions[0]!.seen;
+          const originalMessage = async () => (await business.execute(
+            'SELECT body_ciphertext, created_at, search_indexed FROM messages WHERE conversation_id=UUID_TO_BIN(?) AND seq=?',
+            [conversationId,seq]))[0];
+          const beforeReaction = await originalMessage();
+          const around = item.reaction!.around;
+          const effect = await openUpload<StickerDownloadTicket>(await request(EP.stickers.download(around,'original'),owner));
+          assert.equal(effect.mime,'application/x-tgsticker');
+          const bytes = await decodeImage(await request(EP.stickers.object(around,'original'),owner),effect);
+          assert.equal('pack-'+createHash('sha256').update(bytes).digest('hex'),around);
+          assert.equal((await request(EP.stickers.download(around,'preview'),owner)).status,404);
+          assert.equal((await postJson(EP.stickers.materialize(around),{conversation_id:conversationId})).status,404);
+          await assert.rejects(set(outsider,item.id),/not_a_member/);
+          await assert.rejects(set(peer,item.id),/reaction_unavailable/);
+          await assert.rejects(set(owner,around),/reaction_unavailable/);
+          const concurrent = await Promise.all([set(owner,item.id),set(owner,item.id)]);
+          assert.equal(concurrent.filter(result=>result.changed).length,1);
+          assert.equal((await list(owner))[0]!.groups[0]!.chosen,true);
+          const [sealed] = await business.execute(
+            'SELECT choice FROM message_reactions WHERE conversation_id=UUID_TO_BIN(?) AND seq=?',[conversationId,seq]);
+          assert.equal((sealed as {choice:Buffer}[])[0]!.choice.includes(item.id),false);
+          assert.deepEqual(await list(outsider),[]);
+          const state = (await list(peer))[0]!;
+          assert.equal(state.groups[0]!.chosen,false);
+          assert.equal(state.groups[0]!.latest,1);
+          assert.deepEqual(state.groups[0]!.actors,[owner]);
+          assert.equal(await seen(Number.MAX_SAFE_INTEGER),0);
+          assert.equal(await seen(1),1);
+          assert.equal((await set(owner,null,1)).reactions[0]!.groups.length,0);
+          await assert.rejects(set(owner,item.id,1),/reaction_changed/);
+          assert.equal((await set(owner,item.id,2)).reactions[0]!.mine,3);
+          assert.equal(await seen(1),1);
+          assert.equal((await list(peer))[0]!.groups[0]!.latest,3);
+          const hidden = {conversationId,accountId:peer,seqs:[seq]};
+          await store.deleteMessages({...hidden,now:Date.now()});
+          assert.deepEqual(await list(peer),[]);
+          await store.restoreMessages(hidden);
+          assert.equal((await list(peer))[0]!.groups[0]!.count,1);
+          assert.deepEqual(await originalMessage(),beforeReaction);
+          assert.deepEqual((await store.conversationFor(peer,conversationId))!.last_message,summary);
           const copy = await openUpload<ImageAttachment>(await send());
           assert.notEqual(copy.id,media.id);
           assert.deepEqual(copy.lottie,item.lottie);
@@ -1338,6 +1392,12 @@ test('schema source is replayable and supports registration transactions', async
           assert.deepEqual((await change('remove')).archived,[]);
           const sent = await downloadTicket(media.id,'original');
           assert.deepEqual(await decodeImage(await request(EP.media.object(media.id,'original'),peer),sent),tgs);
+          assert.equal((await list(peer))[0]!.groups[0]!.sticker.id,item.id);
+          await store.recall({conversationId,senderAccountId:owner,senderDeviceId:credentials.get(owner)!.deviceId,seq,now:Date.now()});
+          assert.deepEqual(await list(peer),[]);
+          const [remaining] = await business.execute(
+            'SELECT seq FROM message_reactions WHERE conversation_id=UUID_TO_BIN(?) AND seq=?',[conversationId,seq]);
+          assert.deepEqual(remaining,[]);
           assert.equal((await request(EP.media.download(media.id,'original'),outsider)).status,404);
         } finally {
           await stickers.close();
@@ -2585,7 +2645,7 @@ test('schema source is replayable and supports registration transactions', async
           assert.match(JSON.stringify(records),/at crashServer \(server\.js:1:/);
           assert.ok(!JSON.stringify(records).includes(traceSecret));
           assert.ok((await store.plugins.publicCatalog()).items.some(item => item.bundle.id === 'fixture.formui'));
-          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 315_000 }, browserTest =>
+          await mediaTest.test('browser keeps geometry stable and locates a quote across 68 pages', { timeout: 360_000 }, browserTest =>
             verifyChatBrowser(browserTest, { catalog, presence: new RedisPresence(redis, 'browser:' + randomUUID() + ':'), upgradeHosted:async(reprompt=false)=>{
                 if(!reprompt)return publishHosted(true);
                 await formAdmin.change({id:hostedId,revision:(await formAdmin.read()).revision,action:'configure',

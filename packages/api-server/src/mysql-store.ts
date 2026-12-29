@@ -11,6 +11,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash, 
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { currentDeviceLogin } from './devices.ts';
 import { PluginHost } from './plugins/host.ts';
+import { MessageReactions } from './message-reactions.ts';
 import { readableBy } from './plugins/loader.ts';
 import { CloudSearch } from './search/cloud-search.ts';
 import { lockCloud, enforceCapacity, releaseMessage } from './media/cloud.ts';
@@ -108,6 +109,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return messageColumns + ', ' + extensionColumns + (this.anchorReady ? ', m.anchor_seq' : '');
   }
 
+  readonly reactions: MessageReactions;
   readonly directory: Directory;
   readonly options: AccountOptions;
 
@@ -118,6 +120,10 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     const cipher = {
       seal: (data: Buffer) => seal(this.bodyKey, data), open: (data: Buffer) => open(this.bodyKey, data),
     };
+    this.reactions = new MessageReactions(business, cipher, async (db, account, conversationId, writing) => {
+      await this.lockConversation(db, { conversationId, senderAccountId: account });
+      if (writing && !await this.hasAcceptedPeer(db, account, conversationId, true)) throw Error('not_friends');
+    });
     this.options = new AccountOptions(business, cipher);
     this.directory = new Directory(business, this.bodyKey, cipher, () => this.options.available.applications);
     this.mediaKey = deriveMediaKey(messageKey);
@@ -286,6 +292,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         [input.conversationId, input.seq]);
       if (this.search.ready) await connection.execute(
         'DELETE FROM search_terms WHERE conversation_id=UUID_TO_BIN(?) AND seq=?', [input.conversationId, input.seq]);
+      if (this.reactions.ready) await connection.execute(
+        'DELETE FROM message_reactions WHERE conversation_id=UUID_TO_BIN(?) AND seq=?', [input.conversationId, input.seq]);
       await releaseMessage(connection, input.conversationId, input.seq);
       // 撤回提示不落在时间线末尾：锚点指向被撤回的那一行，显示位置与原来的气泡相同。
       const system = await this.insertMessage(connection, { ...input, clientMsgId: randomUUID(), chatType: 'cloud', body: '' },

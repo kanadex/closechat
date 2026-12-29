@@ -6,7 +6,8 @@ import { openMediaResult } from '../secure-projection.ts';
 import { createStore, sessionStore, useStore } from '../stores.ts';
 
 const directory = createStore<{ value?: StickerDirectory; failed?: boolean; busy?: boolean }>({});
-const details = new Map<string, Promise<StickerPack>>();
+interface PackEntry { pending: Promise<StickerPack>; value?:StickerPack }
+const details = new Map<string, PackEntry>();
 let auth: Uint8Array | undefined;
 let controller: AbortController | undefined;
 let write: Promise<void> | undefined;
@@ -78,19 +79,24 @@ export function usePack(revision: string | undefined) {
     setPage(undefined);
     if (!revision || !key) return;
     let active = true;
-    const pending = details.get(revision) ?? openMediaResult<StickerPack>(api.packDetails(revision,scope.signal));
+    const entry:PackEntry = details.get(revision) ?? {
+      pending:openMediaResult<StickerPack>(api.packDetails(revision,scope.signal)),
+    };
     if (!details.has(revision) && details.size >= 12) details.delete(details.keys().next().value!);
-    details.set(revision,pending);
-    void pending.then(value => {
+    details.set(revision,entry);
+    if (entry.value) return;
+    void entry.pending.then(value => {
+      if (key === auth) entry.value = value;
       if (active && key === auth) setPage({revision,value});
     },() => {
-      if (details.get(revision) === pending) details.delete(revision);
+      if (details.get(revision) === entry) details.delete(revision);
       if (active && key === auth) setPage({revision});
     });
     return () => { active = false; };
   },[revision,key,attempt]);
   const current = page?.revision === revision ? page : undefined;
-  return { detail:current?.value, failed:!!current && !current.value, retry:()=>retry(n=>n+1) };
+  const detail = key && key === auth && revision ? details.get(revision)?.value ?? current?.value : undefined;
+  return { detail, failed:!!current && !detail, retry:()=>retry(n=>n+1) };
 }
 
 export async function changePack(input: StickerChange) {

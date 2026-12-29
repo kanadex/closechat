@@ -24,17 +24,6 @@ export function observePlayback(node:Element, play:(active:boolean)=>void) {
   };
 }
 
-// Wait for the actual Fluent surface motion. Never wait on looping descendants or use a fixed delay.
-export function afterSurfaceEnter(node:HTMLElement, ready:()=>void) {
-  let cancelled = false;
-  const frame = requestAnimationFrame(()=>{
-    const surface = node.closest('[data-input-popover], [data-pack-popover], .fui-DialogSurface');
-    const opening = surface?.getAnimations().filter(a=>a.playState==='running' && a.effect?.getTiming().iterations === 1);
-    if (!opening?.length) return ready();
-    void Promise.allSettled(opening.map(a=>a.finished)).then(()=>{ if (!cancelled) ready(); });
-  });
-  return () => { cancelled = true; cancelAnimationFrame(frame); };
-}
 // Playback follows the actual portal stack. An entering or exiting viewer is
 // still visible, so its own animation is never put on hold for a transition.
 export function usePlaybackSurface() {

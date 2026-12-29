@@ -3,7 +3,7 @@
 /* Runs the built chat page against the isolated MySQL, Redis and media fixture. */
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
-import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
@@ -13,6 +13,7 @@ import { preparePlugins } from './plugins.browser-fixture.ts';
 import { projectAvatar } from '@closechat/shared/projection';
 import type { PresenceStore } from '@closechat/ws-server/src/presence.ts';
 import { readCalendar } from '../src/activity/persistence.ts';
+import { MAX_PACK_OBJECTS } from '@closechat/shared/protocol';
 import { EP } from '@closechat/shared/endpoints';
 import { loginEvents } from '../src/devices.ts';
 import { ChatGateway } from '@closechat/ws-server/src/gateway.ts';
@@ -91,7 +92,18 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   let rejectHandshake=false;
   let lastTransport:import('node:stream').Duplex|undefined;
   const socketStarts = new Map<string, number>();
+  const packBatches: number[] = [];
+  const packReads = { tickets:new Map<string,string>(), relay:new Set<string>() };
   const gateway = new ChatGateway({
+    packTickets: async (address,owner,device,items) => {
+      packBatches.push(items.length);
+      const result = await fixture.stickers.packTickets(address,owner,device,items);
+      if (owner === sender.id && 'tickets' in result) {
+        for (const ticket of result.tickets) if (ticket) packReads.tickets.set(ticket.sticker_id+'/'+ticket.variant,ticket.sha256);
+      }
+      return result;
+    },
+    reactions: (owner, command) => store.reactions.execute(owner, command, fixture.stickers.packs),
     presence: fixture.presence,
     heartbeatMs:5000,logins:loginEvents(pool,store,async()=>{}), store, keys: store, auth: { async resolve(token, deviceId) {
     const claims = await authenticate(token);
@@ -145,7 +157,17 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
         ctx.status = 404;
         return true;
       }
-      return fixture.stickers.handle(ctx, claims, path, account => gateway.refreshStickers(account));
+      const handled = await fixture.stickers.handle(ctx, claims, path, account => gateway.refreshStickers(account));
+      if (path === EP.stickers.packObjects && ctx.status === 200 && claims.sub === sender.id) {
+        const parts = await new Response(ctx.body as Uint8Array<ArrayBuffer>, {
+          headers:{'content-type':ctx.response.get('content-type')},
+        }).formData();
+        for (let index = 0; index < MAX_PACK_OBJECTS; index++) {
+          const part = parts.get(String(index));
+          if (part instanceof Blob) packReads.relay.add(createHash('sha256').update(Buffer.from(await part.arrayBuffer())).digest('hex'));
+        }
+      }
+      return handled;
     },
     webRoot: fileURLToPath(new URL('../../frontend/dist', import.meta.url)),
     devPage: () => undefined,
@@ -2538,7 +2560,11 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   mark('full sticker library: settled flyout, bounded rows and independent preview and GIF requests');
   await verifyFullPicker(desktop, store, stickerGate);
   mark('pack installation, animated inline send and still quote');
-  await verifyPackPicker(desktop,stickerGate);
+  const observerPage = await login(receiver,320);
+  try {
+    await verifyPackPicker(desktop,stickerGate,observerPage,packReads,mark);
+    assert.ok(packBatches.some(size => size > 1), 'the live grid must batch device tickets');
+  } finally { await observerPage.context().close(); }
   // Revoke on the server only after the old client is actually ready to send.
   // Editable alone is insufficient while the shared socket catches up.
   await desktop.getByRole('textbox', { name: '输入消息' }).fill('非好友状态下不应发出');
@@ -3395,7 +3421,8 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
   await page.goto(base + path);
 }
 
-async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; message?:Promise<void> }) {
+async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; message?:Promise<void> }, peer:Page,
+  packReads:{tickets:Map<string,string>;relay:Set<string>}, mark:(label:string)=>void) {
   // A mounted player can still be paused or stuck on its poster. Sample only its pixels,
   // after the fade, without leaving the conversation or opening the full-screen viewer.
   async function expectMotion(button: import('playwright').Locator) {
@@ -3482,12 +3509,43 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
   assert.ok(sentId);
   const checkCache = (paths:string[],endpoint:typeof EP.media | typeof EP.stickers, id:string) => {
     for (const variant of ['original','preview'] as const) {
-      assert.ok(paths.includes(endpoint.download(id,variant)), 'each reference must obtain its own ticket');
+      const digest = packReads.tickets.get(id+'/'+variant);
+      assert.ok(paths.includes(endpoint.download(id,variant)) || (id.startsWith('pack-') && digest),
+        'each reference must obtain its own ticket');
+      if (digest) assert.ok(!packReads.relay.has(digest),'warm pack object was downloaded again');
       assert.ok(!paths.includes(endpoint.object(id,variant)), 'verified cache hit should not fetch the object: '+variant);
     }
   };
   page.off('request',record);
   checkCache(reads,EP.media,sentId);
+  mark('reaction selection, peer playback, retained bubble and cancellation');
+  const seq = await row.getAttribute('data-seq');
+  const observer = peer.locator('[data-message-history] [data-seq="'+seq+'"]');
+  await observer.locator('[data-message-bubble]').waitFor();
+  const retainedBubble = await row.locator('[data-message-bubble]').elementHandle();
+  const retainedSticker = await inline.elementHandle();
+  await row.hover();
+  await row.getByRole('button',{name:'更多消息操作'}).click();
+  const picker = page.locator('[data-reaction-picker]');
+  const reaction = picker.locator('[data-pack-tile]').first();
+  await reaction.locator('[data-motion-sticker="playing"]').waitFor();
+  const sticker = await reaction.getAttribute('data-pack-tile');
+  assert.ok(sticker);
+  const playback = page.locator('[data-reaction-motion="playing"] canvas').first().waitFor().then(()=>true,()=>false);
+  await reaction.click();
+  const chosen = row.locator('[data-reaction-id="'+sticker+'"][aria-pressed=true]:enabled');
+  const received = observer.locator('[data-reaction-id="'+sticker+'"][aria-pressed=false]');
+  await chosen.waitFor();
+  await received.waitFor();
+  assert.ok(await playback, 'local animation played during network confirmation');
+  await received.locator('[data-reaction-avatars] .fui-Avatar').waitFor();
+  await page.locator('[data-reaction-motion]').waitFor({state:'detached'});
+  assert.ok(await retainedBubble.evaluate(node=>node.isConnected));
+  assert.ok(await retainedSticker.evaluate(node=>node.isConnected));
+  await chosen.click();
+  await received.waitFor({state:'detached'});
+  await row.locator('[data-reaction-id]').waitFor({state:'detached'});
+  mark('animated viewer, quote, narrow panel and paired sticker acknowledgement');
   await inline.click();
   const viewer = page.getByRole('dialog',{name:'动画表情'});
   const animation = viewer.locator(motion);
@@ -3568,6 +3626,10 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
   const sentStickers = pair.getByRole('button',{name:'查看贴纸 😀'});
   await expectMotion(sentStickers.first());
   await expectMotion(sentStickers.nth(1));
+  assert.ok(packReads.relay.size > 0,'cold pack objects must exercise the authenticated relay');
+  mark('new page obtains device tickets and reuses verified pack objects');
+  packReads.tickets.clear();
+  packReads.relay.clear();
   // A fresh page has no decoded tiles or shared media scheduler from the chat.
   const settings = await page.context().newPage();
   reads.length = 0;

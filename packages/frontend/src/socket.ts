@@ -17,6 +17,7 @@ export interface SocketStatus {
   problem: string;
   /** True after the first sync.response; sending waits for it. */
   synced: boolean;
+  packTickets?: boolean;
 }
 
 export const socketStore = createStore<SocketStatus>({ state: 'idle', attempt: 0, problem: '', synced: false });
@@ -57,6 +58,7 @@ export class ChatSocket {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private synced = false;
+  private packTickets = false;
 
   constructor(options: ChatSocketOptions) {
     this.options = options;
@@ -103,6 +105,14 @@ export class ChatSocket {
       conversation_id: conversationId, chat_type: 'cloud', ciphertext,
     }));
     return clientMsgId;
+  }
+
+  packBatch(items: import('@closechat/shared/protocol').PackRequest[], id: string) {
+    this.sendSealed(id,{action:'stickers.tickets',items},ciphertext=>({type:'stickers.tickets',request_id:id,ciphertext}));
+  }
+
+  reaction(command: import('@closechat/shared/protocol').ReactionCommand, id: string) {
+    this.sendSealed(id, command, ciphertext => ({ type: 'message.reaction', request_id: id, ciphertext }));
   }
 
   recall(conversationId: string, seq: number, id = randomUuid()): string {
@@ -195,7 +205,7 @@ export class ChatSocket {
   }
 
   private setState(state: SocketState, problem = ''): void {
-    this.options.status({ state, attempt: this.attempt, problem, synced: state === 'ready' && this.synced });
+    this.options.status({ state, attempt: this.attempt, problem, synced: state === 'ready' && this.synced, packTickets:this.packTickets });
   }
 
   private connectingAt = 0;
@@ -264,6 +274,7 @@ export class ChatSocket {
       };
       this.authenticatedAt = performance.now();
       this.wire = wire;
+      this.packTickets = frame.pack_tickets === true;
       this.lastPong = Date.now();
       // Keep the handshake deadline until the first sync response.
       this.setState('ready');

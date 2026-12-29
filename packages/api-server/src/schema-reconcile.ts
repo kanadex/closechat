@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import type { PoolConnection } from 'mysql2/promise';
 import type { DatabaseClient } from './database.ts';
-import { communityTables, chatMessageExtensionColumns, type TableDefinition } from './schema.ts';
+import { communityTables, reactionTables, chatMessageExtensionColumns, type TableDefinition } from './schema.ts';
 
 export interface ColumnState { type: string; required: boolean }
 export interface TableState {
@@ -127,6 +127,23 @@ export async function executeSchemaActions(actions: readonly SchemaAction[], exe
   return actions.length;
 }
 
+export function reactionsReady(snapshot: Snapshot) {
+  const plan = planSchema('mysql',reactionTables,snapshot);
+  return !plan.actions.length && !plan.blockers.length;
+}
+
+export function communityPlan(snapshot: Snapshot) {
+  // Before an initial installation the self-contained extensions can already
+  // be provisioned. Foreign keys require both business tables to be visible.
+  const installed = snapshot.has('users') || snapshot.has('messages') || snapshot.has('conversation_members') || snapshot.has('message_reactions');
+  const definitions = installed ? [...communityTables,...reactionTables] : communityTables;
+  const plan = planSchema('mysql',definitions,snapshot);
+  if (installed && (!snapshot.has('messages') || !snapshot.has('conversation_members'))) {
+    plan.blockers.push('message_reactions: 无法核对消息和会话成员表，请先运行 db:plan');
+  }
+  return {definitions,plan};
+}
+
 export async function communityCommand(pool: import('mysql2/promise').Pool, expected?: string):
 Promise<import('@closechat/shared/admin').CommunityPlan> {
   const db = await pool.getConnection();
@@ -143,8 +160,8 @@ Promise<import('@closechat/shared/admin').CommunityPlan> {
     }
     const inspect = async () => {
       const snapshot = await readMySqlSchema(db,name);
-      const plan = planSchema('mysql',communityTables,snapshot);
-      const tables = communityTables.map(table => {
+      const {definitions,plan} = communityPlan(snapshot);
+      const tables = definitions.map(table => {
         const live = snapshot.get(table.name);
         const columns = Object.entries(table.columns).map(([name,definition]) => {
           const found = live?.columns.get(name);
@@ -152,7 +169,7 @@ Promise<import('@closechat/shared/admin').CommunityPlan> {
         });
         return { name:table.name,exists:!!live,columns,constraints:table.constraints };
       });
-      const digest = planDigest({ role:'business', name, tables:communityTables, plan });
+      const digest = planDigest({ role:'business', name, tables:definitions, plan });
       const target = [digest.slice(0,8),digest.slice(8,12),digest.slice(12,16),digest.slice(16,20),digest.slice(20,32)].join('-');
       return { ...plan, digest, target, applied:0, tables, checkedAt:Date.now() };
     };
@@ -214,6 +231,10 @@ export function isPendingSearch(action: SchemaAction): boolean {
     || action.sql.startsWith('CREATE INDEX `messages_search_backlog` ON `messages` '));
 }
 
+export function isPendingReactions(action: SchemaAction): boolean {
+  return action.table === 'message_reactions' && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
+}
+
 export function isPendingSeen(action: SchemaAction): boolean {
   return action.table === 'message_seen' && action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
 }
@@ -255,7 +276,7 @@ export function isPendingCommunity(action: SchemaAction): boolean {
 
 export function isPendingChatMessageExtension(action: SchemaAction): boolean {
   if (isPendingPacks(action) || isPendingCommunity(action)) return true;
-  if (isPendingSeen(action)) return true;
+  if (isPendingSeen(action) || isPendingReactions(action)) return true;
   if (isDeferredStickerSetting(action) || isPendingPlugin(action) || isPendingSearch(action) || isDeferredCloudAction(action)) return true;
   if (action.table === 'media_objects') return action.sql.startsWith('CREATE TABLE IF NOT EXISTS ');
   if (action.table !== 'messages') return false;

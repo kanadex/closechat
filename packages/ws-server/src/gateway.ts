@@ -9,7 +9,7 @@ import type { Duplex } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { localDayStart } from '@closechat/shared/time-format';
 import {
-  parseClientFrame, parseSendMessageBody, PROTOCOL_VERSION, validView, type SyncCheckpoint,
+  parseClientFrame, parsePackRequests, type PackRequest, type PackTicketResult, parseReaction, type ReactionCommand, type ReactionSnapshot, parseSendMessageBody, PROTOCOL_VERSION, validView, type SyncCheckpoint,
   type ClientFrame, type ConversationState, type DeliveredMessage, type DeviceCiphertext, type ErrorCode, type FriendState,
   type Presence, type ServerFrame,
 } from '@closechat/shared/protocol';
@@ -25,6 +25,9 @@ export interface Authenticator {
 export interface GatewayOptions {
   diagnostics?: Pick<import('@closechat/shared/sentry').SentryReporter,'fault'|'trace'>;
   store: MessageStore;
+  packTickets?: (address: string, account: string, device: string, items: PackRequest[]) => Promise<PackTicketResult>;
+  reactions?: (account: string, command: ReactionCommand) => Promise<{ reactions: ReactionSnapshot[]; changed: boolean }>;
+  notifyReactions?: (account: string) => Promise<void>;
   keys: DeviceKeyStore;
   auth: Authenticator;
   logins?:{
@@ -43,6 +46,7 @@ export interface GatewayOptions {
 }
 
 interface Session {
+  packReads?: number;
   inlineStickers: boolean;
   accountId: string;
   deviceId: string;
@@ -217,6 +221,27 @@ export class ChatGateway {
       case 'message.send':
         await this.onSend(session, frame);
         return;
+      case 'stickers.tickets': {
+        const items = parsePackRequests(await this.openAction(session,frame.ciphertext));
+        const issue = this.options.packTickets;
+        if (!items || !issue) return this.fail(socket,'invalid_frame',frame.request_id,'Invalid pack ticket request');
+        if ((session.packReads ?? 0) >= 2) return this.fail(socket,'rate_limited',frame.request_id,'Too many batches');
+        session.packReads = (session.packReads ?? 0)+1;
+        // Verify wire order above, then release the socket queue while storage prepares objects.
+        const {accountId,deviceId} = session;
+        void issue(request.socket.remoteAddress ?? '127.0.0.1',accountId,deviceId,items).then(async result => {
+          if (this.byDevice.get(deviceId)!==session || !await this.authorizedRecipient(session)) return;
+          const data = await this.sealValue(deviceId,{account:accountId,request_id:frame.request_id,...result});
+          if (this.byDevice.get(deviceId)===session) this.send(socket,{type:'stickers.tickets.result',request_id:frame.request_id,data});
+        }).catch(error => {
+          this.options.diagnostics?.fault('websocket',error);
+          this.fail(socket,'internal',frame.request_id,'Pack ticket projection failed');
+        }).finally(()=>{ session.packReads = (session.packReads ?? 1) - 1; });
+        return;
+      }
+      case 'message.reaction':
+        await this.onReaction(session, frame);
+        return;
       case 'message.recall':
         await this.onRecall(session, frame);
         return;
@@ -346,6 +371,7 @@ export class ChatGateway {
     this.send(socket, {
       type: 'connection.ready', request_id: frame.request_id, session_id: session.wireId.toString(),
       device_id: frame.device_id, server_salt: session.salt.toString(),
+      ...(this.options.packTickets && {pack_tickets:true}),
       protocol: PROTOCOL_VERSION,
     });
     await this.presence.markOnline(session.accountId, session.deviceId).catch(() => undefined);
@@ -573,6 +599,59 @@ export class ChatGateway {
       return JSON.parse(payload.toString('utf8')) as unknown;
     } catch {
       return null;
+    }
+  }
+
+  async refreshReactions(account?: string) {
+    await Promise.all([...this.sessions.values()].filter(s => !account || account === s.accountId)
+      .map(s => this.reactionPacket(s, { account: s.accountId, refresh: true })));
+  }
+
+  private async reactionPacket(session: Session, value: unknown, id?: string) {
+    try {
+      const data = await this.sealValue(session.deviceId, value);
+      if (this.byDevice.get(session.deviceId) === session && await this.authorizedRecipient(session))
+        this.send(session.socket, { type: 'message.reaction.changed', ...(id ? { request_id: id } : {}), data });
+    } catch {
+      if (id) this.fail(session.socket, 'internal', id, 'Reaction projection failed');
+      session.socket.close(1013, 'snapshot_unavailable');
+    }
+  }
+
+  private async onReaction(session: Session, frame: Extract<ClientFrame, { type: 'message.reaction' }>) {
+    const run = this.options.reactions;
+    const command = parseReaction(await this.openAction(session, frame.ciphertext));
+    if (!command) return this.fail(session.socket, 'invalid_frame', frame.request_id, 'Invalid reaction request');
+    if (!run) return this.fail(session.socket, 'message_upgrade_pending', frame.request_id, 'Reactions unavailable');
+    const conversation_id = command.conversation_id;
+    const account = session.accountId;
+    try {
+      const { reactions, changed } = await run(account, command);
+      if (!changed || command.action === 'reaction.list') {
+        return this.reactionPacket(session, { account, conversation_id, reactions }, frame.request_id);
+      }
+      const recipients = command.action === 'reaction.set'
+        ? await this.options.store.participants(conversation_id) : [account];
+      await Promise.all(recipients.map(async viewer => {
+        const devices = [...this.socketsOf(viewer)];
+        await this.options.notifyReactions?.(viewer);
+        if (!devices.length) return;
+        try {
+          const visible = viewer === account ? reactions : (await run(viewer, {
+            action: 'reaction.list', conversation_id, seqs: command.action === 'reaction.set' ? [command.seq] : reactions.map(row => row.seq),
+          })).reactions;
+          if (!visible.length && viewer !== account) return;
+          await Promise.all(devices.map(device => this.reactionPacket(device,
+            { account: viewer, conversation_id, reactions: visible }, device === session ? frame.request_id : undefined)));
+        } catch {
+          await this.refreshReactions(viewer);
+        }
+      }));
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      const known = ['not_a_member', 'not_friends', 'secret_unsupported', 'reaction_unavailable', 'reaction_changed', 'message_upgrade_pending'];
+      if (!known.includes(code)) this.options.diagnostics?.fault('websocket', error);
+      this.fail(session.socket, known.includes(code) ? code as ErrorCode : 'internal', frame.request_id, 'Reaction request failed');
     }
   }
 

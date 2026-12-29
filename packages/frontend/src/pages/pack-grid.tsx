@@ -1,9 +1,8 @@
 /** A pack can have many sections. Scroll only the grid, keeping the search and section strip reachable. */
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { PickerSearch } from './picker-search.tsx';
 import type { PackSticker, StickerPackSummary } from '@closechat/shared/protocol';
-import { afterSurfaceEnter } from '../media/playback.ts';
 import { PackTile } from '../media/sticker-assets.tsx';
 import { usePack } from '../media/sticker-library.ts';
 import { sessionStore, useStore } from '../stores.ts';
@@ -52,7 +51,8 @@ function rowObserver(root:Element) {
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
-      rows.get(entry.target)?.();
+      const admit = rows.get(entry.target);
+      if (admit) startTransition(admit);
       observer.unobserve(entry.target);
       rows.delete(entry.target);
     }
@@ -68,20 +68,21 @@ function rowObserver(root:Element) {
 }
 type Rows = ReturnType<typeof rowObserver>;
 
-function useGridRows(root:React.RefObject<HTMLDivElement>, revision?:string) {
+export function useGridRows(root:React.RefObject<HTMLDivElement>, revision?:string) {
   const [rows,setRows] = useState<Rows>();
   useLayoutEffect(()=>{
     const node = root.current;
     if (!node || !revision) return;
     const observer = rowObserver(node);
-    const cancel = afterSurfaceEnter(node,()=>setRows(observer));
-    return () => { cancel(); observer.disconnect(); };
+    setRows(observer);
+    return () => observer.disconnect();
   },[root,revision]);
   return rows;
 }
 
-const StickerRow = memo(function StickerRow({items,rows,disabled,choose}:{
-  items:PackSticker[]; rows:Rows|undefined; disabled:boolean; choose:Choose;
+export const StickerRow = memo(function StickerRow({items,rows,disabled,choose,rowClass,chosen}:{
+  items:PackSticker[]; rows:Rows|undefined; disabled:boolean; rowClass?:string; chosen?:string | undefined;
+  choose:(item:PackSticker,preview:Blob,source:HTMLButtonElement)=>void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [admitted,admit] = useState(false);
@@ -90,11 +91,12 @@ const StickerRow = memo(function StickerRow({items,rows,disabled,choose}:{
     if (admitted || !rows) return;
     return rows.mount(ref.current!,()=>admit(true));
   },[admitted,rows]);
-  return <div ref={ref} className={s.grid}>
-    {admitted ? items.map(item=><PackTile key={item.id} item={item} disabled={disabled} choose={choose}/>)
+  return <div ref={ref} data-pack-row className={rowClass ?? s.grid}>
+    {admitted ? items.map(item=><PackTile key={item.id} item={item} disabled={disabled} choose={choose}
+        {...(rowClass && {pressed:chosen===item.id})}/>)
       : <span aria-hidden className={s.placeholder}/>}
   </div>;
-},(a,b)=>a.rows===b.rows && a.disabled===b.disabled && a.choose===b.choose
+},(a,b)=>a.rowClass===b.rowClass && a.chosen===b.chosen && a.rows===b.rows && a.disabled===b.disabled && a.choose===b.choose
   && a.items.length===b.items.length && a.items.every((item,i)=>b.items[i]===item));
 
 export function PackGrid({ pack, disabled, choose, panel = false }: {

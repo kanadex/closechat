@@ -24,7 +24,7 @@ export const stagedLifetimeMs = 60 * 60 * 1000;
 export const uploadPattern = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 export const variants = ['original', 'preview'] as const;
 export type Variant = typeof variants[number];
-type VariantInfo = { size: number; sha256: string; uploadId?: string };
+type VariantInfo = { size: number; sha256: string; backend?: string; uploadId?: string };
 export interface Descriptor {
   attachment: ImageAttachment;
   variants: Record<Variant, VariantInfo>;
@@ -45,7 +45,7 @@ export function fingerprint(bytes: Buffer) {
 }
 
 // 物化后的 GIF 有独立的文件密钥。只有两张有效设备票据才能确认跨对象的原图相同。
-export function gifCacheTag(deviceId: string, variant: Variant, descriptor: Descriptor) {
+export function gifCacheTag(deviceId: string, variant: Variant, descriptor: Pick<Descriptor, 'attachment' | 'digest' | 'previewDigest'>) {
   if (variant !== 'original' || descriptor.attachment.mime !== 'image/gif' ||
       !descriptor.digest || !/^[a-f0-9]{64}$/.test(descriptor.digest)) return {};
   const tag = createHash('sha256').update('closechat.gif.v1\0').update(deviceId).update('\0').update(descriptor.digest).digest('hex');
@@ -53,7 +53,7 @@ export function gifCacheTag(deviceId: string, variant: Variant, descriptor: Desc
 }
 // A pack and a sent message have different envelopes. Identify equal contents
 // per device and per variant. Covers of identical animations may differ.
-export function mediaCacheTag(deviceId: string, variant: Variant, descriptor: Descriptor) {
+export function mediaCacheTag(deviceId: string, variant: Variant, descriptor: Pick<Descriptor, 'attachment' | 'digest' | 'previewDigest'>) {
   if (descriptor.attachment.mime !== 'application/x-tgsticker') return gifCacheTag(deviceId, variant, descriptor);
   const digest = variant === 'original' ? descriptor.digest : descriptor.previewDigest;
   if (!digest || !/^[a-f0-9]{64}$/.test(digest)) return {};

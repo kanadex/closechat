@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTOCOL_VERSION, parseClientFrame, parseSendMessageBody } from '../../packages/shared/src/protocol.ts';
+import { PROTOCOL_VERSION, parseReaction, parseClientFrame, parseSendMessageBody } from '../../packages/shared/src/protocol.ts';
 
 test('known client frames parse and unknown shapes are refused', () => {
   assert.ok(parseClientFrame({ type: 'ping', nonce: 'n' }));
@@ -43,4 +43,24 @@ test('inline media preserves ordered UTF-16 positions and rejects malformed plac
     assert.equal(parseSendMessageBody({ text, inline_media }), null);
   }
   assert.equal(parseSendMessageBody({ text, media_id: first, inline_media: [two] }), null);
+});
+test('reaction packets expose only the request id and bound targets after opening', () => {
+  const frame = {type:'message.reaction',request_id:'request',ciphertext:'AAAA'};
+  assert.ok(parseClientFrame(frame));
+  assert.equal(parseClientFrame({...frame,seq:42}),null);
+  assert.equal(parseClientFrame({...frame,ciphertext:'x'.repeat(8193)}),null);
+  const conversation_id='12345678-1234-1234-1234-123456789abc';
+  const set={conversation_id,action:'reaction.set',seq:42,previous:0,sticker:'pack-'+'a'.repeat(64)};
+  assert.deepEqual(parseReaction(set),set);
+  assert.ok(parseReaction({...set,sticker:null}));
+  for (const bad of [{seq:0},{previous:-1},{sticker:'unknown'},{conversation_id:'x'}]) {
+    assert.equal(parseReaction({...set,...bad}),null);
+  }
+  for (const seqs of [[],[0],[1,1],Array.from({length:51},(_,i)=>i+1)]) {
+    assert.equal(parseReaction({conversation_id,action:'reaction.list',seqs}),null);
+  }
+  for (const seen of [[],[[1,0]],[[1,2],[1,3]],[[1,1.5]],[[1]],[[0,1]]]) {
+    assert.equal(parseReaction({conversation_id,action:'reaction.seen',seen}),null);
+  }
+  assert.ok(parseReaction({conversation_id,action:'reaction.seen',seen:[[1,2]]}));
 });

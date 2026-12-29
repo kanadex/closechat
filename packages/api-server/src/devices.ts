@@ -135,7 +135,7 @@ const validId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 // Redis only transports invalidation hints. Authorization is always re-read
 // from SQL and the application frame is independently sealed for each recipient.
 export function deviceBus(redis:Redis,prefix:string,receive?:(account:string)=>Promise<void>,
-  topic: 'devices.changed' | 'stickers.changed' | 'directory.changed' = 'devices.changed'){
+  topic: 'devices.changed' | 'stickers.changed' | 'message.reaction.changed' | 'directory.changed' = 'devices.changed'){
   const channel=prefix+topic,node=randomUUID();
   let subscriber:Redis|undefined;
   return {

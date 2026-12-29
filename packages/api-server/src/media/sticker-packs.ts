@@ -2,15 +2,15 @@
 import { hkdfSync } from 'node:crypto';
 import { join } from 'node:path';
 import type { Pool, PoolConnection } from 'mysql2/promise';
-import { MAX_STICKER_PACKS, type StickerLibrary, type StickerDirectory } from '@closechat/shared/protocol';
+import { MAX_STICKER_PACKS, type StickerLibrary, type StickerDirectory, type ImageAttachment } from '@closechat/shared/protocol';
 import { workspaceRoot } from '../config.ts';
-import { loadPacks, hash, packId, type PackAsset } from './sticker-archive.ts';
+import { loadPacks, hash, packId } from './sticker-archive.ts';
 import { UploadError, fingerprint, sealVariant, openVariant, keyFor, type Descriptor, type Variant } from './images.ts';
 import type { MediaStorage } from './storage.ts';
 
 const empty = (): StickerLibrary => ({ installed: [], archived: [], large: true, dynamic: true });
 
-async function read(db: Pool | PoolConnection, owner: string, lock = false): Promise<StickerLibrary> {
+async function readPackLibrary(db: Pool | PoolConnection, owner: string, lock = false): Promise<StickerLibrary> {
   const [rows] = await db.execute('SELECT library FROM sticker_pack_libraries WHERE owner_id = UUID_TO_BIN(?)'
     + (lock ? ' FOR UPDATE' : ''), [owner]);
   const value = (rows as {library: string | StickerLibrary}[])[0]?.library;
@@ -43,7 +43,7 @@ export function updateLibrary(previous: StickerLibrary, change: Record<string,un
 
 export async function promotePacks(db: PoolConnection, owner: string, used: string[]) {
   if (!used.length) return false;
-  const current = await read(db, owner, true);
+  const current = await readPackLibrary(db, owner, true);
   if (!current.dynamic) return false;
   const next = [...new Set([...used.reverse().filter(id => current.installed.includes(id)), ...current.installed])];
   if (next.every((id,i) => current.installed[i] === id)) return false;
@@ -66,7 +66,6 @@ export class StickerPacks {
     this.key = key;
   }
 
-  private readonly staged = new Map<string,Promise<{backend_id:string;key_prefix:string;descriptor:Descriptor}>>();
   private invalid = false;
 
   warm() {
@@ -83,7 +82,7 @@ export class StickerPacks {
 
   async list(owner: string): Promise<StickerDirectory> {
     const packs = [...this.packs.catalog.values()];
-    return { packs, ...await read(this.pool,owner) };
+    return { packs, ...await readPackLibrary(this.pool,owner) };
   }
 
   detail(revision: string) {
@@ -99,7 +98,7 @@ export class StickerPacks {
       await db.beginTransaction();
       await db.execute('INSERT INTO sticker_pack_libraries (owner_id, library) VALUES (UUID_TO_BIN(?), ?) '
         + 'ON DUPLICATE KEY UPDATE owner_id=owner_id', [owner,JSON.stringify(empty())]);
-      const current = await read(db,owner,true);
+      const current = await readPackLibrary(db,owner,true);
       const next = updateLibrary(current,input,id => catalog.has(id));
       await save(db,owner,next);
       await db.commit();
@@ -110,40 +109,46 @@ export class StickerPacks {
     } finally { db.release(); }
   }
 
-  // The original archive never leaves the server. Stage each immutable pair once in the local media backend.
-  // The public content hash alone cannot be used to derive a file key.
-  async location(id: string, sendingOwner?: string) {
-    const item = this.packs.assets.get(id);
-    if (!item || (sendingOwner && !(await read(this.pool,sendingOwner)).installed.includes(item.attachment.lottie.pack)))
-      throw new UploadError(404, 'not_found');
-    // A ticket and the following two transfers share the immutable location, never the clear file key.
-    const known = this.staged.get(id);
-    if (known) return known;
-    if (this.staged.size >= 256) this.staged.delete(this.staged.keys().next().value!);
-    const task = this.stage(id,item);
-    this.staged.set(id,task);
-    void task.catch(() => { if (this.staged.get(id) === task) this.staged.delete(id); });
-    return task;
+  sticker(id: string) {
+    return this.packs.assets.get(id)?.attachment;
   }
 
-  private async stage(id:string, item:PackAsset) {
+  async installed(db: PoolConnection, owner: string, id: string) {
+    const item = this.sticker(id);
+    if (item && (await readPackLibrary(db, owner, true)).installed.includes(item.lottie.pack)) return item;
+    throw Error('reaction_unavailable');
+  }
+
+  // Only complete stickers may enter a message. Effect tracks are download-only.
+  async location(id: string, sendingOwner?: string) {
+    const item = this.packs.assets.get(id);
+    if (!item || (sendingOwner && !(await readPackLibrary(this.pool, sendingOwner)).installed.includes(item.attachment.lottie.pack)))
+      throw new UploadError(404, 'not_found');
+    const [original, preview] = await Promise.all([this.download(id, 'original'), this.download(id, 'preview')]);
+    const descriptor: Descriptor = { ...original.descriptor, ready: true,
+      variants: { original: original.info, preview: preview.info } };
+    return { backend_id: original.backend_id, key_prefix: original.key_prefix, descriptor,
+      objects: {original:original.bytes, preview:preview.bytes} };
+  }
+
+  async download(id: string, variant: Variant) {
+    const item = this.packs.assets.get(id);
+    const plain = item?.[variant] ?? (variant === 'original' ? this.packs.tracks.get(id) : undefined);
+    if (!plain) throw new UploadError(404, 'not_found');
+    const attachment: ImageAttachment = item?.attachment ?? {
+      kind: 'image', id, width: 512, height: 512, mime: 'application/x-tgsticker', bytes: plain.length,
+    };
     const key = Buffer.from(hkdfSync('sha256', this.key, '', 'closechat/sticker-pack/v1/' + id, 32));
     try {
       const prefix = 'packs/' + hash(key);
-      const original = await this.prepare(item, key, prefix, 'original');
-      const preview = await this.prepare(item, key, prefix, 'preview');
-      const descriptor: Descriptor = { attachment: item.attachment, ...fingerprint(item.original), previewDigest: hash(item.preview), ready: true,
-        key: sealVariant(this.key, 'sticker-key/' + id, key).toString('base64'), variants: { original, preview } };
-      return { backend_id: original.backend, key_prefix: prefix, descriptor };
+      const path = keyFor(prefix, variant);
+      const { backend, bytes } = await this.storage.localPackObject(path, plain.length + 29,
+        () => sealVariant(key, path, plain));
+      if (!openVariant(key,path,bytes).equals(plain)) throw Error('invalid_pack_object');
+      const descriptor = { attachment, ...fingerprint(item?.original ?? plain),
+        ...(item ? { previewDigest: hash(item.preview) } : {}),
+        key: sealVariant(this.key, 'sticker-key/' + id, key).toString('base64') };
+      return { backend_id: backend, key_prefix: prefix, descriptor, bytes, info: { backend, size: bytes.length, sha256: hash(bytes) } };
     } finally { key.fill(0); }
-  }
-
-  private async prepare(asset: PackAsset, key: Buffer, prefix: string, variant: Variant) {
-    const path = keyFor(prefix,variant);
-    const plain = asset[variant];
-    const { backend, bytes } = await this.storage.localPackObject(path, plain.length + 29,
-      () => sealVariant(key,path,plain));
-    if (!openVariant(key,path,bytes).equals(plain)) throw Error('invalid_pack_object');
-    return {backend, size: bytes.length, sha256: hash(bytes)};
   }
 }

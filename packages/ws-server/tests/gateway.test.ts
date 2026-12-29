@@ -7,7 +7,7 @@ import { WebSocket } from 'ws';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '../../shared/src/crypto.ts';
 import type { MessageHeader, Direction } from '../../shared/src/crypto.ts';
 import { adminEvents } from '../src/admin-events.ts';
-import { ChatGateway } from '../src/gateway.ts';
+import { ChatGateway, type GatewayOptions } from '../src/gateway.ts';
 import { MemoryDeviceKeys, MemoryStore } from '../src/memory-store.ts';
 
 const NOW = 1_800_000_000_000;
@@ -29,7 +29,7 @@ function makeFixture(): Fixture {
   };
 }
 
-async function harness(historyPageSize?: number) {
+async function harness(historyPageSize?: number, reactions?: GatewayOptions['reactions'], packTickets?: GatewayOptions['packTickets']) {
   const store = new MemoryStore();
   const keys = new MemoryDeviceKeys();
   const fixtures = new Map<string, Fixture>();
@@ -44,7 +44,7 @@ async function harness(historyPageSize?: number) {
   }
   store.addConversation('conv-1', ['acc-a', 'acc-b']);
   const gateway = new ChatGateway({
-    store, keys, now: () => NOW, ...(historyPageSize ? { historyPageSize } : {}),
+    ...(reactions && {reactions}), ...(packTickets && {packTickets}), store, keys, now: () => NOW, ...(historyPageSize ? { historyPageSize } : {}),
     auth: {
       async resolve(token, deviceId) {
         const table: Record<string, { accountId: string; devices: string[] }> = {
@@ -129,6 +129,36 @@ class Client {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('only sealed pack requests reach the issuer and replies are bound to one device and request', async t => {
+  const id = 'pack-'+'c'.repeat(64);
+  let calls = 0;
+  const h = await harness(undefined, undefined, async (_address, account, device, items) => {
+    calls++;
+    assert.equal(account,'acc-a');
+    assert.equal(device,'dev-a');
+    assert.deepEqual(items,[[id,'preview'],[id,'original']]);
+    return {tickets:[null,null]};
+  });
+  t.after(()=>h.close());
+  const client = await Client.open(h.url);
+  t.after(()=>client.close());
+  assert.equal((await client.auth('token-a','dev-a')).pack_tickets,true);
+  const key = h.fixtures.get('dev-a')!;
+  function issue(request_id:string, items:unknown) {
+    const body = Buffer.from(JSON.stringify({action:'stickers.tickets',items}));
+    client.send({type:'stickers.tickets',request_id,ciphertext:client.seal(key,body).toString('base64')});
+    return client.next(frame=>frame.request_id===request_id,request_id);
+  }
+  assert.equal((await issue('invalid',[['message','original']])).code,'invalid_frame');
+  const result = await issue('grid',[[id,'preview'],[id,'original']]);
+  assert.equal(calls,1);
+  assert.equal(result.type,'stickers.tickets.result');
+  assert.deepEqual(Object.keys(result).sort(),['data','request_id','type']);
+  assert.deepEqual(Object.keys(result.data),['ciphertext']);
+  assert.deepEqual(JSON.parse(key.open(Buffer.from(result.data.ciphertext,'base64')).toString()),
+    {account:'acc-a',request_id:'grid',tickets:[null,null]});
+});
 
 test('frames are rejected until the socket authenticates', async (t) => {
   const h = await harness();
@@ -789,6 +819,48 @@ test('deleting messages hides them per account, enters trash, and restores only 
     ciphertext: a.seal(sender, Buffer.from(JSON.stringify(forged))).toString('base64') });
   assert.equal((await a.next(frame => frame.request_id === 'forged-delete', 'forged delete')).code, 'invalid_frame');
   assert.deepEqual(await historyOf('acc-b'), [1, 2, 3], 'forged pair-delete cannot change peer visibility');
+});
+
+test('reaction replies and peer projections use separate authenticated envelopes including other devices', async t => {
+  const conversation_id='11111111-1111-1111-1111-111111111111';
+  const sticker='pack-'+'1'.repeat(64);
+  const calls:string[]=[];
+  const h=await harness(undefined,async (account,command) => {
+    calls.push(account+'/'+command.action);
+    assert.equal(command.conversation_id,conversation_id);
+    if (command.action==='reaction.set') {
+      assert.equal(account,'acc-b');
+      assert.equal(command.sticker,sticker);
+    }
+    return {reactions:[{seq:1,revision:1,mine:account==='acc-b'?1:0,seen:0,groups:[]}],
+      changed:command.action==='reaction.set'};
+  });
+  h.store.addConversation(conversation_id,['acc-a','acc-b']);
+  t.after(()=>h.close());
+  const clients=await Promise.all(['a','b','b2'].map(async name=>{
+    const client=await Client.open(h.url);
+    t.after(()=>client.close());
+    await client.auth('token-'+name[0],'dev-'+name);
+    return client;
+  }));
+  const sender=clients[1]!;
+  const payload={action:'reaction.set',conversation_id,seq:1,previous:0,sticker};
+  const ciphertext=sender.seal(h.fixtures.get('dev-b')!,Buffer.from(JSON.stringify(payload))).toString('base64');
+  sender.send({type:'message.reaction',request_id:'select',ciphertext});
+  const packets=await Promise.all(clients.map(async (client,i)=>{
+    const frame=await client.next(f=>f.type==='message.reaction.changed','reaction');
+    assert.equal(frame.request_id,i===1?'select':undefined);
+    assert.deepEqual(Object.keys(frame.data),['ciphertext']);
+    assert.deepEqual(Object.keys(frame).sort(),i===1?['data','request_id','type']:['data','type']);
+    const bytes=Buffer.from(frame.data.ciphertext,'base64');
+    const value=JSON.parse(h.fixtures.get(['dev-a','dev-b','dev-b2'][i]!)!.open(bytes).toString());
+    assert.equal(value.account,i?'acc-b':'acc-a');
+    assert.equal(value.reactions[0].mine,i?1:0);
+    assert.equal(value.conversation_id,conversation_id);
+    return frame.data.ciphertext;
+  }));
+  assert.equal(new Set(packets).size,3);
+  assert.deepEqual(calls,['acc-b/reaction.set','acc-a/reaction.list']);
 });
 
 test('sticker changes reach each account device in a separate sealed frame and never reach a chat peer', async t => {

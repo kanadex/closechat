@@ -49,6 +49,7 @@ export const EP = {
     root: API_BASE_PATH + '/stickers',
     list: API_BASE_PATH + '/stickers',
     packs: API_BASE_PATH + '/stickers/packs',
+    packObjects: API_BASE_PATH + '/stickers/packs/objects',
     pack: (revision: string) => API_BASE_PATH + '/stickers/packs/' + encodeURIComponent(revision),
     collect: API_BASE_PATH + '/stickers/collect',
     uploadInit: API_BASE_PATH + '/stickers/uploads/init',

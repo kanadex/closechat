@@ -5,6 +5,7 @@
 import { flushSync } from 'react-dom';
 import { MessageMenuSlot, ReplyPreview, useMessageBubble, useTemporaryMessage, useHasPluginMessageMenu } from '../plugins/web-slots.tsx';
 import { ShortcutMessageItems } from '../plugins/shortcuts.tsx';
+import { ReactionStrip, ReactionPicker, moveReactionRows } from './message-reactions.tsx';
 import { cancelSendMotion, playSendMotion } from './send-motion.ts';
 import {
   Fragment, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
@@ -144,6 +145,11 @@ const useStyles = makeStyles({
   touchBubble: { '@media (pointer: coarse), (max-width: 767px)': {
     userSelect: 'none', WebkitTouchCallout: 'none', '& img': { WebkitUserDrag: 'none' },
   } },
+  picker: { padding:0, width:'min(344px, calc(100vw - 16px))', maxWidth:'none', minWidth:0, border:0,
+    overflow:'visible',backgroundColor:'transparent',boxShadow:'none',
+    '&[data-follow-history]':{pointerEvents:'none','& [data-reaction-surface]':{pointerEvents:'auto'}} },
+  systemButton:{border:0,cursor:'pointer',fontFamily:'inherit',':hover':{backgroundColor:tokens.colorNeutralBackground3}},
+  systemStack:{display:'flex',flexDirection:'column',alignItems:'center'},
   menu: { maxHeight: 'calc(100dvh - 24px)', overflowY: 'auto' },
   bubbleOwn: { backgroundColor: tokens.colorBrandBackground2, color: tokens.colorNeutralForeground1 },
   // 这一行的高度必须与发出去之后一致：发送中只有转圈，发送后多出操作按钮，
@@ -228,7 +234,9 @@ const useStyles = makeStyles({
   },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   mediaCopy: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-  bubbleImage: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '7px', padding: '9px', width: 'max-content', minWidth: 0 },
+  bubbleImage: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', padding: '9px', width: 'max-content', minWidth: 0,
+    '& > * + :not([data-reaction-slot])':{marginTop:'7px'},
+    '& [data-reaction-strip]':{marginTop:'7px'} },
   bigSymbols: { fontSize:'32px',lineHeight:'1.4', backgroundColor:'transparent', padding:'2px' },
   bubbleBare: {
     padding: 0, backgroundColor: 'transparent', borderRadius: 0,
@@ -238,6 +246,8 @@ const useStyles = makeStyles({
 });
 
 interface MessageRowProps {
+  peerId?: string;
+  conversationId?: string;
   message: TimelineMessage;
   /** Reference instant for calendar labels; changes only when the local day changes. */
   now: number;
@@ -292,6 +302,141 @@ export function Highlight({ text, ranges, offset = 0 }: { text: string; ranges: 
   return <>{parts}{text.slice(end)}</>;
 }
 
+type ScrollClock = new (options:{source:HTMLElement; axis:'block'}) => AnimationTimeline;
+
+// Fluent resolves the initial side and viewport collisions. Only the inner
+// surface follows subsequent history scroll, independently of flyout motion.
+function followHistory(button: HTMLElement, menu: HTMLElement) {
+  const history = button.closest<HTMLElement>('[data-message-history]');
+  const root = menu.querySelector<HTMLElement>('[data-reaction-surface]');
+  const panel = menu.querySelector<HTMLElement>('[data-reaction-picker]');
+  if (!history || !root || !panel) return;
+  menu.dataset.followHistory = '';
+  let origin = button.getBoundingClientRect().top;
+  const placement = new DOMMatrixReadOnly(menu.style.transform).m42;
+  const clock = (window as Window & {ScrollTimeline?:ScrollClock}).ScrollTimeline;
+  let animation:Animation|undefined;
+  let baseline = 0, min = 0, max = 0;
+  const offset = (top:number) => '0px ' + Math.min(max,Math.max(min,baseline-top)) + 'px';
+  const scroll = () => { root.style.translate = offset(history.scrollTop); };
+  const update = () => {
+    const expanded = panel.dataset.expanded === 'true';
+    const dy = expanded ? new DOMMatrixReadOnly(panel.style.transform).m42 : 0;
+    const height = expanded ? parseFloat(panel.style.height) || panel.offsetHeight : menu.offsetHeight;
+    const range = history.scrollHeight - history.clientHeight;
+    baseline = history.scrollTop + button.getBoundingClientRect().top - origin;
+    min = 8 - placement - dy;
+    max = Math.max(min,innerHeight - 8 - placement - dy - height);
+    animation?.cancel();
+    history.removeEventListener('scroll',scroll);
+    if (clock && range>0) {
+      try {
+        const stops = [0,baseline-max,baseline-min,range].filter(t=>t>=0 && t<=range);
+        const frames = stops.map(t=>({offset:t/range,translate:offset(t)}));
+        animation = root.animate(frames,{timeline:new clock({source:history,axis:'block'}),fill:'both'});
+        return;
+      } catch { /* Some engines only support CSS scroll timelines. */ }
+    }
+    scroll();
+    history.addEventListener('scroll',scroll,{passive:true});
+  };
+  const resize = new ResizeObserver(update);
+  resize.observe(history);
+  resize.observe(button);
+  const body = history.querySelector('[data-history-body]');
+  if (body) resize.observe(body);
+  const mode = new MutationObserver(() => {
+    // Preserve the last constrained position through expansion and reversal.
+    const current = Math.min(max,Math.max(min,baseline-history.scrollTop));
+    origin = button.getBoundingClientRect().top - current;
+    update();
+  });
+  mode.observe(panel,{attributes:true,attributeFilter:['data-expanded']});
+  update();
+  return () => {
+    history.removeEventListener('scroll',scroll);
+    resize.disconnect();
+    mode.disconnect();
+    animation?.cancel();
+    root.style.removeProperty('translate');
+    delete menu.dataset.followHistory;
+  };
+}
+
+function useMessageMenuScroll(visible:boolean) {
+  const [trigger,setTrigger] = useState<Exclude<MenuAnchor,HTMLElement>>();
+  const element = useRef<HTMLElement|null>(null);
+  const detach = useRef<()=>void>();
+  const attach = useCallback((node:HTMLDivElement|null) => {
+    if (element.current !== node) {
+      detach.current?.();
+      detach.current = undefined;
+      element.current = node;
+    }
+  },[]);
+  useLayoutEffect(()=>{
+    if (element.current) element.current.inert = !visible;
+  },[visible]);
+  function start(original:EventTarget|null) {
+    const button = original instanceof Element ? original.closest('button') : null;
+    if (!button || !button.closest('[data-message-history]') || window.matchMedia(touchMenuQuery).matches) {
+      setTrigger(undefined);
+      return;
+    }
+    setTrigger({contextElement:button,getBoundingClientRect:()=>button.getBoundingClientRect()});
+  }
+  const positioning = trigger ? {
+    target:trigger,
+    onPositioningEnd(event:CustomEvent) {
+      if (!(event.target instanceof HTMLElement)) return;
+      detach.current?.();
+      detach.current = followHistory(trigger.contextElement,event.target);
+    },
+  } : {};
+  return {start,attach,positioning};
+}
+
+interface ActionHandle {
+  show: (target: MenuAnchor) => void;
+  trigger: () => void;
+  close: () => void;
+}
+
+// Keep the mounted row as a stable child across opening, selection and dismissal.
+const MessageActionMenu = forwardRef<ActionHandle, {
+  children: React.ReactElement;
+  actions: React.ReactElement;
+  target: import('../reactions.ts').Target | undefined;
+  selecting: boolean;
+}>(function MessageActionMenu({children,actions,target,selecting},ref) {
+  const styles = useStyles();
+  const [anchor, setAnchor] = useState<MenuAnchor>();
+  const [open,setOpen] = useState(false);
+  const visible = open && !selecting;
+  const scroll = useMessageMenuScroll(visible);
+  const close = () => setOpen(false);
+  useImperativeHandle(ref,()=>({
+    show(next) { setAnchor(next); setOpen(true); },
+    trigger() { if (!open) setAnchor(undefined); },
+    close,
+  }),[open]);
+  useEffect(()=>{ if (selecting) setOpen(false); },[selecting]);
+  return <AppMenu open={visible} onOpenChange={(event, data) => {
+    if (data.open && target) scroll.start(event.target);
+    setOpen(data.open);
+  }}
+    positioning={anchor && !(anchor instanceof HTMLElement)
+      ? {target:anchor,position:'below',align:'center',offset:6,overflowBoundaryPadding:8}
+      : {...(anchor ? {target:anchor,align:'center' as const} : target ? scroll.positioning : {}),overflowBoundaryPadding:8}}>
+    {children}
+    <MenuPopover className={target ? styles.picker : styles.menu}
+      ref={scroll.attach}
+      data-bubble-menu={anchor ? anchor instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}>
+      {target ? <ReactionPicker {...target} close={close}>{actions}</ReactionPicker> : actions}
+    </MenuPopover>
+  </AppMenu>;
+});
+
 /* 一行只按自己的数据重渲染：输入框里的每个字都不该碰到这里。 */
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const { message:source, now, highlighted, recallPending, accountId, selfName, selfAvatar, peerName, peerAvatar } = props;
@@ -339,11 +484,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     : null;
   const forwardSourceUsername = forwardSource?.account_username;
   const forwardSourceHref = forwardSourceUsername ? profileHref(forwardSourceUsername) : undefined;
-  const [menuOpen, setMenuOpen] = useState(false);
+  const menu = useRef<ActionHandle>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const press = useRef<{ timer: number; x: number; y: number; id: number }>();
   const suppressTap = useRef(false);
-  const releaseClickGuard = useRef<{ swallow: (event: MouseEvent) => void; down: () => void; timer: number }>();
+  const releaseClickGuard = useRef<{ swallow: (event: MouseEvent) => void; down: () => void; release: (event: PointerEvent) => void; timer?: number }>();
   const clearPress = useCallback(() => {
     if (press.current) window.clearTimeout(press.current.timer);
     press.current = undefined;
@@ -354,9 +499,11 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     window.clearTimeout(guard.timer);
     window.removeEventListener('click', guard.swallow, true);
     window.removeEventListener('pointerdown', guard.down, true);
+    window.removeEventListener('pointerup', guard.release, true);
+    window.removeEventListener('pointercancel', guard.release, true);
     releaseClickGuard.current = undefined;
   }, []);
-  const guardReleaseClick = useCallback(() => {
+  const guardReleaseClick = useCallback((pointer: number) => {
     clearReleaseClickGuard();
     const swallow = (event: MouseEvent) => {
       event.preventDefault();
@@ -366,12 +513,19 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       clearReleaseClickGuard();
     };
     const down = () => clearReleaseClickGuard();
-    const timer = window.setTimeout(clearReleaseClickGuard, 1200);
+    const release = (event: PointerEvent) => {
+      const guard = releaseClickGuard.current;
+      if (guard && event.pointerId === pointer) {
+        window.clearTimeout(guard.timer);
+        guard.timer = window.setTimeout(clearReleaseClickGuard, 1200);
+      }
+    };
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
     window.addEventListener('click', swallow, true);
     window.addEventListener('pointerdown', down, true);
-    releaseClickGuard.current = { swallow, down, timer };
+    releaseClickGuard.current = { swallow, down, release };
   }, [clearReleaseClickGuard]);
-  const [menuTarget, setMenuTarget] = useState<MenuAnchor>();
   const hasPluginMessageMenu = useHasPluginMessageMenu();
   const sent = message.status === 'sent';
   const selecting = Boolean(props.selecting);
@@ -380,6 +534,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   useEffect(() => clearReleaseClickGuard, [clearReleaseClickGuard]);
   const copy = (text: string, offset: number) => props.ranges
     ? <Highlight text={text} ranges={props.ranges} offset={offset} /> : text;
+  const target = props.conversationId && sent && !source.is_recalled && !props.readOnly
+    ? {conversation:props.conversationId,seq:source.seq} : undefined;
   const hasMenuActions = Boolean(sent && !selecting && (
     props.onReply || (props.onCopy && message.text) || props.onForward
     || (images.length > 0 && (props.onOpenImage || props.onCollectSticker)) || (own && props.onRecall)
@@ -407,13 +563,30 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       }
     }
     bubble.focus({ preventScroll: true });
-    setMenuTarget(anchor);
-    setMenuOpen(true);
+    menu.current?.show(anchor);
   }
-  const menuVisible = menuOpen && !selecting;
-  return <><AppMenu open={menuVisible} onOpenChange={(_, data) => setMenuOpen(data.open)}
-    {...(menuTarget ? { positioning: menuTarget instanceof HTMLElement ? { target: menuTarget }
-      : { target: menuTarget, position: 'below', align: 'center', offset: 6, overflowBoundaryPadding: 8 } } : {})}>
+  const actions = <MenuList>
+      {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)}
+        onClick={() => props.onReply?.(source)}>回复</MenuItem> : null}
+      {sent && !props.readOnly ? <MessageMenuSlot message={source} /> : null}
+      {sent && !props.readOnly && !message.protected_by ? <ShortcutMessageItems text={message.text} /> : null}
+      {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
+      {!message.protected_by && props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
+      {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
+        {attachment.lottie ? '查看贴纸 ' + attachment.lottie.alt : attachment.presentation === 'sticker'
+          ? images.length === 1 ? '查看动画表情' : '查看第 ' + (index + 1) + ' 个动画表情'
+          : images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
+      </MenuItem> : null)}
+      {sent && !message.protected_by && props.onCollectSticker ? images.filter(entry => !entry.attachment.lottie).map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
+        icon={<StickerAddRegular />} onClick={() => props.onCollectSticker?.(attachment.id)}>
+        {images.length === 1 ? '添加到表情' : '添加第 ' + (index + 1) + ' 张到表情'}
+      </MenuItem>) : null}
+      {own && props.onRecall ? <MenuItem icon={<ArrowUndoRegular />} disabled={Boolean(!props.canRecall || recallPending)} onClick={() => props.onRecall?.(message.seq)}>撤回</MenuItem> : null}
+      {!message.protected_by && message.forward_group?.group_id && props.onOpenGroup ? <MenuItem icon={<ChatRegular />} onClick={() => props.onOpenGroup?.(message.forward_group!.group_id)}>打开聊天记录</MenuItem> : null}
+      {props.onStartSelect ? <MenuItem icon={<CheckmarkRegular />} onClick={() => { menu.current?.close(); props.onStartSelect?.(message.seq); }}>选择消息</MenuItem> : null}
+      {props.onDelete ? <MenuItem icon={<DeleteRegular />} className={styles.menuDanger} disabled={Boolean(!props.canDelete || props.deletePending)} onClick={() => setDeleteOpen(true)}>删除</MenuItem> : null}
+    </MenuList>;
+  return <><MessageActionMenu ref={menu} actions={actions} selecting={selecting} target={props.canReply ? target : undefined}>
     <div className={mergeClasses(styles.bubbleRow, styles.messageInteractive, own && styles.bubbleRowOwn, highlighted && styles.highlighted,
       selectable && styles.selectableRow, selectable && props.selected && styles.selectedRow)}
       role={selectable ? 'checkbox' : undefined} aria-checked={selectable ? !!props.selected : undefined}
@@ -465,6 +638,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           }}
           onPointerDown={event => {
             clearPress();
+            if (event.target instanceof Element && event.target.closest('[data-reaction-strip]')) return;
             if (!hasMenuActions || !event.isPrimary || event.button !== 0 || !window.matchMedia(touchMenuQuery).matches) return;
             const bubble = event.currentTarget;
             const { clientX: x, clientY: y, pointerId: id } = event;
@@ -474,7 +648,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               suppressTap.current = true;
               // 长按打开菜单后，松手会产生一次 click；必须在到达 Fluent 菜单的
               // document 捕获监听前吞掉，否则刚打开的菜单会被当成外部点击关闭。
-              guardReleaseClick();
+              guardReleaseClick(id);
               openFromBubble(bubble, { x, y });
             }, 480);
             press.current = { timer, x, y, id };
@@ -555,10 +729,12 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               {copy(message.text.slice(after(images.length - 1)), after(images.length - 1))}
             </span> : null}
           </>}
+          {target && <ReactionStrip {...target} own={own} disabled={selecting || !props.canReply} bare={bareImage || bigSymbols}
+            people={[{id:accountId,name:selfName,avatar:selfAvatar},{id:props.peerId ?? '',name:peerName,avatar:peerAvatar}]}/>}
         </div>
         {contribution.adornment}
         </div>
-        <div className={mergeClasses(styles.bubbleMeta, own && styles.bubbleMetaOwn)}>
+        <div data-message-meta className={mergeClasses(styles.bubbleMeta, own && styles.bubbleMetaOwn)}>
           {/* 精确时间只在桌面端悬浮时出现：移动端没有指针，靠分隔条定位即可。 */}
           <time className={mergeClasses(styles.messageStamp, 'closechat-message-stamp')}
             dateTime={Number.isFinite(message.at) ? new Date(message.at).toISOString() : undefined}>
@@ -580,37 +756,15 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
               onClick={() => props.onReply?.(source)} /> : null}
             {hasMenuActions ? <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" data-subtle-menu-trigger="true" size="small" icon={<MoreHorizontalRegular />} aria-label="更多消息操作"
-                onPointerDown={() => setMenuTarget(undefined)}
-                onFocus={() => { if (!menuOpen) setMenuTarget(undefined); }} />
+                onPointerDown={() => menu.current?.trigger()}
+                onFocus={() => menu.current?.trigger()} />
             </MenuTrigger> : null}
           </span> : null}
         </div>
       </div>
     </div>
     {/* 退场期间仍保留菜单，但不能让 Fluent 菜单项在鼠标移动时重新聚焦。 */}
-    <MenuPopover className={styles.menu} ref={(node: HTMLDivElement | null) => { if (node) node.inert = !menuVisible; }}
-      data-bubble-menu={menuTarget ? menuTarget instanceof HTMLElement ? 'bubble' : 'point' : 'trigger'}><MenuList>
-      {props.onReply ? <MenuItem icon={<ArrowReplyRegular />} disabled={Boolean(!props.canReply)}
-        onClick={() => props.onReply?.(source)}>回复</MenuItem> : null}
-      {sent && !props.readOnly ? <MessageMenuSlot message={source} /> : null}
-      {sent && !props.readOnly && !message.protected_by ? <ShortcutMessageItems text={message.text} /> : null}
-      {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
-      {!message.protected_by && props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
-      {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
-        {attachment.lottie ? '查看贴纸 ' + attachment.lottie.alt : attachment.presentation === 'sticker'
-          ? images.length === 1 ? '查看动画表情' : '查看第 ' + (index + 1) + ' 个动画表情'
-          : images.length === 1 ? '查看大图' : '查看第 ' + (index + 1) + ' 张图片'}
-      </MenuItem> : null)}
-      {sent && !message.protected_by && props.onCollectSticker ? images.filter(entry => !entry.attachment.lottie).map(({ attachment }, index) => <MenuItem key={'sticker:' + attachment.id}
-        icon={<StickerAddRegular />} onClick={() => props.onCollectSticker?.(attachment.id)}>
-        {images.length === 1 ? '添加到表情' : '添加第 ' + (index + 1) + ' 张到表情'}
-      </MenuItem>) : null}
-      {own && props.onRecall ? <MenuItem icon={<ArrowUndoRegular />} disabled={Boolean(!props.canRecall || recallPending)} onClick={() => props.onRecall?.(message.seq)}>撤回</MenuItem> : null}
-      {!message.protected_by && message.forward_group?.group_id && props.onOpenGroup ? <MenuItem icon={<ChatRegular />} onClick={() => props.onOpenGroup?.(message.forward_group!.group_id)}>打开聊天记录</MenuItem> : null}
-      {props.onStartSelect ? <MenuItem icon={<CheckmarkRegular />} onClick={() => { setMenuOpen(false); props.onStartSelect?.(message.seq); }}>选择消息</MenuItem> : null}
-      {props.onDelete ? <MenuItem icon={<DeleteRegular />} className={styles.menuDanger} disabled={Boolean(!props.canDelete || props.deletePending)} onClick={() => setDeleteOpen(true)}>删除</MenuItem> : null}
-    </MenuList></MenuPopover>
-  </AppMenu>
+  </MessageActionMenu>
   {props.onDelete ? <ConfirmDialog open={deleteOpen} options={{
     title: '删除消息',
     message: '删除后消息会从你的聊天中移除并进入设置中的消息回收站，不会影响对方的聊天记录。',
@@ -713,18 +867,41 @@ export function useTimelineClock(container: { readonly current: HTMLElement | nu
 
 
 interface NoticeRowProps {
+  accountId: string;
+  selfAvatar: string | null;
+  peerAvatar: string | null;
+  conversation: Conversation;
+  selecting: boolean;
   row: Extract<DisplayRow, { kind: 'notice' }>;
   selfName: string;
   peerName: string;
   onProfile: (username: string, anchor: HTMLElement) => void;
 }
 
-const NoticeRow = memo(function NoticeRow({ row, selfName, peerName, onProfile }: NoticeRowProps) {
+const NoticeRow = memo(function NoticeRow({ row, conversation, selecting, accountId, selfName, selfAvatar, peerName, peerAvatar, onProfile }: NoticeRowProps) {
   const styles = useStyles();
   const name = row.own ? selfName : peerName;
-  if (row.system.kind === 'friend_added') return <div className={styles.divider} data-row-key={row.key} data-seq={row.seq} tabIndex={-1}>
-    <span className={styles.dividerText}>你们已成为好友</span>
-  </div>;
+  const [open,setOpen] = useState(false);
+  const scroll = useMessageMenuScroll(open && !selecting && conversation.is_friend);
+  if (row.system.kind === 'friend_added') {
+    const target = {conversation:conversation.conversation_id,seq:row.seq};
+    const disabled = selecting || !conversation.is_friend;
+    return <div className={mergeClasses(styles.divider,styles.systemStack)} data-row-key={row.key} data-seq={row.seq} tabIndex={-1}>
+      <AppMenu open={open && !disabled} positioning={scroll.positioning} onOpenChange={(event,data) => {
+        if (data.open) scroll.start(event.target);
+        setOpen(data.open);
+      }}>
+        <MenuTrigger disableButtonEnhancement>
+          <button type="button" className={mergeClasses(styles.dividerText,styles.systemButton)} disabled={disabled}>你们已成为好友</button>
+        </MenuTrigger>
+        <MenuPopover ref={scroll.attach} className={styles.picker} data-bubble-menu="notice">
+          <ReactionPicker {...target} close={() => setOpen(false)}/>
+        </MenuPopover>
+      </AppMenu>
+      <ReactionStrip {...target} disabled={disabled} bare people={[{id:accountId,name:selfName,avatar:selfAvatar},
+        {id:conversation.peer_account_id,name:peerName,avatar:peerAvatar}]}/>
+    </div>;
+  }
   if (row.system.kind === 'not_friends') return <div className={styles.divider} data-row-key={row.key} data-seq={row.seq} tabIndex={-1}>
     <span className={styles.dividerText}>发送失败，请先添加对方为好友</span>
   </div>;
@@ -847,6 +1024,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const atBottom = useRef(true);
   const extents = useRef<RowExtent[]>([]);
   const pendingShift = useRef(0);
+  const closingAtBottom = (element:HTMLElement) => !touching.current && pinnedTop.current !== undefined &&
+    element.scrollTop < pinnedTop.current && !!element.querySelector('[data-reaction-exit]');
   const observer = useRef<ResizeObserver>();
   const discardShift = () => {
     extents.current = [];
@@ -882,7 +1061,13 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       }
       waiting?.();
     };
+    const releasePin=(event:Event)=>{
+      if (event.type==='pointerdown' && event.target!==element) return;
+      pinnedTop.current=undefined;
+    };
     const scrolling=()=>{
+      if (closingAtBottom(element)) return;
+      if (!touching.current && element.scrollTop === lastScrollTop.current && !moving.current) return;
       moving.current=true;
       window.clearTimeout(timer);
       // WebKit versions without scrollend, and gesture ends with no scrolling.
@@ -892,7 +1077,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     const end=(event:TouchEvent)=>{
       if(event.touches.length)return;
       touching.current=false;
-      scrolling();
+      if (!moving.current && element.scrollTop===lastScrollTop.current) settle();
+      else scrolling();
     };
     const gate=timeline.commitOlder;
     gate.current=(signal,commit)=>new Promise<void>((resolve,reject)=>{
@@ -924,6 +1110,10 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         signal.addEventListener('abort',cancel,{once:true});
       }else insert();
     });
+    element.addEventListener('wheel',releasePin,{passive:true});
+    element.addEventListener('touchmove',releasePin,{passive:true});
+    element.addEventListener('pointerdown',releasePin);
+    element.addEventListener('keydown',releasePin);
     element.addEventListener('touchstart',start,{passive:true});
     element.addEventListener('touchend',end,{passive:true});
     element.addEventListener('touchcancel',end,{passive:true});
@@ -932,6 +1122,10 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     return ()=>{
       gate.current=undefined;
       window.clearTimeout(timer);
+      element.removeEventListener('wheel',releasePin);
+      element.removeEventListener('touchmove',releasePin);
+      element.removeEventListener('pointerdown',releasePin);
+      element.removeEventListener('keydown',releasePin);
       element.removeEventListener('touchstart',start);
       element.removeEventListener('touchend',end);
       element.removeEventListener('touchcancel',end);
@@ -1012,6 +1206,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (!element) return;
     // When content shrinks beyond the old scroll range the UA can report its
     // clamp before ResizeObserver. It isn't a user scroll or a paging intent.
+    if (closingAtBottom(element)) return;
     const limit = element.scrollHeight - element.clientHeight;
     if (!touching.current && lastScrollTop.current > limit+1 &&
         Math.abs(element.scrollTop-limit) <= 1 && extents.current.length) return;
@@ -1020,7 +1215,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     renderViewport(element, Math.abs(movement) >= element.clientHeight);
     if (movement) pinnedTop.current = undefined;
     // 自己写入的滚动位置已同步到 ref。事件到达时可见高度可能已经是下一帧的值。
-    if (movement === 0 && element.style.getPropertyValue('--chat-overlap')) return;
+    if (movement === 0) return;
     if (movement && !props.selecting && anchorFrame.current !== undefined) {
       window.cancelAnimationFrame(anchorFrame.current);
       anchorFrame.current = undefined;
@@ -1188,13 +1383,20 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (!element || !body) return;
     let width = element.clientWidth;
     let visibleHeight = element.parentElement?.clientHeight ?? element.clientHeight;
+    const reactionHeights = new WeakMap<Element, number>();
     const watch = new ResizeObserver(changes => {
       const history = measured.current;
       if (!history) return;
+      let reactionResize = false;
       const heights: [string, number][] = [];
       for (const change of changes) {
         const node = change.target as HTMLElement;
         if (!observed.current.has(node)) continue;
+        const strip = node.querySelector<HTMLElement>('[data-reaction-strip]');
+        const height = strip && !strip.closest('[data-reaction-exit]') ? strip.offsetHeight : 0;
+        const previous = reactionHeights.get(node);
+        if (previous !== undefined && height !== previous) reactionResize = true;
+        reactionHeights.set(node,height);
         heights.push([node.dataset.timelineRow!, change.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height]);
       }
       const viewport = changes.find(entry => entry.target === element);
@@ -1227,20 +1429,35 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         correctSelectionAnchor();
         return;
       }
-      if (followResize || !before.length || reflow || !width || locating.current || restoring.current) return;
+      if (followResize || reflow || !width || locating.current || restoring.current) return;
+      // The last row has no successor for readingShift. A device snapshot can arrive
+      // before the first observation or in the same scroll turn as our own pin.
+      const following = !timelineRef.current.hasNewer && atBottom.current &&
+        pinnedTop.current !== undefined && Math.abs(pinnedTop.current-lastScrollTop.current)<=1 &&
+        (Math.abs(element.scrollTop-lastScrollTop.current)<=1 || element.scrollHeight-element.clientHeight<lastScrollTop.current);
+      if (!before.length) {
+        if (following && !touching.current && !moving.current && !outside(element)) {
+          element.scrollTop = element.scrollHeight;
+          pinnedTop.current = lastScrollTop.current = element.scrollTop;
+        }
+        return;
+      }
       const bottom = visibleHeight + lastScrollTop.current + pendingShift.current;
       const delta = readingShift(before, next, bottom);
       const pinned = atBottom.current && !timelineRef.current.hasNewer && !touching.current &&
-        performance.now() - lastScrollAt.current > 160;
+        (following || performance.now() - lastScrollAt.current > 160);
       if (touching.current || moving.current || outside(element) || pendingShift.current) {
         pendingShift.current += delta;
         return;
       }
       // The browser may already have clamped scrollTop after a large removal.
+      const previousTop = lastScrollTop.current;
       const desired = pinned ? element.scrollHeight - element.clientHeight : lastScrollTop.current + delta;
       if ((pinned || Math.abs(delta) >= 0.01) && Math.abs(desired-element.scrollTop) >= 0.01) {
         element.scrollTop = desired;
       }
+      if (pinned) pinnedTop.current = element.scrollTop;
+      if (reactionResize && !resized) moveReactionRows(element,before,next,element.scrollTop-previousTop);
       lastScrollTop.current = element.scrollTop;
       atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
       timelineRef.current.follow(!timelineRef.current.hasNewer && atBottom.current);
@@ -1327,9 +1544,9 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       </div>;
     }
     if (row.kind === 'divider') return <TimelineDivider key={row.key} separator={row.separator} at={row.at} now={now} />;
-    if (row.kind === 'notice') return <NoticeRow key={row.key} row={row}
-      selfName={selfName} peerName={peerName} onProfile={props.onProfile} />;
-    return <MessageRow key={row.key} message={row.message} now={now} highlighted={highlight === row.message.seq}
+    if (row.kind === 'notice') return <NoticeRow key={row.key} row={row} conversation={conversation} selecting={props.selecting}
+      accountId={accountId} selfName={selfName} selfAvatar={selfAvatar} peerName={peerName} peerAvatar={peerAvatar} onProfile={props.onProfile} />;
+    return <MessageRow key={row.key} peerId={conversation.peer_account_id} conversationId={conversationId} message={row.message} now={now} highlighted={highlight === row.message.seq}
       canReply={conversation.is_friend} canRecall={props.canRecall} recallPending={timeline.recallPending === row.message.seq}
       canDelete={props.canDelete} deletePending={timeline.deletePending === row.message.seq} onDelete={props.onDelete}
       onForward={props.onForward}

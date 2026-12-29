@@ -6,6 +6,9 @@
  */
 import { chromium, webkit } from '../packages/api-server/node_modules/playwright/index.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { reactionTables } from '../packages/api-server/src/schema.ts';
+import { loadPacks } from '../packages/api-server/src/media/sticker-archive.ts';
+import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { parseEnv } from 'node:util';
 import { stripTypeScriptTypes } from 'node:module';
@@ -680,7 +683,7 @@ check('symbol worker fits wide emoji or keeps native keys usable without Offscre
     'wide emoji lost or leaked into next cell ' + JSON.stringify(result));
 }, phone);
 
-let hostBundle, encoderBundle;
+let hostBundle, encoderBundle, tileBundle, projectionBundle;
 async function openHost(page, path, adminRoute) {
   const sdk = readFileSync(new URL('../plugins/sdk/plugin-ui.js', import.meta.url), 'utf8').replace(/<\/script/gi, '<\\/script');
   const html = '<!doctype html><html><head><script data-closechat-runtime>' + sdk + '</script></head>' +
@@ -739,6 +742,7 @@ async function openHost(page, path, adminRoute) {
       if(location.pathname === '/settings/about') initializeTelemetry('chat-web',EP.telemetry);
       window.go = navigate;
       if (location.pathname === '/media-cache') window.fixtureMedia = { api, conversationsStore, cacheSource, mediaCache, prepareAndUploadImage, prepareAndUploadSticker,
+        sessionStore,socketStore,sharedChat,
         invalidateStickers, openLibrary: async () => {
           await mediaCache.activateScope('account:device','generation');
           sessionStore.set({phase:'authenticated',identity:{account_id:'account',device_id:'device',session_id:'session'},
@@ -764,6 +768,8 @@ async function openHost(page, path, adminRoute) {
           device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}}));
         socketStore.set({state:'ready',synced:true,attempt:0,problem:''});
         sharedChat.reconnectNow = () => {};
+        // This host has no session worker. Reaction scenarios install the encrypted peer below.
+        sharedChat.reaction = () => crypto.randomUUID();
         window.readFixture = {api,sharedChat,conversationsStore,socketStore};
       }
       function Reading() {
@@ -899,6 +905,16 @@ async function openHost(page, path, adminRoute) {
     if (target === 'https://fixture.test/host.js') return route.fulfill({ contentType:'text/javascript', body:js });
     if (target === 'https://fixture.test/symbol-worker.ts') return route.fulfill({contentType:'text/javascript',
       body:stripTypeScriptTypes(readFileSync(new URL('../packages/frontend/src/pages/symbol-worker.ts', import.meta.url), 'utf8'))});
+    if (target === 'https://fixture.test/projection-worker.ts') {
+      projectionBundle ??= build({bundle:true,write:false,format:'esm',
+        entryPoints:[fileURLToPath(new URL('../packages/frontend/src/projection-worker.ts',import.meta.url))]});
+      return projectionBundle.then(bundle=>route.fulfill({contentType:'text/javascript',body:bundle.outputFiles[0].text}));
+    }
+    if (target === 'https://fixture.test/sticker-render-worker.ts') {
+      tileBundle ??= build({bundle:true,write:false,format:'esm',
+        entryPoints:[fileURLToPath(new URL('../packages/frontend/src/media/sticker-render-worker.ts',import.meta.url))]});
+      return tileBundle.then(bundle=>route.fulfill({contentType:'text/javascript',body:bundle.outputFiles[0].text}));
+    }
     if (target === 'https://fixture.test/webp-worker.ts') {
       encoderBundle ??= build({bundle:true, write:false,format:'esm',loader:{'.wasm':'dataurl'},
         entryPoints:[fileURLToPath(new URL('../packages/frontend/src/webp-worker.ts',import.meta.url))]});
@@ -1960,7 +1976,10 @@ check('admin console holds account identity, config drafts and responsive routes
       }
       return {
         digest,target:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',checkedAt:Date.now(),blockers:[],
-        tables:[{name:'profile_options',exists:applied,constraints:['PRIMARY KEY (account_id)'],
+        tables:[...reactionTables.map(({name,columns,constraints})=>({name,exists:true,constraints,
+          columns:Object.entries(columns).map(([name,definition])=>({name,definition,
+            actual:definition.split(' NOT NULL')[0].replace(/ NULL$/,''),required:definition.includes('NOT NULL')}))})),
+          {name:'profile_options',exists:applied,constraints:['PRIMARY KEY (account_id)'],
           columns:[{name:'account_id',actual:applied?'binary(16)':null,required:applied?true:null,definition:'BINARY(16) NOT NULL'}]}],
         actions:applied ? [] : [{table:'profile_options',sql:'CREATE TABLE IF NOT EXISTS profile_options (account_id BINARY(16) PRIMARY KEY)'}],
         applied:expected===undefined?0:1,
@@ -2305,7 +2324,12 @@ check('admin console holds account identity, config drafts and responsive routes
       const buttonBounds = await button('验证并同步 1 项').boundingBox();
       assert(guidance.length === 2 && guidance.every(x => Math.abs(x-buttonBounds.x)<1),'connection hint alignment at '+width);
     }
-    const fields = button('字段与约束');
+    const searchSchema=page.getByLabel('搜索表和字段',{exact:true});
+    await searchSchema.fill('seen_revision');
+    await page.getByRole('region',{name:'消息回应与可见回执',exact:true}).waitFor();
+    strictEqual(await page.locator('[data-business-table]').count(),1);
+    await searchSchema.fill('');
+    const fields = page.locator('[data-business-table="profile_options"]').getByRole('button',{name:'字段与约束'});
     await togglePanel(fields,false);
     await page.emulateMedia({reducedMotion:'no-preference'});
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
@@ -3163,6 +3187,64 @@ check('sticker covers preserve conversation geometry through loading, errors and
   }
   strictEqual(await page.evaluate(()=>window.coverReads.filter(([id])=>id==='distant').length),1,'warm cover re-fetched');
 }, {deviceScaleFactor:3});
+
+check('sticker pack cache keeps concurrent grids inside the scope and clear barriers',async page=>{
+  await openHost(page,'/media-cache');
+  const stats=await page.evaluate(async()=>{
+    const cache=window.fixtureMedia.mediaCache;
+    await cache.activateScope('pack-device');
+    const inputs=Array.from({length:80},(_,i)=>{
+      const digest=i.toString(16).padStart(64,'0');
+      return {mediaId:'sticker/pack-'+digest,source:'sticker/pack-'+digest,variant:'preview',digest};
+    });
+    const scans=IDBIndex.prototype.getAll;
+    let scansAtWrite=0;
+    const transactions = {};
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function(...args){
+      const start = performance.now();
+      const tx = transaction.apply(this,args);
+      const name = tx.mode+'/'+Array.from(tx.objectStoreNames).join(',');
+      const group = transactions[name] ??= {count:0,ms:0};
+      group.count++;
+      tx.addEventListener('complete',()=>{group.ms+=Math.round(performance.now()-start);});
+      return tx;
+    };
+    IDBIndex.prototype.getAll=function(...args) {
+      if (this.name==='scope' && this.objectStore.name==='records') scansAtWrite++;
+      return scans.apply(this,args);
+    };
+    const run=async fn=>{
+      const start=performance.now();
+      for(let i=0;i<inputs.length;i+=8) await Promise.all(inputs.slice(i,i+8).map(fn));
+      return Math.round(performance.now()-start);
+    };
+    const write=async input=>{
+      const bytes=new Uint8Array(3000);
+      bytes[0]=1;
+      bytes[1]=parseInt(input.digest,16);
+      if (!await cache.write(input,new Blob([bytes]))) throw Error('pack write');
+    };
+    const writeMs=await run(write);
+    IDBIndex.prototype.getAll=scans;
+    const readMs=await run(async input=>{
+      const hit=await cache.read(input,undefined,true);
+      if(!hit || new Uint8Array(await hit.arrayBuffer())[1]!==parseInt(input.digest,16)) throw Error('wrong cache entry');
+    });
+    IDBDatabase.prototype.transaction=transaction;
+    const tail=inputs.slice(-8).map(write);
+    const change=cache.activateScope('next-device');
+    const after=inputs.slice(-8).map(input=>cache.read(input,undefined,true));
+    await Promise.all([...tail,change]);
+    if ((await Promise.all(after)).some(Boolean)) throw Error('pack crossed scope');
+    return {writeMs,readMs,scansAtWrite,transactions};
+  });
+  console.log('pack cache 80',stats);
+  assert(stats.scansAtWrite>0 && stats.scansAtWrite<=10,'redundant per-object cache scans');
+  assert(stats.transactions['readonly/keys,payloads,records']?.count===10,
+    'scope key, records and payloads must share the same read transaction per window');
+  assert(stats.transactions['readonly/keys']?.count===10,'unexpected independent key lookups on read');
+});
 
 check('sticker library paints the cached outline before validation and reuses a verified preview across reloads', async page => {
   await openHost(page,'/media-cache');
@@ -4242,6 +4324,470 @@ for (const width of [960, 320]) check('reply image, jump and live recall at '+wi
   assert(!await page.getByRole('group',{name:'动画表情查看工具'}).count(),'recalled viewer still open');
 }, width===960?{}:{...phone,viewport:{width,height:844}});
 
+for (const width of [320,960]) for (const follow of [true,false]) check((follow
+  ? 'reaction history keeps its bottom and reader position at '
+  : 'reaction picker, live encrypted update and physical visibility at ')+width, async page => {
+  await openHost(page,'/reading');
+  page.setDefaultTimeout(6500);
+  const seal = value => ({ciphertext:sealMessage(Buffer.alloc(256,5),encodePlaintext(
+    {salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},Buffer.from(JSON.stringify(value))),'server-to-client').toString('base64')});
+  const rows=Array.from({length:18},(_,i)=>({seq:i+1,at:1700000000000+i*1000,sender:i===17?'fixture':'peer',
+    ...seal(follow && i===16 ? {text:'',attachment:{id:'sample-image',kind:'image',mime:'image/webp',
+      width:120,height:145,bytes:512}} : {text:i===0?'长消息'.repeat(280):'原消息 '+(i+1)})}));
+  const data=JSON.parse(readFileSync(new URL('../dev/sticker-kit/default.json',import.meta.url),'utf8'));
+  const track=gzipSync(JSON.stringify({...data,op:36})).toString('base64');
+  const poster=(await sharp({create:{width:40,height:40,channels:3,background:'#ffba00'}}).webp().toBuffer()).toString('base64');
+  const items=Array.from({length:215},(_,i)=>({id:'pack-'+String(i).padStart(64,'0'),name:'笑脸'+i,group:0,
+    kind:'image',presentation:'sticker',mime:'application/x-tgsticker',bytes:88,width:512,height:512,
+    lottie:{pack:'smiles',item:'emoji'+i,alt:'😁'},reaction:{around:'pack-'+'a'.repeat(64),restFrame:2}}));
+  const actual = {};
+  const profile = process.argv.includes('--reaction-profile');
+  const actualPack = process.argv.includes('--built-pack') || process.argv.includes('--reaction-preview');
+  if (profile || actualPack) {
+    const {assets,tracks}=loadPacks(fileURLToPath(new URL('../stickers/dist/',import.meta.url)));
+    items.splice(0,items.length);
+    for (const {attachment,preview,original} of assets.values()) {
+      items.push(attachment);
+      actual[attachment.id]={preview:preview.toString('base64'),original:original.toString('base64')};
+      actual[attachment.reaction.around]={original:tracks.get(attachment.reaction.around).toString('base64')};
+    }
+  }
+  const packs=[{id:'smiles',title:'示例包',revision:'ab',count:items.length,featured:items.slice(0,5)}];
+  const directory=installed=>seal({installed,packs,large:true,dynamic:false,archived:[]});
+  await page.exposeFunction('issueTickets',(request_id,items)=>seal({account:'fixture',request_id,
+    tickets:items.map(([sticker_id,variant])=>({sticker_id,variant}))}));
+  await page.evaluate(()=>{
+    const original=Worker.prototype.postMessage;
+    window.packetJobs=[];
+    Worker.prototype.postMessage=function(data,...transfer) {
+      if (data?.body instanceof Uint8Array && data?.iv instanceof Uint8Array)
+        window.packetJobs.push([data.key.length,data.iv.length,data.body.length,Object.keys(data).sort().join(',')]);
+      return original.call(this,data,...transfer);
+    };
+  });
+  const wave=(seqs,revision=1,remove=false)=>({type:'message.reaction.changed',
+    data:seal({account:'fixture',conversation_id:'test',reactions:seqs.map(seq=>({seq,revision,seen:0,mine:0,
+      groups:remove?[]:[{sticker:items[0],count:1,chosen:false,latest:0,actors:['peer']}]}))})});
+  await page.evaluate(({rows,empty,added,detail,poster,track,actual,initial})=>{
+    const f=window.readFixture;
+    const listeners=new Set();
+    f.sharedChat.subscribe=fn=>{listeners.add(fn);return ()=>listeners.delete(fn);};
+    f.commands=[];
+    f.socketStore.set({...f.socketStore.get(),packTickets:true});
+    f.batches=[];
+    f.sharedChat.packBatch=items=>{
+      f.batches.push(items);
+      const request_id='p'+f.batches.length;
+      window.issueTickets(request_id,items).then(data=>f.emit({type:'stickers.tickets.result',request_id,data}));
+      return request_id;
+    };
+    f.flights=[];
+    f.reads=[];
+    new MutationObserver(entries=>{
+      for (const entry of entries) for (const node of entry.addedNodes) {
+        if (node.dataset?.reactionMotion) f.flights.push(node.dataset.reactionMotion);
+      }
+    }).observe(document.body,{childList:true});
+    f.emit=frame=>listeners.forEach(fn=>fn(frame));
+    f.sharedChat.reaction=command=>{
+      f.commands.push(command);
+      if (initial && command.action==='reaction.list') {
+        queueMicrotask(()=>f.emit(initial));
+      }
+      return 'r'+f.commands.length;
+    };
+    f.api.history=async()=>({messages:rows,next_before:1,next_after:18,has_more:false,has_newer:false});
+    f.api.image=async()=>new Blob([Uint8Array.from(atob(poster),x=>x.charCodeAt(0))],{type:'image/webp'});
+    f.api.stickerPacks=async()=>f.installed?added:empty;
+    f.api.packDetails=async()=>detail;
+    const buffers=new Map();
+    for (const [id,source] of Object.entries(actual)) for (const [variant,data] of Object.entries(source)) {
+      buffers.set(id+variant,new Blob([Uint8Array.from(atob(data),x=>x.charCodeAt(0))],
+        {type:variant==='preview'?'image/webp':'application/x-tgsticker'}));
+    }
+    f.api.sticker=async(id,variant,_key,_signal,_reserve,_access,_cacheOnly,ticket)=>{
+      if (ticket?.sticker_id!==id || ticket.variant!==variant) throw Error("missing batch ticket");
+      f.reads.push([id,variant]);
+      const preview=variant==='preview';
+      return buffers.get(id+variant) ?? new Blob([Uint8Array.from(atob(preview?poster:track),x=>x.charCodeAt(0))],
+        {type:preview?'image/webp':'application/x-tgsticker'});
+    };
+    f.conversationsStore.set({phase:'ready',error:'',conversations:[{conversation_id:'test',peer_account_id:'peer',
+      peer_username:'Peer',peer_nickname:'Peer',peer_avatar:null,is_friend:true,presence:'unknown',unread:0,
+      last_seq:18,last_message_at:rows.at(-1).at,last_message:null}]});
+  },{rows,actual,initial:follow ? wave([18]) : null,empty:directory([]),added:directory(['smiles']),detail:seal({items,groups:['常用']}),poster,track});
+  const notify=frame=>page.evaluate(frame=>window.readFixture.emit(frame),frame);
+  const update=(snapshot,request_id)=>notify({type:'message.reaction.changed',request_id,
+    data:seal({account:'fixture',conversation_id:'test',reactions:[snapshot]})});
+  const row=page.locator('[data-seq="18"]');
+  const bubble=row.locator('[data-message-bubble]');
+  if (follow) {
+    const history=page.locator('[data-message-history]');
+    await history.evaluate(el=>{
+      window.followTrail=[];
+      const track=()=>{
+        const box=el.querySelector('[data-history-body]');
+        const state=[el.scrollTop,el.scrollHeight,el.clientHeight,box?.offsetHeight,box?.style.minHeight,
+          el.querySelectorAll('[data-reaction-strip]').length];
+        if (JSON.stringify(state)!==JSON.stringify(window.followTrail.at(-1))) window.followTrail.push(state);
+        requestAnimationFrame(track);
+      };
+      track();
+    });
+    const settle=()=>history.evaluate(async el=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      await Promise.allSettled(el.getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations===1).map(a=>a.finished));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return el.scrollHeight-el.scrollTop-el.clientHeight;
+    });
+    await bubble.locator('[data-reaction-strip]').waitFor({state:'attached'});
+    const gaps=[await settle()];
+    const measureMotion=async (batch,growing)=>{
+      const target=page.locator('[data-seq="16"] [data-message-bubble]');
+      await target.evaluate(el=>{
+        const animate=Element.prototype.animate;
+        window.heightProbe=new Promise(resolve=>{
+          Element.prototype.animate=function(...args){
+            const animation=animate.apply(this,args);
+            if (this.hasAttribute('data-reaction-slot') && el.contains(this)) {
+              Element.prototype.animate=animate;
+              const duration=animation.effect.getTiming().duration;
+              animation.pause();
+              queueMicrotask(()=>{
+                const heights=[0,.33,1].map(fraction=>{
+                  animation.currentTime=duration*fraction;
+                  return el.getBoundingClientRect().height;
+                });
+                animation.currentTime=0;
+                animation.play();
+                resolve(heights);
+              });
+            }
+            return animation;
+          };
+        });
+      });
+      await notify(batch);
+      const samples=await page.evaluate(()=>Promise.race([window.heightProbe,new Promise(resolve=>setTimeout(()=>resolve([]),1800))]));
+      const [a,b,c]=samples;
+      assert(growing ? a<b && b<c : a>b && b>c,'bubble motion missing '+JSON.stringify(samples));
+    };
+    for(const seqs of [[16,17],[10,11,12,13,14,15],[5,6,7,8,9]]) {
+      if (seqs[0]===16) await measureMotion(wave(seqs),true);
+      else await notify(wave(seqs));
+      await page.locator('[data-seq="'+seqs.at(-1)+'"] [data-reaction-strip]').waitFor({state:'attached'});
+      gaps.push(await settle());
+    }
+    const imageBubble=page.locator('[data-seq="17"] [data-message-bubble]');
+    await imageBubble.locator('img').first().waitFor();
+    await imageBubble.evaluate(el=>{
+      const badge=el.querySelector('[data-reaction-slot]');
+      window.retract=[];
+      const record=()=>{
+        const {height,top}=el.getBoundingClientRect();
+        window.retract.push([height,top,badge.isConnected ? Number(getComputedStyle(badge).opacity) : 0]);
+        if (badge.isConnected) requestAnimationFrame(record);
+      };
+      record();
+    });
+    await measureMotion(wave([16,17,18],2,true),false);
+    await bubble.locator('[data-reaction-strip]').waitFor({state:'detached'});
+    gaps.push(await settle());
+    const retract=await page.evaluate(()=>window.retract);
+    const [endHeight]=retract.at(-1);
+    assert(!retract.some(([h,,alpha],i)=>h<endHeight-1 || i && alpha>retract[i-1][2]+.03),
+      'image overshot or badge reappeared '+JSON.stringify(retract.slice(-8)));
+    assert(gaps.every(gap=>Math.abs(gap)<=2),'response waves displaced bottom '+JSON.stringify([gaps,await page.evaluate(()=>window.followTrail.slice(-12))]));
+    await history.evaluate(el=>{el.scrollTop=100;});
+    await settle();
+    const before=await history.evaluate(el=>el.scrollTop);
+    await notify(wave([18],3));
+    await bubble.locator('[data-reaction-strip]').waitFor({state:'attached'});
+    await settle();
+    assert(Math.abs(await history.evaluate(el=>el.scrollTop)-before)<2,'reader pinned during history');
+    return;
+  }
+  const original=await bubble.elementHandle();
+  strictEqual(await bubble.locator('[data-reaction-strip]').count(),0,'empty reactions must not add any nodes');
+  if (profile) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Profiler.enable');
+    await page.evaluate(()=>{ window.readFixture.installed=true; });
+    for (const phase of ['cold','expand','warm']) {
+      if (phase==='warm') await page.keyboard.press('Escape');
+      if (phase==='warm') {
+        await page.locator('[data-reaction-header]').waitFor({state:'detached'});
+        await page.mouse.click(2,2);
+        await page.locator('[data-reaction-picker]').waitFor({state:'detached'});
+      }
+      await cdp.send('Profiler.start');
+      const timing=await page.evaluate(async phase=>{
+        const start=performance.now();
+        const frames=[], longs=[];
+        const observer=new PerformanceObserver(list=>longs.push(...list.getEntries().map(e=>[Math.round(e.startTime-start),Math.round(e.duration)])));
+        observer.observe({type:'longtask'});
+        const tick=()=>frames.push(Math.round(performance.now()-start)) && frames.at(-1)<1100 && requestAnimationFrame(tick);
+        requestAnimationFrame(tick);
+        document.querySelector(phase==='expand'?'[data-reaction-toggle]':'[data-seq="18"] button[aria-label="更多消息操作"]').click();
+        await new Promise(resolve=>setTimeout(resolve,1150));
+        observer.disconnect();
+        return {frames:frames.slice(0,25),longs,canvas:document.querySelectorAll('[data-pack-tile] canvas').length,
+          svg:document.querySelectorAll('[data-pack-tile] svg').length,reads:window.readFixture.reads.length};
+      },phase);
+      const {profile:trace}=await cdp.send('Profiler.stop');
+      const names=new Map(),parents=new Map(),times=new Map();
+      for (const {id,callFrame,children=[]} of trace.nodes) {
+        names.set(id,callFrame.functionName || '@'+callFrame.lineNumber);
+        children.forEach(child=>parents.set(child,id));
+      }
+      trace.samples.forEach((id,index)=>{
+        const stack=new Set();
+        for(let frame=id;frame;frame=parents.get(frame)) stack.add(names.get(frame));
+        for(const name of stack) times.set(name,(times.get(name) ?? 0)+trace.timeDeltas[index]);
+      });
+      console.log(phase,timing,[...times].sort((a,b)=>b[1]-a[1]).slice(0,23).map(([name,time])=>name+' '+Math.round(time/1000)).join(', '));
+    }
+    return;
+  }
+  await page.evaluate(()=>{window.probe=[];window.__closechatRowRenderProbe=seq=>window.probe.push(seq);});
+  if (width>767) await row.getByRole('button',{name:'更多消息操作'}).click();
+  else {
+    const rect=await bubble.boundingBox();
+    const touch={pointerType:'touch',isPrimary:true,button:0,pointerId:9,clientX:rect.x+8,clientY:rect.y+8};
+    await bubble.dispatchEvent('pointerdown',touch);
+    await page.getByRole('menuitem',{name:'选择消息',exact:true}).waitFor();
+    await page.waitForTimeout(1300);
+    await bubble.dispatchEvent('pointerup',touch);
+    await bubble.dispatchEvent('click',{...touch,detail:1});
+    await page.getByRole('menuitem',{name:'选择消息',exact:true}).waitFor();
+  }
+  const picker=page.locator('[data-reaction-picker]');
+  const expand=picker.getByRole('button',{name:'展开回应'});
+  await picker.getByRole('button',{name:'添加贴纸包'}).waitFor();
+  await picker.evaluate(async el=>Promise.allSettled(el.closest('[data-bubble-menu]').getAnimations().map(a=>a.finished)));
+  await picker.evaluate(async node=>{await Promise.allSettled(node.getAnimations().map(a=>a.finished));});
+  const closed=await picker.boundingBox();
+  await picker.evaluate(node=>{
+    window.railSamples=[];
+    const sample=()=>{
+      const box=node.getBoundingClientRect();
+      window.railSamples.push({top:box.top,height:box.height});
+      if (node.isConnected && box.height<343) requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await expand.click();
+  await picker.getByRole('button',{name:'管理贴纸包'}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('[data-reaction-picker]')?.offsetHeight>300);
+  await picker.evaluate(async node=>{await Promise.allSettled(node.getAnimations().map(a=>a.finished));});
+  const opened=await picker.boundingBox();
+  const samples=await page.evaluate(()=>window.railSamples);
+  assert(samples.every((s,i)=>s.top<=closed.y+1 && s.top>=opened.y-1 &&
+    (!i || s.top<=samples[i-1].top+1)) && Math.abs(opened.y-Math.min(closed.y,780-8-opened.height))<1,
+    'reaction rail jumped or lost its anchor '+JSON.stringify({closed,opened,samples}));
+  assert(Math.abs(opened.width-closed.width)<1 && opened.width<=width-15 && opened.x>=0 &&
+    opened.x+opened.width<=width+1 && opened.y>=0 && opened.y+opened.height<=780,'picker overflow '+JSON.stringify({closed,opened}));
+  await picker.getByRole('button',{name:'收起回应'}).click();
+  await expand.waitFor();
+  const compactPrompt=await picker.getByRole('button',{name:'添加贴纸包'}).boundingBox();
+  const compactBar=await picker.boundingBox();
+  assert(Math.abs(compactPrompt.y+compactPrompt.height/2-compactBar.y-compactBar.height/2)<1,'empty prompt off centre');
+  await expand.click();
+  await picker.getByRole('button',{name:'管理贴纸包'}).waitFor();
+  await page.evaluate(()=>{window.readFixture.installed=true;});
+  await notify({type:'stickers.changed',packet:seal({type:'stickers.changed',account:'fixture'})});
+  const first=picker.getByRole('button',{name:items[0].name,exact:true});
+  await first.locator('img').waitFor();
+  await first.locator('[data-motion-sticker="playing"]').waitFor();
+  await picker.locator('[data-pack-tile]').nth(8).waitFor({state:'attached'});
+  const mounted=await picker.locator('[data-pack-tile]').count();
+  assert(mounted>7 && mounted<128,'the reaction grid mounted '+mounted+' buttons on entry');
+  if (actualPack) {
+    await picker.locator('[data-motion-sticker="playing"]').nth(48).waitFor().catch(async error=>{
+      throw Error(error.message+JSON.stringify(await picker.evaluate(el=>({
+        reads:window.readFixture.reads.length,batches:window.readFixture.batches.map(batch=>batch.length),
+        nodes:['img','canvas','svg','[data-motion-sticker=playing]'].map(selector=>el.querySelectorAll(selector).length),
+      }))));
+    });
+    if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-panel-'+width+'.png'});
+  }
+  await picker.evaluate(node=>{
+    window.foldSamples=[];
+    const sample=()=>{
+      const head=node.querySelector('[data-reaction-header]');
+      if (!head) return;
+      window.foldSamples.push({h:node.getBoundingClientRect().height,alpha:Number(getComputedStyle(head).opacity)});
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await picker.getByRole('button',{name:'收起回应'}).click();
+  await expand.waitFor();
+  const fold=await page.evaluate(()=>window.foldSamples);
+  assert(!fold.some(s=>s.h<=56 && s.alpha>.05),'header flashed on collapse '+JSON.stringify(fold));
+  assert(!fold.some((s,i)=>i && s.h>fold[i-1].h+1),'picker grew on collapse');
+  await picker.evaluate(async node=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    await Promise.allSettled(node.getAnimations().map(animation=>animation.finished));});
+  if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-bar-'+width+'.png'});
+  const originalTile=await first.elementHandle();
+  const readsBefore=await page.evaluate(()=>window.readFixture.reads.length);
+  await expand.click();
+  const retainedPoster=await picker.locator('[data-pack-tile]').nth(20).locator('img').elementHandle();
+  await retainedPoster.evaluate(el=>el.decode());
+  await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
+  await picker.getByRole('button',{name:'收起回应'}).click();
+  await expand.waitFor();
+  assert(await originalTile.evaluate(node=>node.isConnected),'compact row was recreated');
+  assert(await retainedPoster.evaluate(node=>node.isConnected && node.complete),'reopening rebuilt a loaded row');
+  const stable=await picker.boundingBox();
+  assert(Math.abs(stable.y-closed.y)<=1 && Math.abs(stable.height-closed.height)<=1,'second collapse displaced rail '+JSON.stringify({closed,stable}));
+  if (process.argv.includes('--reaction-preview')) {
+    const loads=await page.evaluate(()=>({reads:window.readFixture.reads.length,batches:window.readFixture.batches.map(b=>b.length)}));
+    console.log('pack geometry',JSON.stringify({width,mounted,readsBefore,...loads}));
+  }
+  await first.click();
+  const badge=row.locator('[data-reaction-id]');
+  await badge.waitFor();
+  await page.locator('[data-reaction-motion="playing"] canvas').first().waitFor().catch(async error=>{
+    throw Error(error.message+JSON.stringify(await page.evaluate(()=>({
+      flights:window.readFixture.flights, reads:window.readFixture.reads.length,
+      motion:document.querySelector('[data-reaction-motion]')?.outerHTML.slice(0,300),
+    }))));
+  });
+  if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-effect-'+width+'.png'});
+  await picker.waitFor({state:'detached'});
+  const commands=await page.evaluate(()=>window.readFixture.commands);
+  const id='r'+(commands.findIndex(c=>c.action==='reaction.set')+1);
+  assert(commands.filter(c=>c.action==='reaction.list').some(c=>c.seqs.includes(1)&&c.seqs.includes(18)),'snapshot should be batched');
+  const mine={seq:18,revision:1,seen:0,mine:1,groups:[{sticker:items[0],count:1,chosen:true,latest:0,actors:["fixture"]}]};
+  await update(mine,id);
+  await page.locator('[data-reaction-motion]').waitFor({state:'detached'});
+  await badge.evaluate(el=>{if(el.disabled)throw Error('reaction not acknowledged');});
+  await bubble.locator('[data-reaction-avatars] .fui-Avatar').waitFor();
+  const incoming={seq:18,revision:2,seen:0,mine:1,groups:[{...mine.groups[0],count:2,latest:2,actors:['fixture','peer']}]};
+  const scroller=page.locator('[data-message-history]');
+  await scroller.evaluate(el=>{el.scrollTop=0;});
+  await page.waitForFunction(()=>document.querySelector('[data-seq="18"]').getBoundingClientRect().top>innerHeight);
+  await update(incoming);
+  await badge.locator('[data-reaction-avatars] .fui-Avatar').nth(1).waitFor({state:'attached'});
+  await update(mine);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  deepStrictEqual(await page.evaluate(()=>window.readFixture.flights),['flight']);
+  assert(!(await page.evaluate(()=>window.readFixture.commands.some(c=>c.action==='reaction.seen'))),'offscreen reaction acknowledged');
+  await scroller.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+  await page.waitForFunction(()=>window.readFixture.commands.some(c=>c.action==='reaction.seen'));
+  await page.locator('[data-reaction-motion]').waitFor({state:'detached'});
+  await update(incoming);
+  await update({...incoming,seen:2});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  deepStrictEqual(await page.evaluate(()=>window.readFixture.flights),['flight','incoming']);
+  if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-pair-'+width+'.png'});
+  for (const id of [items[0].id,items[0].reaction.around]) {
+    strictEqual(await page.evaluate(id=>window.readFixture.reads.filter(r=>r[0]===id && r[1]==='original').length,id),1);
+  }
+  assert(await original.evaluate(el=>el.isConnected && el.textContent.startsWith('原消息 18') && !!el.querySelector('[data-reaction-strip]')),'original bubble replaced');
+  assert(await page.evaluate(()=>window.readFixture.batches.some(batch=>batch.length>1)), 'picker did not batch');
+  const jobs=await page.evaluate(()=>window.packetJobs);
+  assert(jobs.some(job=>job[2]>32*1024) && jobs.every(([key,iv,,fields])=>key===32 && iv===32 && fields==='body,id,iv,key'),
+    'pack detail did not use the packet-only worker');
+  assert(!await page.evaluate(()=>window.probe.includes(18)),'reaction rerendered message content');
+  for (const [theme,color] of [['dark','rgb(255, 255, 255)'],['light','rgb(123, 195, 119)']]) {
+    await page.emulateMedia({colorScheme:theme,reducedMotion:'no-preference'});
+    await page.locator('html[data-theme="'+theme+'"]').waitFor();
+    await badge.evaluate(async el=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      await Promise.allSettled(el.getAnimations().map(a=>a.finished));
+    });
+    strictEqual(await badge.evaluate(el=>getComputedStyle(el).backgroundColor),color,theme+' outgoing background');
+    if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-embedded-'+theme+'-'+width+'.png'});
+  }
+  await update({...mine,revision:3,groups:[{...mine.groups[0],actors:undefined,count:1}]});
+  await badge.getByText('1',{exact:true}).waitFor();
+  await update({...mine,revision:4,groups:[{...mine.groups[0],actors:undefined,count:45}]});
+  await badge.getByText('45',{exact:true}).waitFor();
+  strictEqual(await badge.locator('[data-reaction-avatars]').count(),0);
+  await update({...mine,revision:5});
+  await badge.click();
+  await page.waitForFunction(()=>window.readFixture.commands.at(-1).sticker===null);
+  await notify({type:'error',code:'reaction_changed',request_id:'r'+await page.evaluate(()=>window.readFixture.commands.length)});
+  await row.locator('[data-reaction-id][aria-pressed=true]').waitFor();
+  if (width>767) for (const aim of [246,480,300]) {
+    if (aim===300) await page.evaluate(()=>Object.defineProperty(window,'ScrollTimeline',{value:undefined,configurable:true}));
+    const history = page.locator('[data-message-history]');
+    const seq = await history.evaluate((el,y)=>{
+      const buttons = [...el.querySelectorAll('[aria-label="更多消息操作"]')];
+      const score = button=>Math.abs(button.getBoundingClientRect().top-y);
+      return buttons.sort((a,b)=>score(a)-score(b))[0].closest('[data-seq]').dataset.seq;
+    },aim);
+    const trigger = page.locator('[data-seq="'+seq+'"]').getByRole('button',{name:'更多消息操作'});
+    await trigger.click();
+    await expand.click();
+    await picker.locator('[data-motion-sticker="playing"]').nth(24).waitFor();
+    await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
+    await trigger.evaluate(button=>{
+      const scroller=button.closest('[data-message-history]');
+      const picker=document.querySelector('[data-reaction-picker]');
+      const menu=picker.closest('[data-bubble-menu]');
+      const y=scroller.scrollTop;
+      const top=picker.getBoundingClientRect().top;
+      const gap=top-button.getBoundingClientRect().top;
+      const movement=picker.closest('[data-reaction-surface]').getAnimations();
+      const native=typeof ScrollTimeline==='function' && movement.some(a=>a.timeline instanceof ScrollTimeline);
+      const state=window.menuTrace={top,gap,y,placements:0,reads:0,frames:[],native};
+      const measure=button.getBoundingClientRect.bind(button);
+      button.getBoundingClientRect=()=>{state.reads++;return measure();};
+      const changes=new MutationObserver(list=>{state.placements+=list.length;});
+      changes.observe(menu,{attributes:true,attributeFilter:['data-popper-placement']});
+      let active=true;
+      state.finish=()=>{ active=false; changes.disconnect(); delete button.getBoundingClientRect; };
+      const frame=()=>{
+        const box=picker.getBoundingClientRect();
+        const actual=measure().top;
+        state.frames.push([scroller.scrollTop,box.top,actual,
+          box.top-Math.max(8,Math.min(innerHeight-8-box.height,actual+gap))]);
+        if(active) requestAnimationFrame(frame);
+      };
+      frame();
+    });
+    const point=await history.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      for(let x=r.left+32;x<r.right-10;x+=60) {
+        const y=r.top+r.height/2;
+        if(el.contains(document.elementFromPoint(x,y)))return {x,y};
+      }
+      throw Error('no visible history');
+    });
+    await page.mouse.move(point.x,point.y);
+    for (let i=0;i<8;i++) await page.mouse.wheel(0,-5);
+    await page.waitForFunction(()=>window.menuTrace.frames.some(frame=>frame[0]<window.menuTrace.y-18)).catch(async e=>{
+      throw Error('no wheel movement '+JSON.stringify([point,await page.evaluate(()=>window.menuTrace.frames.slice(-3))]));
+    });
+    await page.waitForFunction(()=>window.menuTrace.frames.some(frame=>frame[0]<=window.menuTrace.y-38));
+    for (let i=0;i<8;i++) await page.mouse.wheel(0,5);
+    await page.waitForFunction(()=>Math.abs(document.querySelector('[data-message-history]').scrollTop-window.menuTrace.y)<2).catch(async e=>{
+      throw Error('wheel reverse '+JSON.stringify(await page.evaluate(()=>window.menuTrace.frames.slice(-3))));
+    });
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const trace=await page.evaluate(()=>{
+      const s=window.menuTrace;
+      s.finish();
+      const samples=s.frames.filter((row,i)=>!i || row[0]!==s.frames[i-1][0]);
+      return {...s,frames:samples.slice(0,4),steps:samples.length,
+        peak:Math.max(...s.frames.map(row=>Math.abs(row[3])))};
+    });
+    const evidence=JSON.stringify(trace);
+    if (process.argv.includes('--menu-scroll-only')) console.log('reaction menu scroll',evidence);
+    assert(trace.steps>=3 && trace.peak<=1 && trace.placements<3 && trace.reads<3,'menu lagged behind history '+evidence);
+    if (aim===300) assert(!trace.native,'missing passive fallback coverage');
+    if (aim===480) assert(Math.abs(trace.top-428)<2,'fixture did not exercise the viewport edge');
+    await picker.getByRole('button',{name:'收起回应'}).click();
+    await expand.waitFor();
+    await page.keyboard.press('Escape');
+    await picker.waitFor({state:'detached'});
+  }
+
+}, {viewport:{width,height:780},hasTouch:width===320,reducedMotion:'no-preference'});
+
 for (const width of [960,320,600]) check('reply always focuses the editor and preserves the draft at '+width, async page => {
   await openHost(page,'/reading');
   const rows = [1,2].map(seq=>({seq,at:1700000000000+seq*1000,sender:'peer',
@@ -4955,8 +5501,14 @@ async function runEngine(engine, browser) {
     if (process.argv.includes('--about-only') && !/^(chat about|admin console)/.test(name)) continue;
     if (process.argv.includes('--navigation-only') && !/^(workspace navigation|admin console|community views)/.test(name)) continue;
     if (process.argv.includes('--community-only') && !name.startsWith('community views')) continue;
+    if (process.argv.includes('--pack-cache-only') && !/^(cache prototype |sticker pack cache |visible cache cleanup )/.test(name)) continue;
     if (process.argv.includes('--stickers-only') && !name.startsWith('sticker ')) continue;
     if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;
+    if (process.argv.includes('--built-pack') && !name.startsWith('reaction picker')) continue;
+    if (process.argv.includes('--menu-scroll-only') && (!name.startsWith('reaction picker') || !name.endsWith('960'))) continue;
+    if (process.argv.includes('--reaction-follow-only') && !name.startsWith('reaction history')) continue;
+    if (process.argv.includes('--reaction-profile') && (engine!=='chromium' || !name.startsWith('reaction picker') || !name.endsWith('960'))) continue;
+    if (process.argv.includes('--reactions-only') && !name.startsWith('reaction ')) continue;
     if (process.argv.includes('--reply-only') && !/^(reply |chat prototype|mobile replies )/.test(name)) continue;
     if (process.argv.includes('--history-only') && !/^(long chat history|unread replies|cumulative HTTP|chat clock|history cache|reply |mobile replies )/.test(name)) continue;
     const context = await browser.newContext({ viewport: { width: 960, height: 780 }, reducedMotion: 'reduce', ...options });

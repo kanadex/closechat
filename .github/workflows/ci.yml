@@ -99,6 +99,11 @@ jobs:
         env:
           CLOSECHAT_BROWSER_REQUIRE_WEBKIT: '1'
 
+      - name: 使用本次构建的贴纸归档验证回应
+        run: node scripts/check-browser-fixture.mjs --built-pack
+        env:
+          CLOSECHAT_BROWSER_REQUIRE_WEBKIT: '1'
+
   frontend:
     name: frontend
     runs-on: ubuntu-24.04
@@ -119,6 +124,8 @@ jobs:
       - name: 产物齐全
         run: |
           test -f packages/frontend/dist/index.html
+          test -s packages/frontend/dist/assets/projection-worker-*.js
+          test -s packages/frontend/dist/assets/sticker-render-worker-*.js
           test -f packages/frontend/dist-admin/admin.html
           test -s plugins/dist/index.json
           test -f packages/api-server/dist/server.js

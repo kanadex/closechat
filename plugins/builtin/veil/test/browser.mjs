@@ -362,7 +362,11 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
       const command=passkeyPage.getByRole('menuitem',{name:'上锁',exact:true});
       await command.waitFor();
       assert.ok(await passkeyPage.getByRole('menuitem',{name:/添加.*到表情/}).count()>0,'ordinary images retain sticker collection');
-      await command.evaluate(node=>Promise.all(node.closest('[role=menu]')?.parentElement?.getAnimations().map(a=>a.finished.catch(()=>{}))??[]));
+      await command.evaluate(async node=>{
+        const menu=node.closest('[data-bubble-menu]');
+        if (!menu) throw Error('message menu missing');
+        await Promise.allSettled(menu.getAnimations().map(animation=>animation.finished));
+      });
       const bounds=await command.boundingBox();
       await command.click();
       await checkOrigin(dialog,bounds);

@@ -206,14 +206,17 @@ export async function sealMessage(authKey: Uint8Array, payload: Uint8Array, dire
   return concat((await sha256(authKey)).slice(0, 8), msgKey, ciphertext);
 }
 
-export async function openMessage(authKey: Uint8Array, packet: Uint8Array, direction: Direction): Promise<Uint8Array> {
+export async function openMessage(
+  authKey: Uint8Array, packet: Uint8Array, direction: Direction,
+  decrypt: (...args: Parameters<typeof igeDecryptPortable>) => Uint8Array | Promise<Uint8Array> = igeDecryptPortable,
+): Promise<Uint8Array> {
   if (packet.length <= 24 || (packet.length - 24) % BLOCK !== 0) throw new Error('bad packet length');
   const msgKey = packet.slice(8, 24);
   const shaA = await sha256(concat(msgKey, authKey.slice(0, 36)));
   const shaB = await sha256(concat(authKey.slice(40, 76), msgKey));
   const aesKey = concat(shaA.slice(0, 8), shaB.slice(8, 24), shaA.slice(24, 32));
   const aesIv = concat(shaB.slice(0, 8), shaA.slice(8, 24), shaB.slice(24, 32));
-  const plaintext = igeDecryptPortable(aesKey, aesIv, packet.slice(24));
+  const plaintext = await decrypt(aesKey, aesIv, packet.slice(24));
   const slice = direction === 'client-to-server' ? authKey.slice(88, 120) : authKey.slice(96, 128);
   const expected = (await sha256(concat(slice, plaintext))).slice(8, 24);
   if (bytesToHex(expected) !== bytesToHex(msgKey)) throw new Error('message integrity check failed');

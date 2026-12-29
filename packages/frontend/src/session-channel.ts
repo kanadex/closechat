@@ -118,7 +118,7 @@ export async function requestOwner(body: RequestBody, id = randomUuid()): Promis
   });
 }
 
-function sendAction(request: Extract<RequestBody, { type: 'send' | 'recall' | 'delete' | 'restore' | 'forward' }>, id: string) {
+function sendAction(request: Extract<RequestBody, { type: 'send' | 'pack-tickets' | 'reaction' | 'recall' | 'delete' | 'restore' | 'forward' }>, id: string) {
   const status = socketStore.get();
   if (status.state !== 'ready' || !status.synced) throw new Error('连接尚未就绪，请重试');
   void requestOwner(request, id).catch(() => receive({ type: 'frame', frame: {
@@ -199,6 +199,16 @@ export const sharedChat = {
   sendMessage(conversationId: string, command: SendMessageBody, clientMsgId = randomUuid()): string {
     sendAction({ type: 'send', conversationId, command, clientMsgId }, clientMsgId);
     return clientMsgId;
+  },
+  packBatch(items: import('@closechat/shared/protocol').PackRequest[]) {
+    const id = randomUuid();
+    sendAction({type:'pack-tickets',items},id);
+    return id;
+  },
+  reaction(command: import('@closechat/shared/protocol').ReactionCommand): string {
+    const id = randomUuid();
+    sendAction({ type: 'reaction', command }, id);
+    return id;
   },
   recall(conversationId: string, seq: number): string {
     const id = randomUuid();

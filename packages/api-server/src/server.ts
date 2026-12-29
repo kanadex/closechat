@@ -15,8 +15,8 @@ import { API_BASE_PATH, EP } from '@closechat/shared/endpoints';
 import { projectAvatar as projectAvatarWire } from '@closechat/shared/projection';
 import { databaseSchema } from './schema.ts';
 import { activityWorker } from './activity/persistence.ts';
-import { communityCapabilities, isPendingCommunity } from './schema-reconcile.ts';
-import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch, isPendingSeen, isPendingPacks,
+import { communityCapabilities, isPendingCommunity, reactionsReady } from './schema-reconcile.ts';
+import { readMySqlSchema, checkStartupSchema, SchemaReviewRequired, isPendingPlugin, isPendingSearch, isPendingSeen, isPendingPacks, isPendingReactions,
   isPluginDataAction, isDeferredCloudAction, isDeferredMessageColumn, isDeferredStickerSetting, planSchema } from './schema-reconcile.ts';
 import { deviceBus, loginEvents,loginProxies } from './devices.ts';
 import { ChatReporter } from './activity/telemetry.ts';
@@ -95,6 +95,9 @@ async function main(): Promise<void> {
     diagnostics:monitor.reporter,
     logins:loginEvents(business,store,account=>bus.notify(account),trustedLoginProxies),
     store, keys: store, presence,
+    packTickets: (address,owner,device,items) => stickers.packTickets(address,owner,device,items),
+    reactions: (owner, command) => store.reactions.execute(owner, command, stickers.packs),
+    notifyReactions: account => reactionBus.notify(account),
     auth: {
       async resolve(token, deviceId) {
         const claims = sessions.verifyAccess(token);
@@ -110,7 +113,8 @@ async function main(): Promise<void> {
   let lastProbe = 0;
   const worker = activityWorker(business,redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),mediaKey,async () => {
     const previous = store.options.available;
-    if (Object.values(previous).every(Boolean) || Date.now()-lastProbe<5000) return previous.activity;
+    const hadReactions = store.reactions.ready;
+    if ((hadReactions && Object.values(previous).every(Boolean)) || Date.now()-lastProbe<5000) return previous.activity;
     lastProbe = Date.now();
     const db = await business.getConnection();
     try {
@@ -118,7 +122,9 @@ async function main(): Promise<void> {
       if (target.client !== 'mysql') return false;
       const snapshot = await readMySqlSchema(db,target.name);
       store.options.available = communityCapabilities(snapshot);
+      if (!hadReactions) store.reactions.ready = reactionsReady(snapshot);
     } finally { db.release(); }
+    if (!hadReactions && store.reactions.ready) await gateway.refreshReactions();
     const next = store.options.available;
     if (Object.keys(previous).some(key => previous[key as keyof typeof previous] !== next[key as keyof typeof next])) {
       await gateway.refreshDirectory();
@@ -132,6 +138,8 @@ async function main(): Promise<void> {
   }),activity);
   const catalog=catalogBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'));
   const bus=deviceBus(redis,readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),account=>gateway.refreshDevices(account));
+  const reactionBus = deviceBus(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'),
+    account => gateway.refreshReactions(account), 'message.reaction.changed');
   const stickerBus = deviceBus(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), account => gateway.refreshStickers(account), 'stickers.changed');
   const directoryBus = deviceBus(redis, readRequiredEnv('CLOSECHAT_REDIS_PREFIX'), account => gateway.refreshDirectory(account), 'directory.changed');
   const stickersChanged = async (account: string) => {
@@ -218,6 +226,7 @@ async function main(): Promise<void> {
       pluginScheduler?.stop();
       catalog.close();
       bus.close();
+      reactionBus.close();
       stickerBus.close();
       directoryBus.close();
       await worker.close();
@@ -256,12 +265,14 @@ async function main(): Promise<void> {
             : missing.length ? '聊天插件已载入，日志表待同步，修订号 ' : '聊天插件已载入，修订号 ')
             + (await store.plugins.read(connection)).revision);
           social.stickerSettingAvailable = !plan.actions.some(isDeferredStickerSetting);
+          store.reactions.ready = reactionsReady(snapshot);
+          if (!store.reactions.ready) log('db', '消息回应等待结构同步，请审阅 pnpm run db:plan');
           store.seenReady = !plan.actions.some(isPendingSeen);
           if (!store.seenReady) log('db', '逐条已读与回复定位待升级，请审阅 pnpm run db:plan');
           stickers.packs.ready = !plan.actions.some(isPendingPacks);
           if (!stickers.packs.ready) log('db', '贴纸包等待结构同步，请审阅 pnpm run db:plan');
           store.options.available = communityCapabilities(snapshot);
-          mediaReady = plan.actions.every(action => isPendingCommunity(action) || isPendingPacks(action) || isPendingSeen(action) || isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
+          mediaReady = plan.actions.every(action => isPendingCommunity(action) || isPendingPacks(action) || isPendingReactions(action) || isPendingSeen(action) || isDeferredStickerSetting(action) || isPendingPlugin(action) || isDeferredMessageColumn(action) || isDeferredCloudAction(action) || isPendingSearch(action) || isPluginDataAction(action));
           store.search.ready = mediaReady && !plan.actions.some(isPendingSearch);
           if (!store.search.ready) log('db', '搜索待升级，请审阅 pnpm run db:plan');
           anchorReady = mediaReady && !plan.actions.some(isDeferredMessageColumn);
@@ -293,6 +304,7 @@ async function main(): Promise<void> {
     redisJudged = true;
     monitor.stage('redis');
     if(redis.status==='ready')await bus.start(()=>gateway.recoverDevices());
+    if (redis.status === 'ready') await reactionBus.start(() => { void gateway.refreshReactions(); });
     if (redis.status === 'ready') await stickerBus.start(() => { void gateway.refreshStickers(); });
     if (redis.status === 'ready') await directoryBus.start(() => { void gateway.refreshDirectory(); });
     if (mediaReady) {

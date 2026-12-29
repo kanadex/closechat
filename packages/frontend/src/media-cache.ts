@@ -1,6 +1,6 @@
 /* 图片信封、设备历史封包与账号表情目录共享本机作用域和清理队列。
  * 媒体必须重新取票，历史必须经服务器确认当前投影。目录不保存下载票据。 */
-import type { StickerList } from '@closechat/shared/protocol';
+import { MAX_PACK_OBJECT_BYTES, MAX_PACK_OBJECTS, type StickerList } from '@closechat/shared/protocol';
 import type { HistoryMessage } from './api.ts';
 type MediaVariant = 'preview' | 'original';
 
@@ -43,7 +43,26 @@ export interface MediaCacheInput {
   digest: string;
 }
 
+interface ImageWrite {
+  input: MediaCacheInput;
+  blob: Blob;
+  signal: AbortSignal | undefined;
+  resolve:(stored:boolean)=>void;
+}
+type WriteGroup = Map<string,ImageWrite>;
+type EncryptedEntry = {record:MediaCacheMeta;payload:{iv:Uint8Array;ciphertext:ArrayBuffer};item:ImageWrite};
+type CacheHit = { record?:MediaCacheMeta; payload?:EncryptedEntry['payload'] };
+type ReadWindow = {
+  hits?: Map<string,CacheHit>;
+  encryptionKey?:Promise<CryptoKey|null>;
+  touches:MediaCacheMeta[];
+};
+type ReadGroup = Map<string,{ input?:MediaCacheInput; run:(window:ReadWindow)=>Promise<void> }>;
+
 export interface MediaCacheStore {
+  readEntries?(scope:string, keys:string[]):Promise<{hits:Map<string,CacheHit>; key:CryptoKey|undefined}>;
+  touchEntries?(entries:MediaCacheMeta[]):Promise<void>;
+  putEntries?(entries: Pick<EncryptedEntry,'record'|'payload'>[]): Promise<void>;
   database?(): Promise<IDBDatabase>;
   onUpgradeSettled?: () => void;
   installKey?(scope: string, key: CryptoKey): Promise<CryptoKey>;
@@ -389,6 +408,57 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
     return request(index.getAll(IDBKeyRange.bound([scope, 'original'], [scope, 'original', []])));
   }
 
+  async readEntries(scope:string, keys:string[]) {
+    const db = await this.database();
+    const tx = db.transaction(['keys','records','payloads']);
+    const hits = new Map<string,CacheHit>();
+    const [key] = await Promise.all([
+      request<CryptoKey|undefined>(tx.objectStore('keys').get(scope)),
+      ...keys.map(async name => {
+        const record = await request<MediaCacheMeta|undefined>(tx.objectStore('records').get(name));
+        if (!record) {
+          hits.set(name,{});
+          return;
+        }
+        const payload = await request<EncryptedEntry['payload']|undefined>(tx.objectStore('payloads').get(name));
+        hits.set(name,{record,...(payload && {payload})});
+      }),
+    ]);
+    return {hits,key};
+  }
+
+  async touchEntries(entries:MediaCacheMeta[]) {
+    const db = await this.database();
+    const tx = db.transaction('records','readwrite');
+    const records = tx.objectStore('records');
+    for (const entry of entries) {
+      const read = records.get(entry.key);
+      read.onsuccess = ()=>{
+        const current:MediaCacheMeta|undefined = read.result;
+        if (current && current.digest === entry.digest && current.lastAccessed < entry.lastAccessed)
+          records.put({...current,lastAccessed:entry.lastAccessed});
+      };
+    }
+    await committed(tx);
+  }
+
+  async putEntries(entries: Pick<EncryptedEntry,'record'|'payload'>[]) {
+    const db = await this.database();
+    const tx = db.transaction(['records','payloads'],'readwrite');
+    const done = committed(tx);
+    try {
+      for (const {record,payload} of entries) {
+        tx.objectStore('records').put(record);
+        tx.objectStore('payloads').put(payload,record.key);
+      }
+    } catch (error) {
+      tx.abort();
+      await done.catch(()=>{});
+      throw error;
+    }
+    await done;
+  }
+
   async putRecord(record: MediaCacheMeta): Promise<void> {
     const db = await this.database();
     const tx = db.transaction('records', 'readwrite');
@@ -497,7 +567,45 @@ export class EncryptedMediaCache {
     this.now = now;
   }
 
+  private reads:ReadGroup | undefined;
+  private writes:WriteGroup | undefined;
+
+  // Reserve one queue position before gathering neighbours. Scope changes, deletion,
+  // replacement of the same object and cleanup all close the group synchronously.
+  private readTogether<T>(name:string, task:(window:ReadWindow)=>Promise<T>, input?:MediaCacheInput):Promise<T> {
+    const previous = this.reads;
+    const group:ReadGroup = previous && previous.size < MAX_PACK_OBJECTS && !previous.has(name)
+      ? previous : new Map();
+    const result = new Promise<T>((resolve,reject)=>group.set(name,{
+      ...(input && {input}),
+      run:async window=>{
+        try { resolve(await task(window)); } catch (error) { reject(error); }
+      },
+    }));
+    if (group.size===1) {
+      void this.serial(async()=>{
+        if (this.reads === group) this.reads = undefined;
+        const jobs = [...group.values()];
+        const keys = !this.scope ? [] : jobs.flatMap(job=>job.input ? [this.keyFor(job.input)] : []);
+        const window:ReadWindow = {touches:[]};
+        if (keys.length && this.scope && this.store.readEntries) {
+          try {
+            const snapshot = await this.store.readEntries(this.scope,keys);
+            window.hits = snapshot.hits;
+            window.encryptionKey = Promise.resolve(snapshot.key ?? null);
+          } catch { /* Individual lookups can still succeed. */ }
+        }
+        await Promise.all(jobs.map(job=>job.run(window)));
+        if (window.touches.length) await this.store.touchEntries?.(window.touches).catch(()=>{});
+      });
+      this.reads = group;
+    }
+    return result;
+  }
+
   private serial<T>(task: () => Promise<T>): Promise<T> {
+    this.reads = undefined;
+    this.writes = undefined;
     const next = this.queue.then(task, task);
     this.queue = next.then(() => undefined, () => undefined);
     return next;
@@ -825,7 +933,7 @@ export class EncryptedMediaCache {
   // Look up only matching ciphertext owners. Loading a grid must not scan the
   // entire originals table once per tile or authorize unrelated same-size items.
   contentCandidates(variant: MediaVariant, tag: string) {
-    return this.serial(async () => {
+    return this.readTogether('content/'+variant+'/'+tag, async () => {
       const scope = this.scope;
       if (!scope) return [];
       const records = await (this.store.listContent?.(scope,variant,tag) ?? this.store.listRecords(scope)).catch(() => []);
@@ -844,9 +952,9 @@ export class EncryptedMediaCache {
     return () => { this.originalListeners.delete(listener); };
   }
 
-  async read(input: MediaCacheInput, signal?: AbortSignal, allowEquivalent = false): Promise<Blob | null> {
+  async read(input: MediaCacheInput, signal?: AbortSignal, allowEquivalent = false, touchAccess = true): Promise<Blob | null> {
     if (signal?.aborted) return null;
-    return this.serial(async () => {
+    const lookup = async (window?: ReadWindow) => {
       if (!this.scope || signal?.aborted) return null;
       if (allowEquivalent) {
         const hit = this.volatile.get(input.variant + '/' + input.digest);
@@ -858,7 +966,8 @@ export class EncryptedMediaCache {
       const scope = this.scope;
       let key = this.keyFor(input);
       try {
-        let record = await this.store.getRecord(key);
+        const hit = window?.hits?.get(key);
+        let record = hit ? hit.record : await this.store.getRecord(key);
         if (record && (record.source !== input.source || record.digest !== input.digest ||
             record.mediaId !== input.mediaId || record.variant !== input.variant || record.scope !== scope)) {
           await this.removeRecord(key);
@@ -870,16 +979,19 @@ export class EncryptedMediaCache {
         if (record.scope !== scope || record.variant !== input.variant || record.digest !== input.digest ||
             record.key !== mediaCacheStorageKey(scope, record.mediaId, input.variant)) return null;
         key = record.key;
-        const payload = await this.store.getPayload(key);
+        const payload = hit?.record === record ? hit.payload : await this.store.getPayload(key);
         if (!payload) { await this.removeRecord(key); return null; }
-        const encryptionKey = await this.ensureKey(scope);
+        const encryptionKey = await (window ? window.encryptionKey ??= this.ensureKey(scope) : this.ensureKey(scope));
         if (!encryptionKey) return null;
         const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(payload.iv),
           additionalData: mediaCacheAad(scope, record.mediaId, input.variant, input.digest) }, encryptionKey, payload.ciphertext);
         if (signal?.aborted) return null;
         const bytes = new Uint8Array(plain);
         if (bytes.byteLength !== record.bytes+29 || !envelope(bytes)) { await this.removeRecord(key); return null; }
-        await this.store.putRecord({ ...record, lastAccessed: this.now() });
+        if (!touchAccess) return new Blob([bytes], { type: 'application/octet-stream' });
+        const touch = {...record,lastAccessed:this.now()};
+        if (window && this.store.touchEntries) window.touches.push(touch);
+        else await this.store.putRecord(touch);
         return new Blob([bytes], { type: 'application/octet-stream' });
       } catch (error) {
         const name = (error as { name?: string })?.name;
@@ -889,58 +1001,93 @@ export class EncryptedMediaCache {
         }
         return null;
       }
-    });
+    };
+    return input.mediaId.startsWith('sticker/pack-')
+      ? this.readTogether(input.mediaId+'/'+input.variant,lookup,input) : this.serial(lookup);
   }
 
   async write(input: MediaCacheInput, blob: Blob, signal?: AbortSignal): Promise<boolean> {
-    return this.serial(async () => {
-      if (!this.scope || signal?.aborted) return false;
-      const scope = this.scope;
-      const key = this.keyFor(input);
-      let state: 'invalid' | 'fallback' | 'stored' = 'invalid';
+
+    const small = input.mediaId.startsWith('sticker/pack-') && blob.size <= MAX_PACK_OBJECT_BYTES;
+    const name = input.mediaId + '/' + input.variant;
+    const previous = this.writes;
+    const group: WriteGroup = small && previous && previous.size < MAX_PACK_OBJECTS && !previous.has(name)
+      ? previous : new Map();
+    const result = new Promise<boolean>(resolve=>group.set(name,{input,blob,signal,resolve}));
+    if (group.size === 1) {
+      void this.serial(async()=>{
+        if (small) await new Promise(resolve=>setTimeout(resolve,2));
+        if (this.writes === group) this.writes = undefined;
+        try { await this.commitImages([...group.values()]); }
+        catch { for (const item of group.values()) item.resolve(false); }
+      });
+      if (small) this.writes = group;
+    }
+    return result;
+  }
+
+  private async commitImages(items: ImageWrite[]) {
+    const scope = this.scope;
+    if (!scope) { for (const item of items) item.resolve(false); return; }
+    let key: Promise<CryptoKey|null> | undefined;
+    const valid = new Set<ImageWrite>();
+    const prepared = await Promise.all(items.map(async item=>{
+      const {input,blob,signal} = item;
       try {
+        if (signal?.aborted || blob.size > this.limits.maxBytes) return;
         const plain = await blob.arrayBuffer();
         const bytes = new Uint8Array(plain);
-        if (!bytes.byteLength || bytes.byteLength > this.limits.maxBytes || !envelope(bytes)) return false;
-        state = 'fallback';
-        const encryptionKey = await this.ensureKey(scope);
-        if (!encryptionKey) return false;
+        if (!envelope(bytes) || signal?.aborted) return;
+        valid.add(item);
+        const encryptionKey = await (key ??= this.ensureKey(scope));
+        if (!encryptionKey) return;
         const iv = crypto.getRandomValues(new Uint8Array(12));
-        const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
-          additionalData: mediaCacheAad(scope, input.mediaId, input.variant, input.digest) }, encryptionKey, plain);
+        const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv,
+          additionalData:mediaCacheAad(scope,input.mediaId,input.variant,input.digest)},encryptionKey,plain);
         const stamp = this.now();
-        const record: MediaCacheMeta = { key, scope, mediaId: input.mediaId, variant: input.variant,
-          ...(input.gifTag ? { gifTag: input.gifTag } : {}),
-          ...(input.contentTag ? { contentTag: input.contentTag } : {}),
-          source:input.source,digest: input.digest, bytes: bytes.byteLength-29, storedBytes: ciphertext.byteLength + iv.byteLength,
-          createdAt: stamp, lastAccessed: stamp };
-        try {
-          await this.store.putRecord(record);
-          await this.store.putPayload(key, { iv, ciphertext });
-        } catch (error) {
-          const name = (error as { name?: string })?.name;
-          try { await this.removeRecord(key); } catch { /* Partial writes are reclaimable by scope cleanup. */ }
-          if (name !== 'QuotaExceededError') return false;
+        const record:MediaCacheMeta = {...input,scope,key:this.keyFor(input),bytes:bytes.length-29,
+          storedBytes:ciphertext.byteLength+iv.byteLength,createdAt:stamp,lastAccessed:stamp};
+        return {record,payload:{iv,ciphertext},item};
+      } catch { return; }
+    }));
+    const entries = prepared.filter(entry=>!!entry && !entry.item.signal?.aborted) as EncryptedEntry[];
+    const stored = new Set<ImageWrite>();
+    const persist = async () => {
+      if (this.store.putEntries) await this.store.putEntries(entries);
+      else for (const {record,payload} of entries) {
+        await this.store.putRecord(record);
+        await this.store.putPayload(record.key,payload);
+      }
+      for (const {item} of entries) stored.add(item);
+    };
+    const reclaim = async () => {
+      if (this.store.putEntries) return;
+      for (const {record} of entries) await this.removeRecord(record.key).catch(()=>{});
+    };
+    if (entries.length) {
+      try { await persist(); }
+      catch (error) {
+        await reclaim();
+        if ((error as {name?:string})?.name==='QuotaExceededError') {
           try {
-            await this.trimScope(scope, undefined, Math.floor(this.limits.maxBytes * 0.75));
-            await this.store.putRecord(record);
-            await this.store.putPayload(key, { iv, ciphertext });
-          } catch { try { await this.removeRecord(key); } catch { /* Best effort cleanup. */ } return false; }
-        }
-        try { await this.trimScope(scope, key); } catch { /* The next write or scope cleanup retries reclamation. */ }
-        state = 'stored';
-        this.volatile.delete(input.variant + '/' + input.digest);
-        return true;
-      } catch {
-        return false;
-      } finally {
-        if (state === 'fallback' && !signal?.aborted) this.retain(input, blob);
-        if (input.variant === 'original' && !signal?.aborted &&
-            (state === 'stored' || (state === 'fallback' && this.volatile.has('original/' + input.digest)))) {
-          for (const listener of this.originalListeners) listener(blob.size - 29);
+            await this.trimScope(scope,undefined,Math.floor(this.limits.maxBytes*.75));
+            await persist();
+          } catch { await reclaim(); }
         }
       }
-    });
+      if (stored.size) await this.trimScope(scope,entries.at(-1)!.record.key).catch(()=>{});
+    }
+    for (const item of items) {
+      const {input,blob,signal} = item;
+      const tag = input.variant + '/' + input.digest;
+      if (stored.has(item)) this.volatile.delete(tag);
+      else if (valid.has(item) && !signal?.aborted) this.retain(input,blob);
+      item.resolve(stored.has(item));
+      if (valid.has(item) && input.variant==='original' && !signal?.aborted &&
+          (stored.has(item) || this.volatile.has(tag))) {
+        for (const listener of this.originalListeners) listener(blob.size-29);
+      }
+    }
   }
 
   private async removeRecord(key: string): Promise<void> {

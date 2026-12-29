@@ -22,7 +22,7 @@
   body { display:flex; flex-direction:column; }
   
   /* 调试工具栏（纯净版，无花哨分隔） */
-  .toolbar { flex:none; display:flex; gap:12px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--panel2); }
+  .toolbar { overflow-x:auto; white-space:nowrap; flex:none; display:flex; gap:12px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--panel2); }
   .toolbar button { font:inherit; padding:4px 10px; border-radius:6px; border:1px solid var(--line); background:var(--surface); color:inherit; cursor:pointer; font-size:12px; }
   .toolbar button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); background:var(--accent-soft); }
   
@@ -237,7 +237,33 @@
   #photo-view { padding:0; border:none; background:transparent; cursor:zoom-out }
   #photo-view::backdrop { background:#000c }
   #photo-view img { display:block; max-width:90vw; max-height:85dvh }
-  .bottom-panel.message-pop { position:fixed; z-index:40; width:min(290px, 90vw); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 14px #0003; }
+  .bottom-panel.message-pop { position:fixed; z-index:40; width:min(344px,calc(100vw - 16px),calc(var(--frame) - 16px)); background:transparent }
+  .message-pop .panel-msg { gap:10px; padding:0 }
+  .message-pop .panel-actions,.mock-reactions {
+    box-sizing:border-box; border:1px solid var(--line); border-radius:22px; background:var(--panel2);
+    box-shadow:0 6px 22px #0002; color:var(--ink)
+  }
+  .message-pop .panel-actions { flex-direction:column; width:196px; max-height:calc(100dvh - 88px); overflow:auto; align-self:center; gap:0; padding:5px }
+  .message-pop .panel-cell { flex:none; flex-direction:row; justify-content:flex-start; gap:12px; border:0; padding:7px 12px; font-size:14px; background:none }
+  .message-pop .panel-cell:hover { background:var(--hover) }
+  .mock-reactions { position:relative; padding:6px; border-radius:28px; display:grid; grid-template-columns:repeat(8,1fr); align-items:center }
+  .mock-reactions:not(.expanded):after { content:""; position:absolute; right:12%; bottom:-7px; width:15px; height:15px; border-radius:50%; background:var(--panel2); box-shadow:10px 9px 0 -4px var(--panel2) }
+  .mock-reactions.expanded { border-radius:22px; max-height:min(344px,calc(100dvh - 24px)); overflow:auto }
+  .mock-reactions button,.reaction-marker { padding:0; border:0; min-height:38px; border-radius:16px; font:inherit; color:inherit; background:none; cursor:pointer; font-size:25px }
+  .mock-reactions button:hover,.mock-reactions button[aria-pressed=true],.reaction-marker { background:var(--accent-soft) }
+  .mock-reactions [data-manage],.mock-reactions [role=status] { grid-column:1/-2; font-size:14px; justify-self:start; padding-inline:10px }
+  .mock-reactions.expanded ~ .panel-actions { visibility:hidden; pointer-events:none; position:absolute; top:62px }
+  .mock-reactions { z-index:1 }
+  .reaction-marker:not([hidden]) { display:flex; align-items:center; gap:3px; align-self:flex-start; height:30px; min-height:30px;
+    padding:3px 6px; color:var(--panel); background:var(--accent); font-size:18px }
+  .bubble.own .reaction-marker { background:#7bc377; color:#143c21 }
+  :root[data-theme=dark] .bubble.own .reaction-marker { background:#fff; color:#194f83 }
+  .bubble .reaction-marker[data-counts] { background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--fg) }
+  .reaction-marker i { display:grid; place-items:center; width:20px; height:20px; border-radius:50%;
+    font:600 9px system-ui; color:#382650; background:#d2bee8; outline:1px solid var(--panel) }
+  .reaction-marker i + i { margin-left:-9px; background:#efc9b3 }
+  .reaction-marker b { font-size:13px; padding-inline:2px }
+  .picking .reaction-marker { pointer-events:none }
   .panel-view { display:none; }
   .panel-view.show { display:flex; }
   .panel-attach { gap:8px; padding:10px 12px; }
@@ -320,6 +346,12 @@
   <button data-width="320" aria-pressed="false">320</button>
   <button data-width="600" aria-pressed="false">600</button>
   <button data-width="960" aria-pressed="true">960</button>
+  <select aria-label="回应场景" id="reaction-scene">
+    <option value="ready">已添加贴纸</option><option value="pair">双方同一回应</option>
+    <option value="counts">仅显示数量</option><option value="empty">未添加</option>
+    <option value="loading">加载中</option><option value="failed">读取失败</option>
+    <option value="offline">断线</option><option value="disabled">非好友</option>
+  </select>
   <button id="theme" aria-pressed="false">深色</button>
 </div>
 
@@ -478,6 +510,11 @@
       </div>`;
     }
 
+    const marker = '<button type="button" class="reaction-marker" aria-label="取消回应" hidden></button>';
+    if (msg.type === 'forward_group') {
+      contentHtml = '<div class="bubble' + (own ? ' own' : '') + '">' + contentHtml.replace('bubble forward-card', 'forward-card') + marker + '</div>';
+    } else contentHtml = contentHtml.replace(/<\/div>$/,marker+'</div>');
+
     // 悬浮操作区
     const actionsHtml = `
       <div class="msg-actions">
@@ -488,11 +525,6 @@
           <button title="更多" onclick="toggleMenu(event, '${msg.id}')">
             <svg><use href="#icon-more"/></svg>
           </button>
-          <div class="dropdown-menu" id="menu-${msg.id}">
-            <button onclick="startSelection('${msg.id}')">选择消息</button>
-            <button onclick="recallMessage('${msg.id}')">撤回</button>
-            <button onclick="deleteMessage('${msg.id}')">删除</button>
-          </div>
         </div>
       </div>
     `;
@@ -565,7 +597,8 @@
             <button class="panel-cell" type="button" onclick="pickAttach('file')"><svg><use href="#icon-file"/></svg><span>文件</span></button>
           </div>
           <div class="panel-view panel-msg" id="panel-msg">
-            <div class="panel-quote"><span class="quoted-name" id="panel-quote-name"></span><span class="quoted-text" id="panel-quote-text"></span></div>
+            <div class="mock-reactions" role="group" aria-label="回应"></div>
+            <div hidden><div class="panel-quote"><span class="quoted-name" id="panel-quote-name"></span><span class="quoted-text" id="panel-quote-text"></span></div></div>
             <div class="panel-actions">
               <button class="panel-cell" type="button" onclick="panelAction('reply')"><svg><use href="#icon-reply"/></svg><span>回复</span></button>
               <button class="panel-cell" type="button" onclick="panelAction('copy')"><svg><use href="#icon-copy"/></svg><span>复制</span></button>
@@ -693,10 +726,96 @@
   }
 
   function toggleMenu(e, id) {
-    e.stopPropagation();
-    document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('show'));
-    const menu = document.getElementById('menu-' + id);
-    if (menu) menu.classList.toggle('show');
+    openMsgPanel(e, id);
+  }
+
+  function previewReactions(id) {
+    const bar = document.querySelector('.mock-reactions');
+    const panel = bar.closest('.bottom-panel');
+    const scene = document.getElementById('reaction-scene');
+    const badge = document.querySelector('#msg-' + id + ' .reaction-marker');
+    const symbols = Array.from('🥰🤣🤔😋😅😇🤗😀😁😂😃😄😆😉😊🙂🙃😌😍😘😝😜🤪😎🥳😏😢🤩😳🥺🤭😱😨😴🤤🤓😬😷🤧😵🤯😡🤡👻😈👏👍👋🤝🙌🥹🤫🙄😑🫠😸🎉');
+    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 310;
+    function select(symbol, button) {
+      const start = button.getBoundingClientRect();
+      const area = document.getElementById('message-container');
+      const pinned = area.scrollHeight - area.clientHeight - area.scrollTop < 2;
+      const old = [...area.querySelectorAll('.bubble-wrap')].map(row => [row,row.getBoundingClientRect().top]);
+      const bubble = badge.closest('.bubble');
+      const height = bubble.getBoundingClientRect().height;
+      badge.toggleAttribute('data-counts',scene.value === 'counts');
+      badge.hidden = badge.dataset.symbol === symbol;
+      badge.dataset.symbol = badge.hidden ? '' : symbol;
+      badge.textContent = badge.dataset.symbol;
+      if (!badge.hidden) {
+        const labels = scene.value === 'counts' ? ['45'] : scene.value === 'pair' ? ['ME','OP'] : ['ME'];
+        for (const name of labels) {
+          const face = document.createElement(scene.value === 'counts' ? 'b' : 'i');
+          face.textContent = name;
+          badge.append(face);
+        }
+      }
+      badge.onclick = e => { e.stopPropagation(); select(symbol,badge); };
+      const endHeight = bubble.getBoundingClientRect().height;
+      if (height !== endHeight) bubble.animate([
+        {height:height+'px',marginBottom:endHeight-height+'px'},
+        {height:endHeight+'px',marginBottom:'0px'},
+      ],{duration,easing:'cubic-bezier(.2,.72,.25,1)'});
+      if (pinned) area.scrollTop = area.scrollHeight;
+      for (const [row,y] of old) row.animate([{transform:'translateY('+(y-row.getBoundingClientRect().top)+'px)'},{transform:'none'}],{duration,easing:'ease-out'});
+      if (!badge.hidden) {
+        const end = badge.getBoundingClientRect();
+        badge.animate([{transform:'translate('+(start.left-end.left)+'px,'+(start.top-end.top)+'px) scale(1.6)'},{transform:'scale(1.35)',offset:.78},{transform:'none'}],{duration,easing:'ease-out'});
+      }
+      closePanel();
+    }
+    function draw(expanded) {
+      const before = bar.getBoundingClientRect();
+      const commands = panel.querySelector('.panel-actions');
+      const changing = bar.childElementCount > 0 && expanded !== bar.classList.contains('expanded');
+      bar.classList.toggle('expanded',expanded);
+      bar.replaceChildren();
+      function action(label, text, run) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('aria-label',label);
+        button.textContent = text;
+        button.onclick = run;
+        bar.append(button);
+        return button;
+      }
+      const status = {empty:'添加贴纸包',loading:'正在加载贴纸',failed:'加载失败，重试',offline:'连接已断开',disabled:'添加好友后可回应'}[scene.value];
+      if (status || expanded) {
+        const manage = action(status || '管理贴纸包',status || '笑脸与人物　管理',()=>{
+          scene.value = scene.value === 'ready' ? 'empty' : 'ready';
+          draw(true);
+        });
+        manage.disabled = ['loading','disabled','offline'].includes(scene.value);
+        manage.dataset.manage = '';
+      }
+      const expander = () => action(expanded?'收起回应':'展开回应',expanded?'⌃':'⌄',()=>draw(!expanded));
+      if (expanded) expander();
+      if (!status) for (const symbol of symbols.slice(0,expanded ? symbols.length : 7)) {
+        const pick = action('回应 '+symbol,symbol,e=>select(symbol,e.currentTarget));
+        pick.setAttribute('aria-pressed',String(symbol === badge.dataset.symbol));
+        pick.animate([{transform:'scale(.1)'},{transform:'scale(1)'}],{duration:duration*.7,delay:duration*Math.floor(bar.children.length/8)*.055,fill:'backwards'});
+      }
+      if (!expanded) expander();
+      const bounds = frame.getBoundingClientRect();
+      const top = Math.max(8,bounds.top+8,Math.min(Number(panel.dataset.top),Math.min(bounds.bottom,innerHeight)-panel.offsetHeight-8));
+      panel.style.top = top+'px';
+      if (changing) {
+        panel.animate([{transform:'translateY('+(before.top-top)+'px)'},{transform:'none'}],{duration,easing:'ease-out'});
+        commands.animate([{visibility:'visible',opacity:1,transform:'none'},
+          {visibility:'visible',opacity:0,transform:'translateY(-12px) scale(.94)'}],
+          {duration:duration*.6,easing:'ease-out',direction:expanded?'normal':'reverse'});
+      }
+      bar.animate([{clipPath:'inset(0 0 calc(100% - 52px) round 26px)'},{clipPath:'inset(0 round 22px)'}],
+        {duration,easing:'ease-out',direction:expanded?'normal':'reverse'});
+    }
+    bar.onclick = e => e.stopPropagation();
+    bar.replaceChildren();
+    draw(false);
   }
 
   function closeMenus() {
@@ -839,7 +958,6 @@
   /* —— 移动端消息操作面板 —— */
   function openMsgPanel(e, id) {
     if (e) e.stopPropagation();
-    if (!frame.classList.contains('compact')) return;
     const msg = msgStore.get(id);
     if (!msg || msg.recalled) return;
     activeMsgId = id;
@@ -848,16 +966,22 @@
     document.getElementById('panel-recall').classList.toggle('hide', msg.sender !== 'own');
     openPanel('msg');
     const panel = document.getElementById('bottom-panel');
-    const bubble = e?.target.closest('.bubble');
+    panel.querySelector('.panel-actions').id = 'menu-' + id;
+    const bubble = e?.target.closest('.bubble,button');
     if (!bubble) return;
     const rect = bubble.getBoundingClientRect();
     panel.classList.add('message-pop');
+    panel.dataset.top = '8';
+    previewReactions(id);
     const tall = rect.height > Math.min(280, document.getElementById('message-container').clientHeight * 0.55);
     const x = tall ? e.clientX - panel.offsetWidth / 2 : rect.left;
     const y = tall ? e.clientY : rect.bottom;
     const above = (tall ? y : rect.top) - panel.offsetHeight - 6;
-    panel.style.left = Math.max(6, Math.min(x, innerWidth - panel.offsetWidth - 6)) + 'px';
-    panel.style.top = Math.max(6, Math.min(y + panel.offsetHeight + 10 <= innerHeight ? y + 4 : above, innerHeight - panel.offsetHeight - 6)) + 'px';
+    const bounds = frame.getBoundingClientRect();
+    panel.style.left = Math.max(8, bounds.left + 8, Math.min(x, Math.min(bounds.right,innerWidth) - panel.offsetWidth - 8)) + 'px';
+    const bottom = Math.min(bounds.bottom, innerHeight);
+    panel.style.top = Math.max(8, bounds.top+8, Math.min(y+panel.offsetHeight+10 <= bottom ? y+4 : above, bottom-panel.offsetHeight-8)) + 'px';
+    panel.dataset.top = parseFloat(panel.style.top);
   }
 
   function openPanel(view) {
@@ -1136,6 +1260,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (activeMsgId) { closePanel(); return; }
     if (selectionActive) { exitSelection(); return; }
     closeGroup();
     closePanel();

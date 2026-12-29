@@ -52,6 +52,8 @@ Get-Content -LiteralPath 'stickers/dist/index.json' -Raw -Encoding UTF8
 
 [回应轨道](../stickers/REACTIONS.md)沿用同一个工程和放映室。作者可以并排检查原片、中心和环绕，逐帧检查最终停姿。原片与中心相同时只需原片。旧包继续可以发送，新增专属轨道时才需要新版归档。普通聊天、输入草稿和引用不叠加环绕。专属轨道即使取得下载票据也不能用作发送、引用或再次选择的贴纸。
 
+上线先验证清单、文件摘要和完整归档，再切换索引。改动环绕应变更对应轨道的内容地址，切换目录后核对新轨道并确认原件仍可命中。保留回退用索引和归档。不同版本节点部署同一索引之前先核对兼容性。详见[消息回应](../chat/MESSAGE-REACTIONS.md)。
+
 ## 从目录到聊天记录
 
 ```mermaid
@@ -62,10 +64,13 @@ sequenceDiagram
   participant DB as 业务库
   UI->>API: 读取热门目录、账号选择及指定版本详情
   API-->>UI: 设备封包内的尺寸、轮廓、条目和资源 ID
-  UI->>API: 可见项申请 preview 或 original 票据
+  UI->>API: 已鉴权 WS 批量申请可见项及邻近封面的设备票据
   API->>Media: 本地 packs 前缀准备加密变体
-  API-->>UI: 设备封包内的票据
-  UI->>API: 按票据中转下载密文
+  API-->>UI: 按请求顺序封包返回票据
+  UI->>UI: 检查本地密文及可复用副本
+  opt 缓存未命中
+    UI->>Media: 直签读取，或通过媒体中继读取密文
+  end
   UI->>API: materialize 指定条目与会话
   API->>DB: 核对成员、好友、已安装、容量和可复用对象
   opt 没有可复用的聊天附件
@@ -78,7 +83,7 @@ sequenceDiagram
   API-->>UI: 回执和按设备投影的消息
 ```
 
-[HTTP 契约](../../packages/shared/src/endpoints.ts) 使用已有的 `/api/v1/stickers` 前缀。GET `/packs` 获取目录，GET `/packs/<revision>` 获取单包详情，POST `/packs` 接受 `install`、`archive`、`remove` 加 `pack`，或 `large`、`dynamic` 加布尔 `enabled`。下载沿用 `/<id>/<variant>/ticket` 和密文对象端点。未安装也能预览热门包，必须已安装才能申请 `/<id>/materialize`。服务端从归档按需准备密文，使用本地媒体后端的 `packs/` 前缀。浏览端收不到归档文件或本地路径。
+[HTTP 契约](../../packages/shared/src/endpoints.ts) 使用已有的 `/api/v1/stickers` 前缀。GET `/packs` 获取目录，GET `/packs/<revision>` 获取单包详情，POST `/packs` 接受 `install`、`archive`、`remove` 加 `pack`，或 `large`、`dynamic` 加布尔 `enabled`。未声明批量能力的旧服务仍使用 `/<id>/<variant>/ticket` 和密文对象端点。新连接的取票与对象中继见[包资源的批量读取](ENCRYPTED-MEDIA-CACHE.md#包资源的批量读取)。未安装也能预览热门包，必须已安装才能申请 `/<id>/materialize`。服务端从归档按需准备密文，使用本地媒体后端的 `packs/` 前缀。浏览端收不到归档文件或本地路径。
 
 | 标识 | 用途和生存期 |
 | --- | --- |
@@ -87,7 +92,7 @@ sequenceDiagram
 | 资源 ID | `pack-` 加包 ID、条目 ID、替代文字、原件和封面摘要共同计算的 SHA-256，供目录预览和申请发送使用 |
 | 消息 media_id | 每次发送独立申请。即使复用已有媒体位置也产生新的待发记录，绑定消息后按会话可见性授权 |
 
-浏览时，[加载器](../../packages/frontend/src/media/sticker-assets.tsx) 预留行高，用轮廓过渡到静态封面，拿到可显示的动画帧再淡入。滚出视口时保留已加载封面，释放该项播放器。网格、编辑器和消息气泡在支持时共用最多两个 Worker 和 OffscreenCanvas，其他环境退回 light SVG。全屏查看采用可缩放的矢量播放器。查看器进场时暂停背景播放器，退场结束后恢复，避免与弹窗同时重绘。启用系统减少动态效果时列表使用静态封面。预览和动画复用媒体调度器和设备范围的缓存，内置动画原件的内存缓存上限为 512 条、16 MiB，超限、清缓存或更换设备后可能重新读取。
+浏览时，[加载器](../../packages/frontend/src/media/sticker-assets.tsx) 预留行高，用轮廓过渡到静态封面，拿到可显示的动画帧再淡入。滚出视口时保留已加载封面，释放该项播放器。网格、编辑器和消息气泡在支持时共用最多两个 Worker 和 OffscreenCanvas，不支持离屏绘制的网格按帧分批创建 light Canvas 播放器，避免大量 SVG 节点同时进入文档。全屏查看采用可缩放的矢量播放器。查看器进场时暂停背景播放器，退场结束后恢复，避免与弹窗同时重绘。启用系统减少动态效果时列表使用静态封面。预览和动画复用媒体调度器和设备范围的缓存，内置动画原件的内存缓存上限为 512 条、16 MiB，超限、清缓存或更换设备后可能重新读取。
 
 TGS 和封面沿用[加密媒体持久缓存](ENCRYPTED-MEDIA-CACHE.md)，以设备票据校验同一密文或跨信封的相同内容。
 

@@ -22,6 +22,7 @@ import {
 import { mediaCache } from './media-cache.ts';
 import { api } from './api.ts';
 import { refreshDirectory, openConversations, openConversation, openFriend, openFriendRequest } from './secure-projection.ts';
+import { reactionFailed, reactionUpdate } from './reactions.ts';
 import { subscribeOutbox } from './session-channel.ts';
 import { startOutboxUploader } from './outbox-uploader.ts';
 import { outboxStore } from './stores.ts';
@@ -46,6 +47,12 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     async function deliver(frame: ServerFrame): Promise<void> {
       const authKey = sessionStore.get().device?.authKey;
       if (!authKey) return;
+      if (frame.type === 'message.reaction.changed') {
+        const body = await openDeviceValue<import('@closechat/shared/protocol').ReactionUpdate | {account:string;refresh:true}>(authKey,frame.data);
+        if (sessionStore.get().device?.authKey === authKey) reactionUpdate(body,frame.request_id);
+        return;
+      }
+      if (frame.type === 'error' && frame.request_id) reactionFailed(frame.request_id,frame.code);
       if (frame.type === 'directory.changed') {
         const hint = await openDeviceValue<{type:string;account:string}>(authKey,frame.data);
         if (hint.type === frame.type && hint.account === sessionStore.get().identity?.account_id &&

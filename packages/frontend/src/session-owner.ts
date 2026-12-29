@@ -24,6 +24,8 @@ export type OwnerRequest = { id: string } & (
   | { type: 'upload-release'; lease:string; clientMsgId: string }
   | { type: 'outbox-retry'; clientMsgId: string }
   | { type: 'outbox-discard'; clientMsgId: string }
+  | { type: 'pack-tickets'; items: import('@closechat/shared/protocol').PackRequest[] }
+  | { type: 'reaction'; command: import('@closechat/shared/protocol').ReactionCommand }
   | { type: 'recall'; conversationId: string; seq: number }
   | { type: 'delete'; conversationId: string; seqs: number[] }
   | { type: 'restore'; conversationId: string; seqs: number[] }
@@ -338,6 +340,14 @@ export function createSessionOwner() {
             await queue.discard(message.clientMsgId);
             break;
           }
+          case 'pack-tickets':
+            if (!socket) throw new Error('连接尚未就绪，请重试');
+            socket.packBatch(message.items,message.id);
+            break;
+          case 'reaction':
+            if (!socket) throw new Error('连接尚未就绪，请重试');
+            socket.reaction(message.command, message.id);
+            break;
           case 'recall':
             if (!socket) throw new Error('连接尚未就绪，请重试');
             socket.recall(message.conversationId, message.seq, message.id);

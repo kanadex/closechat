@@ -4,9 +4,10 @@
  * exposing long-lived credentials to page script.
  */
 import { EP } from '@closechat/shared/endpoints';
-import { MAX_IMAGE_UPLOAD_BYTES, type MessageSettings, type ConversationState, type DeviceCiphertext, type FriendRequestState, type FriendState,
+import { MAX_PACK_OBJECTS, MAX_PACK_OBJECT_BYTES, MAX_IMAGE_UPLOAD_BYTES, type MessageSettings, type ConversationState, type DeviceCiphertext, type FriendRequestState, type FriendState,
   type ImageAttachment, type ImageDownloadTicket, type StickerDownloadTicket } from '@closechat/shared/protocol';
-import { base64ToBytes, openMessage, type HandshakeTransport } from '@closechat/shared/client-crypto';
+import { base64ToBytes, bytesToBase64, openMessage, sealMessage, type HandshakeTransport } from '@closechat/shared/client-crypto';
+import type { CacheMode } from './media-scheduler.ts';
 import { cacheSource, mediaCache } from './media-cache.ts';
 
 export interface SessionIdentity {
@@ -267,10 +268,11 @@ async function request(path: string, init: RequestInit): Promise<Response> {
     const token=accessToken;
     const run=()=>fetch(path,{...init,headers:headersFor(init),credentials:'same-origin'});
     let response=await run();
-    if(response.status===401&&token&&renew&&(!init.method||init.method==='GET')&&
+    const read = !init.method || init.method === 'GET' || path === EP.stickers.packObjects;
+    if(response.status===401&&token&&renew&&read&&
        (accessToken!==token||await renewAccess())&&accessToken)response=await run();
     if (response.status === 429 && (path.startsWith(EP.media.root + '/') || path.startsWith(EP.stickers.root + '/'))
-      && (!init.method || init.method === 'GET')) {
+      && read) {
       const seconds = Number(response.headers.get('retry-after'));
       const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 2000;
       mediaResumeAt = Math.max(mediaResumeAt, Date.now() + delay + 150);
@@ -310,17 +312,112 @@ const send = <T>(path: string, body: unknown, method = 'POST') => call<T>(path, 
 
 let refreshInFlight: Promise<SessionIdentity> | null = null;
 
+async function readMediaBytes(stream: ReadableStream<Uint8Array>, limit: number) {
+  const reader = stream.getReader();
+  const bytes = new Uint8Array(limit);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return bytes.subarray(0, offset);
+      if (offset + value.length > limit) throw Error('invalid_image_size');
+      bytes.set(value, offset);
+      offset += value.length;
+    }
+  } finally { await reader.cancel().catch(() => undefined); }
+}
+
+interface RelayItem {
+  ticket: StickerDownloadTicket;
+  signal: AbortSignal;
+  resolve: (response: Response) => void;
+  reject: (error: unknown) => void;
+}
+const packReads = new WeakMap<Uint8Array, RelayItem[]>();
+
+function relayPackObject(key: Uint8Array, ticket: StickerDownloadTicket, signal: AbortSignal): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    let queue = packReads.get(key);
+    if (!queue) {
+      queue = [];
+      packReads.set(key, queue);
+      const group = queue;
+      setTimeout(() => {
+        if (packReads.get(key) === group) packReads.delete(key);
+        void fetchPackObjects(key, group);
+      }, 12);
+    }
+    queue.push({ ticket, signal, resolve, reject });
+    if (queue.length === MAX_PACK_OBJECTS) packReads.delete(key);
+  });
+}
+
+async function fetchPackObjects(key: Uint8Array, queue: RelayItem[]) {
+  const active = queue.filter(item => {
+    if (!item.signal.aborted) return true;
+    item.reject(item.signal.reason);
+    return false;
+  });
+  if (!active.length) return;
+  const controller = new AbortController();
+  const cancel = () => {
+    if (active.every(item => item.signal.aborted)) controller.abort();
+  };
+  try {
+    for (const item of active) item.signal.addEventListener('abort', cancel, {once:true});
+    const items = active.map(({ticket}) => [ticket.sticker_id, ticket.variant]);
+    const payload = new TextEncoder().encode(JSON.stringify({action:'stickers.objects',items}));
+    const ciphertext = bytesToBase64(await sealMessage(key, payload, 'client-to-server'));
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    const response = await request(EP.stickers.packObjects, {
+      ...mediaRequest(signal), method:'POST', body:JSON.stringify({ciphertext}),
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new ApiError('media_unavailable', response.status, '贴纸暂时无法加载', {}, response.headers.get('retry-after'));
+    }
+    const type = response.headers.get('content-type') ?? '';
+    if (!response.body || !type.startsWith('multipart/form-data;')) {
+      await response.body?.cancel();
+      throw Error('invalid_pack_response');
+    }
+    const capacity = active.reduce((sum,item) => sum + item.ticket.size + 512, 1024);
+    const bytes = await readMediaBytes(response.body, capacity);
+    const form = await new Response(bytes,{headers:{'content-type':type}}).formData();
+    for (const [i,item] of active.entries()) {
+      const blob = form.get(String(i));
+      if (item.signal.aborted) item.reject(item.signal.reason);
+      else if (!(blob instanceof Blob)) item.reject(new ApiError('not_found',404,'贴纸不存在'));
+      else item.resolve(new Response(blob));
+    }
+  } catch (error) {
+    for (const item of active) item.reject(error);
+  } finally {
+    for (const item of active) item.signal.removeEventListener('abort', cancel);
+  }
+}
+
 async function authorizeImage(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array,
-  signal: AbortSignal, sticker: boolean, display?: string) {
+  signal: AbortSignal, sticker: boolean, display?: string, prepared?: StickerDownloadTicket | null) {
   const endpoint = sticker ? EP.stickers : EP.media;
   const cacheId = sticker ? 'sticker/' + mediaId : mediaId;
-  const { ciphertext } = await imageTicket(authKey,endpoint.download(mediaId, variant),signal,display)
-    .catch(error=>{
-      if(error instanceof ApiError && error.status===404)void mediaCache.evict(cacheId);
-      throw error;
-    });
-  const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
-  const ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket | StickerDownloadTicket;
+  let ticket: ImageDownloadTicket | StickerDownloadTicket;
+  if (prepared !== undefined) {
+    if (!sticker || display || !mediaId.startsWith('pack-')) throw Error('invalid_pack_context');
+    if (!prepared) {
+      void mediaCache.evict(cacheId);
+      throw new ApiError('not_found', 404, '贴纸不存在');
+    }
+    ticket = prepared;
+  } else {
+    const { ciphertext } = await imageTicket(authKey,endpoint.download(mediaId, variant),signal,display)
+      .catch(error=>{
+        if(error instanceof ApiError && error.status===404)void mediaCache.evict(cacheId);
+        throw error;
+      });
+    const payload = await openMessage(authKey, base64ToBytes(ciphertext), 'server-to-client');
+    ticket = JSON.parse(new TextDecoder().decode(payload)) as ImageDownloadTicket | StickerDownloadTicket;
+  }
   const mime = ticket.mime ?? 'image/webp';
   if ((sticker ? ('sticker_id' in ticket && ticket.sticker_id) : ('media_id' in ticket && ticket.media_id)) !== mediaId
       || (mime !== 'image/webp' && ((mime !== 'image/gif' && mime !== 'application/x-tgsticker') || variant !== 'original')) || ticket.variant !== variant || !Number.isSafeInteger(ticket.size)
@@ -507,26 +604,14 @@ export const api = {
   completeImage: (mediaId: string, sha256: { original: string; preview: string }, signal?: AbortSignal) =>
     call<DeviceCiphertext>(EP.media.uploadComplete(mediaId), { method: 'POST', body: JSON.stringify({ sha256 }), signal: signal ?? null }),
   async image(mediaId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal, reserve?: (bytes: number) => Promise<void>, display?:string,
-    cacheOnly = false, sticker = false): Promise<Blob> {
+    cacheOnly:CacheMode = false, sticker = false, prepared?: StickerDownloadTicket | null): Promise<Blob> {
     const { ticket, cacheId, endpoint, input, open, openEnvelope } =
-      await authorizeImage(mediaId, variant, authKey, signal, sticker, display);
+      await authorizeImage(mediaId, variant, authKey, signal, sticker, display, prepared);
     async function decode(response: Response): Promise<VerifiedImage> {
       if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream' || !response.body) {
         throw new ApiError('media_unavailable', response.status, '图片暂时无法加载', {}, response.headers.get('retry-after'));
       }
-      const reader = response.body.getReader();
-      const bytes = new Uint8Array(ticket.size);
-      let offset = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (offset + value.length > bytes.length) throw new Error('invalid_image_size');
-          bytes.set(value, offset);
-          offset += value.length;
-        }
-      } finally { await reader.cancel().catch(() => undefined); }
-      if (offset !== bytes.length) throw new Error('invalid_image_envelope');
+      const bytes = await readMediaBytes(response.body, ticket.size);
       const image = await openEnvelope(bytes);
       signal.throwIfAborted();
       const envelope = new Blob([bytes]);
@@ -535,12 +620,15 @@ export const api = {
       return { image, envelope };
     }
     const load = async (): Promise<VerifiedImage> => {
-      const cached = input && await mediaCache.read(input, signal, !display && (!sticker || !!ticket.content_tag || ticket.mime === 'image/gif'));
+      const inspect = cacheOnly === 'inspect';
+      const cached = input && await mediaCache.read(input, signal,
+        !inspect && !display && (!sticker || !!ticket.content_tag || ticket.mime === 'image/gif'), !inspect);
       if (cached) {
         try { return { image: await open(cached), envelope: cached }; }
         catch { signal.throwIfAborted(); await mediaCache.evict(cacheId); }
       }
       signal.throwIfAborted();
+      if (inspect) throw new Error('media_cache_miss');
       if (input && !display && (input.contentTag || (variant === 'original' && ticket.mime === 'image/gif'))) {
         const image = await cachedMediaCopy(ticket, cacheId, authKey, signal);
         if (image) return { image, envelope: null };
@@ -555,6 +643,9 @@ export const api = {
             cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }));
         } catch { signal.throwIfAborted(); }
       }
+      if (prepared && prepared.size <= MAX_PACK_OBJECT_BYTES) {
+        return decode(await relayPackObject(authKey, prepared, signal));
+      }
       return decode(await request(endpoint.object(mediaId, variant), mediaRequest(signal,display)));
     };
     if (!input || display || cacheOnly) return (await load()).image;
@@ -564,8 +655,8 @@ export const api = {
     return sharedImage(authKey, identity, signal, load, open, group);
   },
   sticker(stickerId: string, variant: 'preview' | 'original', authKey: Uint8Array, signal: AbortSignal,
-    reserve?: (bytes: number) => Promise<void>, display?: string, cacheOnly = false) {
-    return api.image(stickerId, variant, authKey, signal, reserve, display, cacheOnly, true);
+    reserve?: (bytes: number) => Promise<void>, display?: string, cacheOnly:CacheMode = false, prepared?: StickerDownloadTicket | null) {
+    return api.image(stickerId, variant, authKey, signal, reserve, display, cacheOnly, true, prepared);
   },
   history: async (conversationId: string, query: { before_seq?: number; after_seq?: number; around_seq?: number; limit?: number; forward_group?: string; reading?: boolean; reading_from?: number; reading_to?: number } = {}, signal?: AbortSignal, generation?: string) => {
     const params = new URLSearchParams();
@@ -667,6 +758,9 @@ export function describeError(error: unknown, fallback = '操作未能完成，�
       not_friends: '请先添加对方为好友',
       not_a_member: '这个会话已不可用',
       message_upgrade_pending: '图片与引用功能尚未启用，请联系部署者完成升级',
+      reaction_upgrade_pending: '回应功能尚未启用，请联系部署者完成升级。',
+      reaction_changed: '其他设备已更改回应，请重新选择。',
+      reaction_unavailable: '请检查消息是否仍可见，贴纸包是否已添加。',
       invalid_image: '图片无法识别，请检查图片格式、尺寸或动图帧数',
       unsupported_image_upload: '图片格式不受支持',
       image_too_large: '图片过大，请选择 10 MiB 以内的图片',

@@ -311,6 +311,18 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
       "KEY message_deliveries_pending (device_id, delivered_at)",
       "CONSTRAINT message_deliveries_conversation_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)",
     ] },
+    { name: 'message_reactions', columns: {
+      conversation_id: 'BINARY(16) NOT NULL',
+      seq: 'BIGINT UNSIGNED NOT NULL',
+      account_id: 'BINARY(16) NOT NULL',
+      choice: 'BLOB NULL',
+      revision: 'BIGINT UNSIGNED NOT NULL DEFAULT 0',
+      seen_revision: 'BIGINT UNSIGNED NOT NULL DEFAULT 0',
+    }, constraints: [
+      'PRIMARY KEY (conversation_id, seq, account_id)',
+      'CONSTRAINT reaction_member_fk FOREIGN KEY (conversation_id, account_id) REFERENCES conversation_members (conversation_id, account_id)',
+      'CONSTRAINT reaction_message_fk FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq)',
+    ] },
     { name: 'message_seen', columns: {
       account_id: 'BINARY(16) NOT NULL',
       conversation_id: 'BINARY(16) NOT NULL',
@@ -420,3 +432,6 @@ export const databaseSchema: Record<DatabaseRole, readonly TableDefinition[]> = 
     ] },
   ],
 };
+// These extensions depend on core chat tables. Keep their DDL after the parent
+// keys in the installer and share those exact definitions with the admin plan.
+export const reactionTables = databaseSchema.business.filter(table => table.name === 'message_reactions');
