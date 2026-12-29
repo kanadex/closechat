@@ -5042,7 +5042,71 @@ for (const width of [960,320,600]) check('reply always focuses the editor and pr
     return samples;
   });
   assert(geometry.every(row=>row.every(n=>Math.abs(n)<1)), 'reply moved the header or missed the visible bottom '+JSON.stringify(geometry));
-  await preview.tap();
+  // Android can return the entire viewport with the original selection still active.
+  const dismiss=async()=>{
+    const result=await field.evaluateHandle(el=>{
+      const active=document.activeElement===el;
+      const {anchorNode,anchorOffset,focusNode,focusOffset}=getSelection();
+      // A blur followed by focus can dismiss the IME even when the final caret matches.
+      const event=active?'blur':'focus';
+      let interrupted=false;
+      const changed=()=>{ interrupted=true; };
+      el.addEventListener(event,changed);
+      return ()=>{
+        el.removeEventListener(event,changed);
+        const selection=getSelection();
+        return {
+          stable:!interrupted && (document.activeElement===el)===active,
+          sameRange:!active || (selection.anchorNode===anchorNode && selection.anchorOffset===anchorOffset &&
+            selection.focusNode===focusNode && selection.focusOffset===focusOffset),
+        };
+      };
+    });
+    await preview.tap();
+    await preview.waitFor({state:'detached'});
+    const {stable,sameRange}=await result.evaluate(read=>read());
+    await result.dispose();
+    assert(await field.textContent()==='保留草稿','cancelling a reply changed the draft');
+    assert(stable,'cancelling a reply interrupted editor focus at '+page.viewportSize().height);
+    assert(sameRange,'cancelling a reply moved the draft selection');
+  };
+  await page.setViewportSize({width,height:514});
+  await field.evaluate(el=>getSelection().collapse(el.firstChild,2));
+  assert(await focused(),'keyboard case needs an active editor');
+  await dismiss();
+  await page.setViewportSize({width,height:844});
+  await touchReply(1);
+  await page.setViewportSize({width,height:514});
+  await field.evaluate(el=>getSelection().setBaseAndExtent(el.firstChild,1,el.firstChild,3));
+  await page.setViewportSize({width,height:844});
+  assert(await focused(),'keyboard dismissal case needs a still-focused editor');
+  // Resizing a fixture can't model an Android keyboard. Check the tap default separately.
+  const tapPrevented=await preview.evaluate(button=>{
+    const {left,top}=button.getBoundingClientRect();
+    const dispatch=(type,x)=>{
+      const touch={identifier:7,clientX:x,clientY:top+5};
+      const event=Object.assign(new Event(type,{bubbles:true,cancelable:true}),{
+        touches:type==='touchstart'?[touch]:[],changedTouches:[touch],
+      });
+      button.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const consumed=dispatch('touchstart',left+5);
+    dispatch('touchend',left-24);
+    return consumed;
+  });
+  assert(tapPrevented,'a tap on cancel could reactivate the focused editor');
+  assert(await preview.isVisible() && await focused(),'sliding off cancel cleared the reply or blurred the editor');
+  await dismiss();
+  await page.keyboard.insertText('中');
+  assert(await field.textContent()==='保中稿','typing after cancel lost the selected draft range');
+  await field.fill('保留草稿');
+  await touchReply(2);
+  await field.evaluate(el=>el.blur());
+  await dismiss();
+  await touchReply(1);
+  await field.evaluate(el=>getSelection().collapse(el.firstChild,2));
+  await dismiss();
   const header=page.locator('[data-chat-viewport] header');
   const originalHeight=await header.evaluate(el=>el.getBoundingClientRect().height);
   for (let i=0;i<3;i++) {

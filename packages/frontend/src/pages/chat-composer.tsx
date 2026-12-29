@@ -4,7 +4,7 @@
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react';
-import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens, useMergedRefs } from '@fluentui/react-components';
 import { ArrowReplyRegular, ChevronDownRegular, ChevronUpRegular, DismissRegular, Image28Regular, ImageRegular, SoundWaveCircleRegular } from '@fluentui/react-icons';
 import { imageSelectionError, imageTypes, type ImageAttachment, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
@@ -373,6 +373,37 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   replyLatest.current = reply;
   const clearReplyLatest = useRef(onClearReply);
   clearReplyLatest.current = onClearReply;
+
+  const dismissReply = useMergedRefs<HTMLButtonElement>();
+  const replying = !!reply;
+  useLayoutEffect(() => {
+    const button = dismissReply.current;
+    if (!button) return;
+    // Android 可能在合成轻点时为仍有焦点的正文重开键盘。只在 × 上处理这次触摸，
+    // 不改正文焦点和选区。React 的委托 touchstart 是被动监听，不能取消默认手势。
+    let finger: number | undefined;
+    const start = (event: TouchEvent) => {
+      finger = undefined;
+      if (button.ownerDocument.activeElement !== editor.current || !event.cancelable || event.touches.length !== 1) return;
+      event.preventDefault();
+      finger = event.touches[0]!.identifier;
+    };
+    const end = (event: TouchEvent) => {
+      const touch = event.changedTouches[0];
+      if (!touch || touch.identifier !== finger) return;
+      finger = undefined;
+      if (!event.touches.length && button.contains(button.ownerDocument.elementFromPoint(touch.clientX, touch.clientY))) {
+        clearReplyLatest.current();
+      }
+    };
+    button.addEventListener('touchstart', start, { passive: false });
+    button.addEventListener('touchend', end, { passive: true });
+    return () => {
+      button.removeEventListener('touchstart', start);
+      button.removeEventListener('touchend', end);
+    };
+  }, [dismissReply, replying]);
+
   // 移动端软键盘的退格有时在 keydown 里拿不到 Backspace（keyCode 229），用 beforeinput 兜底；
   // 桌面端已由 keydown 处理并 preventDefault，不会走到这里。
   useEffect(() => {
@@ -583,7 +614,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
   const showGif = panel.tab === 'gif' && !hasDraft && !panel.open;
   const showPack = panel.tab === 'packs' && !panel.open;
   const expandButton = panel.open && !hasDraft && (panel.tab !== 'symbols' || panel.expanded);
-  return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer data-replying={!!reply || undefined}
+  return <div ref={pane} className={mergeClasses(styles.pane, !!selection && styles.selecting)} style={{ '--chat-composer-height': split.value + 'px' } as CSSProperties} data-chat-composer data-replying={replying || undefined}
     onClick={selection ? undefined : focusEditorFromBlank}>
     <div className={styles.split} role="separator" aria-label="调整发送区域高度" aria-orientation="horizontal" tabIndex={0}
       aria-valuemin={composerHeightBounds.min} aria-valuemax={composerHeightBounds.max} aria-valuenow={Math.round(split.value)} {...split.handle} />
@@ -604,7 +635,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
           }} />
       </div>)}
     </div> : null}
-    <div className={styles.editing} data-input-pill data-replying={!!reply || undefined} data-panel-open={panel.open || undefined}
+    <div className={styles.editing} data-input-pill data-replying={replying || undefined} data-panel-open={panel.open || undefined}
       onTransitionEnd={reply && !panel.mobile ? event => {
         if (event.target === event.currentTarget && event.propertyName === 'grid-template-rows') revealCaret(editor.current);
       } : undefined}>
@@ -639,7 +670,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
             </div>
             <div className={styles.ellipsis}><ReplyPreview reply={reply} /></div>
           </div>
-          <Button appearance="subtle" shape="circular" icon={<DismissRegular />} aria-label="取消回复"
+          <Button ref={dismissReply} appearance="subtle" shape="circular" icon={<DismissRegular />} aria-label="取消回复"
             onPointerDown={event => event.preventDefault()} onClick={onClearReply} />
         </div>}
       </div>
