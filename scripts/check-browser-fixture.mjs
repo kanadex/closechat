@@ -4402,6 +4402,51 @@ for (const width of [960, 320]) check('reply image, jump and live recall at '+wi
   assert(!await page.getByRole('group',{name:'动画表情查看工具'}).count(),'recalled viewer still open');
 }, width===960?{}:{...phone,viewport:{width,height:844}});
 
+async function collapseReactionPicker(picker, closed) {
+  const button = picker.getByRole('button', { name: '收起回应' });
+  const trace = await button.evaluateHandle(toggle => {
+    const panel = toggle.closest('[data-reaction-picker]');
+    const frames = [];
+    // Playwright can still be waiting for the moving toggle while the rail expands.
+    toggle.addEventListener('click', () => {
+      const start = performance.now();
+      function sample() {
+        const head = panel.querySelector('[data-reaction-header]');
+        const animation = panel.getAnimations()[0];
+        frames.push({
+          ms: Math.round(performance.now() - start),
+          height: panel.getBoundingClientRect().height,
+          alpha: head ? Number(getComputedStyle(head).opacity) : null,
+          progress: animation?.effect.getComputedTiming().progress ?? null,
+          expanded: panel.dataset.expanded === 'true',
+        });
+        if (head && panel.isConnected) requestAnimationFrame(sample);
+      }
+      sample();
+    }, { capture: true, once: true });
+    return frames;
+  });
+  try {
+    await button.click();
+    await picker.getByRole('button', { name: '展开回应' }).waitFor();
+    await picker.evaluate(async node => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await Promise.allSettled(node.getAnimations().map(animation => animation.finished));
+    });
+    const fold = await trace.jsonValue();
+    const detail = JSON.stringify(fold);
+    assert(fold[0]?.expanded && fold.some(s => !s.expanded && s.progress > 0 && s.progress < 1 &&
+      s.height > closed.height && s.height < fold[0].height), 'missing collapse transition ' + detail);
+    assert(!fold.some(s => s.height <= 56 && s.alpha > .05), 'header flashed on collapse ' + detail);
+    assert(!fold.some((s, i) => i && s.height > fold[i - 1].height + 1), 'picker grew on collapse ' + detail);
+    const end = fold.at(-1);
+    assert(!end.expanded && end.alpha === null && Math.abs(end.height - closed.height) <= 1,
+      'picker did not settle after collapse ' + detail);
+  } finally {
+    await trace.dispose();
+  }
+}
+
 for (const width of [320,960]) for (const follow of [true,false]) check((follow
   ? 'reaction history keeps its bottom and reader position at '
   : 'reaction picker, live encrypted update and physical visibility at ')+width, async page => {
@@ -4665,8 +4710,7 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     'reaction rail jumped or lost its anchor '+JSON.stringify({closed,opened,samples}));
   assert(Math.abs(opened.width-closed.width)<1 && opened.width<=width-15 && opened.x>=0 &&
     opened.x+opened.width<=width+1 && opened.y>=0 && opened.y+opened.height<=780,'picker overflow '+JSON.stringify({closed,opened}));
-  await picker.getByRole('button',{name:'收起回应'}).click();
-  await expand.waitFor();
+  await collapseReactionPicker(picker, closed);
   const compactPrompt=await picker.getByRole('button',{name:'添加贴纸包'}).boundingBox();
   const compactBar=await picker.boundingBox();
   assert(Math.abs(compactPrompt.y+compactPrompt.height/2-compactBar.y-compactBar.height/2)<1,'empty prompt off centre');
@@ -4689,23 +4733,7 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     });
     if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-panel-'+width+'.png'});
   }
-  await picker.evaluate(node=>{
-    window.foldSamples=[];
-    const sample=()=>{
-      const head=node.querySelector('[data-reaction-header]');
-      if (!head) return;
-      window.foldSamples.push({h:node.getBoundingClientRect().height,alpha:Number(getComputedStyle(head).opacity)});
-      requestAnimationFrame(sample);
-    };
-    sample();
-  });
-  await picker.getByRole('button',{name:'收起回应'}).click();
-  await expand.waitFor();
-  const fold=await page.evaluate(()=>window.foldSamples);
-  assert(!fold.some(s=>s.h<=56 && s.alpha>.05),'header flashed on collapse '+JSON.stringify(fold));
-  assert(!fold.some((s,i)=>i && s.h>fold[i-1].h+1),'picker grew on collapse');
-  await picker.evaluate(async node=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-    await Promise.allSettled(node.getAnimations().map(animation=>animation.finished));});
+  await collapseReactionPicker(picker, closed);
   if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-bar-'+width+'.png'});
   const originalTile=await first.elementHandle();
   const readsBefore=await page.evaluate(()=>window.readFixture.reads.length);
@@ -4713,8 +4741,7 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
   const retainedPoster=await picker.locator('[data-pack-tile]').nth(20).locator('img').elementHandle();
   await retainedPoster.evaluate(el=>el.decode());
   await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
-  await picker.getByRole('button',{name:'收起回应'}).click();
-  await expand.waitFor();
+  await collapseReactionPicker(picker, closed);
   assert(await originalTile.evaluate(node=>node.isConnected),'compact row was recreated');
   assert(await retainedPoster.evaluate(node=>node.isConnected && node.complete),'reopening rebuilt a loaded row');
   const stable=await picker.boundingBox();

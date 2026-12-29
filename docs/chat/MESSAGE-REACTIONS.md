@@ -109,6 +109,7 @@ sequenceDiagram
 | 多设备与传输 | 发起端、同账号另一设备、对方分别解包，外层不含目标或内容，其他人看不到本人选中态 | [协议](../../tests/s0/protocol.test.ts)、[网关](../../packages/ws-server/tests/gateway.test.ts) |
 | 并发和可见性 | 同一选择不重复计数，旧版本不能复活，越界回执无效，删除、恢复、撤回按权限生效，原文密文逐字节一致 | [隔离服务](../../packages/api-server/tests/identity.mysql.integration.test.ts) |
 | 贴底、补位与收回 | 在首次测量附近返回末行回应，再分批更新和删除多行。每批稳定后离底不超过 2 CSS 像素，增高与收回均有中间高度，上翻时不吸底 | [历史与回应夹具](../../scripts/check-browser-fixture.mjs) |
-| 菜单、回显与动画 | 空包展开、在线安装、选择、重复推送、离屏与滚回、失败恢复。正文保持原节点且渲染探针不增加 | [双引擎离线夹具](../../scripts/check-browser-fixture.mjs)、[双账号真实服务](../../packages/api-server/tests/chat.browser-fixture.ts) |
+| 菜单展开与收起 | 空包、在线安装后、保留封面重开三次收起均从实际点击取首帧。检查中间高度、逐帧回弹、顶栏退场和最终横栏高度，展开期间的加载不参与收起判定 | [双引擎离线夹具](../../scripts/check-browser-fixture.mjs) |
+| 回显与动画 | 选择、重复推送、离屏与滚回、失败恢复。正文保持原节点且渲染探针不增加 | [双引擎离线夹具](../../scripts/check-browser-fixture.mjs)、[双账号真实服务](../../packages/api-server/tests/chat.browser-fixture.ts) |
 
 在仓库根目录执行 `pnpm run check`。排查回应可单独运行 `node scripts/check-browser-fixture.mjs --reactions-only`。需要实物归档时，在构建贴纸后执行 `node scripts/check-browser-fixture.mjs --built-pack`。该步骤在 CI 中直接读取本轮归档，检查多行播放、折叠重开时封面节点复用、主线程与专用线程的边界。真实服务走隔离的 `pnpm run test:local` 或 CI 的 `pnpm run test:integration`。手工复核 320、600 和 960 像素、深浅主题、系统减少动态效果、长气泡、滚动中的徽标以及移动端键盘交接。自动化通过无法替代维护者对动画连贯性和真机触感的判断。
