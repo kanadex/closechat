@@ -11,6 +11,7 @@ const usage = `贴纸开发工具
   dev <源目录> [--port 端口]
   check <源目录或 .ccpack>
   build <源目录> [--out 输出目录]
+  build-legacy <源目录> [--out 输出目录]
   preview <源目录或 .ccpack> [--out 新目录]`;
 
 function createProject(directory) {
@@ -59,7 +60,7 @@ function openFile(path) {
 async function main(args) {
   const [command, path, option, value] = args;
   if (!command || command === '--help') return console.log(usage);
-  const flags = new Map([['dev', '--port'], ['build', '--out'], ['preview', '--out']]);
+  const flags = new Map([['dev', '--port'], ['build', '--out'], ['build-legacy', '--out'], ['preview', '--out']]);
   if (!path || (args.length !== 2 && !(args.length === 4 && flags.get(command) === option && value)))
     throw Error(usage);
   const root = resolve(path);
@@ -70,11 +71,13 @@ async function main(args) {
     console.log('http://127.0.0.1:' + server.address().port + '/');
     return;
   }
-  if (!['check', 'build', 'preview'].includes(command)) throw Error(usage);
-  const result = command !== 'build' && statSync(root).isFile() ? openFile(root) : await compilePack(root);
+  const build = command === 'build' || command === 'build-legacy';
+  if (!build && !['check', 'preview'].includes(command)) throw Error(usage);
+  const result = !build && statSync(root).isFile() ? openFile(root)
+    : await compilePack(root, undefined, undefined, { legacy: command === 'build-legacy' });
   const { manifest, archive, revision } = result;
   console.log(manifest.id, manifest.version, manifest.items.length, 'SHA-256', revision);
-  if (command === 'build') {
+  if (build) {
     console.log(publish(resolve(value || 'dist'), revision + '.ccpack', archive));
   } else if (command === 'preview') {
     const target = resolve(value || join('dist', manifest.id + '-' + revision.slice(0, 12)));

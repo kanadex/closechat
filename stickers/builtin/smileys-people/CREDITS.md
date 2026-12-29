@@ -32,3 +32,7 @@ CloseChat 使用 lottie-web 5.13.0 的 light SVG 和 light Canvas 播放器。�
 - gzip 解压采用 [pako](https://github.com/nodeca/pako) 的 inflate 构建。许可见 `vendor/pako.LICENSE`。
 - 构建时的路径处理使用 [svgpath](https://github.com/fontello/svgpath) 2.6.0。许可见 `tools/svgpath/LICENSE`。SVG 包的代码许可另见 `vendor/twemoji-svg.LICENSE`。
 - 本包不含 Apple Color Emoji、Segoe UI Emoji、任何系统字体文件或从系统字形提取的路径。
+
+## 回应动画
+
+环绕动画使用独立绘制的矢量图案和编排，部分手势及物件由上述 Twemoji 素材缩放、旋转并重新编排，沿用其 CC BY 4.0 署名。中心完整播放本包原贴纸。录屏与截图仅用于分析动作，未嵌入贴纸集。

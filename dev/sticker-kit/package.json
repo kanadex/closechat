@@ -10,6 +10,7 @@
     "dev": "node cli.mjs dev",
     "check": "node cli.mjs check",
     "build": "node cli.mjs build",
+    "build-legacy": "node cli.mjs build-legacy",
     "preview": "node cli.mjs preview"
   },
   "dependencies": {

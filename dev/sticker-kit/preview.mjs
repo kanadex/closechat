@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
+import { gzipSync } from 'node:zlib';
+import { hash, validateAnimation } from '../../packages/shared/src/sticker-format.ts';
 
 const types = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css',
@@ -22,23 +24,31 @@ function pageFiles() {
   return files;
 }
 
-function snapshot({ manifest, revision, files, archive }, offline) {
+export function snapshot({ manifest, revision, files, archive }, offline) {
   const downloads = new Map();
-  function resource(name, file) {
-    const bytes = files.get(file);
+  function resource(name, file, bytes = files.get(file)) {
     if (offline) return 'data:' + types[file.split('.').at(-1)] + ';base64,' + bytes.toString('base64');
     downloads.set(name, bytes);
     return name;
   }
-  const items = manifest.items.map(({ id, name, symbol, group, original, preview }) => ({
-    id, name, symbol, group,
+  const effect = (file, bytes) => ({
+    tgs: resource(hash(bytes) + '.tgs', file, bytes), bytes: bytes.length
+  });
+  const fallback = files.get('defaults/around.tgs') ??
+    gzipSync(readFileSync(join(import.meta.dirname, 'default.json')), { level: 9 });
+  validateAnimation(fallback);
+  const aroundDefault = effect('defaults/around.tgs', fallback);
+  const items = manifest.items.map(({ id, name, symbol, group, original, preview, around, center, restFrame }) => ({
+    id, name, symbol, group, restFrame,
+    around: around ? effect('around/' + id + '.tgs', files.get('around/' + id + '.tgs')) : undefined,
+    center: center ? effect('center/' + id + '.tgs', files.get('center/' + id + '.tgs')) : undefined,
     tgs: resource(original + '.tgs', id + '.tgs'),
     cover: resource(preview + '.webp', id + '.webp'),
     bytes: files.get(id + '.tgs').length
   }));
   downloads.set(revision + '.ccpack', archive);
   downloads.set('CREDITS.md', files.get('CREDITS.md'));
-  return { catalog: { ...manifest, items, revision }, downloads };
+  return { catalog: { ...manifest, aroundDefault, items, revision }, downloads };
 }
 
 export function writePreview(pack, directory) {

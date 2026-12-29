@@ -23,10 +23,19 @@
 <p id="status" role="status">正在读取贴纸集…</p>
 <main hidden>
  <section id="viewer" class="card">
-  <div class="titlebar"><h2 id="name"></h2><span id="identifier"></span></div>
+  <div class="titlebar"><h2 id="name"></h2>
+   <button class="button" id="react" data-icon="spark" aria-pressed="false">预览回应</button>
+  </div>
   <div id="stage">
-   <button id="canvas" title="播放或暂停" aria-label="播放或暂停"></button>
+   <button id="canvas" title="播放或暂停" aria-label="播放或暂停"><span id="center"></span><span id="around"></span></button>
+   <span id="identifier"></span>
    <button id="backdrop" class="icon" title="切换预览背景" aria-label="切换预览背景" data-icon="grid"></button>
+  </div>
+  <div id="modes" hidden>
+   <span id="source"></span>
+   <a id="save-center" download hidden>中心 TGS</a>
+   <button id="generic" aria-pressed="false">切换通用</button>
+   <button id="again" data-icon="again">再播一次</button>
   </div>
   <div class="controls">
    <input id="timeline" type="range" aria-label="逐帧查看" min="0" max="179" value="0" step="1">

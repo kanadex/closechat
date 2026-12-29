@@ -1,14 +1,15 @@
 /** Exercise the author's CLI and the actual catalog reader on a pack outside the workspace. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { compilePack } from '../../dev/sticker-kit/compiler.mjs';
-import { serve } from '../../dev/sticker-kit/preview.mjs';
+import { serve, snapshot } from '../../dev/sticker-kit/preview.mjs';
 import { loadPacks, openPack, hash, packLimits } from '../../packages/api-server/src/media/sticker-archive.ts';
-import { unpackZip } from '../../packages/shared/src/stored-zip.ts';
+import { readArchive } from '../../packages/shared/src/sticker-format.ts';
+import { packZip, unpackZip } from '../../packages/shared/src/stored-zip.ts';
 
 function project(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'clct-kit-'));
@@ -103,4 +104,71 @@ test('kit: live preview serves only the compiled snapshot on loopback', async t 
   const preview = manifest.items[0].preview;
   assert.equal(hash(new Uint8Array(await (await fetch(base + '/' + preview + '.webp')).arrayBuffer())), preview);
   assert.equal(hash(new Uint8Array(await (await fetch(base + '/' + revision + '.ccpack')).arrayBuffer())), revision);
+});
+test('kit: reaction tracks, independent stop pose, legacy output and preview match the host archive', async t => {
+  const directory = mkdtempSync(join(tmpdir(),'clct-kit-reactions-'));
+  t.after(() => rmSync(directory,{recursive:true,force:true}));
+  const root = join(directory,'test-set');
+  mkdirSync(root);
+  const doc = JSON.parse(readFileSync(new URL('../../dev/sticker-kit/default.json', import.meta.url),'utf8'));
+  const write = (file:string, data:unknown) => writeFileSync(join(root, file),
+  typeof data === 'string' ? data : JSON.stringify(data));
+  const effect = (nm:string) => ({...doc, nm});
+  const item = 'around'; // A legitimate sticker id must not collide with the fallback.
+  for (const part of ['json', 'thumbs', 'around', 'center']) mkdirSync(join(root, part));
+  write('manifest.json', {version:'1.0.0',title:'Fixture',groups:['Test'],primary:[item],
+    items:[{id:item,group:0,name:'Test'}]});
+  write('CREDITS.md','Fixture');
+  write('json/around.json',effect('base'));
+  write('thumbs/around.svg','<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><circle cx="256" cy="256" r="144"/></svg>');
+  const plain = await compilePack(root);
+  const source = JSON.parse(readFileSync(join(root,'manifest.json'),'utf8'));
+  source.items[0].restFrame=doc.op;
+  write('manifest.json',source);
+  await assert.rejects(compilePack(root),/rest_frame/);
+  source.items[0].restFrame=doc.op-1;
+  write('manifest.json',source);
+  const posed=await compilePack(root);
+  assert.equal(snapshot(posed,false).catalog.items[0].restFrame,doc.op-1);
+  assert.equal(readArchive(posed.archive).manifest.items[0].restFrame,doc.op-1);
+  delete source.items[0].restFrame;
+  write('manifest.json',source);
+  assert.equal(readArchive(plain.archive).manifest.format, 1);
+  assert(snapshot(plain,false).catalog.aroundDefault.bytes > 0);
+  write('center/around.json',effect('button'));
+  const fallback = await compilePack(root);
+  const {assets,aroundDefault} = readArchive(fallback.archive);
+  assert.equal(assets[0]!.around,aroundDefault);
+  assert.notDeepEqual(assets[0]!.center,assets[0]!.original);
+  write('around/_default.json',effect('generic'));
+  write('around/around.json',effect('custom'));
+  const pack = await compilePack(root, fallback.cache);
+  assert.equal(pack.manifest.format,2);
+  assert.notEqual(pack.manifest.aroundDefault,fallback.manifest.aroundDefault);
+  assert.equal(pack.cache.get('json/around.json'),fallback.cache.get('json/around.json'));
+  assert.deepEqual((await compilePack(root,pack.cache,null,{legacy:true})).archive,plain.archive);
+  const {catalog,downloads} = snapshot(pack,false);
+  const offline = snapshot(pack,true).catalog;
+  for (const field of ['around','center']) {
+    const bytes = downloads.get(catalog.items[0][field].tgs);
+    assert.equal(hash(bytes),pack.manifest.items[0][field]);
+    assert.deepEqual(Buffer.from(offline.items[0][field].tgs.split(',')[1],'base64'),bytes);
+    const altered = new Map(pack.files);
+    altered.set(field+'/around.tgs',altered.get('around.tgs')!);
+    assert.throws(()=>readArchive(Buffer.from(packZip(altered,packLimits))),/effect_digest/);
+  }
+  write('around/unknown.json',doc);
+  await assert.rejects(compilePack(root),/unknown.json/);
+  rmSync(join(root,'around/unknown.json'));
+  write('center/around.json',{...doc,fr:30});
+  await assert.rejects(compilePack(root),/center\/around.json/);
+  write('center/around.json',effect('button'));
+  const host = openPack(pack.archive);
+  const reaction = host.summary.featured[0]!.reaction!;
+  assert.equal(reaction.restFrame,doc.op-1);
+  assert.equal(host.effects.size,2);
+  assert.equal(hash(host.effects.get(reaction.around)!),pack.manifest.items[0].around);
+  assert.equal(hash(host.effects.get(reaction.center!)!),pack.manifest.items[0].center);
+  assert.equal(host.summary.featured[0]!.id,openPack(plain.archive).summary.featured[0]!.id);
+  assert.ok(openPack(plain.archive).summary.featured[0]!.reaction?.around);
 });

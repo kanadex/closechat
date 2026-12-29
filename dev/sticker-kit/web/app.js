@@ -2,6 +2,8 @@
 'use strict'
 const $ = id => document.getElementById(id)
 const paths = {
+  spark:'M9 3Q9 12 1 12Q9 12 9 21Q9 12 17 12Q9 12 9 3ZM18 2v6m-3-3h6m-2 10v6m-3-3h6',
+  again:'M3 5v6h6M3 11A9 9 0 1 1 6 19',
   search:'M17 10a7 7 0 1 1-14 0a7 7 0 1 1 14 0m-2 5 6 6',
   grid:'M3 3h18v18H3z M9 3v18m6-18v18M3 9h18M3 15h18',
   auto:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 3v18M12 7h7M12 11h8M12 15h8M12 19h5',
@@ -28,6 +30,7 @@ const group = $('group')
 let catalog, byId, selected, player, hover, frame = 0, theme = 0, backdrop = 0
 let playing = !reduced.matches
 let request = 0
+let reacting = false, generic = false, center, loaded, resume
 
 function notice(message) {
   $('notice').hidden = !message
@@ -42,9 +45,9 @@ async function decode(item) {
   return { json, data: JSON.parse(await json.text()) }
 }
 
-function load(container, animationData) {
+function load(container, animationData, loop = true) {
   return lottie.loadAnimation({
-    container, animationData, renderer: 'svg', loop: true, autoplay: false,
+    container, animationData, renderer: 'svg', loop, autoplay: false,
     rendererSettings: { focusable: false }
   })
 }
@@ -78,45 +81,96 @@ function seek(time) {
   showFrame(target)
 }
 
-async function select(item) {
+function replay() {
+  if (!player) return
+  player.goToAndStop(0, true)
+  playing = true
+  syncPlayback()
+}
+
+async function select(item, modeChanged = false) {
   stopHover()
   const same = selected?.id === item.id
-  const keepPlayer = same && selected.tgs === item.tgs && player
+  if (!same) generic = false
+  const custom = reacting && item.around && !generic
+  const clip = reacting ? (custom ? item.around : catalog.aroundDefault) : item
+  const keepPlayer = same && !modeChanged && selected.tgs === item.tgs && loaded === clip.tgs && player &&
+    (!reacting || (selected.center?.tgs === item.center?.tgs && selected.restFrame === item.restFrame))
+  if (!same) resume = null
   selected = item
   if (location.hash.slice(1) !== item.id) location.replace('#' + item.id)
   $('name').textContent = item.name
   $('identifier').textContent = item.id
+  $('modes').hidden = !reacting
+  $('stage').classList.toggle('reaction', reacting)
+  $('react').setAttribute('aria-pressed', reacting)
+  $('react').lastChild.textContent = reacting ? '返回贴纸' : '预览回应'
+  $('source').textContent = custom ? '专属环绕' : '通用环绕'
+  $('source').title = (item.center ? '独立中心动画' : '完整原贴纸') + ' · ' + (custom ? 'around/' + item.id : 'defaults/around') + '.tgs'
+  $('save-center').hidden = !item.center
+  $('save-center').href = item.center?.tgs || item.tgs
+  $('save-center').download = item.id + '.center.tgs'
+  $('generic').hidden = !item.around
+  $('generic').setAttribute('aria-pressed', generic)
+  $('generic').textContent = generic ? '切回专属' : '切换通用'
   document.querySelectorAll('.cell').forEach(button =>
     button.setAttribute('aria-pressed', button.dataset.id === item.id))
   if (keepPlayer) return
   const token = ++request
-  const start = same ? frame : 0
+  const start = modeChanged ? (reacting ? 0 : resume?.frame ?? 0) : (same ? frame : 0)
+  if (reacting && !same) playing = !reduced.matches
   player?.destroy()
+  center?.destroy()
+  center = null
   player = null
   $('viewer').setAttribute('aria-busy', 'true')
   URL.revokeObjectURL($('save-json').href)
   for (const link of document.querySelectorAll('.export a')) link.removeAttribute('href')
   try {
-    const { data, json } = await decode(item)
+    const [{ data, json }, base] = await Promise.all([decode(clip), reacting ? decode(item.center || item) : null])
     if (token !== request) return
+    loaded = clip.tgs
     const { w, h, fr, op } = data
     $('dims').textContent = w + ' × ' + h
     $('fps').textContent = fr + ' fps'
-    $('length').textContent = (op / fr).toFixed(2) + ' s'
-    $('size').textContent = (item.bytes / 1024).toFixed(1) + ' KiB'
-    $('size').title = 'TGS ' + item.bytes + ' 字节'
-    timeline.max = op - 1
-    player = load($('canvas'), data)
-    player.addEventListener('enterFrame', event => showFrame(event.currentTime))
+    // Allow the centre to finish even when the burst is much shorter.
+    const duration = base ? Math.max(op, base.data.op) + 1 : op
+    $('length').textContent = (duration / fr).toFixed(2) + ' s'
+    const rest = base ? (item.restFrame ?? (item.center ? base.data.op - 1 : 0)) : 0
+    $('length').title = base ? '环绕 ' + op + ' 帧 · 中心 ' + base.data.op + ' 帧 · 停在中心第 ' + (rest + 1) + ' 帧' : ''
+    $('size').textContent = (clip.bytes / 1024).toFixed(1) + ' KiB'
+    $('size').title = 'TGS ' + clip.bytes + ' 字节'
+    timeline.max = duration - 1
+    if (base) center = load($('center'), base.data)
+    player = load($(base ? 'around' : 'center'), data, !base)
+    if (base) player.setSegment(0, duration)
+    // A single clock also drives scrubbing, slow motion and live replacements.
+    player.addEventListener('enterFrame', event => {
+      if (token !== request) return
+      if (center) {
+        const t = event.currentTime
+        $('around').hidden = t >= op
+        center.goToAndStop(t < center.totalFrames ? t : rest, true)
+      }
+      showFrame(event.currentTime)
+    })
+    if (base) player.addEventListener('complete', () => {
+      if (token !== request) return
+      playing = false
+      syncPlayback()
+    })
     player.addEventListener('error', () => notice(item.id + ' 播放失败，请检查图层和关键帧'))
     frame = -1
+    $('around').hidden = false
     showFrame(start)
     player.goToAndStop(frame, true)
     syncPlayback()
-    $('save-tgs').href = item.tgs
-    $('save-tgs').download = item.id + '.tgs'
+    const filename = reacting ? (custom ? item.id : '_default') + '.around' : item.id
+    $('save-tgs').lastChild.textContent = reacting ? '下载环绕 TGS' : '下载 TGS'
+    $('save-tgs').href = clip.tgs
+    $('save-tgs').download = filename + '.tgs'
     $('save-json').href = URL.createObjectURL(json)
-    $('save-json').download = item.id + '.json'
+    $('save-json').download = filename + '.json'
   } catch (error) {
     if (token === request) notice(item.id + ' — ' + error.message)
   } finally {
@@ -246,7 +300,22 @@ function update({ catalog: next, error, progress }) {
 }
 
 group.onchange = $('search').oninput = populate
+$('react').onclick = () => {
+  if (!selected) return
+  if (!reacting) resume = { frame, playing }
+  reacting = !reacting
+  generic = false
+  playing = reacting || (resume?.playing ?? !reduced.matches)
+  select(selected, true)
+}
+$('generic').onclick = () => {
+  generic = !generic
+  playing = true
+  select(selected, true)
+}
+$('again').onclick = replay
 $('canvas').onclick = $('play').onclick = () => {
+  if (reacting && !playing && frame >= Number(timeline.max)) return replay()
   playing = !playing
   syncPlayback()
 }

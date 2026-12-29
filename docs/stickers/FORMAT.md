@@ -54,7 +54,7 @@ flowchart LR
 
 作者协作交换源工程，审阅动画可发送离线预览目录，交付作品使用单个 `.ccpack`。源目录与工具分别维护，作品不执行安装脚本。播放所需的网页和 lottie-web 仅出现在预览目录，放映室从归档中的 TGS 和 WebP 显示动画与封面。
 
-[单包编译器](../../dev/sticker-kit/compiler.mjs)按清单压缩动画、回读比对、生成封面与轮廓，写入格式版本 1。每份 `.ccpack` 是仅存储模式 ZIP，最多 32 MiB。根目录含 `manifest.json`、`CREDITS.md` 和逐张的 `<id>.tgs`、`<id>.webp`。归档清单由源清单派生，另有包 ID、格式号、两份资源的 SHA-256 以及 Base64 轮廓。归档自身的 SHA-256 决定文件名。发布时同时记录摘要，接收方可对照可信发布渠道确认字节一致。
+[单包编译器](../../dev/sticker-kit/compiler.mjs)按清单压缩动画、回读比对、生成封面与轮廓。仅含原贴纸时写入格式 1，有回应素材时写入[格式 2](REACTIONS.md)，也可用 `build-legacy` 导出格式 1。每份 `.ccpack` 是仅存储模式 ZIP，最多 32 MiB。根目录含 `manifest.json`、`CREDITS.md` 和逐张的 `<id>.tgs`、`<id>.webp`。归档清单由源清单派生，另有包 ID、格式号、资源的 SHA-256 以及 Base64 轮廓。归档自身的 SHA-256 决定文件名。发布时同时记录摘要，接收方可对照可信发布渠道确认字节一致。
 
 [共享格式检查](../../packages/shared/src/sticker-format.ts)和[存储式 ZIP 读取器](../../packages/shared/src/stored-zip.ts)由工具和宿主共同使用。读取时核对清单、文件数量、摘要和动画结构，不把归档内文件名解压到磁盘。通过检查只证明符合这些约束。素材授权、发布者身份、动画实际观感仍需独立确认。
 

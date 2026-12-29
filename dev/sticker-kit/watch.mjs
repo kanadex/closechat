@@ -45,6 +45,6 @@ async function refresh() {
 }
 
 watch(root, { recursive: true }, (_, path) => {
-  if (!path || /^(manifest\.json|CREDITS\.md|json|thumbs)([\\/]|$)/.test(path)) schedule();
+  if (!path || /^(manifest\.json|CREDITS\.md|json|thumbs|around|center)([\\/]|$)/.test(path)) schedule();
 });
 await refresh();

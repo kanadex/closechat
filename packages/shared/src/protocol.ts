@@ -343,6 +343,7 @@ export const MAX_STICKER_PACKS = 100;
 export type StickerIdentity = { pack: string; item: string; alt: string };
 export type PackSticker = ImageAttachment & {
   lottie: StickerIdentity; name: string; group: number; outline: string;
+  reaction?: { around: string; center?: string; restFrame: number };
 };
 export interface StickerPackSummary {
   id: string;

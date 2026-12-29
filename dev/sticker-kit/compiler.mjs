@@ -1,5 +1,5 @@
 /** Compile one source directory. The catalog builder and live preview share these exact bytes. */
-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import sharp from 'sharp';
@@ -41,7 +41,7 @@ async function render(svg) {
 }
 
 // Content hashes also detect atomic saves that preserve file length and modification time.
-export async function compilePack(root, previous = new Map(), progress) {
+export async function compilePack(root, previous = new Map(), progress, { legacy = false } = {}) {
   const cache = new Map();
   let file = 'manifest.json';
   async function convert(path, transform) {
@@ -56,7 +56,9 @@ export async function compilePack(root, previous = new Map(), progress) {
 
   try {
     const { version, title, groups, primary, items } = JSON.parse(readText(root, file));
-    const manifest = { format: 1, id: basename(root), version, title, groups, primary, items };
+    // Authoring hints are checked against the actual compiled centre duration below.
+    const manifest = { format: 1, id: basename(root), version, title, groups, primary,
+      items: Array.isArray(items) ? items.map(row => ({...row, restFrame: undefined})) : items };
     validateManifest(manifest);
     manifest.items = [];
     file = 'CREDITS.md';
@@ -67,18 +69,59 @@ export async function compilePack(root, previous = new Map(), progress) {
       if (!lstatSync(join(root, file)).isDirectory()) throw Error('请使用普通目录');
     }
     let bytes = 0;
-    for (const { id, group, symbol, name } of items) {
+    const effects = new Set();
+    for (const kind of legacy ? [] : ['around', 'center']) {
+      file = kind;
+      const folder = join(root, kind);
+      if (!lstatSync(folder, { throwIfNoEntry: false })) continue;
+      if (!lstatSync(folder).isDirectory()) throw Error('请使用普通目录');
+      const allowed = new Set(items.map(item => item.id + '.json'));
+      if (kind === 'around') allowed.add('_default.json');
+      for (const name of readdirSync(folder)) {
+        if (!/\.json$/i.test(name) || name.startsWith('.')) continue;
+        if (!allowed.has(name)) throw Error('没有同名贴纸 ' + name);
+        effects.add(kind + '/' + name);
+      }
+    }
+    if (effects.size || (!legacy && items.some(row => row.restFrame !== undefined))) {
+      manifest.format = 2;
+      const fallback = effects.has('around/_default.json')
+        ? await convert('around/_default.json', compress)
+        : await compress(readFileSync(join(import.meta.dirname, 'default.json'), 'utf8'));
+      files.set('defaults/around.tgs', fallback.original);
+      manifest.aroundDefault = fallback.digest;
+      bytes += fallback.original.length;
+    }
+    for (const { id, group, symbol, name, restFrame } of items) {
       progress?.(manifest.items.length + 1, items.length);
       const animation = await convert('json/' + id + '.json', compress);
       const cover = await convert('thumbs/' + id + '.svg', render);
       files.set(id + '.tgs', animation.original);
       files.set(id + '.webp', cover.preview);
       bytes += animation.original.length + cover.preview.length;
+      const reaction = {};
+      let centerFrames = animation.frames;
+      for (const kind of ['around', 'center']) {
+        const base = kind + '/' + id;
+        if (!effects.has(base + '.json')) continue;
+        const effect = await convert(base + '.json', compress);
+        files.set(base + '.tgs', effect.original);
+        bytes += effect.original.length;
+        reaction[kind] = effect.digest;
+        if (kind === 'center') centerFrames = effect.frames;
+      }
+      if (!legacy && restFrame !== undefined) {
+        file = 'manifest.json';
+        if (!Number.isInteger(restFrame) || restFrame < 0 || restFrame >= centerFrames)
+          throw Error('invalid_sticker_rest_frame: ' + id);
+        reaction.restFrame = restFrame;
+      }
       if (bytes > packLimits.bytes) throw Error('sticker_archive_limit');
       manifest.items.push({ id, group, symbol, name,
-        original: animation.digest, preview: cover.digest, outline: cover.outline });
+        original: animation.digest, preview: cover.digest, outline: cover.outline, ...reaction });
     }
     file = 'manifest.json';
+    validateManifest(manifest);
     files.set(file, JSON.stringify(manifest));
     const archive = Buffer.from(packZip(files, packLimits));
     // Full read-back is necessary on publication. Edits already passed the same per-file checks.

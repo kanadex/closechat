@@ -30,6 +30,8 @@ stickers/builtin/<pack>/
   CREDITS.md       作者、许可证、改动和分发条件
   json/<id>.json   每张独立的 Lottie 矢量源
   thumbs/<id>.svg  每张对应的静态封面源
+  around/<id>.json 回应专属环绕，_default.json 为包内通用环绕
+  center/<id>.json 可选的回应中心动画
 ```
 
 [现有清单](../../stickers/builtin/smileys-people/manifest.json) 中 `group` 是从零开始的分组序号，`primary` 列出 1 至 8 个包内 ID。条目的 `symbol` 可以是一个完整的 Unicode 表情字素。没有对应字符的作品可以省略它，使用带方括号的名称作文字占位。不同包甚至同一个包里的不同条目都可以用相同占位。
@@ -45,6 +47,10 @@ Get-Content -LiteralPath 'stickers/dist/index.json' -Raw -Encoding UTF8
 [读取器](../../packages/api-server/src/media/sticker-archive.ts) 核对索引、包摘要、清单、资源哈希和动画结构。单包最多 512 张、32 MiB，目录最多 256 包、合计 128 MiB。动画画布为 512 × 512，60 帧每秒，1 至 180 帧，TGS 上限 64 KiB，解压上限 1 MiB，限定为独立形状图层，拒绝外部引用和表达式。仅从可信构建部署，摘要校验无法替代发行来源验证。未开放用户或管理端上传。
 
 开发启动、后端构建及发布门禁会构建归档。发行包携带索引及其实际引用的归档，浏览器产物只含界面、播放器和加载器。源码工作区按锁文件安装构建依赖。发行包里的 `pnpm run deps:ensure` 和 `pnpm run deps:check` 分别补齐和检查服务端生产依赖，无法代替源码安装或重建前端。
+
+## 回应素材与普通贴纸
+
+[回应轨道](../stickers/REACTIONS.md)沿用同一个工程和放映室。作者可以并排检查原片、中心和环绕，逐帧检查最终停姿。原片与中心相同时只需原片。旧包继续可以发送，新增专属轨道时才需要新版归档。普通聊天、输入草稿和引用不叠加环绕。专属轨道即使取得下载票据也不能用作发送、引用或再次选择的贴纸。
 
 ## 从目录到聊天记录
 

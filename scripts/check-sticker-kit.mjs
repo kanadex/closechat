@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,7 +15,8 @@ const run = (cwd, ...args) => execFileSync(process.execPath, [cli, ...args], { c
 async function check(engine) {
   const work = mkdtempSync(join(tmpdir(), 'clct-preview-'));
   const root = join(work, 'paper');
-  const browser = await engine.launch();
+  const channel = process.env.CLOSECHAT_BROWSER_CHANNEL ?? (process.platform === 'win32' ? 'msedge' : undefined);
+  const browser = await engine.launch(engine === chromium && channel ? {channel} : {});
   let service;
   try {
     run(work, 'init', root);
@@ -62,6 +63,19 @@ async function check(engine) {
       const img = document.querySelector('#list img');
       return img && img.getAttribute('src') !== old && img.naturalWidth === 160;
     }, initial);
+    await page.locator('#react').click();
+    await page.waitForSelector('#around svg path');
+    await page.waitForSelector('#center svg path');
+    await page.locator('#react').click();
+    await page.waitForSelector('#timeline[max="47"]');
+    assert.equal(await timeline.inputValue(), '1');
+    mkdirSync(join(root, 'around'));
+    writeFileSync(join(root, 'around/bounce.json'), JSON.stringify(original));
+    await page.locator('#react').click();
+    await page.locator('#generic').waitFor({ state: 'visible' });
+    await page.locator('#generic').click();
+    await page.locator('#generic').click();
+    await page.locator('#react').click();
     pack.title = '共创贴纸';
     pack.items[0].name = '小球';
     writeFileSync(manifest, JSON.stringify(pack));
@@ -71,6 +85,7 @@ async function check(engine) {
     const bytes = await (await page.request.get(new URL(archiveUrl, url).href)).body();
     const { summary } = openPack(bytes);
     assert.equal(summary.title, pack.title);
+    assert.match(summary.featured[0].reaction.around, /^pack-[a-f0-9]{64}$/);
     assert.equal(summary.revision + '.ccpack', archiveUrl);
     run(work, 'build', root);
     assert.deepEqual(readFileSync(join(work, 'dist', archiveUrl)), bytes);
