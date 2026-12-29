@@ -15,13 +15,25 @@ import { calendarDay } from '@closechat/shared/time-format';
 const stamp = (at:number,timeZone:string) =>
   new Intl.DateTimeFormat('zh-CN',{timeZone,dateStyle:'short',timeStyle:'medium',hour12:false}).format(at);
 const number = (value:number|null) => value===null ? '—' : value.toLocaleString('zh-CN');
+const compact = new Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:1});
+function accountMetric(value:number|null,hint:string,confirmed=false) {
+  const short=value!==null && value>=10_000;
+  const detail=short ? (confirmed?'已确认 ':'')+number(value)+' 个账号，' : confirmed?'已确认，':'';
+  return {value:short?compact.format(value):number(value),hint:detail+hint};
+}
 const volume = (value:number) => {
   const unit = Math.min(5,Math.floor(Math.log2(Math.max(1,value))/10));
   return Number((value/1024**unit).toFixed(1))+' '+['B','KiB','MiB','GiB','TiB','PiB'][unit];
 };
 const observed = (row:ActivityDay) => Boolean(row.minutes || row.active || row.text || row.media || row.inbound || row.outbound);
-const coverage = (row:ActivityDay,today:number) =>
-  row.invalid ? '数据异常' : row.historical ? '含旧版下限' : !observed(row) ? '未采集' : row.incomplete ? '部分采集' : row.start===today ? '进行中' : '全天覆盖';
+function coverage(row:ActivityDay,today:number) {
+  if (row.invalid) return '数据异常';
+  if (row.sampleIssue==='clock') return '采样时间异常';
+  if (row.sampleIssue==='coverage') return '采样分钟异常';
+  if (row.historical) return '含旧版下限';
+  if (!observed(row)) return '未采集';
+  return row.incomplete ? '部分采集' : row.start===today ? '进行中' : '全天覆盖';
+}
 const breakdown = (row:ActivityDay) => row.historical
   ? [0,0,0,row.active] : [row.active-row.readers,row.senders+row.readers-row.active,row.active-row.senders,0];
 const categories = ['仅发送','收发均有','仅读取','旧版活跃'];
@@ -33,12 +45,14 @@ type Metric = typeof metrics[number]['value'];
 
 function exportDays(days:ActivityDay[],today:number,timeZone:string) {
   const date = (at:number) => calendarDay(at,timeZone);
-  const lines = ['日期 '+timeZone+',活跃账号,发送账号,读取账号,文字消息,含媒体消息,上行字节,下行字节,采样分钟,覆盖情况,附件,已读,新增关系人数次,删除关系人数次,在线分钟,HLL估计'];
+  const lines = ['日期 '+timeZone+',活跃账号,发送账号,读取账号,文字消息,含媒体消息,上行字节,下行字节,采样分钟,覆盖情况,附件,已读,新增关系人数次,删除关系人数次,在线分钟,HLL估计,已确认活跃账号'];
   for (const row of days) {
     const values = [row.active,row.senders,row.readers,row.text,row.media,row.inbound,row.outbound];
     const extra = row.extra;
-    lines.push([date(row.start),...values.map(value=>observed(row)?value:''),row.minutes,coverage(row,today),
-      extra?.attachments,extra?.reads,extra?.added,extra?.removed,extra?.minutes,extra?.estimate].join(','));
+    const confirmed=row.historical ? row.confirmedActive : row.active;
+    lines.push([date(row.start),...values.map(value=>observed(row)?value:''),row.sampleIssue?'':row.minutes,coverage(row,today),
+      extra?.attachments,extra?.reads,extra?.added,extra?.removed,extra?.minutes,extra?.estimate,
+      observed(row)?confirmed:''].join(','));
   }
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
@@ -62,7 +76,8 @@ function DailyRecords({days,timeZone}:{days:ActivityDay[];timeZone:string}) {
     measure('inbound','上行'),measure('outbound','下行'),
     {key:'coverage',label:'采样分钟 / 状态',minWidth:180,render:r=><>
       <Badge appearance="tint" color={!observed(r)?'subtle':r.incomplete?'warning':'success'}>{coverage(r,today)}</Badge>
-      {observed(r) && '　'+number(r.minutes)+' 分钟'}
+      {observed(r) && !r.sampleIssue && '　'+number(r.minutes)+' 分钟'}
+      {r.confirmedActive!==undefined && <div>已确认 {number(r.confirmedActive)} 个账号</div>}
     </>},
   ];
   return <SettingsGroup title="逐日记录">
@@ -72,32 +87,51 @@ function DailyRecords({days,timeZone}:{days:ActivityDay[];timeZone:string}) {
   </SettingsGroup>;
 }
 
+function windowMetric(data:DeploymentActivity,length:7|30) {
+  const key=length===7?'weekly':'monthly';
+  const window=data.days.slice(-length);
+  const distinct=data[key];
+  const limit=data.limits?.[key];
+  const sampled=window.filter(day=>day.minutes>0).length;
+  const partial=window.filter(day=>day.incomplete).length;
+  if (distinct!==null) {
+    return accountMetric(distinct,partial ? '有采样 '+sampled+' 天，'+partial+' 天覆盖不足' : '含今日，按账号去重');
+  }
+  if (limit?.reason==='history' && limit.confirmed===limit.minimum) {
+    return accountMetric(limit.confirmed,'旧版记录可能不全',true);
+  }
+  if (!limit && !window.some(observed)) return {value:'—',hint:'暂无采样'};
+  // Older servers only provided the daily counts and a null window.
+  const minimum=limit?.minimum ?? Math.max(...window.map(day=>day.active));
+  const hint=limit?.reason==='history' ? '已确认 '+number(limit.confirmed)+' 个账号，旧版记录无法完全去重'
+    : limit?.reason==='day' ? '逐日数据异常，无法核实跨日人数'
+    : limit?.reason==='index' ? '去重人数与逐日记录不符' : '跨日去重数据不足';
+  return {value:minimum?'≥ '+number(minimum):'—',hint};
+}
+
 function ActivitySummary({data,days}:{data:DeploymentActivity;days:ActivityDay[]}) {
   const styles=useStatsStyles();
   const today=days.at(-1)!;
   const groups=breakdown(today);
   const hasToday=observed(today);
+  const sampleHint=today.invalid ? '今日数据异常' : today.sampleIssue==='clock' ? '采样时间异常，请核对各节点时钟'
+    : today.sampleIssue==='coverage' ? '采样分钟与上报时间不符'
+    : data.lastSample?'最近 '+stamp(data.lastSample,data.timeZone):'等待聊天进程上报';
   const cards=[
-    {title:'今日活跃',icon:<PeopleRegular/>,value:hasToday?number(today.active):'—',
-      hint:hasToday?'发送 '+number(today.senders)+'，读取 '+number(today.readers):'今日暂无采样'},
-    ...[7,30].map(length=>{
-      const window=data.days.slice(-length);
-      const complete=window.filter(d=>!d.incomplete).length;
-      const distinct=length===7?data.weekly:data.monthly;
-      const lowerBound=Math.max(...window.map(d=>d.active));
-      const unavailable=distinct===null && window.some(observed);
-      return {title:'近 '+length+' 天活跃',icon:length===7?<CalendarRegular/>:<DataTrendingRegular/>,
-        value:unavailable && lowerBound ? '≥ '+number(lowerBound) : number(distinct),
-        hint:unavailable ? lowerBound ? '去重索引异常，显示单日峰值下限':'去重索引暂不可用' : complete===length?'含今日，按账号去重':'有采样 '+window.filter(observed).length+' 天，'+(length-complete)+' 天覆盖不足'};
-    }),
-    {title:'今日采样',icon:<ClockRegular/>,value:hasToday?number(today.minutes)+' 分钟':'—',
-      hint:data.lastSample?'最近 '+stamp(data.lastSample,data.timeZone):'等待聊天进程上报'},
+    {title:'今日活跃',icon:<PeopleRegular/>,...accountMetric(hasToday?today.active:null,
+      hasToday?(today.confirmedActive===undefined?'':'含旧版下限，已确认 '+number(today.confirmedActive)+' 个账号，')+
+        '发送 '+number(today.senders)+'，读取 '+number(today.readers):today.invalid?'今日数据异常':'今日暂无采样')},
+    {title:'近 7 天活跃',icon:<CalendarRegular/>,...windowMetric(data,7)},
+    {title:'近 30 天活跃',icon:<DataTrendingRegular/>,...windowMetric(data,30)},
+    {title:'今日采样',icon:<ClockRegular/>,value:hasToday&&!today.sampleIssue?number(today.minutes)+' 分钟':'—',
+      hint:sampleHint},
   ];
   const [kind,setKind]=useState<Metric>('people');
   const legend=kind==='people'?categories:kind==='messages'?['文字','含媒体']:['上行','下行'];
   const rows=days.map(row=>{
     const values=kind==='people'?breakdown(row):kind==='messages'?[row.text,row.media]:[row.inbound,row.outbound];
-    return {start:row.start,minutes:row.minutes,values,total:values.reduce((a,b)=>a+b,0)};
+    return {start:row.start,minutes:row.minutes,values,total:values.reduce((a,b)=>a+b,0),
+      ...(row.sampleIssue || row.invalid ? {sampleIssue:coverage(row,today.start)} : {})};
   });
   const format=kind==='traffic'?volume:number;
   const title=metrics.find(m=>m.value===kind)!.label;
@@ -182,8 +216,10 @@ export function ActivityPage() {
         </div>
         {(problem || data.stale || !data.lastSample || data.observedAt-data.lastSample>40_000 || days.some(d=>d.incomplete)) &&
           <Text role="status" className={styles.muted}>
-            {problem || data.stale?'正在显示 '+stamp(data.observedAt,data.timeZone)+' 的快照。':!data.lastSample || data.observedAt-data.lastSample>40_000?'最近 40 秒未收到采样。':''}
-            缺测时仅统计已收到的活动，未采集或异常的日期留空。
+            {problem || data.stale?'正在显示 '+stamp(data.observedAt,data.timeZone)+' 的快照。'
+              : days.at(-1)?.sampleIssue?'今日采样异常，已保留通过校验的业务计数。'
+              : !data.lastSample || data.observedAt-data.lastSample>40_000?'最近 40 秒未收到有效采样。':''}
+            缺测时仅统计已收到的活动，未采集或无法核实的数值留空。
           </Text>}
         <ActivitySummary data={data} days={days}/>
         <DailyRecords key={length} days={days} timeZone={data.timeZone}/>

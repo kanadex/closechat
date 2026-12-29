@@ -1959,6 +1959,7 @@ check('admin console holds account identity, config drafts and responsive routes
       };
     };
     let clearTarget;
+    let reportCase='legacy-client';
     const service = new AdminService({environment:command,store,audit,kek,now:()=>authTime,
       community:schemaPlan,clearDetails:async account=>{clearTarget=account;return 1;},
       adminSecret:randomBytes(32),checkServices:serviceChecks({'隔离连接':async()=>true})});
@@ -2017,6 +2018,28 @@ check('admin console holds account identity, config drafts and responsive routes
           text:i*4,media:i,inbound:i*1200,outbound:i*6000,minutes:i===0?0:i===29?1:1440,incomplete:!i||i===29}));
         data={timeZone:'Asia/Shanghai',observedAt:now,lastSample:now,weekly:null,monthly:12,days,
           flushes:[{at:now-1000,events:128,duration:53}]};
+        if (reportCase==='large') {
+          Object.assign(days[29],{active:24316,senders:18316,readers:20316,text:20000});
+          Object.assign(days[28],{active:20400,senders:16000,readers:15000,text:17000});
+          Object.assign(days[3],{active:123456789,senders:123456789,readers:0,text:123456789});
+          Object.assign(data,{weekly:41208,monthly:123489001});
+        } else if (reportCase==='clock' || reportCase==='recovered') {
+          Object.assign(days[29],{active:2,senders:2,readers:0});
+          Object.assign(days[26],{active:8,senders:8,readers:0,historical:true,confirmedActive:7});
+          if (reportCase==='clock') {
+            data.lastSample=start-3000;
+            Object.assign(days[29],{minutes:0,sampleIssue:'clock'});
+          }
+          Object.assign(data,{monthly:null,limits:{
+            weekly:{reason:'history',confirmed:9,minimum:9},monthly:{reason:'history',confirmed:10,minimum:10},
+          }});
+        } else if (reportCase==='history') {
+          Object.assign(days[29],{active:8,senders:8,readers:0});
+          Object.assign(days[28],{active:8,senders:8,readers:0,historical:true,confirmedActive:6});
+          Object.assign(days[3],{active:51,senders:51,readers:0,historical:true,confirmedActive:0});
+          Object.assign(data,{monthly:null,limits:{weekly:{reason:'history',confirmed:16,minimum:16},
+            monthly:{reason:'history',confirmed:21,minimum:51}}});
+        }
       }
       else if (path === '/environment/schema') data = request.method()==='GET' ? await service.communitySchema(actor)
         : await write(path,()=>service.communitySchema(actor,body));
@@ -2289,6 +2312,43 @@ check('admin console holds account identity, config drafts and responsive routes
     assert(applied && !await dbLink.locator('[data-database-attention]').count(),'badge not cleared after schema verification');
     await link('用户活跃').click();
     await page.getByText('≥ 3',{exact:true}).waitFor();
+    const metrics=page.getByRole('region',{name:'按账号去重'});
+    const captureMetrics=async name=>{
+      if (!snapshot) return;
+      await metrics.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+      await metrics.screenshot({path:'.local/diagnosis-activity-'+name+'.png',animations:'disabled'});
+    };
+    reportCase='clock';
+    await button('刷新').click();
+    await metrics.getByText('采样时间异常，请核对各节点时钟',{exact:true}).waitFor();
+    for (const text of ['2','9','10']) await metrics.getByText(text,{exact:true}).waitFor();
+    assert(!(await metrics.innerText()).includes('≥ 8'),'a sample clock error replaced distinct counts with the peak');
+    await captureMetrics('clock');
+    reportCase='recovered';
+    await button('刷新').click();
+    await metrics.getByText('1 分钟',{exact:true}).waitFor();
+    for (const text of ['2','9','10']) await metrics.getByText(text,{exact:true}).waitFor();
+    assert(!(await metrics.innerText()).includes('异常'),'sample warning persisted after a healthy report');
+    await captureMetrics('recovered');
+    reportCase='history';
+    await button('刷新').click();
+    await metrics.getByText('16',{exact:true}).waitFor();
+    await metrics.getByText('≥ 51',{exact:true}).waitFor();
+    assert((await metrics.innerText()).includes('已确认 21 个账号') && !(await metrics.innerText()).includes('异常'),
+      'legacy counts lost the confirmed union or showed an index error');
+    reportCase='large';
+    await button('刷新').click();
+    await metrics.getByText('2.4万',{exact:true}).waitFor();
+    for (const text of ['24,316','4.1万','41,208','1.2亿','123,489,001']) {
+      assert((await metrics.innerText()).includes(text),'missing deployment count '+text);
+    }
+    await captureMetrics('large');
+    for (const width of [320,600,960]) {
+      await responsive(width);
+      assert(await metrics.evaluate(el=>Array.from(el.children).every(card=>card.scrollWidth<=card.clientWidth+1)),
+        'large account counts overflowed the metric cards at '+width);
+    }
+    await responsive(1080);
     await page.getByRole('slider',{name:'活跃账号每日趋势'}).press('Home');
     await button('30 天').click();
     await sub('消息量').click();
@@ -2301,7 +2361,9 @@ check('admin console holds account identity, config drafts and responsive routes
     await button('导出 CSV').click();
     const download=await recording;
     const lines=(await import('node:fs')).readFileSync(await download.path(),'utf8').trim().split(/\r?\n/);
-    assert(lines[0].includes('日期 Asia/Shanghai') && lines.length===31 && lines[1].includes(',,,,,,,,0,未采集') && lines.at(-1).includes(',3,2,2,'),'activity export mismatch');
+    assert(lines[0].includes('日期 Asia/Shanghai') && lines.length===31 && lines[1].includes(',,,,,,,,0,未采集') &&
+      lines.at(-1).includes(',24316,18316,20316,') && lines[4].includes(',123456789,123456789,0,') &&
+      lines.at(-1).endsWith(',24316'),'activity export mismatch');
     await download.delete();
     await responsive(320);
     const records=page.getByRole('region',{name:'逐日活跃记录横向滚动'});

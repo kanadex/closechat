@@ -55,7 +55,7 @@ const percent = (value:number|null|undefined) => value == null ? '—' : value.t
 const uptime = (s:number) => s < 60 ? s+' 秒' :
   (s>=86400 ? Math.floor(s/86400)+' 天 ' : '') + Math.floor(s%86400/3600)+' 时 '+Math.floor(s%3600/60)+' 分';
 
-export interface SeriesRow { start:number; values:number[]; minutes:number; total:number }
+export interface SeriesRow { start:number; values:number[]; minutes:number; total:number; sampleIssue?:string }
 
 export function SeriesChart({rows,legend,colors,title,date,format=number,stamp=formatDateTime,showMinutes=true}:{
   rows:SeriesRow[]; legend:string[]; colors:string[]; title:string; date:(start:number)=>string;
@@ -70,8 +70,9 @@ export function SeriesChart({rows,legend,colors,title,date,format=number,stamp=f
   const selected = Math.min(cursor ?? rows.length-1,rows.length-1);
   const row = rows[selected];
   const label = (i:number) => date(rows[i]!.start);
-  const description = !row ? '' : stamp(row.start)+'，'+ (!row.minutes && !row.total ? '没有采样' :
-    legend.map((name,n)=>name+' '+format(row.values[n]!)).join('，')+(!showMinutes?'':'，已采样 '+row.minutes+' 分钟'));
+  const description = !row ? '' : stamp(row.start)+'，'+ (!row.minutes && !row.total ? row.sampleIssue ?? '没有采样' :
+    legend.map((name,n)=>name+' '+format(row.values[n]!)).join('，')+
+    (!showMinutes?'':'，'+(row.sampleIssue ?? '已采样 '+row.minutes+' 分钟')));
   if (!row) return null;
   return <>
     <div className={styles.chart}>
@@ -112,7 +113,7 @@ export function SeriesChart({rows,legend,colors,title,date,format=number,stamp=f
       {point && row && <div className={styles.tip} aria-hidden="true"
         style={selected<rows.length/2?{right:'4px'}:{left:'4px'}}>
         <Text size={200}>{stamp(row.start)}</Text>
-        {row.minutes || row.total ? legend.map((name,i)=><Text key={name}>{name}　{format(row.values[i]!)}</Text>) : '没有采样'}
+        {row.minutes || row.total ? legend.map((name,i)=><Text key={name}>{name}　{format(row.values[i]!)}</Text>) : row.sampleIssue ?? '没有采样'}
       </div>}
       <div className={styles.row}>{[0,1,2,3,4].map(n=><Text key={n} size={200} className={styles.muted}>
         {label(Math.round(n*(rows.length-1)/4))}

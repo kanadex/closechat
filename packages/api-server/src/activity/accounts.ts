@@ -1,15 +1,17 @@
 /*
- * Deployment-local account activity. The chat process coalesces committed
- * events, Redis merges independent workers, and management reads only counts.
- * No account lookup, device list or per-user event log is exposed.
+ * Management reads shared deployment counts. Local Redis aggregates remain
+ * available for recovery and installations without shared activity tables.
  */
 import { createHmac, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
-import type { ActivityDay, DeploymentActivity } from '@closechat/shared/admin';
+import type { ActivityDay, ActivityLimit, DeploymentActivity } from '@closechat/shared/admin';
 import { localDayStart, resolveTimeZone } from '@closechat/shared/time-format';
 
 // Only UTC can reuse the original UTC aggregates. Their per-day unique counts cannot be split.
 const timeZone = resolveTimeZone();
+// Workers and the console can be on different hosts. Read the shared clock
+// in the same statement as the lock or the bounded list of flushes.
+export const activityClockSql = 'CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)';
 export const activityNamespace = (prefix:string) => prefix + ':activity:v1:' + (timeZone === 'UTC' ? '' : timeZone + ':');
 const fields = ['active','senders','readers','text','media','inbound','outbound','minutes','loss','last'];
 type Bucket = Pick<ActivityDay,'start'|'text'|'media'|'inbound'|'outbound'>;
@@ -119,7 +121,11 @@ export class AccountActivity {
     for (const [i,[error,values]] of result.entries()) {
       if (error) throw error;
       if (!Array.isArray(values) || values.every(value=>value===null)) continue;
-      try { days.push(parseDay(values,localDayStart(today,i-29),at)); }
+      try {
+        const day=parseDay(values,localDayStart(today,i-29),at);
+        if (day.record.sampleIssue) invalid++;
+        else days.push(day);
+      }
       catch { invalid++; }
     }
     if (!days.length) return { source:'',days,invalid };
@@ -203,22 +209,36 @@ function parseDay(row:unknown,start:number,at:number, historical=false) {
   const [active,senders,readers,text,media,inbound,outbound,minutes,loss,last] = row.map(count) as
     [number,number,number,number,number,number,number,number,number,number];
   const duration=(localDayStart(start,1)-start)/60_000;
-  if (senders>active || readers>active || (!historical && active>senders+readers) || minutes>duration || loss>1 ||
-      (minutes>0)!==(last>0) || last && (localDayStart(last)!==start || last>at+5000)) throw Error('activity_invalid');
+  if (senders>active || readers>active || (!historical && active>senders+readers) || loss>1) throw Error('activity_invalid');
+  // Heartbeats and committed account events are independent. Never use an
+  // invalid clock as a freshness watermark, or discard a valid account union.
+  const sampleIssue:ActivityDay['sampleIssue'] = minutes>duration || (minutes>0)!==(last>0)
+    ? 'coverage' : last && (localDayStart(last)!==start || last>at+5000) ? 'clock' : undefined;
   const expected=Math.min(duration,Math.floor((at-start)/60000)+1);
-  const record={start,active,senders,readers,text,media,inbound,outbound,minutes,incomplete:!!loss || minutes<expected};
-  return {record,last};
+  const record:ActivityDay={start,active,senders,readers,text,media,inbound,outbound,
+    minutes:sampleIssue?0:minutes,incomplete:!!sampleIssue || !!loss || minutes<expected};
+  if (sampleIssue) record.sampleIssue=sampleIssue;
+  return {record,last:sampleIssue?0:last};
 }
 
-export function readActivity(at:number, rows:unknown[], archived = new Set<number>()): DeploymentActivity {
+// A message backfill marker has no anonymous accounts. A legacy Redis total
+// can overlap the recovered accounts even if both counts happen to be equal.
+type HistoryDay = { confirmedActive: number; hasLegacyTotal: boolean };
+
+export function readActivity(at:number, rows:unknown[], archived = new Map<number,HistoryDay>()): DeploymentActivity {
   if (rows.length !== 33) throw Error('activity_invalid');
   const today = localDayStart(at);
   let lastSample:number|null = null;
   const days = rows.slice(0,30).map((row,i):ActivityDay=>{
     const start=localDayStart(today,i-29);
     try {
-      const {record,last}=parseDay(row,start,at,archived.has(start));
+      const history=archived.get(start);
+      const {record,last}=parseDay(row,start,at,!!history);
       if (last) lastSample=last;
+      if (history) {
+        record.historical=true;
+        record.confirmedActive=history.confirmedActive;
+      }
       return record;
     } catch {
       return {start,invalid:true,incomplete:true,active:0,senders:0,readers:0,text:0,media:0,inbound:0,outbound:0,minutes:0};
@@ -227,25 +247,53 @@ export function readActivity(at:number, rows:unknown[], archived = new Set<numbe
   if (days.every(d=>d.invalid)) throw Error('activity_invalid');
   // The rolling index may have been evicted independently of the daily records.
   // Isolate an untrustworthy count and leave the other dates usable.
+  const identified = (day:ActivityDay) => day.confirmedActive ?? day.active;
   const recent = (length:number,value:unknown) => {
     const window=days.slice(-length);
     if (!window.some(d=>d.minutes || d.active)) return null;
     try {
       const total=count(value);
-      if (count(rows[30])!==days[29]!.active || total<Math.max(...window.map(d=>d.active)) ||
-          total>window.reduce((sum,d)=>sum+d.active,0)) return null;
+      if (window.some(d=>d.invalid) || count(rows[30])!==identified(days[29]!) ||
+          total<Math.max(...window.map(identified)) ||
+          total>window.reduce((sum,d)=>sum+identified(d),0)) return null;
       return total;
     } catch { return null; }
   };
   const weekly=recent(7,rows[31]), monthly=recent(30,rows[32]);
   const conflict=monthly!==null && weekly!==null && weekly>monthly;
-  return {timeZone,observedAt:at,lastSample,days,weekly:conflict?null:weekly,monthly:conflict?null:monthly};
+  const limits: NonNullable<DeploymentActivity['limits']> = {};
+  const resolve = (key:'weekly'|'monthly',total:number|null) => {
+    const window=days.slice(key==='weekly' ? -7 : -30);
+    const peak=Math.max(...window.map(d=>d.active));
+    let limit:ActivityLimit;
+    if (conflict || total===null) {
+      if (!window.some(d=>d.minutes || d.active || d.invalid)) return null;
+      limit={reason:window.some(d=>d.invalid)?'day':'index',minimum:peak};
+    } else if (window.some(d=>archived.get(d.start)?.hasLegacyTotal)) {
+      limit={reason:'history',confirmed:total,minimum:Math.max(total,peak)};
+    } else {
+      return total;
+    }
+    limits[key]=limit;
+    return null;
+  };
+  const report:DeploymentActivity={timeZone,observedAt:at,lastSample,days,
+    weekly:resolve('weekly',weekly),monthly:resolve('monthly',monthly)};
+  if (limits.weekly || limits.monthly) report.limits=limits;
+  return report;
 }
 
 type Business = import('mysql2/promise').Pool;
 type Row = import('mysql2/promise').RowDataPacket;
 
-export async function persistentReport(pool: Business, now: number) {
+export async function persistentReport(pool: Business) {
+  // Keep the clock row even when the deployment has never had a large batch.
+  const [logs] = await pool.execute<Row[]>(`SELECT ${activityClockSql} observed_at, batches.*
+    FROM (SELECT 1) clock LEFT JOIN (
+      SELECT at_ms,events,duration_ms FROM activity_flushes WHERE zone=? ORDER BY at_ms DESC LIMIT 20
+    ) batches ON TRUE ORDER BY batches.at_ms DESC`,[timeZone]);
+  const now=count(logs[0]?.observed_at);
+  if (!now) throw Error('activity_invalid');
   const today = localDayStart(now);
   const [rows] = await pool.execute<Row[]>(`SELECT day_ms,active,senders,readers,text_count,media_count,inbound,outbound,
     samples,last_sample,latest,attachments,read_count,added,removed,minutes,estimate,sketch_seen
@@ -258,48 +306,52 @@ export async function persistentReport(pool: Business, now: number) {
   const archived = new Map(archives.map(row=>[Number(row.day_ms),row]));
   const byDate = new Map(rows.map(row => [Number(row.day_ms),row]));
   const input: unknown[] = [];
-  for (let i=29; i>=0; i--) {
-    const date = localDayStart(today,-i);
+  const history = new Map<number,HistoryDay>();
+  // latest is a histogram of each account's most recent day. Validate each
+  // suffix against the identified daily population, before any legacy floors.
+  const totals: (number|undefined)[] = [];
+  let distinct: number|undefined = 0;
+  for (let age=0; age<30; age++) {
+    const date = localDayStart(today,-age);
     const row = byDate.get(date);
     const older = archived.get(date);
+    const active=count(row?.active ?? null);
+    if (older) history.set(date,{confirmedActive:active,hasLegacyTotal:count(older.active)>0});
     const floor = (key:string) => Math.max(count(row?.[key] ?? null),count(older?.[key] ?? null));
-    input.push(['active','senders','readers','text_count','media_count','inbound','outbound','samples'].map(floor)
-      .concat(older ? 1 : 0, floor('last_sample')));
+    input[29-age]=['active','senders','readers','text_count','media_count','inbound','outbound','samples'].map(floor)
+      .concat(older ? 1 : 0, floor('last_sample'));
+    if (distinct!==undefined && row) {
+      try {
+        const latest=count(row.latest);
+        distinct += latest;
+        if (latest>active || distinct<active || !Number.isSafeInteger(distinct)) distinct=undefined;
+      } catch { distinct=undefined; }
+    }
+    if (age===0 || age===6 || age===29) totals.push(distinct);
   }
-  for (const length of [1,7,30]) {
-    input.push(rows.reduce((sum,row) => Number(row.day_ms)>=localDayStart(today,1-length) ? sum+count(row.latest) : sum,0));
-  }
-  const report = readActivity(now,input,new Set(archived.keys()));
-  if (archives.length) {
-    report.monthly=null;
-    if (report.days.slice(-7).some(day=>archived.has(day.start))) report.weekly=null;
-  }
+  const report = readActivity(now,[...input,...totals],history);
   for (const item of report.days) {
-    if (archived.has(item.start)) item.historical=true;
     const row = byDate.get(item.start);
     if (!row || item.invalid) continue;
     item.extra = { attachments: count(row.attachments), reads: count(row.read_count), added: count(row.added),
       removed: count(row.removed), minutes: count(row.minutes),
       estimate: count(row.sketch_seen)===item.active ? count(row.estimate) : null };
   }
-  const [logs] = await pool.execute<Row[]>(`SELECT at_ms,events,duration_ms FROM activity_flushes
-    WHERE zone=? ORDER BY at_ms DESC LIMIT 20`, [timeZone]);
-  report.flushes = logs.map(row => ({at:count(row.at_ms), events:count(row.events), duration:count(row.duration_ms)}));
+  report.flushes = logs.filter(row=>row.at_ms!==null).map(row => ({
+    at:count(row.at_ms), events:count(row.events), duration:count(row.duration_ms),
+  }));
   return report;
 }
 
 export function activityReport(redis:Redis,prefix:string,pool?:Business) {
   const base=activityNamespace(prefix);
   let cached:{at:number; result:Promise<DeploymentActivity>} | undefined;
-  let lastGood:DeploymentActivity|undefined;
+  let lastGood:{at:number; report:DeploymentActivity}|undefined;
   async function query(now:number) {
     if (pool) {
       try {
-        const report = await persistentReport(pool,now);
-        if (report) {
-          if (!lastGood || lastGood.observedAt<=now) lastGood=report;
-          return report;
-        }
+        const report = await persistentReport(pool);
+        if (report) return report;
       } catch (error) {
         if ((error as {code?:string}).code!=='ER_NO_SUCH_TABLE') throw error;
       }
@@ -311,15 +363,22 @@ export function activityReport(redis:Redis,prefix:string,pool?:Business) {
     for (const length of [1,7,30]) batch.zcount(base+'last',localDayStart(today,1-length),today);
     const result=await batch.exec();
     if (!result) throw Error('activity_unavailable');
-    const report=readActivity(now,result.map(([error,row])=>error?undefined:row));
-    if (!lastGood || lastGood.observedAt<=now) lastGood=report;
-    return report;
+    return readActivity(now,result.map(([error,row])=>error?undefined:row));
   }
   return (now:number) => {
-    if (!cached || now<cached.at || now-cached.at>=3000 || localDayStart(now)!==localDayStart(cached.at)) {
-      cached={at:now,result:query(now).catch(error=>{
-        if (lastGood && now>=lastGood.observedAt && now-lastGood.observedAt<=300_000 &&
-            localDayStart(lastGood.observedAt)===localDayStart(now)) return {...lastGood,stale:true as const};
+    // Durations use the request clock, calendar boundaries use the snapshot clock.
+    const offset=lastGood ? lastGood.report.observedAt-lastGood.at : 0;
+    if (!cached || now<cached.at || now-cached.at>=3000 || localDayStart(now+offset)!==localDayStart(cached.at+offset)) {
+      cached={at:now,result:query(now).then(report=>{
+        if (!lastGood || lastGood.at<=now) lastGood={at:now,report};
+        return report;
+      }).catch(error=>{
+        if (lastGood) {
+          const age=now-lastGood.at;
+          const {report}=lastGood;
+          if (age>=0 && age<=300_000 && localDayStart(report.observedAt+age)===localDayStart(report.observedAt))
+            return {...report,stale:true as const};
+        }
         throw error;
       })};
     }

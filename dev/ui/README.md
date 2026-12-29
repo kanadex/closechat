@@ -165,4 +165,4 @@ Start-Process './dev/ui/queue/index.html?state=entry'
 
 直接打开 [admin/index.html](admin/index.html)。页面使用合成数据，独立展示仪表盘、用户活跃、用户、邀请、授权、审计、部署配置与数据库同步。展开多个分组，再折叠「服务与运维」，核对待处理角标。进入数据库同步，检查右侧箭头、字段和语句开合，使用模拟复查核对角标消失。对照[列表与筛选](../../docs/operations/ADMIN-LISTS.md)核对横向标签、局部滚动和卡片布局。切换浅深主题、侧栏和页面状态，检查窄容器、长名称、危险动作分区与配置差异。原型不读取工作区配置，不产生真实授权或发布记录。
 
-正式 React 入口、交互和复验路径见[管理端清单](../../docs/operations/ADMIN-CONSOLE-IMPROVEMENTS.md)。登录、插件管理和日志在各自既有入口验收。
+在「用户活跃」对照万级摘要、完整账号数和逐日记录，核对旧版数据的说明。正式 React 入口、交互和复验路径见[管理端清单](../../docs/operations/ADMIN-CONSOLE-IMPROVEMENTS.md)。登录、插件管理和日志在各自既有入口验收。

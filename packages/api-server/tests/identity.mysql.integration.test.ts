@@ -464,7 +464,7 @@ test('schema source is replayable and supports registration transactions', async
         const day = new Date(now).setHours(0,0,0,0);
         const year = new Date(now).getFullYear();
         await drainActivity(business,writer,now);
-        const base = (await persistentReport(business,now))?.days.at(-1);
+        const base = (await persistentReport(business))?.days.at(-1);
         try {
           await db.beginTransaction();
           await recordDelta(db,owner,now,{text_count:900});
@@ -479,7 +479,7 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(second?.count,2);
           await mergeSketch(business,redis,randomUUID(),key,day,second!.sketch.get(day)!);
           assert.equal((await drainActivity(business,writer,now,sample))?.count,0);
-          const today = (await persistentReport(business,now))!.days.at(-1)!;
+          const today = (await persistentReport(business))!.days.at(-1)!;
           assert.equal(today.active,(base?.active??0)+2);
           assert.equal(today.text,(base?.text??0)+2);
           assert.equal(today.inbound,(base?.inbound??0)+2);
@@ -495,6 +495,31 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(hidden.detail?.private,true);
           assert.deepEqual(hidden.detail?.conversations,[]);
           assert.equal(hidden.detail?.own,undefined);
+        } finally { db.release(); }
+      });
+      await mediaTest.test('rolling activity counts accounts across days even with a send recovery marker',async()=>{
+        const now=Date.now();
+        const writer=randomUUID();
+        const db=await business.getConnection();
+        try {
+          const before=(await persistentReport(business))!;
+          const accounts=Array.from({length:16},()=>randomUUID());
+          for (const [i,id] of accounts.entries()) {
+            await recordDelta(db,id,localDayStart(now,i<8?-5:-6),{text_count:1});
+            if (i<4) await recordDelta(db,id,localDayStart(now,-6),{read_count:1});
+          }
+          await drainActivity(business,writer,now+60_000,{accounts:[],hours:[]});
+          await db.execute(`INSERT INTO activity_history(zone,day_ms,source_id,incomplete,completed)
+            VALUES(?,?,UUID_TO_BIN(?),TRUE,TRUE)`,[before.timeZone,localDayStart(now,-6),'00000000-0000-0000-0000-000000000000']);
+          const report=(await persistentReport(business))!;
+          assert.equal(report.days.at(-1)?.sampleIssue,undefined);
+          assert.ok(report.lastSample && report.lastSample<=report.observedAt+5000);
+          assert.equal(report.days.at(-7)?.active,12);
+          assert.equal(report.days.at(-6)?.active,8);
+          assert.equal(report.days.at(-7)?.historical,true);
+          assert.equal(report.weekly,before.weekly!+16);
+          assert.equal(report.monthly,before.monthly!+16);
+          assert.ok(accounts.every(id=>!JSON.stringify(report).includes(id)));
         } finally { db.release(); }
       });
       await mediaTest.test('legacy activity and calendar details respect current message access and heatmap privacy',async () => {
@@ -525,9 +550,13 @@ test('schema source is replayable and supports registration transactions', async
         older.record(viewer,'read',at);
         await older.flush(redis,'fixture',at,[{start:at,text:4,media:0,inbound:44,outbound:52}]);
         const restore = () => recoverActivity(business,redis,new AccountActivity(key,prefix),now,()=>false,()=>{});
+        const previous=(await persistentReport(business))!.weekly!;
         await restore();
         await restore();
-        const report = (await persistentReport(business,now))!.days.find(day=>day.start<=at && at-day.start<86400000)!;
+        const restored = (await persistentReport(business))!;
+        const report = restored.days.find(day=>day.start<=at && at-day.start<86400000)!;
+        assert.deepEqual(restored.limits?.weekly,{reason:'history',confirmed:previous+2,minimum:previous+2});
+        assert.equal(report.confirmedActive,2);
         assert.equal(report.historical,true);
         assert.equal(report.active,2);
         assert.equal(report.text,4);

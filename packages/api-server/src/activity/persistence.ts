@@ -11,6 +11,7 @@ import { calendarDay, localDayStart, resolveTimeZone } from '@closechat/shared/t
 import { activityFirstYear, type ActivityCalendar, type ActivityWindow, type ConversationActivity } from '@closechat/shared/profile';
 import { DirectoryError } from '../clct.notices.ts';
 import { readableBy } from '../plugins/loader.ts';
+import { activityClockSql, type AccountActivity as LegacyCache } from './accounts.ts';
 
 const zone = resolveTimeZone();
 const fields = ['text_count','media_count','attachments','read_count','added','removed'] as const;
@@ -138,16 +139,18 @@ async function sampleTraffic(db: PoolConnection, writer: string, now: number, ho
 
 // The lock is connection scoped. No other worker can advance an account's last day
 // between our read and the corresponding histogram change.
-async function withActivityLock<T>(pool: Pool, work: (db: PoolConnection) => Promise<T>) {
+async function withActivityLock<T>(pool: Pool, work: (db: PoolConnection, observedAt:number) => Promise<T>) {
   const db = await pool.getConnection();
   let locked = false;
   const lock = "CONCAT('clct.activity.',LEFT(SHA2(DATABASE(),256),40))";
   try {
-    const [result] = await db.query<RowDataPacket[]>('SELECT GET_LOCK('+lock+',0) acquired');
+    const [result] = await db.query<RowDataPacket[]>(`SELECT GET_LOCK(${lock},0) acquired,${activityClockSql} observed_at`);
     locked = Number(result[0]?.acquired) === 1;
     if (!locked) return;
+    const observedAt=Number(result[0]?.observed_at);
+    if (!Number.isSafeInteger(observedAt) || observedAt<=0) throw Error('activity_invalid');
     await db.beginTransaction();
-    const value = await work(db);
+    const value = await work(db,observedAt);
     await db.commit();
     return value;
   } catch (error) {
@@ -159,7 +162,6 @@ async function withActivityLock<T>(pool: Pool, work: (db: PoolConnection) => Pro
   }
 }
 
-type LegacyCache = import('./accounts.ts').AccountActivity;
 type Archive = Awaited<ReturnType<LegacyCache['archive']>>;
 
 async function storeArchive(pool: Pool, archive: Archive) {
@@ -315,7 +317,7 @@ export async function recoverActivity(pool: Pool, redis: Redis, cache: LegacyCac
 }
 
 export async function drainActivity(pool: Pool, writer: string, now: number, sample?: Sample) {
-  return withActivityLock(pool, async db=>{
+  return withActivityLock(pool, async (db,observedAt)=>{
     const sketch = new Map<number,string[]>();
     const [rows] = await db.execute<RowDataPacket[]>(`SELECT *, BIN_TO_UUID(account_id) id FROM activity_delta
       WHERE zone=? ORDER BY day_ms,event_id LIMIT ${batchSize} FOR UPDATE`,[zone]);
@@ -332,14 +334,14 @@ export async function drainActivity(pool: Pool, writer: string, now: number, sam
       for (const key of fields) item.counts[key] += Number(row[key]);
     }
     if (sample) {
-      await sampleTraffic(db, writer, now, sample.hours);
-      for (const id of sample.accounts) group(localDayStart(now),id.toLowerCase()).online = true;
+      await sampleTraffic(db, writer, observedAt, sample.hours);
+      for (const id of sample.accounts) group(localDayStart(observedAt),id.toLowerCase()).online = true;
     }
     for (const [start,day] of groups) {
       const list = [...day];
       const ids: string[] = [];
       for (let i=0; i<list.length; i+=batchSize) {
-        ids.push(...await aggregateDay(db,start,new Map(list.slice(i,i+batchSize)),Math.floor(now/60000)));
+        ids.push(...await aggregateDay(db,start,new Map(list.slice(i,i+batchSize)),Math.floor(observedAt/60000)));
       }
       if (ids.length) sketch.set(start,ids);
     }
@@ -349,8 +351,8 @@ export async function drainActivity(pool: Pool, writer: string, now: number, sam
     }
     if (rows.length >= 64) {
       await db.execute(`INSERT INTO activity_flushes(zone,day_ms,batch_id,at_ms,events,duration_ms)
-        VALUES(?,?,UUID_TO_BIN(?),?,?,?)`,[zone,localDayStart(now),randomUUID(),now,rows.length,Math.max(0,Date.now()-now)]);
-      await db.execute('DELETE FROM activity_flushes WHERE zone=? AND day_ms<? LIMIT 128',[zone,localDayStart(now,-30)]);
+        VALUES(?,?,UUID_TO_BIN(?),?,?,?)`,[zone,localDayStart(observedAt),randomUUID(),observedAt,rows.length,Math.max(0,Date.now()-now)]);
+      await db.execute('DELETE FROM activity_flushes WHERE zone=? AND day_ms<? LIMIT 128',[zone,localDayStart(observedAt,-30)]);
     }
     return { count: rows.length, sketch };
   });

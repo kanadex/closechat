@@ -323,8 +323,11 @@ export interface ActivityDay {
   start: number;
   minutes: number;
   incomplete: boolean;
+  sampleIssue?: 'clock' | 'coverage';
   invalid?: true;
   historical?: true;
+  /** Identifiable accounts before merging a legacy aggregate with unknown overlap. */
+  confirmedActive?: number;
   active: number;
   senders: number;
   readers: number;
@@ -334,6 +337,11 @@ export interface ActivityDay {
   outbound: number;
   extra?: { attachments: number; reads: number; added: number; removed: number; minutes: number; estimate: number | null };
 }
+/** A minimum is never a rounded estimate. A broken index cannot prove a distinct count. */
+export type ActivityLimit =
+  | { reason: 'history'; confirmed: number; minimum: number }
+  | { reason: 'index' | 'day'; minimum: number };
+
 export interface DeploymentActivity {
   flushes?: { at: number; events: number; duration: number }[];
   timeZone: string;
@@ -343,6 +351,7 @@ export interface DeploymentActivity {
   days: ActivityDay[];
   weekly: number | null;
   monthly: number | null;
+  limits?: Partial<Record<'weekly' | 'monthly', ActivityLimit>>;
 }
 
 export interface AdminDiagnostics {

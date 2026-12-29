@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import { renderEnvExample } from '../../packages/api-server/src/config-schema.ts';
-import { AccountActivity, activityReport, readActivity } from '../../packages/api-server/src/activity/accounts.ts';
+import { AccountActivity, activityReport, persistentReport, readActivity } from '../../packages/api-server/src/activity/accounts.ts';
+import { localDayStart } from '../../packages/shared/src/time-format.ts';
 import { parseSample, ProcessMeter, chatMonitor } from '../../packages/api-server/src/activity/telemetry.ts';
 import { EnvironmentCommand } from '../../packages/api-server/src/env-command.ts';
 import { once } from 'node:events';
@@ -342,6 +343,103 @@ test('activity HTTP projects calendar windows and separates absence from a measu
   const failure=await api.request('/activity',{cookie});
   assert.equal(failure.status,503);
   assert.doesNotMatch(JSON.stringify(failure.payload),/internal-redis-details/);
+});
+
+test('deployment activity keeps identified accounts separate from legacy daily floors',async()=>{
+  const now=new Date(2026,2,1,12).getTime();
+  const day=(age:number,active:number,latest=active)=>({
+    day_ms:localDayStart(now,-age), active, latest, senders:active, readers:0,
+    text_count:active, media_count:0, inbound:0, outbound:0, samples:0, last_sample:0,
+    attachments:0, read_count:0, added:0, removed:0, minutes:0, estimate:0, sketch_seen:0,
+  });
+  const rows=[day(0,8),day(1,8,5),day(6,7,3),day(7,10_001),day(29,100_000_000)];
+  const archives=[day(1,0)];
+  const report=async()=>{
+    const statements:string[]=[];
+    const data=await persistentReport({execute:async(sql:string)=>{
+      statements.push(sql);
+      if (sql.includes('FROM activity_totals')) return [rows];
+      if (sql.includes('FROM activity_history')) return [archives];
+      if (sql.includes('FROM activity_flushes')) return [[{observed_at:now,at_ms:null}]];
+      throw Error('unexpected table');
+    }} as never);
+    assert.equal(statements.length,3);
+    assert.doesNotMatch(statements.join(' '),/activity_daily|account_id|messages|COUNT\(DISTINCT/i);
+    return data!;
+  };
+  const recovered=await report();
+  assert.equal(recovered.days.at(-2)?.historical,true);
+  assert.equal(recovered.days.at(-2)?.confirmedActive,8);
+  assert.equal(recovered.weekly,16);
+  assert.equal(recovered.monthly,100_010_017);
+  assert.equal(recovered.limits,undefined);
+  archives.push(day(7,8));
+  const older=await report();
+  assert.equal(older.weekly,16);
+  assert.equal(older.monthly,null);
+  assert.deepEqual(older.limits?.monthly,{reason:'history',confirmed:100_010_017,minimum:100_010_017});
+  archives.push(day(0,25));
+  const mixed=await report();
+  assert.equal(mixed.days.at(-1)?.active,25);
+  assert.equal(mixed.days.at(-1)?.confirmedActive,8);
+  assert.deepEqual(mixed.limits?.weekly,{reason:'history',confirmed:16,minimum:25});
+  rows[0]!.latest=7;
+  assert.deepEqual((await report()).limits?.weekly,{reason:'index',minimum:25});
+  rows[0]!.latest=8;
+  archives.length=0;
+  rows[3]!.latest=10_002;
+  const bad=await report();
+  assert.equal(bad.weekly,16);
+  assert.equal(bad.monthly,null);
+  assert.deepEqual(bad.limits?.monthly,{reason:'index',minimum:100_000_000});
+});
+
+test('the report cache expires at database midnight even when the console clock lags',async()=>{
+  const observedAt=new Date(2026,11,29,23,59,55).getTime();
+  const local=observedAt-51_000;
+  let offline=false;
+  const read=activityReport({status:'end'} as never,'fixture',{execute:async(sql:string)=>{
+    if (offline) throw Error('offline');
+    if (sql.includes('FROM activity_flushes')) return [[{observed_at:observedAt,at_ms:null}]];
+    if (sql.includes('FROM activity_history')) return [[]];
+    if (sql.includes('FROM activity_totals')) return [[{
+      day_ms:localDayStart(observedAt),active:2,latest:2,senders:2,readers:0,
+      text_count:2,media_count:0,inbound:0,outbound:0,samples:1,last_sample:observedAt-2000,
+      attachments:0,read_count:0,added:0,removed:0,minutes:0,estimate:2,sketch_seen:2,
+    }]];
+    throw Error('unexpected table');
+  }} as never);
+  const result=await read(local);
+  assert.equal(result.observedAt,observedAt);
+  assert.equal(result.days.at(-1)?.sampleIssue,undefined);
+  assert.equal(result.weekly,2);
+  assert.deepEqual(result.flushes,[]);
+  offline=true;
+  assert.equal(await read(local+1000),result);
+  assert.equal((await read(local+4000)).stale,true);
+  await assert.rejects(read(local+5000),/offline/);
+});
+
+test('a bad sample clock must not discard account counts or invalidate a healthy rolling index',()=>{
+  const now=new Date(2026,11,29,12).getTime();
+  const rows=Array.from({length:30},()=>Array(10).fill(null));
+  const last=localDayStart(now)-3000;
+  rows[28]=[8,6,5,16,0,0,0,120,0,last];
+  rows[29]=[9,5,5,10,0,0,0,10,0,now+60_000];
+  const report=readActivity(now,[...rows,9,14,14]);
+  assert.equal(report.days.at(-1)?.active,9);
+  assert.equal(report.days.at(-1)?.sampleIssue,'clock');
+  assert.equal(report.days.at(-1)?.incomplete,true);
+  assert.equal(report.lastSample,last);
+  assert.equal(report.weekly,14);
+  assert.equal(report.monthly,14);
+  rows[29]![7]=1441;
+  rows[29]![9]=now;
+  assert.equal(readActivity(now,[...rows,9,14,14]).days.at(-1)?.sampleIssue,'coverage');
+  rows[29]![1]=10;
+  const invalid=readActivity(now,[...rows,9,14,14]);
+  assert.equal(invalid.days.at(-1)?.invalid,true);
+  assert.deepEqual(invalid.limits?.weekly,{reason:'day',minimum:8});
 });
 
 test('activity batching keeps concurrent flags and retries lost replies without publishing account identifiers',async()=>{
