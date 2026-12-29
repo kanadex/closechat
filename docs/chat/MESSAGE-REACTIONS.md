@@ -78,6 +78,8 @@ sequenceDiagram
 3. 对方的回应条进入视口、页面可见且徽标中心没有被其他界面遮住后，才请求效果并推进观看版本。后台、滚出视口、重新连接和重复快照不应使同一已看版本再次播放。更高版本可以再次触发。系统减少动态效果时保留选择反馈和可见回执。
 4. [播放器](../../packages/frontend/src/media/lottie.tsx)按[双轨时间轴](../stickers/REACTIONS.md)求值。中心缺省使用原片，环绕优先专属，其次包内通用，再用旧包的宿主通用效果。中心画板占短边 34%。两轨共用一次播放时钟，短轨结束后保持中心停姿或清除环绕。结束释放实例，保留静止画面。资源失败只影响画面，不撤回已确认的选择。
 
+[面板](../../packages/frontend/src/pages/message-reactions.tsx)只对展开比例插值，几何、顶栏和网格由该比例计算。设比例为 `p`，折叠时为 0，展开时为 1。顶栏不透明度为 `p`，顶栏和网格共同上移 `46 × (1 − p)` 个 CSS 像素，空包入口按 `p` 移向展开时的居中点。反向操作从当前比例继续。滚动定位读取展开后的目标高度和避让距离，不用动画中途的尺寸计算可滚动范围。给子层分别启动相同长度的动画，在掉帧时仍可能读到不同阶段。[登记的数值属性](../../packages/frontend/src/styles.css)沿裁切层传给顶栏、网格和空包入口。顶栏按钮和贴纸行在入口处重置该属性，贴纸播放器独立运行。系统减少动态效果时直接使用终态。
+
 `pack-` 引用指向经过摘要校验的归档条目。[资源映射](../../packages/api-server/src/media/sticker-archive.ts)与[按需准备](../../packages/api-server/src/media/sticker-packs.ts)区分普通贴纸和仅供播放的轨道。专用轨道只允许申请原件票据，不能用来创建聊天附件。实际字节按媒体配置写入密文对象，经签名直连或中转下载，浏览器解开设备票据后校验密文并解密。缓存复用[现有设备范围与内容校验](../media/ENCRYPTED-MEDIA-CACHE.md)。新的访问票据和对象再次下载是两个独立事件。目录更新、缺件补写、条件写争用与本机缓存的关系见[内置媒体的加密回源](../media/IMMUTABLE-ORIGINS.md)。发送图片仍按图片流程处理，本次没有引入原文件上传或改变压缩策略。
 
 ### 桌面滚轮与弹层坐标
@@ -109,7 +111,7 @@ sequenceDiagram
 | 多设备与传输 | 发起端、同账号另一设备、对方分别解包，外层不含目标或内容，其他人看不到本人选中态 | [协议](../../tests/s0/protocol.test.ts)、[网关](../../packages/ws-server/tests/gateway.test.ts) |
 | 并发和可见性 | 同一选择不重复计数，旧版本不能复活，越界回执无效，删除、恢复、撤回按权限生效，原文密文逐字节一致 | [隔离服务](../../packages/api-server/tests/identity.mysql.integration.test.ts) |
 | 贴底、补位与收回 | 在首次测量附近返回末行回应，再分批更新和删除多行。每批稳定后离底不超过 2 CSS 像素，增高与收回均有中间高度，上翻时不吸底 | [历史与回应夹具](../../scripts/check-browser-fixture.mjs) |
-| 菜单展开与收起 | 空包、在线安装后、保留封面重开三次收起均从实际点击取首帧。检查中间高度、逐帧回弹、顶栏退场和最终横栏高度，展开期间的加载不参与收起判定 | [双引擎离线夹具](../../scripts/check-browser-fixture.mjs) |
+| 菜单展开与收起 | 空包、在线安装后、保留封面重开三次收起均从实际点击取首帧。检查中间高度、逐帧回弹、顶栏退场和最终横栏高度。第三次收起还在绘制前单独推进面板至时长的 20% 和 99.7%，对照高度、顶栏不透明度和网格位置，随后还原时钟。前两次按自然时序运行 | [双引擎离线夹具](../../scripts/check-browser-fixture.mjs) |
 | 回显与动画 | 选择、重复推送、离屏与滚回、失败恢复。正文保持原节点且渲染探针不增加 | [双引擎离线夹具](../../scripts/check-browser-fixture.mjs)、[双账号真实服务](../../packages/api-server/tests/chat.browser-fixture.ts) |
 
 在仓库根目录执行 `pnpm run check`。排查回应可单独运行 `node scripts/check-browser-fixture.mjs --reactions-only`。需要实物归档时，在构建贴纸后执行 `node scripts/check-browser-fixture.mjs --built-pack`。该步骤在 CI 中直接读取本轮归档，检查多行播放、折叠重开时封面节点复用、主线程与专用线程的边界。真实服务走隔离的 `pnpm run test:local` 或 CI 的 `pnpm run test:integration`。手工复核 320、600 和 960 像素、深浅主题、系统减少动态效果、长气泡、滚动中的徽标以及移动端键盘交接。自动化通过无法替代维护者对动画连贯性和真机触感的判断。

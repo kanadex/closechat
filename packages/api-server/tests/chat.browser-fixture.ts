@@ -821,12 +821,21 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   });
   assert.ok(parked >= 36, 'a position 40 px above the newest row must not snap to the bottom: ' + parked);
   await assertViewport('parked near the newest row');
-  const mounted = await list.locator('[data-seq]').count();
+  // A virtual row can be replaced between Playwright resolving a collection and evaluating it.
+  const { mounted, spaces, collapsed } = await list.evaluate(root => {
+    const rows = root.querySelectorAll<HTMLElement>('[data-timeline-row], [data-history-space]');
+    return {
+      mounted: root.querySelectorAll('[data-seq]').length,
+      spaces: root.querySelectorAll('[data-history-space]').length,
+      collapsed: Array.from(rows).flatMap((row, index) => {
+        const height = row.getBoundingClientRect().height;
+        return height > 0 ? [] : [{ index, key: row.dataset.timelineRow ?? 'space', height }];
+      }),
+    };
+  });
   assert.ok(mounted > 0 && mounted < 90, 'mounted rows should follow the viewport: ' + mounted);
-  assert.ok(await list.locator('[data-history-space]').count(), 'distant history should retain its measured space');
-  const collapsed = await list.locator('[data-timeline-row], [data-history-space]').evaluateAll(rows =>
-    rows.some(row => row.getBoundingClientRect().height <= 0));
-  assert.equal(collapsed, false, 'every mounted row and measured span has a positive height');
+  assert.ok(spaces > 0, 'distant history should retain its measured space');
+  assert.deepEqual(collapsed, [], 'every mounted row and measured span has a positive height: ' + JSON.stringify(collapsed));
   mark('return to quote');
   await mobile.getByRole('button', { name: '返回引用消息' }).click();
   await list.getByText('第三页回复', { exact: true }).waitFor();

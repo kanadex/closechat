@@ -4402,11 +4402,41 @@ for (const width of [960, 320]) check('reply image, jump and live recall at '+wi
   assert(!await page.getByRole('group',{name:'动画表情查看工具'}).count(),'recalled viewer still open');
 }, width===960?{}:{...phone,viewport:{width,height:844}});
 
-async function collapseReactionPicker(picker, closed) {
+async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
   const button = picker.getByRole('button', { name: '收起回应' });
-  const trace = await button.evaluateHandle(toggle => {
+  const trace = await button.evaluateHandle((toggle, inspectTimeline) => {
     const panel = toggle.closest('[data-reaction-picker]');
     const frames = [];
+    const poses = [];
+    if (inspectTimeline) {
+      // Seek the panel alone before the first paint to catch independently timed child layers.
+      const observer = new MutationObserver(() => {
+        if (panel.dataset.expanded !== 'false') return;
+        observer.disconnect();
+        const motion = panel.getAnimations()[0];
+        if (!motion) return;
+        const time = motion.currentTime;
+        const head = panel.querySelector('[data-reaction-header]');
+        const grid = panel.querySelector('[data-pack-grid]');
+        try {
+          for (const fraction of [.2, .997]) {
+            motion.currentTime = motion.effect.getComputedTiming().duration * fraction;
+            const box = panel.getBoundingClientRect();
+            poses.push({
+              height: box.height,
+              alpha: Number(getComputedStyle(head).opacity),
+              headerTop: head.getBoundingClientRect().top - box.top,
+              gridTop: grid.getBoundingClientRect().top - box.top,
+              headerHeight: head.getBoundingClientRect().height,
+              border: panel.clientTop,
+            });
+          }
+        } finally {
+          motion.currentTime = time;
+        }
+      });
+      observer.observe(panel, { attributes: true, attributeFilter: ['data-expanded'] });
+    }
     // Playwright can still be waiting for the moving toggle while the rail expands.
     toggle.addEventListener('click', () => {
       const start = performance.now();
@@ -4424,8 +4454,8 @@ async function collapseReactionPicker(picker, closed) {
       }
       sample();
     }, { capture: true, once: true });
-    return frames;
-  });
+    return { frames, poses };
+  }, inspectTimeline);
   try {
     await button.click();
     await picker.getByRole('button', { name: '展开回应' }).waitFor();
@@ -4433,7 +4463,7 @@ async function collapseReactionPicker(picker, closed) {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       await Promise.allSettled(node.getAnimations().map(animation => animation.finished));
     });
-    const fold = await trace.jsonValue();
+    const { frames: fold, poses } = await trace.jsonValue();
     const detail = JSON.stringify(fold);
     assert(fold[0]?.expanded && fold.some(s => !s.expanded && s.progress > 0 && s.progress < 1 &&
       s.height > closed.height && s.height < fold[0].height), 'missing collapse transition ' + detail);
@@ -4442,6 +4472,15 @@ async function collapseReactionPicker(picker, closed) {
     const end = fold.at(-1);
     assert(!end.expanded && end.alpha === null && Math.abs(end.height - closed.height) <= 1,
       'picker did not settle after collapse ' + detail);
+    if (inspectTimeline) {
+      assert(poses.length === 2 && poses[0].height > closed.height + 1 && poses[1].height <= closed.height + 1 &&
+        poses.every(pose => {
+          const open = (pose.height - closed.height) / (fold[0].height - closed.height);
+          const top = pose.border + pose.headerHeight * open;
+          return Math.abs(pose.alpha - open) < .01 && Math.abs(pose.gridTop - top) < 1 &&
+            Math.abs(pose.headerTop + pose.headerHeight - top) < 1;
+        }), 'reaction layers drifted from panel height ' + JSON.stringify(poses));
+    }
   } finally {
     await trace.dispose();
   }
@@ -4741,7 +4780,7 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
   const retainedPoster=await picker.locator('[data-pack-tile]').nth(20).locator('img').elementHandle();
   await retainedPoster.evaluate(el=>el.decode());
   await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
-  await collapseReactionPicker(picker, closed);
+  await collapseReactionPicker(picker, closed, true);
   assert(await originalTile.evaluate(node=>node.isConnected),'compact row was recreated');
   assert(await retainedPoster.evaluate(node=>node.isConnected && node.complete),'reopening rebuilt a loaded row');
   const stable=await picker.boundingBox();

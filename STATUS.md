@@ -2,6 +2,15 @@
 
 最新一轮写在最前，往下是更早的轮次，判据以最新一轮的证据为准。
 
+## 2026-12-30　回应面板收起同步与长历史测量
+
+- **现象**　Linux CI 的 Chromium 320、960 和 WebKit 960 报 `picker grew on collapse`。按实际点击划分采样后，WebKit 320 又在第 339 毫秒捕获到顶栏闪回。面板已收至 54 CSS 像素，顶栏不透明度从 0.045 回到 0.803。本地 WSL 集成另在长历史快速滚动后报告零高度。
+- **根因**　旧夹具从贴纸可用时就开始判定收起，点击前的展开帧也进入比较。面板高度、顶栏、网格和空包入口分别播放动画，不能保证跳帧后仍处于同一进度。快速滚动检查分开取行和量高，虚拟列表可在两步之间替换节点。独立实验复现了旧节点被测为零的情况，原失败没有记录节点身份。
+- **修复**　[回应面板](packages/frontend/src/pages/message-reactions.tsx)用[同一个数值](packages/frontend/src/styles.css)驱动开合几何和透明度。[滚动跟随](packages/frontend/src/pages/message-list.tsx)继续读取目标尺寸。保留原来的时长、曲线、加载和退场次序。[浏览器夹具](scripts/check-browser-fixture.mjs)从真实点击采样，验证中间帧、顶栏退出与终态，重开后另在两个进度点检查层间位置。[集成夹具](packages/api-server/tests/chat.browser-fixture.ts)在一次页面调用内读计数和高度，失败时返回异常行及尺寸。判据见[消息回应](docs/chat/MESSAGE-REACTIONS.md#验收)。
+- **验证**　Windows，Node 22.22.2、pnpm 10.24.0，Chromium 使用 Edge。最终前端的 `pnpm run test:local` 通过 `pnpm run check`，包括插件 16 项、离线 450 项、双引擎 164 项。随后在 WSL 集成的快速滚动步骤失败。仅改集成取样后，`pnpm --filter @closechat/api-server run typecheck` 和 `pnpm run test:local -- --skip-offline` 通过。后者验证前端产物摘要一致，重建隔离库后 31 项通过，0 跳过。浏览器完成 119 步，含回应选择、对端播放、原气泡保留和取消。 `node scripts/check-browser-fixture.mjs --built-pack` 读取本轮 215 项归档，在两引擎的 320 和 960 像素各通过 1 项，共 4 项。维护者在已启动的页面快速反向实测，确认收起连贯、顶栏没有闪回。
+- **未验证**　新的 Linux CI 运行和 iOS 真机。最终结果分阶段取得，未在改完长历史集成夹具后再次从头运行整条命令。
+- **下一步**　由维护者核对本次修订在 Linux CI 中的双引擎与隔离集成结果。
+
 ## 2026-12-30　独立消息回应、双轨贴纸与内置媒体加密回源
 
 - **现象**　旧消息缺少独立回应。初版同步页仍显示 11 张扩展表，消息菜单折叠时有顶栏闪回与空包入口偏移。实包加载期间长任务明显，末行补齐后离底 36 CSS 像素，连续取消时图片和时间行可能错位。缓存统计包含贴纸，明细却只列聊天图片。展开菜单滚动时下沿超过预留边界 40 像素。

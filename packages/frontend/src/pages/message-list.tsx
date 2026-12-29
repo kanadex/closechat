@@ -321,8 +321,8 @@ function followHistory(button: HTMLElement, menu: HTMLElement) {
   const scroll = () => { root.style.translate = offset(history.scrollTop); };
   const update = () => {
     const expanded = panel.dataset.expanded === 'true';
-    const dy = expanded ? new DOMMatrixReadOnly(panel.style.transform).m42 : 0;
-    const height = expanded ? parseFloat(panel.style.height) || panel.offsetHeight : menu.offsetHeight;
+    const dy = expanded ? parseFloat(panel.style.getPropertyValue('--reaction-shift')) || 0 : 0;
+    const height = expanded ? parseFloat(panel.style.getPropertyValue('--reaction-height')) || panel.offsetHeight : menu.offsetHeight;
     const range = history.scrollHeight - history.clientHeight;
     baseline = history.scrollTop + button.getBoundingClientRect().top - origin;
     min = 8 - placement - dy;

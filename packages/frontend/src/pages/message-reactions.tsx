@@ -26,19 +26,26 @@ const surface = {
   backgroundColor:tokens.colorNeutralBackground2, boxShadow: tokens.shadow16, borderRadius:'18px',
   border: '1px solid ' + tokens.colorTransparentStroke, boxSizing:'border-box',
 } as const;
+const railContent = {
+  '& > :not([data-reaction-prompt])': { '--cc-reaction-open': '0' },
+  transform: 'translateY(calc((var(--cc-reaction-open) - 1) * 46px))',
+} as const;
 const useStyles = makeStyles({
   root: { display:'flex', flexDirection:'column', alignItems:'center', position:'relative', gap:'12px' },
   slot:{width:'100%',height:'54px',position:'relative',zIndex:1},
-  rail: { ...surface, position:'absolute', inset:0, borderRadius:'28px',
+  rail: { ...surface, '--cc-reaction-open':'0', position:'absolute', inset:0,
+    height:'calc(54px + (var(--reaction-height, 344px) - 54px) * var(--cc-reaction-open))',
+    borderRadius:'calc(28px - 10px * var(--cc-reaction-open))',
+    transform:'translateY(calc(var(--reaction-shift, 0px) * var(--cc-reaction-open)))',
     '::before':{ content:'""',position:'absolute',width:'17px',height:'17px',right:'14%',bottom:'-8px',
       borderRadius:'50%',backgroundColor:tokens.colorNeutralBackground2 },
     '::after':{ content:'""',position:'absolute',width:'8px',height:'8px',right:'12%',bottom:'-18px',
       borderRadius:'50%',backgroundColor:tokens.colorNeutralBackground2 },
-    '&[data-expanded=true]':{borderRadius:'18px',height:'min(344px, calc(100dvh - 24px))',
+    '&[data-expanded=true]':{'--cc-reaction-open':'1',
       '::before': {display:'none'}, '::after': {display:'none'}},
   },
   clip:{ display:'flex',flexDirection:'column',overflow:'hidden',height:'100%',borderRadius:'inherit' },
-  head:{ height:'46px',flexShrink:0,display:'flex',alignItems:'center',paddingInline:'6px',gap:'4px',
+  head:{ ...railContent,opacity:'var(--cc-reaction-open)',height:'46px',flexShrink:0,display:'flex',alignItems:'center',paddingInline:'6px',gap:'4px',
     borderBottom:'1px solid '+tokens.colorNeutralStroke2 },
   packs:{display:'flex',flex:'1',minWidth:0,overflowX:'auto',scrollbarWidth:'none',gap:'2px',
     '& button':{padding:'5px',width:'36px',minWidth:'36px',height:'36px'}},
@@ -57,10 +64,9 @@ const useStyles = makeStyles({
         animationName:{from:{opacity:0,transform:'translateY(-12px) scale(.58)'},to:{opacity:1,transform:'none'}}}}},
   compact:{overflow:'hidden',alignContent:'center',alignItems:'center',paddingBlock:0,
     '& > [data-pack-row]':{display:'none'}},
-  full:{height:'calc(var(--reaction-height, 344px) - 48px)',flexShrink:0,boxSizing:'border-box',
+  full:{...railContent,height:'calc(var(--reaction-height, 344px) - 48px)',flexShrink:0,boxSizing:'border-box',
     paddingTop:'calc(26px - (100% - 12px) / 16)'},
-  folding:{'& [data-reaction-header]':{opacity:0,transform:'translateY(-46px)'},
-    '& [data-pack-grid]':{transform:'translateY(-46px)',overflowY:'hidden'}},
+  folding:{'& [data-pack-grid]':{overflowY:'hidden'}},
   toggle:{minWidth:'28px',width:'32px',height:'32px',padding:0,justifySelf:'center',
     borderRadius:tokens.borderRadiusCircular,backgroundColor:tokens.colorNeutralBackground3},
   blank:{gridColumn:'1 / 8',justifySelf:'start',height:'52px',display:'flex',alignItems:'center'},
@@ -116,14 +122,16 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
   const rail = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const commands = useRef<HTMLDivElement>(null);
-  const previous = useRef<DOMRect>();
+  const previous = useRef<number>();
   const anchor = useRef<HTMLDivElement>(null);
   const rows = useGridRows(grid, full ? pack?.revision : undefined);
   const chosen = state.groups.find(group => group.chosen)?.sticker.id;
   const items = [...(pack?.featured ?? []), ...(detail?.items ?? []).filter(item => !pack?.featured.some(f => f.id === item.id))];
 
   function toggle() {
-    previous.current = rail.current?.getBoundingClientRect();
+    const panel = rail.current;
+    if (!panel) return;
+    previous.current = Number(getComputedStyle(panel).getPropertyValue('--cc-reaction-open'));
     retain(expanded && !prefersReducedMotion());
     expand(!expanded);
   }
@@ -132,7 +140,7 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
     previous.current = undefined;
     if (commands.current) commands.current.inert = expanded;
     if (!rail.current) return;
-    if (!before) {
+    if (before === undefined) {
       if (prefersReducedMotion()) return;
       const entrance = rail.current.animate([
         {opacity:.2, transform:'translateY(10px) scale(.72)'},
@@ -150,48 +158,36 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
     // Grow over the commands. Move the rail only to fit the visible viewport.
     const view = window.visualViewport;
     const prompt = panel.querySelector<HTMLElement>('[data-reaction-prompt]');
-    const promptPosition = (height:number) => prompt ?
-      'translate('+((panel.clientWidth-12-prompt.offsetWidth)/2)+'px,'+((height-100)/2)+'px)' : 'none';
     const layout = () => {
       const slot = anchor.current!.getBoundingClientRect();
       const top = (view?.offsetTop ?? 0)+8;
       const height = Math.min(344,(view?.height ?? innerHeight)-16);
       const bottom = top+(view?.height ?? innerHeight)-16;
-      const dy = expanded ? Math.max(top-slot.top, Math.min(0,bottom-height-slot.top)) : 0;
       panel.style.setProperty('--reaction-height',height+'px');
-      panel.style.height = (expanded ? height : 54)+'px';
-      panel.style.transform = 'translateY('+dy+'px)';
-      if (prompt) prompt.style.transform = expanded ? promptPosition(height) : '';
+      if (expanded) {
+        const dy = Math.max(top-slot.top, Math.min(0,bottom-height-slot.top));
+        panel.style.setProperty('--reaction-shift',dy+'px');
+      }
+      if (prompt) {
+        const x = (panel.clientWidth-12-prompt.offsetWidth)/2;
+        const y = (height-100)/2;
+        prompt.style.transform = `translate(calc(${x}px * var(--cc-reaction-open)), calc(${y}px * var(--cc-reaction-open)))`;
+      }
     };
     layout();
     const animations: Animation[] = [];
     if (!prefersReducedMotion()) {
-      const slot = anchor.current!.getBoundingClientRect();
-      const timing = {duration:340,easing:'cubic-bezier(.22,.76,.22,1)'};
+      // A single interpolated value keeps the whole rail aligned when frames are skipped.
       const transition = panel.animate([
-        {height:before.height+'px',borderRadius:expanded?'28px':'18px',
-          transform:'translateY('+(before.top-slot.top)+'px)'},
-        {height:panel.style.height,borderRadius:expanded?'18px':'28px',transform:panel.style.transform},
-      ],timing);
+        {'--cc-reaction-open': String(before)},
+        {'--cc-reaction-open': expanded ? '1' : '0'},
+      ], {duration:340,easing:'cubic-bezier(.22,.76,.22,1)'});
       animations.push(transition);
       if (!expanded) void transition.finished.then(() => {
         if (!panel.isConnected) return;
         retain(false);
         requestAnimationFrame(()=>panel.querySelector<HTMLElement>('[data-reaction-toggle]')?.focus({preventScroll:true}));
       },()=>{});
-      const head = panel.querySelector<HTMLElement>('[data-reaction-header]');
-      const from = {transform:'translateY(-46px)'};
-      const to = {transform:'translateY(0)'};
-      const positions = expanded ? [from,to] : [to,from];
-      if (head) animations.push(head.animate(positions.map((position,i) => ({
-        ...position, opacity: expanded ? i : 1-i,
-      })),timing));
-      if (grid.current) animations.push(grid.current.animate(positions,timing));
-      if (prompt) {
-        const centered = promptPosition(parseFloat(panel.style.getPropertyValue('--reaction-height')));
-        const path = [{transform:'translate(0,0)'},{transform:centered}];
-        animations.push(prompt.animate(expanded ? path : path.reverse(),timing));
-      }
       if (commands.current) animations.push(commands.current.animate([
         {visibility:'visible',opacity:1,transform:'none'},
         {visibility:'visible',opacity:0,transform:'translateY(-12px) scale(.94)'},
