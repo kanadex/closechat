@@ -1,12 +1,18 @@
 # CloseChat（clct）文档索引
 
-> 版本 0.1.0 · 当前阶段 S0 · [按任务查阅](README.md) · [机器索引](_meta/doc-index.json)
+> 当前版本 `0.1.0`，阶段 S0。未另标版本和阶段的专题沿用此基线。
 >
-> 未另标的专题沿用上述基线。计划另列已确定的目标阶段，发行说明按版本查阅，隐私政策和服务条款以更新日期为准。
+> 计划单列目标阶段。发行说明按版本查阅，隐私政策和服务条款以更新日期为准。
+
+[按任务查阅](README.md)　[机器索引](_meta/doc-index.json)
 
 <!-- 由 pnpm run docs:index 生成，请不要手动编辑喵。 -->
 
-[阅读指南](#阅读指南) · [架构](#架构) · [聊天](#聊天) · [设置](#设置) · [界面](#界面) · [媒体](#媒体) · [贴纸制作](#贴纸制作) · [运维](#运维) · [负载均衡](#负载均衡) · [参考](#参考) · [计划](#计划) · [发行说明](#发行说明) · [历史归档](#历史归档)
+- **项目**　[阅读指南](#阅读指南)　[架构](#架构)　[参考](#参考)
+- **客户端**　[聊天](#聊天)　[设置](#设置)　[界面](#界面)　[媒体](#媒体)
+- **扩展**　[贴纸制作](#贴纸制作)　[插件开发](#插件开发)　[插件装载器](#插件装载器)
+- **部署**　[运维](#运维)　[负载均衡](#负载均衡)
+- **项目演进**　[计划](#计划)　[发行说明](#发行说明)　[历史归档](#历史归档)
 
 ## 阅读指南
 
@@ -19,6 +25,12 @@
 - [后端接口](architecture/PROTOCOL.md)　查找聊天、设备、WebSocket 与管理进程的对外契约。
 - [时间与时区](architecture/TIME-AND-TIME-ZONES.md)　判断绝对时间、部署时区与浏览器本地日期各在何处换算。
 - [身份入口流程](architecture/identity-flows.md)　从注册、设备绑定到管理端初始化，按流程图追踪身份校验。
+
+## 参考
+
+- [CloseChat 隐私政策](PRIVACY.md)　更新于 2026 年 12 月 26 日
+- [CloseChat 软件使用协议](TERMS.md)　更新于 2026 年 12 月 26 日
+- [文档维护指南](reference/DOCUMENTATION.md)　选择文档位置，标明适用范围，生成和检查主仓索引。
 
 ## 聊天
 
@@ -67,6 +79,30 @@
 - [贴纸源工程与分发格式](stickers/FORMAT.md)　了解清单、素材约束、包格式和兼容性检查。
 - [回应环绕与中心动画](stickers/REACTIONS.md)　制作中心与环绕素材，核对回退行为和播放时序。
 
+## 插件开发
+
+- [从聊天操作到受控验证](plugin-development/CHAT-INTERACTIONS.md)　声明聊天入口，区分查看与操作授权，核对选区、回调和失败路径。
+- [入口、隔离执行与动态调试](plugin-development/DEBUGGING.md)　按调用端追踪一次执行，区分页面、客户端隔离环境与服务端日志。
+- [宿主接口与能力边界](plugin-development/HOST-API.md)　按入口查询输入、返回值、数据权限和失败处理。
+- [清单与版本判断](plugin-development/MANIFEST.md)　核对包身份、版本、依赖、权限、入口及兼容条件。
+- [插件对象桶](plugin-development/OBJECTS.md)　声明账号私有对象，核对分段写入、配额与提交可见性。
+- [从独立工程开发插件](plugin-development/README.md)　从空目录创建、调试和导出插件，按能力选择开发入口。
+- [发版、更新和验收](plugin-development/RELEASE.md)　从独立打包到升级，验证兼容、权限变化和失败恢复。
+- [开发动态视图与消息保护插件](plugin-development/VIEW-AND-PROTECTION.md)　选择表单、动态视图或独立界面，并验证消息保护的权限范围。
+
+## 插件装载器
+
+- [从独立安装包到一次消息保护请求](plugin-loader/PACKAGE-RUNTIME.md)　跟踪安装包的校验、隔离执行与一次消息保护请求。
+- [消息锁的可见性与运行维护](plugin-loader/PROTECTION.md)　核对保护标记、查看期限、操作授权和媒体读取的边界。
+- [管理面、客户端目录与策略](plugin-loader/PROTOCOL.md)　查阅目录协商、安装治理、运行时授权和受保护操作。
+- [插件装载器](plugin-loader/README.md)　从包发现、能力协商到隔离执行，定位宿主和插件各自负责的部分。
+- [隔离插件界面、路由与宿主桥](plugin-loader/UI-SURFACES.md)　跟踪隔离页面初始化、主题、权限变化、路由和退场。
+- [当前状态与卡点](plugin-loader/plan/01-STATUS.md)　区分阶段交付与尚待验证的兼容、治理和媒体能力。
+- [需求台账](plugin-loader/plan/04-BACKLOG.md)　按需求编号查找已有入口、证据缺口与后续验证。
+- [阶段与验收](plugin-loader/plan/02-STAGES.md)（计划）　按依赖关系拆分插件平台的六个阶段及各自的验收条件。
+- [插件平台与消息锁推进](plugin-loader/plan/README.md)（计划）　按当前状态、阶段目标、验收记录和需求编号追踪插件平台。
+- [逐轮记录](plugin-loader/plan/03-EVIDENCE.md)（记录）　保留历次隔离联调、浏览器复现、失败原因和复测条件。
+
 ## 运维
 
 - [03 PowerShell 与 CI](operations/03-POWERSHELL-AND-CI.md)　配置开发环境，选择本地检查、隔离集成与归档验证命令。
@@ -85,21 +121,15 @@
 
 - [多个聊天节点共用业务库时，活跃统计怎么算](load-balancing/README.md)　处理多个 Redis 节点的统计去重、历史补算与故障恢复。
 
-## 参考
-
-- [CloseChat 隐私政策](PRIVACY.md)　更新于 2026 年 12 月 26 日
-- [CloseChat 软件使用协议](TERMS.md)　更新于 2026 年 12 月 26 日
-- [文档维护指南](reference/DOCUMENTATION.md)　选择文档位置，标明适用范围，生成和检查主仓索引。
-
 ## 计划
 
 - [CloseChat 社区发布与验收](plans/COMMUNITY-RELEASE.md)（计划）　区分已有预编译归档和原生安装、容器部署的交付条件。
-- [打包分发与命令行](plans/PACKAGING-AND-CLI.md)（计划 · 目标 S1）　规划全局命令与安装器，区分当前仓库命令和后续入口。
+- [打包分发与命令行](plans/PACKAGING-AND-CLI.md)（计划，目标 S1）　规划全局命令与安装器，区分当前仓库命令和后续入口。
 - [主设备绑定计划](plans/PRIMARY-DEVICE.md)（计划）　绑定、换绑与恢复所需的独立验证条件，当前尚未开放。
 
 ## 发行说明
 
-- [CloseChat v0.1.0 (Soule)](changelogs/v0.1.0.md)（记录 · 0.1.0）　本版内容与升级说明
+- [CloseChat v0.1.0 (Soule)](changelogs/v0.1.0.md)（记录，0.1.0）　本版内容与升级说明
 
 ## 历史归档
 
@@ -110,4 +140,4 @@
 
 </details>
 
-[返回文档入口](README.md) · [插件开发](plugin-development/README.md) · [插件装载器](plugin-loader/README.md)
+[返回文档入口](README.md)

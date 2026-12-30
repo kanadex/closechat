@@ -7,9 +7,11 @@ summary: "制作中心与环绕素材，核对回退行为和播放时序。"
 
 # 回应环绕与中心动画
 
-> **现行** · `0.1.0` · S0
+> **现行**（版本 `0.1.0`，阶段 S0）
 >
-> 制作时可以单独看中心动作何时结束，再叠加环绕素材。2026-12-30 加入的轨道预览（`88e7365`）只负责展示素材，消息里触发回应和同步计数由宿主处理。
+> 中心动画和环绕动画共用时间轴，结束时间可以不同。中心先结束就保持停姿，环绕先结束就让中心继续。`restFrame` 从零计数，取自实际使用的中心动画，不能拿环绕的末帧替代。
+>
+> 2026-12-30 加入的轨道预览（[`88e7365`](https://github.com/kanadex/closechat/commit/88e7365a58bc17f71484fca491c665392ab4c9bf)）按专属环绕、包级兜底、内置星屑的顺序选择效果。缺少可选文件可以回退，文件损坏应修复后再制包。预览只验证作品呈现，消息触发与计数同步由宿主处理。
 
 Telegram 在 [availableReaction](https://core.telegram.org/constructor/availableReaction) 中把点击已有回应的中心图形与环绕特效称为 `center_icon`、`around_animation`。首次激活另有 `activate_animation` 和 `effect_animation`。通用特效见 [Message reactions](https://core.telegram.org/api/reactions)。这里采用「回应环绕动画」一词，简称「环绕」。以下格式与时钟是本 SDK 的实现约定。
 
@@ -80,4 +82,4 @@ function sample(t) {
 
 ---
 
-[从第一张贴纸开始](AUTHORING.md) · [贴纸源工程与分发格式](FORMAT.md)
+[从第一张贴纸开始](AUTHORING.md)　[贴纸源工程与分发格式](FORMAT.md)

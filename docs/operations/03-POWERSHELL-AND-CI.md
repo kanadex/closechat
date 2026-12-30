@@ -7,9 +7,11 @@ summary: "配置开发环境，选择本地检查、隔离集成与归档验证�
 
 # 03 PowerShell 与 CI
 
-> **现行** · `0.1.0` · S0
+> **现行**（版本 `0.1.0`，阶段 S0）
 >
-> 从源码根运行检查时，文档校验排在贴纸构建之前。解压发布包后，请改用归档提供的运维入口。
+> 从源码根运行 `pnpm run check` 时，先校验文档，再构建资源并检查插件、配置、类型、离线测试和浏览器契约。CI 沿用这条入口。只复核文档可直接运行 `pnpm run docs:check`，无需为每次文字调整启动浏览器。
+>
+> 正式前端与 MySQL、Redis、WebSocket 的联调另用隔离服务。离线用例通过只能说明它覆盖的输入与页面行为。预编译归档使用随包运维入口，以下源码命令需要开发工作区。
 
 ## 环境
 
@@ -30,7 +32,7 @@ pnpm install --frozen-lockfile
 
 ## 命令
 
-2026-12-31，增加文档生成和只读检查两个入口（`6731841`）。编辑正文后可以先做只读检查，只有派生内容变化时才需重建。
+2026-12-31，增加文档生成和只读检查两个入口（[`6731841`](https://github.com/kanadex/closechat/commit/6731841c24721bee2546adf7ec16bb9abbd6396f)）。编辑正文后可以先做只读检查，只有派生内容变化时才需重建。
 
 主仓发布门禁 `pnpm run check` 首先执行 `pnpm run docs:check`，只读核对索引并运行文档测试。失败时门禁在贴纸构建前停止。只改文档时可单独运行 `pnpm run docs:check`。如索引过期，运行 `pnpm run docs:index` 重建并核对差异。提交前如何自动生成及处理部分暂存，见[文档维护指南](../reference/DOCUMENTATION.md)。
 
@@ -140,7 +142,7 @@ Invoke-WebRequest http://127.0.0.1:17883/health/live
 
 ## 构建与发布包
 
-2026-12-06，将持续检查、平台打包和发布拆成三条工作流（`3fb1614`）。排查一份归档时，从构建该平台的任务查起，发行任务负责汇总对应版本。
+2026-12-06，将持续检查、平台打包和发布拆成三条工作流（[`3fb1614`](https://github.com/kanadex/closechat/commit/3fb1614a4744c58030e50caafefb7adaf6d0518b)）。排查一份归档时，从构建该平台的任务查起，发行任务负责汇总对应版本。
 
 CI 在 `.github/workflows/ci.yml`。`check` 安装 Chromium 和 WebKit 后运行主仓的 `pnpm run check`，每次工作流只在这里检查一次文档。`frontend` 做双入口与后端构建并上传产物，`integration` 依赖这两个任务，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`stickers` 单独验证贴纸制作套件和各个贴纸包。
 
@@ -343,4 +345,4 @@ node scripts/check-browser-fixture.mjs
 
 ---
 
-[文档索引](../index.md#运维) · [CloseChat 发行流程](RELEASING.md)
+[文档索引](../index.md#运维)　[CloseChat 发行流程](RELEASING.md)

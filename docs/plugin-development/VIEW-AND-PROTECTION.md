@@ -1,4 +1,17 @@
+<!--
+status: active
+version: 0.1.0
+stage: S0
+summary: "选择表单、动态视图或独立界面，并验证消息保护的权限范围。"
+-->
+
 # 开发动态视图与消息保护插件
+
+> **现行**（版本 `0.1.0`，阶段 S0）
+>
+> 固定字段交给 `client.forms`，需要按状态切换说明和控件时用 `client.view`，自带 HTML、样式与脚本时用 `client.surfaces`。三种方式都经宿主桥取得获准的能力，显示一套验证表单并不会授予消息读取权。
+>
+> 2026-12-30 增加操作授权（[`06e7dfb`](https://github.com/kanadex/closechat/commit/06e7dfb7a4640054840e9dd2413b3086e5af3607)）后，保护程序应分别检查限时查看、处置消息和修改规则。对同一条消息成功查看后再发起转发，仍要按新的动作与目标验证。取消后不得沿用上一次的凭据。
 
 先选择接口。只需一个固定表单时用 [client.forms](MANIFEST.md)。要按状态和表单输入切换说明与控件时用 `client.view` 页面程序；需要自己的 HTML/CSS/JS 页面时用 `client.surfaces` 隔离界面，详见[隔离插件界面](../plugin-loader/UI-SURFACES.md)。要在云聊写入时检查新消息、为当前账号加锁并限时查看时用保护协议。这些入口都使用[同一 SDK](../../plugins/sdk/index.d.ts)，不把插件 React 组件挂进宿主树。
 
@@ -115,3 +128,7 @@ export const command: HandleCommand = (name, input) => {
 测试权限时删掉一个服务对应的权限，安装解析应失败。测试运行时保留权限和服务配对，让程序调用未声明的方法，应拒绝并回滚。再检查旧修订号、错误口令、重复挑战、不同账号、隐藏页面、停用与更换 ID。详见[执行预算与故障恢复](../plugin-loader/PACKAGE-RUNTIME.md)。
 
 当前的保护服务只为该命令族开放。其他应用数据使用 [KV 和声明表](HOST-API.md)。凭据提示和最终遮蔽由宿主掌握，页面只能经隔离界面桥调用已声明能力。不能执行任意 SQL、后台常驻进程或把插件 React 组件挂进宿主树；自定义 HTTP 路由与周期任务只能通过清单声明与隔离命令入口提供。通行密钥的真实系统提示与设备行为仍需真机验收。
+
+---
+
+[插件开发索引](../index.md#插件开发)　[从聊天操作到受控验证](CHAT-INTERACTIONS.md)

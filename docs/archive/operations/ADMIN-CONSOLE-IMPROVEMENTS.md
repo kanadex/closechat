@@ -8,11 +8,11 @@ summary: "初次评估、改进顺序和前一阶段的验收记录。"
 
 # 管理端界面对照与改进清单
 
-> **已取代** · `0.1.0` · S0
+> **已取代**（版本 `0.1.0`，阶段 S0）
 >
-> 最初的界面对照和用户详情改动收录于 2026-12-12（`140be89`）。前七节于 2026-12-31（`6731841`）归档，保留当时的优先级、判断和验收依据。
+> 前七节保留 2026-12-12 首次对照时的页面缺口、优先级和判断依据（[`140be89`](https://github.com/kanadex/closechat/commit/140be89c3c30161b5b37af9a97bab4947fee3ab0)），于 2026-12-31 归档（[`6731841`](https://github.com/kanadex/closechat/commit/6731841c24721bee2546adf7ec16bb9abbd6396f)）。这里的「未做」指当时的实现，适合追溯设计取舍，不能据此判断当前管理员拥有的权限。
 >
-> 2026-12-25 补入的第八节（`2a2fc87`）仍用于验收，见[现行页面与验收顺序](../../operations/ADMIN-CONSOLE-IMPROVEMENTS.md#8-现行页面与验收顺序)。
+> 2026-12-25 补入的第八节（[`2a2fc87`](https://github.com/kanadex/closechat/commit/2a2fc87797f02deedf26e4913d1da06b86d5b770)）仍用于复核，见[现行页面与验收顺序](../../operations/ADMIN-CONSOLE-IMPROVEMENTS.md#8-现行页面与验收顺序)。验收现有页面时要重新确认操作者角色、目标账号和动作票据，并核对身份选择与用户活跃统计两个后续入口。
 
 这一篇只做一件事：把参考管理端（`geo-adminweb`）已经验证过的界面规范逐项对照到 CloseChat 的管理端，列出**当前缺什么、为什么缺、按什么顺序补**。判据以代码位置与可见行为为准，不写口号。
 
@@ -115,4 +115,4 @@ summary: "初次评估、改进顺序和前一阶段的验收记录。"
 
 ---
 
-[历史归档](../../index.md#历史归档) · [现行验收](../../operations/ADMIN-CONSOLE-IMPROVEMENTS.md)
+[历史归档](../../index.md#历史归档)　[现行验收](../../operations/ADMIN-CONSOLE-IMPROVEMENTS.md)

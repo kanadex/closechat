@@ -1,4 +1,17 @@
+<!--
+status: active
+version: 0.1.0
+stage: S0
+summary: "核对包身份、版本、依赖、权限、入口及兼容条件。"
+-->
+
 # 清单与版本判断
+
+> **现行**（版本 `0.1.0`，阶段 S0）
+>
+> 作者清单描述插件身份、兼容范围、依赖和权限。SDK 在制包时补入说明和程序。宿主拒绝未知字段，安装前还会检查各入口的声明能否一起使用。阅读示例时要区分作者填写的字段与制品才有的内容。
+>
+> 2026-12-20 接入跨版本目录协商（[`1dab500`](https://github.com/kanadex/closechat/commit/1dab5003ba3081df07857709d296a24533e4d369)）后，同一归档向不同客户端提供的入口可能不同。更新时新增权限要重新审阅。排查入口缺失还应分别核对服务端是否启用、当前浏览器是否已授予新增权限。
 
 `manifest.json` 描述插件身份和运行时所需能力。发布包还包含 SDK 填入的 `readme` 与 `program`。宿主按[字段契约](../../packages/shared/src/plugins.ts)解析完整包，按[装载规则](../../packages/plugin-loader/registry.ts)验证语义。未知字段被拒绝。下面是一个只使用客户端工具页的清单，需配合[客户端入口](DEBUGGING.md)使用。
 
@@ -339,3 +352,7 @@ ID 最长 64 字符，至少两段，每段用小写字母开头，可继续使�
 client.optionalSlots 是 client.slots 的非重复真子集，仅限 chat.toolbar、selection.toolbar 和 message.context。只有不影响其余入口时才把槽位标成可选。渲染代码须能承受可选入口不存在。客户端程序、界面桥、访问协议等能力由完整清单推导，不能以可选槽位绕过。详见[协商协议](../plugin-loader/PROTOCOL.md#能力协商与资源下载)。
 
 client.surfaces[].pages[].parent、client.tokens 和 administration 见[嵌套导航与主题](../plugin-loader/UI-SURFACES.md#嵌套导航与主题)。release 由[签名构建](README.md#发布兼容和故障排查)产生，避免手写签名字段。distribution 是部署策略，不由作者决定。
+
+---
+
+[插件开发索引](../index.md#插件开发)　[发版、更新和验收](RELEASE.md)

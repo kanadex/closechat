@@ -8,11 +8,11 @@ summary: "规划全局命令与安装器，区分当前仓库命令和后续入�
 
 # 打包分发与命令行
 
-> **计划** · `0.1.0` · S0 · 目标 S1
+> **计划**（版本 `0.1.0`，阶段 S0，目标 S1）
 >
-> 当前已有源码脚本和带运维命令的预编译归档。下文的全局 `closechat` 命令尚未发布。交付顺序与恢复要求见[社区发布与验收](COMMUNITY-RELEASE.md)。
+> 全局 `closechat` 命令尚未发布。当前维护实例请使用源码工作区或预编译归档实际提供的脚本。下表按任务对照拟议命令和已有入口，交付顺序与恢复要求见[社区发布与验收](COMMUNITY-RELEASE.md)。
 >
-> 这份设计写入仓库的时间是 2026-12-12（`07a4509`）。2026-12-20 补齐了归档内的运维脚本（`6047c9a`），但从任意工作目录定位实例仍是安装器要解决的问题。
+> 2026-12-12 记录了命令设计（[`07a4509`](https://github.com/kanadex/closechat/commit/07a45096ddc51a39bf2768849879a6547a8ee49c)）。2026-12-20 随归档提供了运维脚本（[`6047c9a`](https://github.com/kanadex/closechat/commit/6047c9a734059dc41496190e62ed254fb3d52da2)）。安装器还要解决从任意工作目录定位正确实例、无法确定时停止写入，以及断网或版本不兼容时保留原程序与数据。
 
 ## 1 目标与非目标
 
@@ -74,7 +74,7 @@ closechat init
 
 ## 5 与仓库脚本的映射
 
-2026-12-31，增加了 `docs:index` 和 `docs:check`（`6731841`）。这两个脚本依赖源码树和 Git，表中相应的全局命令仍是预留名称。
+2026-12-31，增加了 `docs:index` 和 `docs:check`（[`6731841`](https://github.com/kanadex/closechat/commit/6731841c24721bee2546adf7ec16bb9abbd6396f)）。这两个脚本依赖源码树和 Git，表中相应的全局命令仍是预留名称。
 
 | 仓库内（S0） | 安装后（S1） |
 | --- | --- |
@@ -120,4 +120,4 @@ CI 需要一条“装包 → `init` → `run serve --check`”的黑盒任务，
 
 ---
 
-[文档索引](../index.md#计划) · [CloseChat 社区发布与验收](COMMUNITY-RELEASE.md)
+[文档索引](../index.md#计划)　[CloseChat 社区发布与验收](COMMUNITY-RELEASE.md)

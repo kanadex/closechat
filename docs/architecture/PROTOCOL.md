@@ -7,9 +7,11 @@ summary: "查找聊天、设备、WebSocket 与管理进程的对外契约。"
 
 # 后端接口
 
-> **现行** · `0.1.0` · S0
+> **现行**（版本 `0.1.0`，阶段 S0）
 >
-> 核对旧客户端的兼容性时，除了字段，还要看双方按什么顺序收发帧。这份接口清单于 2026-12-09 入库（`7bfc4de`），后续的重连行为见下文。
+> 聊天 HTTP 使用 `/api/v1`，管理请求使用独立会话和 `/admin/api/v1`。两边的写请求标记也不同。聊天连接通过 `auth` 后还要发起 `sync.request`，收到 `sync.response` 才能发送消息。
+>
+> 旧客户端对照 2026-12-09 的接口清单（[`7bfc4de`](https://github.com/kanadex/closechat/commit/7bfc4de752f704ee86c35f9c5e97040215cb482b)）时，要另核对重连后的增量同步。`more_pending` 表明仍有后续批次，`message.ack` 只证明发送事务已提交。设备收妥与账号读位按[投递与未读](../chat/DELIVERY-AND-UNREAD.md)分别核对。
 
 聊天 API、WebSocket 与独立管理进程的对外契约集中在这一篇。路径常量来自 `packages/shared/src/endpoints.ts` 与 `packages/shared/src/admin.ts`，任何地方都不得手写字符串拼路径。
 
@@ -131,7 +133,7 @@ summary: "查找聊天、设备、WebSocket 与管理进程的对外契约。"
 
 ## 3 WebSocket
 
-2026-12-20，恢复了重连后的增量同步（`bda8f35`）。收到 `more_pending: true` 时还有后续批次，不能把首批响应当作本次同步结束。
+2026-12-20，恢复了重连后的增量同步（[`bda8f35`](https://github.com/kanadex/closechat/commit/bda8f3512f4838265ae1a4beef850b7b007f9557)）。收到 `more_pending: true` 时还有后续批次，不能把首批响应当作本次同步结束。
 
 连接后必须先 `auth`，再 `sync.request`，收到 `sync.response` 后才允许发送；`message.send` 在提交事务后才回 `message.ack`。
 
@@ -234,4 +236,4 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 
 ---
 
-[文档索引](../index.md#架构) · [架构、部署与安全](01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)
+[文档索引](../index.md#架构)　[架构、部署与安全](01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)

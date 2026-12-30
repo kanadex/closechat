@@ -58,6 +58,29 @@
       "summary": "从注册、设备绑定到管理端初始化，按流程图追踪身份校验。"
     },
     {
+      "path": "docs/PRIVACY.md",
+      "title": "CloseChat 隐私政策",
+      "topic": "参考",
+      "status": "active",
+      "summary": "更新于 2026 年 12 月 26 日"
+    },
+    {
+      "path": "docs/TERMS.md",
+      "title": "CloseChat 软件使用协议",
+      "topic": "参考",
+      "status": "active",
+      "summary": "更新于 2026 年 12 月 26 日"
+    },
+    {
+      "path": "docs/reference/DOCUMENTATION.md",
+      "title": "文档维护指南",
+      "topic": "参考",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "选择文档位置，标明适用范围，生成和检查主仓索引。"
+    },
+    {
       "path": "docs/chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md",
       "title": "02 私聊契约与验收",
       "topic": "聊天",
@@ -346,6 +369,168 @@
       "summary": "制作中心与环绕素材，核对回退行为和播放时序。"
     },
     {
+      "path": "docs/plugin-development/CHAT-INTERACTIONS.md",
+      "title": "从聊天操作到受控验证",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "声明聊天入口，区分查看与操作授权，核对选区、回调和失败路径。"
+    },
+    {
+      "path": "docs/plugin-development/DEBUGGING.md",
+      "title": "入口、隔离执行与动态调试",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按调用端追踪一次执行，区分页面、客户端隔离环境与服务端日志。"
+    },
+    {
+      "path": "docs/plugin-development/HOST-API.md",
+      "title": "宿主接口与能力边界",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按入口查询输入、返回值、数据权限和失败处理。"
+    },
+    {
+      "path": "docs/plugin-development/MANIFEST.md",
+      "title": "清单与版本判断",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "核对包身份、版本、依赖、权限、入口及兼容条件。"
+    },
+    {
+      "path": "docs/plugin-development/OBJECTS.md",
+      "title": "插件对象桶",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "声明账号私有对象，核对分段写入、配额与提交可见性。"
+    },
+    {
+      "path": "docs/plugin-development/README.md",
+      "title": "从独立工程开发插件",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "从空目录创建、调试和导出插件，按能力选择开发入口。"
+    },
+    {
+      "path": "docs/plugin-development/RELEASE.md",
+      "title": "发版、更新和验收",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "从独立打包到升级，验证兼容、权限变化和失败恢复。"
+    },
+    {
+      "path": "docs/plugin-development/VIEW-AND-PROTECTION.md",
+      "title": "开发动态视图与消息保护插件",
+      "topic": "插件开发",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "选择表单、动态视图或独立界面，并验证消息保护的权限范围。"
+    },
+    {
+      "path": "docs/plugin-loader/PACKAGE-RUNTIME.md",
+      "title": "从独立安装包到一次消息保护请求",
+      "topic": "插件装载器",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "跟踪安装包的校验、隔离执行与一次消息保护请求。"
+    },
+    {
+      "path": "docs/plugin-loader/PROTECTION.md",
+      "title": "消息锁的可见性与运行维护",
+      "topic": "插件装载器",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "核对保护标记、查看期限、操作授权和媒体读取的边界。"
+    },
+    {
+      "path": "docs/plugin-loader/PROTOCOL.md",
+      "title": "管理面、客户端目录与策略",
+      "topic": "插件装载器",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "查阅目录协商、安装治理、运行时授权和受保护操作。"
+    },
+    {
+      "path": "docs/plugin-loader/README.md",
+      "title": "插件装载器",
+      "topic": "插件装载器",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "从包发现、能力协商到隔离执行，定位宿主和插件各自负责的部分。"
+    },
+    {
+      "path": "docs/plugin-loader/UI-SURFACES.md",
+      "title": "隔离插件界面、路由与宿主桥",
+      "topic": "插件装载器",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "跟踪隔离页面初始化、主题、权限变化、路由和退场。"
+    },
+    {
+      "path": "docs/plugin-loader/plan/01-STATUS.md",
+      "title": "当前状态与卡点",
+      "topic": "插件装载器",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "区分阶段交付与尚待验证的兼容、治理和媒体能力。"
+    },
+    {
+      "path": "docs/plugin-loader/plan/04-BACKLOG.md",
+      "title": "需求台账",
+      "topic": "插件装载器",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按需求编号查找已有入口、证据缺口与后续验证。"
+    },
+    {
+      "path": "docs/plugin-loader/plan/02-STAGES.md",
+      "title": "阶段与验收",
+      "topic": "插件装载器",
+      "status": "planned",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按依赖关系拆分插件平台的六个阶段及各自的验收条件。"
+    },
+    {
+      "path": "docs/plugin-loader/plan/README.md",
+      "title": "插件平台与消息锁推进",
+      "topic": "插件装载器",
+      "status": "planned",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按当前状态、阶段目标、验收记录和需求编号追踪插件平台。"
+    },
+    {
+      "path": "docs/plugin-loader/plan/03-EVIDENCE.md",
+      "title": "逐轮记录",
+      "topic": "插件装载器",
+      "status": "record",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "保留历次隔离联调、浏览器复现、失败原因和复测条件。"
+    },
+    {
       "path": "docs/operations/03-POWERSHELL-AND-CI.md",
       "title": "03 PowerShell 与 CI",
       "topic": "运维",
@@ -452,29 +637,6 @@
       "version": "0.1.0",
       "stage": "S0",
       "summary": "处理多个 Redis 节点的统计去重、历史补算与故障恢复。"
-    },
-    {
-      "path": "docs/PRIVACY.md",
-      "title": "CloseChat 隐私政策",
-      "topic": "参考",
-      "status": "active",
-      "summary": "更新于 2026 年 12 月 26 日"
-    },
-    {
-      "path": "docs/TERMS.md",
-      "title": "CloseChat 软件使用协议",
-      "topic": "参考",
-      "status": "active",
-      "summary": "更新于 2026 年 12 月 26 日"
-    },
-    {
-      "path": "docs/reference/DOCUMENTATION.md",
-      "title": "文档维护指南",
-      "topic": "参考",
-      "status": "active",
-      "version": "0.1.0",
-      "stage": "S0",
-      "summary": "选择文档位置，标明适用范围，生成和检查主仓索引。"
     },
     {
       "path": "docs/plans/COMMUNITY-RELEASE.md",

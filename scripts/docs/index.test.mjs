@@ -11,14 +11,14 @@ const topic = 'docs/architecture/PROTOCOL.md';
 const old = 'docs/archive/guide.md';
 const page = (title, status = 'active', extra = '') => {
   const state = { active: '现行', planned: '计划', superseded: '已取代', archived: '已归档' }[status];
-  const target = extra.includes('targetStage: S1') ? ' · 目标 S1' : '';
+  const target = extra.includes('targetStage: S1') ? '，目标 S1' : '';
   return '<!--\nstatus: ' + status + '\nversion: 0.1.0\nstage: S0\nsummary: "范围 | 验收"\n' +
-    extra + '-->\n\n# ' + title + '\n\n> **' + state + '** · `0.1.0` · S0' + target + '\n';
+    extra + '-->\n\n# ' + title + '\n\n> **' + state + '**（版本 `0.1.0`，阶段 S0' + target + '）\n>\n> 已有实现及适用范围。\n';
 };
 const replacement = path => page('旧版', 'superseded', 'supersededBy: "' + path + '"\n');
 const fixture = () => ({
   version: '0.1.0',
-  files: ['docs/plugin-development/README.md', 'docs/plugin-loader/README.md'],
+  files: [],
   pages: new Map([
     ['docs/README.md', page('文档')], [roadmap, page('路线图')], [topic, page('接口')],
     ['docs/plans/future.md', page('计划', 'planned', 'targetStage: S1\n')],
@@ -34,8 +34,8 @@ function sandbox(t) {
 
 test('two outputs stay byte-identical across traversal order, CRLF and repeated builds', () => {
   const input = fixture();
-  input.pages.set('docs/plugin-loader/ignored.md', '# outside the main catalog');
-  input.pages.set('docs/plugin-development/unrelated.md', 'no header');
+  input.pages.set('plugins/builtin/example/docs/README.md', 'independent');
+  input.pages.set('plugins/sdk/README.md', 'independent');
   const first = buildIndex(input);
   const reversed = new Map([...input.pages].reverse().map(([k, v]) => [k, v.replaceAll('\n', '\r\n')]));
   assert.deepEqual(first.outputs, buildIndex({ ...input, pages: reversed }).outputs);
@@ -51,12 +51,33 @@ test('two outputs stay byte-identical across traversal order, CRLF and repeated 
   assert.deepEqual(buildIndex({ ...input, pages }).outdated, [markdown]);
 });
 
+test('both plugin guides and nested loader plans belong to the repository catalog', () => {
+  const input = fixture();
+  const paths = ['docs/plugin-development/README.md', 'docs/plugin-loader/README.md', 'docs/plugin-loader/plan/01-STATUS.md'];
+  for (const file of paths) {
+    input.pages.set(file, '# Missing metadata');
+    assert.throws(() => buildIndex(input), /文首/);
+    input.pages.set(file, page(file));
+  }
+  const { outputs } = buildIndex(input);
+  const contents = outputs.get(markdown);
+  assert.doesNotMatch(contents, /·/);
+  assert.match(contents, /^## 插件开发$/m);
+  assert.match(contents, /^## 插件装载器$/m);
+  for (const file of paths) {
+    assert.ok(contents.includes('](' + file.slice(5) + ')'));
+    assert.ok(JSON.parse(outputs.get(json)).documents.some(doc => doc.path === file));
+  }
+  input.pages.set(paths[2], page('计划') + '[断链](missing.md)');
+  assert.throws(() => buildIndex(input), /missing.md/);
+});
+
 test('reader labels match the metadata and the list keeps exceptions to the common baseline', () => {
   const input = fixture();
   const valid = input.pages.get(topic);
   for (const mismatch of [
     valid.replace('**现行**', '**计划**'), valid.replace('`0.1.0`', '`0.0.9`'),
-    valid.replace('· S0', '· S1'), valid.replace('范围', '-->'), valid.replace('范围', '--!>'),
+    valid.replace('阶段 S0', '阶段 S1'), valid.replace('> 已有实现及适用范围。', ''), valid.replace('范围', '-->'), valid.replace('范围', '--!>'),
     valid.replace('-->\n\n#', '-->\n#'), valid.replace('接口\n\n>', '接口\n插入说明\n>'),
   ]) {
     input.pages.set(topic, mismatch);
@@ -71,7 +92,7 @@ test('reader labels match the metadata and the list keeps exceptions to the comm
   input.pages.set(old, page('旧版', 'archived'));
   assert.match(buildIndex(input).outputs.get(markdown), /guide\.md.*已归档/);
   const plan = 'docs/plans/future.md';
-  input.pages.set(plan, input.pages.get(plan).replace(' · 目标 S1', ''));
+  input.pages.set(plan, input.pages.get(plan).replace('，目标 S1', ''));
   assert.throws(() => buildIndex(input), /future.md/);
 });
 

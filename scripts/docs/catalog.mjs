@@ -5,11 +5,14 @@ export const markdown = 'docs/index.md';
 export const json = 'docs/_meta/doc-index.json';
 export const roadmap = 'docs/architecture/04-ROADMAP-AND-STAGE-GATES.md';
 
-const topics = new Map(Object.entries({
-  '.': '阅读指南', architecture: '架构', chat: '聊天', settings: '设置', ui: '界面',
-  media: '媒体', stickers: '贴纸制作', operations: '运维', 'load-balancing': '负载均衡',
-  reference: '参考', plans: '计划', records: '记录', changelogs: '发行说明', archive: '历史归档',
-}));
+const sections = new Map([
+  ['项目', { '.': '阅读指南', architecture: '架构', reference: '参考' }],
+  ['客户端', { chat: '聊天', settings: '设置', ui: '界面', media: '媒体' }],
+  ['扩展', { stickers: '贴纸制作', 'plugin-development': '插件开发', 'plugin-loader': '插件装载器' }],
+  ['部署', { operations: '运维', 'load-balancing': '负载均衡' }],
+  ['项目演进', { plans: '计划', records: '记录', changelogs: '发行说明', archive: '历史归档' }],
+]);
+const topics = new Map([...sections.values()].flatMap(group => Object.entries(group)));
 const states = new Map(Object.entries({
   active: '现行', planned: '计划', record: '记录', deprecated: '弃用中',
   superseded: '已取代', archived: '已归档',
@@ -17,7 +20,7 @@ const states = new Map(Object.entries({
 const fields = new Set(['status', 'version', 'stage', 'summary', 'targetStage', 'supersededBy']);
 
 export function isSource(file) {
-  return /^docs\/(?!plugin-development\/|plugin-loader\/).+\.md$/u.test(file) && file !== markdown;
+  return /^docs\/.+\.md$/u.test(file) && file !== markdown;
 }
 
 // Keep the flat YAML mapping out of GitHub's rendered page header.
@@ -60,10 +63,12 @@ function frontmatter(file, text) {
     throw Error(file + ' 现行文档不能指定替代页');
   }
   const body = text.slice(block[0].length);
-  const label = '> **' + states.get(status) + '** · `' + version + '` · ' + stage +
-    (targetStage ? ' · 目标 ' + targetStage : '');
-  const [, separator, statusLine] = body.split('\n', 3);
+  const label = '> **' + states.get(status) + '**（版本 `' + version + '`，阶段 ' + stage +
+    (targetStage ? '，目标 ' + targetStage : '') + '）';
+  const [, separator, statusLine, ...notes] = body.split('\n');
   if (separator !== '' || statusLine !== label) throw Error(file + ' 一级标题下空一行，标明 ' + label);
+  const first = notes.find(line => line !== '>');
+  if (!/^> \S/u.test(first ?? '')) throw Error(file + ' 状态引文需说明适用范围与限制');
   return { data, body };
 }
 
@@ -156,13 +161,18 @@ function link(file) {
 export function render(index) {
   const lines = [
     '# CloseChat（clct）文档索引', '',
-    '> 版本 ' + index.version + ' · 当前阶段 ' + index.stage + ' · [按任务查阅](README.md) · [机器索引](_meta/doc-index.json)',
-    '>', '> 未另标的专题沿用上述基线。计划另列已确定的目标阶段，发行说明按版本查阅，隐私政策和服务条款以更新日期为准。', '',
+    '> 当前版本 `' + index.version + '`，阶段 ' + index.stage + '。未另标版本和阶段的专题沿用此基线。', '>',
+    '> 计划单列目标阶段。发行说明按版本查阅，隐私政策和服务条款以更新日期为准。', '',
+    '[按任务查阅](README.md)　[机器索引](_meta/doc-index.json)', '',
     '<!-- 由 pnpm run docs:index 生成，请不要手动编辑喵。 -->', '',
   ];
-  const sections = Map.groupBy(index.documents, entry => entry.topic);
-  lines.push([...sections.keys()].map(topic => '[' + topic + '](#' + topic + ')').join(' · '), '');
-  for (const [topic, rows] of sections) {
+  const grouped = Map.groupBy(index.documents, entry => entry.topic);
+  for (const [name, group] of sections) {
+    const links = Object.values(group).filter(topic => grouped.has(topic)).map(topic => '[' + topic + '](#' + topic + ')');
+    if (links.length) lines.push('- **' + name + '**　' + links.join('　'));
+  }
+  lines.push('');
+  for (const [topic, rows] of grouped) {
     lines.push('## ' + topic, '');
     const archive = topic === '历史归档';
     if (archive) lines.push('<details>', '<summary>查看历史原文及其后续文档</summary>', '');
@@ -173,13 +183,13 @@ export function render(index) {
         notes.push(...[item.version, item.stage].filter(Boolean));
       }
       if (item.targetStage) notes.push('目标 ' + item.targetStage);
-      const label = notes.length ? '（' + notes.join(' · ') + '）' : '';
+      const label = notes.length ? '（' + notes.join('，') + '）' : '';
       const successor = item.supersededBy ? ' [后续文档](' + link(item.supersededBy) + ')' : '';
       lines.push('- [' + plain(item.title) + '](' + link(item.path) + ')' + label + '　' + plain(item.summary) + successor);
     }
     lines.push('');
     if (archive) lines.push('</details>', '');
   }
-  lines.push('[返回文档入口](README.md) · [插件开发](plugin-development/README.md) · [插件装载器](plugin-loader/README.md)', '');
+  lines.push('[返回文档入口](README.md)', '');
   return new Map([[markdown, lines.join('\n')], [json, JSON.stringify(index, null, 2) + '\n']]);
 }

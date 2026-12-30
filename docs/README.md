@@ -7,11 +7,11 @@ summary: "按部署、开发、创作和维护任务选择阅读路径。"
 
 # CloseChat 文档
 
-> **现行** · `0.1.0` · S0
+> **现行**（版本 `0.1.0`，阶段 S0）
 >
-> CloseChat（clct）处于工程基线阶段。查阅[全部主仓文档](index.md)，或从[路线图](architecture/04-ROADMAP-AND-STAGE-GATES.md)核对各阶段的退出条件。
+> CloseChat（clct）目前处于工程基线阶段。[全部主仓文档](index.md)按主题收录现行契约、规划和历史记录。判断一项能力能否在手中的实例使用，先核对归档版本的[发行说明](index.md#发行说明)，再读对应专题的前提与限制。[路线图](architecture/04-ROADMAP-AND-STAGE-GATES.md)给出各阶段的退出条件。
 >
-> 专题中的短提交号可用 `git show` 查到当时的改动。版本交付范围见[发行说明](index.md#发行说明)。
+> 部署前要分清源码工作区和预编译归档。归档不包含全部开发脚本，源码中出现的命令也可能仍在规划。扩展聊天入口时，[插件开发](plugin-development/README.md)说明如何声明能力，[装载器](plugin-loader/README.md)说明宿主如何授予权限。文中的提交号可点击查看差异，也可以用 `git show` 在本地复核。
 
 部署者可以从[安装与升级](operations/07-UBUNTU-DEPLOYMENT.md)开始，按需查阅[数据库布局](operations/05-DATABASE-OPERATIONS.md)、[媒体存储](media/MEDIA-STORAGE-AND-CONFIGURATION.md)与[管理端恢复](operations/06-ADMIN-CONSOLE.md)。这些操作适用于各自管理的实例。
 
@@ -40,7 +40,7 @@ summary: "按部署、开发、创作和维护任务选择阅读路径。"
 
 ### 开发扩展
 
-- **插件开发**　[独立工程](plugin-development/README.md)、[动态视图与保护实作](plugin-development/VIEW-AND-PROTECTION.md)、[清单和兼容性](plugin-development/MANIFEST.md)、[宿主接口](plugin-development/HOST-API.md)、[入口与调试](plugin-development/DEBUGGING.md)、[发版与验收](plugin-development/RELEASE.md)
+- **插件开发**　[独立工程](plugin-development/README.md)、[动态视图与保护实作](plugin-development/VIEW-AND-PROTECTION.md)、[清单和兼容性](plugin-development/MANIFEST.md)、[宿主接口](plugin-development/HOST-API.md)、[聊天交互与授权](plugin-development/CHAT-INTERACTIONS.md)、[插件对象桶](plugin-development/OBJECTS.md)、[入口与调试](plugin-development/DEBUGGING.md)、[发版与验收](plugin-development/RELEASE.md)
 - **插件装载器**　[架构与运行边界](plugin-loader/README.md)、[包文件与运行原理](plugin-loader/PACKAGE-RUNTIME.md)、[隔离界面、路由与宿主桥](plugin-loader/UI-SURFACES.md)、[管理接口与策略](plugin-loader/PROTOCOL.md)、[消息锁与保护数据](plugin-loader/PROTECTION.md)、[阶段推进与验收](plugin-loader/plan/README.md)
 
 ### 后续计划与使用条款
@@ -54,4 +54,4 @@ summary: "按部署、开发、创作和维护任务选择阅读路径。"
 
 ---
 
-[主仓文档索引](index.md) · [机器索引](_meta/doc-index.json)
+[主仓文档索引](index.md)　[机器索引](_meta/doc-index.json)
