@@ -1394,6 +1394,14 @@ check('community views page through calendar months, gaps and selected ranges', 
   assert(Math.abs(frame.x+frame.width/2-indicator.x-indicator.width/2)<1,'loading indicator must be centered');
   if(process.argv.includes('--navigation-preview')) await page.locator('[data-settings-group="年度活动"]').screenshot({
     path:'.local/diagnosis-activity-loading.png',animations:'disabled'});
+  // The Jan 3 tooltip covers Jan 1. Keep it visible for this pointer hit test.
+  await page.mouse.move(1,1);
+  await dates.nth(2).hover();
+  await page.getByRole('tooltip').filter({hasText:'2026年1月3日没有活动'}).waitFor();
+  assert(await dates.first().evaluate(day=>{
+    const box=day.getBoundingClientRect();
+    return document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)===day;
+  }),'a day tooltip must leave nearby dates clickable');
   await dates.first().click();
   await page.getByRole('heading',{name:'2026年1月1日',exact:true}).waitFor();
   release();

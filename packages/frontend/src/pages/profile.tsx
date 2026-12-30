@@ -71,6 +71,7 @@ const useStyles = makeStyles({
   danger: { color: tokens.colorPaletteRedForeground1 },
   heat: { position: 'relative', overflowX: 'auto', padding: '4px 2px 12px', minWidth: 0 },
   graph: { display: 'grid', gridTemplateRows: '20px repeat(7, 12px)', gridAutoColumns: '12px', gap: '3px', width: 'max-content' },
+  dayTip: { pointerEvents: 'none' },
   tile: { border: 0, borderRadius: '3px', width: '12px', height: '12px', padding: 0,
     ':enabled': { cursor: 'pointer' }, ':hover': { outline: '1px solid '+tokens.colorNeutralForeground2 },
     '&[data-outside=true]:not(:hover):not(:focus-visible)': { opacity: 0.55 },
@@ -304,7 +305,7 @@ const ActivityGrid = memo(function ActivityGrid({ data, head, picking, anchor, c
     const tip = activityDate(date) + (item ? (item.partial ? '至少有 ' : '有 ') + item.count + ' 次活动' : '没有活动');
     const selected = picking ? anchor===date : !head.month && date>=start && date<=head.endDate!;
     const boundary = selected && (picking || date===start || date===head.endDate);
-    cells.push(<Tooltip key={date} content={tip} relationship="description" positioning="above" withArrow>
+    cells.push(<Tooltip key={date} content={{ children: tip, className: styles.dayTip }} relationship="description" positioning="above" withArrow>
       <button type="button" className={styles.tile} aria-pressed={selected} data-boundary={boundary} data-outside={range && !selected} aria-label={tip}
         tabIndex={focus===date ? 0 : -1} data-day={i}
         style={{gridColumn:column,gridRow:row,backgroundColor:colors[item?.level ?? 0]}}
