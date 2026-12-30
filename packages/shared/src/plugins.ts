@@ -277,6 +277,8 @@ const operationPrompt = z.object({
   title:promptText.max(64), hint:promptText, passkey:z.boolean(), blocked:z.literal(true).optional(),
   choice:z.object({ label:promptText, initial:z.boolean() }).strict().optional(),
   confirmUnchecked:promptText.optional(),
+  settingsLink:promptText.max(48).optional(),
+  passkeySetup:z.object({label:promptText.max(48), page:operationName}).strict().optional(),
 }).strict();
 export type OperationPrompt = z.infer<typeof operationPrompt>;
 

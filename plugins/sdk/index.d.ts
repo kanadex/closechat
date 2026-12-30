@@ -189,6 +189,8 @@ export interface OperationImpact {
 export interface OperationPrompt {
   title:string; hint:string; passkey:boolean; blocked?:true;
   choice?:{label:string;initial:boolean}; confirmUnchecked?:string;
+  settingsLink?:string;
+  passkeySetup?:{label:string;page:string};
 }
 export interface OperationRequest {
   operation:MessageOperation; revision:number; choice?:boolean; confirmed?:true;

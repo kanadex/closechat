@@ -1,11 +1,9 @@
 import { CoveredText } from '../pages/chat-images.tsx';
 /** Each active contribution owns its interaction state. Host tickets stay inside this scope. */
 import {createContext,useContext,useLayoutEffect,useState,useEffect,useRef,useMemo,type ReactNode} from 'react';
-import {Button,Input,DialogActions,DialogBody,DialogContent,DialogSurface,DialogTitle,Field,MenuItem,MenuList,
-  MenuPopover,MenuTrigger,Text,makeStyles} from '@fluentui/react-components';
-import {SettingsRegular,FingerprintRegular} from '@fluentui/react-icons';
-import {AppDialog,AppMenu,dialogAnchor,triggerCenter,type Anchor} from '../surface-motion.tsx';
-import {CredentialInput} from '../ui.tsx';
+import {Button,MenuItem,MenuList,MenuPopover,MenuTrigger} from '@fluentui/react-components';
+import {AppMenu,triggerCenter,type Anchor} from '../surface-motion.tsx';
+import {InteractionDialog,openPluginSettings} from './interaction-dialog.tsx';
 import {navigate,useLivePath} from '../router.tsx';
 import {ApiError} from '../api.ts';
 import {useAppToast} from '../feedback.tsx';
@@ -23,10 +21,6 @@ import {usePluginLocal} from './preferences.ts';
 import {useActiveView} from './active-view.ts';
 import {projectSelection} from '../../../plugin-loader/interaction.ts';
 
-const useStyles = makeStyles({
-  stack:{ display:'grid',gap:'12px',minWidth:0 },
-  row:{display:'flex',alignItems:'center',flexWrap:'wrap',gap:'8px'},
-});
 type Dialog=Extract<InteractionReply,{kind:'dialog'}>;
 type Pending={item:InteractionItem;rows:TimelineMessage[];opened:number;dialog:Dialog};
 type Scope={conversation:string;whole:boolean;entry:Entry;ui:Interactions;run:(item:InteractionItem,rows:TimelineMessage[],target:HTMLElement)=>void;
@@ -63,7 +57,6 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
   const [busy,setBusy]=useState(false);
   const [manual,show]=useState(new Map<number,Temporary>());
   const toast=useAppToast();
-  const styles=useStyles();
   const origin=useRef<Anchor|null>(null);
   const epoch=useRef(0);
   const path=useLivePath();
@@ -167,7 +160,6 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
     if(typeof label==='string')toast.notify('error',name,label);
     else toast.notify('error',name,passkeyFailure(error));
   }
-  const settings=(scoped:boolean,page?:string)=>navigate((scoped?'/messages/'+conversation:'/settings')+'/plugins/'+pluginId+(page?'?page='+encodeURIComponent(page):''),{returnTo:path});
   const current=(ticket:number)=>epoch.current===ticket&&!document.hidden;
   async function run(item:InteractionItem,rows:TimelineMessage[],phase:'open'|'confirm'|'cancel'='open'){
     if(submitting)return;
@@ -199,7 +191,7 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
           motionEnabled.current=!!effects&&status?.preferences?.[effects.preference]!==false;
           request({item,rows,opened:performance.now(),dialog:reply});break;
         case 'notice':toast.success(name,reply.text);break;
-        case 'settings':settings(reply.scoped,reply.page);break;
+        case 'settings':openPluginSettings(pluginId,path,reply.scoped?conversation:undefined,reply.page);break;
         case 'conceal':conceal(item.slot==='message.bubble'?rows[0]?.seq:undefined);break;
       }
     }catch(error){if(current(ticket)&&phase!=='cancel')report(error,item,started);}
@@ -280,26 +272,14 @@ function Layer({entry,conversation,messages,publish}:Omit<Props,'children'> & {e
   const leaving=useRef<Dialog>();
   useLayoutEffect(()=>{if(pending&&!submitting)leaving.current=pending.dialog;},[pending,submitting]);
   const dialog=pending?.dialog??leaving.current;
-  const disabled=busy||!dialog||Boolean(dialog.operation&&dialog.field&&secret.length<10);
   return <>{motion && <Feedback waiting={motion.waiting} key={motion.key} effect={motion.effect} bundle={bundle} done={()=>animate(value=>value===motion?undefined:value)}/>}
-    <AppDialog open={!!pending&&!submitting} onExited={()=>{if(!pending||submitting)leaving.current=undefined;}} onOpenChange={(_,d)=>{if(!d.open&&!submitting)cancel();}}>
-      <DialogSurface ref={node=>dialogAnchor(node,origin.current)}><DialogBody>
-        <DialogTitle>{dialog?.title??name}</DialogTitle>
-        <DialogContent><div className={styles.stack}>
-          <Text>{dialog?.hint}</Text>
-          {dialog?.field && <Field label={dialog.field}>{dialog.operation?
-            <CredentialInput value={secret} autoComplete="off" maxLength={128} onChange={(_,d)=>setSecret(d.value)}
-              onKeyDown={e=>{if(e.key==='Enter'&&!disabled)void confirm();}}/>:
-            <Input value={secret} maxLength={512} onChange={(_,d)=>setSecret(d.value)}/>}</Field>}
-          {dialog?.key && !restricted && passkeysSupported() && <div><Button icon={<FingerprintRegular/>} disabled={busy}
-            onClick={()=>void confirm(true)}>{dialog.key.label}</Button></div>}
-          {dialog?.shortcut && <div><Button icon={<SettingsRegular/>} onClick={()=>settings(true,dialog.shortcutPage)}>{dialog.shortcut}</Button></div>}
-        </div></DialogContent>
-        <DialogActions><Button onClick={cancel}>取消</Button>
-          <Button appearance="primary" disabled={disabled} onClick={()=>void confirm()}>{dialog?.confirm??'确认'}</Button>
-        </DialogActions>
-      </DialogBody></DialogSurface>
-    </AppDialog></>;
+    <InteractionDialog pluginId={pluginId} conversation={conversation} open={!!pending && !submitting} origin={origin.current}
+      title={dialog?.title ?? name} hint={dialog?.hint} field={dialog?.field} credential={!!dialog?.operation}
+      value={secret} onChange={setSecret} busy={busy} confirm={dialog?.confirm ?? '确认'}
+      passkey={dialog?.key && !restricted && passkeysSupported() ? dialog.key.label : undefined}
+      shortcut={dialog?.shortcut ? {label:dialog.shortcut,page:dialog.shortcutPage} : undefined}
+      onConfirm={confirm} onCancel={cancel}
+      onExited={()=>{if(!pending||submitting)leaving.current=undefined;}}/></>;
 }
 
 function WithheldPreview({provider}: {provider:string}) {

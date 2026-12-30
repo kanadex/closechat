@@ -4,7 +4,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> { i
 export function Button(props: ButtonProps): JSX.Element;
 export function Group(props: { title: ReactNode; rows?: boolean; children?: ReactNode }): JSX.Element;
 export function Panel(props: { children?: ReactNode }): JSX.Element;
-export function Row(props: { title: ReactNode; hint?: ReactNode; children?: ReactNode }): JSX.Element;
+export function Row(props: { title: ReactNode; stack?: boolean; hint?: ReactNode; children?: ReactNode }): JSX.Element;
 export interface MenuItemSpec { id: string; label: string; checked?: boolean; disabled?: boolean; onSelect: () => void }
 export function MenuRow(props: { title: ReactNode; hint?: ReactNode; items: readonly MenuItemSpec[]; disabled?: boolean }): JSX.Element;
 export function ActionRow(props: { title: ReactNode; hint?: ReactNode; disabled?: boolean; onClick: () => void }): JSX.Element;

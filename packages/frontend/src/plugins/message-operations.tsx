@@ -1,26 +1,20 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Button, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  Field, Text, makeStyles, tokens } from '@fluentui/react-components';
+import { Checkbox } from '@fluentui/react-components';
 import type { AccessMode, AccessResult, MessageOperation } from '@closechat/shared/plugins';
 import { useAppToast } from '../feedback.tsx';
 import { protectMessages } from '../secure-projection.ts';
-import { AppDialog } from '../surface-motion.tsx';
-import { CredentialInput } from '../ui.tsx';
+import { triggerCenter, type Anchor } from '../surface-motion.tsx';
+import { InteractionDialog } from './interaction-dialog.tsx';
 import { getPasskeyAssertion, passkeysSupported } from './passkeys.ts';
-import { readPluginLocal } from './preferences.ts';
+import { readPluginLocal, usePluginLocal } from './preferences.ts';
 import { pluginState, usePluginEntries, type Entry } from './runtime.ts';
 
 type Row = { seq:number; protected_by?:string | undefined };
 type Review = NonNullable<AccessResult['review']>;
 type Request = {
-  entry:Entry; operation:MessageOperation; review:Review; signal:AbortSignal;
+  origin:Anchor|null; entry:Entry; operation:MessageOperation; review:Review; signal:AbortSignal;
   finish:(ticket:string|null)=>void;
 };
-
-const styles=makeStyles({
-  fields:{display:'grid',gap:tokens.spacingVerticalM},
-  error:{color:tokens.colorPaletteRedForeground1},
-});
 
 function supports(entry:Entry, type:MessageOperation['type']) {
   return entry.active && entry.hasServer && entry.bundle.access?.effects?.includes(type);
@@ -33,23 +27,28 @@ function command(entry:Entry, kind:AccessMode) {
 }
 
 function Verification({request,open,exited}:{request:Request;open:boolean;exited:()=>void}) {
-  const css=styles();
+  const toast=useAppToast();
   const {entry,review:{prompt,revision},signal,operation,finish}=request;
   const {id,name,client}=entry.bundle;
   const [secret,setSecret]=useState('');
   const [choice,setChoice]=useState(prompt.choice?.initial);
   const [confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false);
-  const [error,setError]=useState('');
   const needsConfirmation=!!prompt.confirmUnchecked && !choice;
   const disabled=busy || !open || (needsConfirmation && !confirmed);
-  const allowKey=()=>prompt.passkey && passkeysSupported() &&
+  const local=usePluginLocal(id);
+  const supportsKeys=passkeysSupported() && !(client?.blurPreference && local[client.blurPreference]);
+  const setup=prompt.passkeySetup;
+  const settings=client?.surfaces?.find(surface=>surface.slot==='settings.page');
+  const canOpenSettings=client?.slots.includes('settings.page') && (settings || client.view);
+  const canOpenSetup=supportsKeys && setup && canOpenSettings && client?.context?.includes('conversations') &&
+    settings?.pages?.some(page=>page.id===setup.page);
+  const allowKey=()=>prompt.passkey && supportsKeys &&
     !(client?.blurPreference && readPluginLocal(id)[client.blurPreference]);
 
   async function verify(withKey:boolean) {
     if(disabled || signal.aborted)return;
     setBusy(true);
-    setError('');
     setSecret('');
     const input={operation,revision,...(choice!==undefined?{choice}:{}),...(needsConfirmation?{confirmed:true}:{})};
     try {
@@ -71,32 +70,23 @@ function Verification({request,open,exited}:{request:Request;open:boolean;exited
     }catch(e){
       if(signal.aborted)return;
       const code=e instanceof Error?e.message:'';
-      setError(code==='plugin_stale'?'设置已变化，请取消后重试':code==='rate_limited'?'操作频繁，请稍后重试':
+      toast.notify('error',name,code==='plugin_stale'?'设置已变化，请取消后重试':code==='rate_limited'?'操作频繁，请稍后重试':
         withKey?'系统验证未完成，请重试或使用口令':'验证失败，请检查口令或重新选择消息');
     }finally{if(!signal.aborted)setBusy(false);}
   }
 
-  return <AppDialog open={open} onExited={exited} onOpenChange={(_,data)=>{if(!data.open)finish(null);}}>
-    <DialogSurface><DialogBody>
-      <DialogTitle>{prompt.title}</DialogTitle>
-      <DialogContent><div className={css.fields}>
-        <Text>{name} · {prompt.hint}</Text>
-        {prompt.choice && <Checkbox label={prompt.choice.label} checked={!!choice} disabled={busy}
-          onChange={(_,data)=>{setChoice(!!data.checked);setConfirmed(false);}}/>}
-        {needsConfirmation && prompt.confirmUnchecked && <Checkbox label={prompt.confirmUnchecked} checked={confirmed} disabled={busy}
-          onChange={(_,data)=>setConfirmed(!!data.checked)}/>}
-        {allowKey() && <Button disabled={disabled} onClick={()=>void verify(true)}>使用通行密钥验证</Button>}
-        <Field label="独立口令"><CredentialInput autoComplete="off" maxLength={128} value={open?secret:''} disabled={busy}
-          onChange={(_,data)=>setSecret(data.value)}
-          onKeyDown={event=>{if(event.key==='Enter' && secret.length>=10)void verify(false);}}/></Field>
-        {error && <Text role="alert" className={css.error}>{error}</Text>}
-      </div></DialogContent>
-      <DialogActions>
-        <Button onClick={()=>finish(null)}>取消</Button>
-        <Button appearance="primary" disabled={disabled || secret.length<10} onClick={()=>void verify(false)}>验证并继续</Button>
-      </DialogActions>
-    </DialogBody></DialogSurface>
-  </AppDialog>;
+  return <InteractionDialog pluginId={id} conversation={operation.conversation} shortcut={canOpenSetup ? setup : undefined}
+    open={open} origin={request.origin} title={prompt.title} hint={prompt.hint}
+    settingsLink={canOpenSettings ? prompt.settingsLink : undefined}
+    field={name+'口令'} credential value={secret} onChange={setSecret} busy={busy}
+    blocked={needsConfirmation && !confirmed} confirm="验证并继续"
+    passkey={allowKey() ? '使用通行密钥验证' : undefined}
+    onConfirm={verify} onCancel={()=>finish(null)} onExited={exited}>
+    {prompt.choice && <Checkbox label={prompt.choice.label} checked={!!choice} disabled={busy}
+      onChange={(_,data)=>{setChoice(!!data.checked);setConfirmed(false);}}/>}
+    {needsConfirmation && prompt.confirmUnchecked && <Checkbox label={prompt.confirmUnchecked}
+      checked={confirmed} disabled={busy} onChange={(_,data)=>setConfirmed(!!data.checked)}/>}
+  </InteractionDialog>;
 }
 
 export function useMessageOperations(conversation:string) {
@@ -118,6 +108,7 @@ export function useMessageOperations(conversation:string) {
     const owners=new Set(rows.filter(row=>row.protected_by && operation.seqs.includes(row.seq)).map(row=>row.protected_by!));
     if(!owners.size)return [];
     if(current.current)return null;
+    const origin=triggerCenter(document.activeElement);
     const controller=new AbortController();
     const {signal}=controller;
     current.current=controller;
@@ -143,7 +134,7 @@ export function useMessageOperations(conversation:string) {
             resolve(value);
           }
           signal.addEventListener('abort',abort,{once:true});
-          setRequest({entry,review,operation,signal,finish});
+          setRequest({origin,entry,review,operation,signal,finish});
           setOpen(true);
         });
         if(!ticket || signal.aborted)return null;

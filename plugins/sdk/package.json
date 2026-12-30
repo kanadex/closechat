@@ -19,6 +19,7 @@
     "browser.mjs",
     "plugin-ui.js",
     "ui.mjs",
+    "flyout.ts",
     "ui.d.ts",
     "index.d.ts",
     "LICENSE",
