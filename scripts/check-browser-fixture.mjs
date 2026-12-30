@@ -4452,21 +4452,19 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
     const frames = [];
     const poses = [];
     if (inspectTimeline) {
-      // Seek the document-clock group only after verifying a common start.
-      // During natural playback below, no timeline is touched.
+      // Seek only the rail. Moving the header and grid ourselves would mask
+      // a stale frame from either layer when they run on independent clocks.
       const observer = new MutationObserver(() => {
         if (panel.dataset.expanded !== 'false') return;
         observer.disconnect();
         const motion = panel.getAnimations()[0];
-        if (!motion) return;
+        if (!motion || motion.startTime === null) return;
         const head = panel.querySelector('[data-reaction-header]');
         const grid = panel.querySelector('[data-pack-grid]');
-        const group = [motion,head.parentElement.getAnimations()[0],head.getAnimations()[0]];
-        if (!group.every(a=>a && a.startTime!==null && a.startTime===motion.startTime)) return;
-        const times = group.map(a=>a.currentTime);
+        const time = motion.currentTime;
         try {
           for (const fraction of [.2, .997]) {
-            for (const animation of group) animation.currentTime = motion.effect.getComputedTiming().duration * fraction;
+            motion.currentTime = motion.effect.getComputedTiming().duration * fraction;
             const box = window.readFixture.railBox(panel);
             poses.push({
               height: box.height,
@@ -4478,7 +4476,7 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
             });
           }
         } finally {
-          group.forEach((a,i)=>{a.currentTime=times[i];});
+          motion.currentTime = time;
         }
       });
       observer.observe(panel, { attributes: true, attributeFilter: ['data-expanded'] });
@@ -4489,9 +4487,10 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
       function sample() {
         const head = panel.querySelector('[data-reaction-header]');
         const animation = panel.getAnimations()[0];
+        const { height, layoutHeight } = window.readFixture.railBox(panel);
         frames.push({
           ms: Math.round(performance.now() - start),
-          height: window.readFixture.railBox(panel).height,
+          height, layoutHeight,
           alpha: head ? Number(getComputedStyle(head).opacity) : null,
           progress: animation?.effect.getComputedTiming().progress ?? null,
           expanded: panel.dataset.expanded === 'true',
@@ -4514,6 +4513,9 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
     assert(fold[0]?.expanded && fold.some(s => !s.expanded && s.progress > 0 && s.progress < 1 &&
       s.height > closed.height && s.height < fold[0].height), 'missing collapse transition ' + detail);
     assert(!fold.some(s => s.height <= 56 && s.alpha > .05), 'header flashed on collapse ' + detail);
+    assert(fold.every(s => s.alpha === null ||
+      Math.abs(s.alpha - (s.height - closed.height) / (s.layoutHeight - closed.height)) < .01),
+      'header opacity drifted from the visible height ' + detail);
     assert(!fold.some((s, i) => i && s.height > fold[i - 1].height + 1), 'picker grew on collapse ' + detail);
     const end = fold.at(-1);
     assert(!end.expanded && end.alpha === null && Math.abs(end.height - closed.height) <= 1,
@@ -4620,10 +4622,10 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     f.railBox = node => {
       const {top,height}=node.getBoundingClientRect();
       const clip=getComputedStyle(node).clipPath;
-      if (clip==='none') return {top,height};
+      if (clip==='none') return {top,height,layoutHeight:height};
       const edges=clip.split(' round')[0].match(/-?[\d.]+px/g)?.map(parseFloat);
       if (!clip.startsWith('inset(') || !edges?.length) throw Error('unexpected reaction clip '+clip);
-      return {top,height:height-edges[0]-(edges[2]??edges[0])};
+      return {top,height:height-edges[0]-(edges[2]??edges[0]),layoutHeight:height};
     };
     f.commands=[];
     f.socketStore.set({...f.socketStore.get(),packTickets:true});

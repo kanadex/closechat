@@ -52,22 +52,24 @@ const useStyles = makeStyles({
     '::after':{ content:'""',position:'absolute',width:'8px',height:'8px',right:'12%',bottom:'-18px',
       borderRadius:'50%',backgroundColor:tokens.colorNeutralBackground2 },
   },
-  // The full grid never inherits an animated property or a changing layout height.
-  // Only the empty shadow layer scales. Text and artwork keep their native size.
+  // WebKit can sample independent opacity and transform effects on different
+  // frames. Share one progress value, stopping it before the individual tiles.
   opened:{height:'var(--reaction-height,344px)',borderRadius:'18px',boxShadow:'none',
-    transform:'translateY(var(--reaction-shift,0px))',overflow:'hidden',
+    overflow:'hidden',
+    transform:'translateY(calc(var(--reaction-shift,0px) * var(--cc-reaction-open)))',
+    clipPath:'inset(0 0 calc((var(--reaction-height,344px) - 54px) * (1 - var(--cc-reaction-open))) 0 round calc(28px - 10px * var(--cc-reaction-open)))',
+    '&[data-expanded=true]':{'--cc-reaction-open':'1'},
+    '& > div':{transform:'translateY(calc((var(--cc-reaction-open) - 1) * 46px))'},
+    '&[data-expanded=false] [data-pack-grid]':{overflowY:'hidden'},
     '::before':{display:'none'},'::after':{display:'none'}},
-  folding:{transform:'none',clipPath:'inset(0 0 calc(var(--reaction-height,344px) - 54px) 0 round 28px)',
-    '& > div':{transform:'translateY(-46px)'},
-    '& [data-reaction-header]':{opacity:0},
-    '& [data-pack-grid]':{overflowY:'hidden'}},
   shade:{position:'absolute',inset:0,pointerEvents:'none',boxShadow:tokens.shadow16,
     borderRadius:'18px',transformOrigin:'top',height:'var(--reaction-height,344px)',
     transform:'translateY(var(--reaction-shift,0px))'},
-  clip:{ display:'flex',flexDirection:'column',overflow:'hidden',height:'100%',borderRadius:'inherit' },
-  head:{height:'46px',flexShrink:0,display:'flex',alignItems:'center',paddingInline:'6px',gap:'4px',
+  clip:{display:'flex',flexDirection:'column',overflow:'hidden',height:'100%',borderRadius:'inherit'},
+  head:{opacity:'var(--cc-reaction-open)','& > *':{'--cc-reaction-open':'0'},
+    height:'46px',flexShrink:0,display:'flex',alignItems:'center',paddingInline:'6px',gap:'4px',
     borderBottom:'1px solid '+tokens.colorNeutralStroke2 },
-  grid:{display:'grid',contain:'layout paint style',gridTemplateColumns:'repeat(8,minmax(0,1fr))',alignContent:'start',padding:'6px',
+  grid:{'--cc-reaction-open':'0',display:'grid',contain:'layout paint style',gridTemplateColumns:'repeat(8,minmax(0,1fr))',alignContent:'start',padding:'6px',
     overflowY:'auto',overscrollBehavior:'contain',scrollbarWidth:'none',minHeight:0,flexGrow:1,
     '& [data-pack-tile]':{display:'grid',placeItems:'center',boxSizing:'border-box',contain:'size layout paint',padding:'1px',backgroundColor:'transparent',border:'0',borderRadius:tokens.borderRadiusLarge,
       minWidth:0, width:'100%',aspectRatio:'1',touchAction:'manipulation',
@@ -152,8 +154,7 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
   function toggle() {
     const panel = rail.current;
     if (!panel) return;
-    const header = panel.querySelector('[data-reaction-header]');
-    previous.current = header ? Number(getComputedStyle(header).opacity) : 0;
+    previous.current = Number(getComputedStyle(panel).getPropertyValue('--cc-reaction-open'));
     setPhase(!expanded ? 'expanded' : prefersReducedMotion() ? 'collapsed' : 'closing');
   }
   useLayoutEffect(() => {
@@ -172,7 +173,6 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
     }
     const panel = rail.current;
     const viewport = window.visualViewport;
-    const header = panel.querySelector<HTMLElement>('[data-reaction-header]');
     const prompt = panel.querySelector<HTMLElement>('[data-reaction-prompt]');
     const focus = panel.querySelector<HTMLElement>('[data-reaction-toggle]');
     const shadow = shade.current;
@@ -206,7 +206,7 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
     else commands.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus({preventScroll:true});
 
     const animations: Animation[] = [];
-    if (!prefersReducedMotion() && header && shadow) {
+    if (!prefersReducedMotion() && shadow) {
       if (expanded && grid.current) {
         const list = grid.current;
         const bottom = list.scrollTop + list.clientHeight;
@@ -221,12 +221,7 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
         animations.push(animation);
         return animation;
       };
-      const transition = move(panel,p=>({
-        transform:translate(p),
-        clipPath:`inset(0px 0px ${(height-54)*(1-p)}px 0px round ${28-10*p}px)`,
-      }));
-      move(header.parentElement!,p=>({transform:`translateY(${(p-1)*46}px)`}));
-      move(header,p=>({opacity:p}));
+      const transition = move(panel,p=>({'--cc-reaction-open':String(p)}));
       move(shadow,p=>({transform:shadowPose(p)}));
       if (prompt) move(prompt,p=>({transform:centre(p)}));
       if (commands.current) animations.push(commands.current.animate([
@@ -276,7 +271,7 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
   }}>
     <div className={styles.slot} ref={anchor}>
       {full && <div className={styles.shade} ref={shade} aria-hidden/>}
-      <div className={mergeClasses(styles.rail,full && styles.opened,closing && styles.folding)}
+      <div className={mergeClasses(styles.rail,full && styles.opened)}
         ref={rail} data-reaction-picker data-expanded={expanded}>
         <div className={styles.clip}>
           {full && <div className={styles.head} data-reaction-header ref={node=>{if (node) node.inert = closing;}}>
