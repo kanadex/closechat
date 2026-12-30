@@ -53,6 +53,16 @@ export interface VeilResult {
   cursor?:{created:string;conversation:string;seq:number;revision:number;scope:string};
   scanned?:number; locked?:number; limited?:boolean; changes?:{conversation:string;seqs:number[]}[];
 }
+export function passkeyActions(keys: readonly VeilPasskeySummary[] = [], restricted = false) {
+  const available = !restricted && keys.some(key => key.currentSite !== false);
+  const canRegister = !restricted && keys.length < 16 &&
+    !keys.some(key => key.currentDevice && key.currentSite !== false);
+  return {
+    passkey: available,
+    ...(canRegister ? { passkeySetup: { label: '添加通行密钥', page: 'register' } } : {}),
+  };
+}
+
 export interface VeilPasskeySummary { currentSite?:boolean; currentDevice?:boolean; id:string; createdAt:number; signCount:number }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;

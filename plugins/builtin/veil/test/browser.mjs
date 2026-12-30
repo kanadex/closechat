@@ -39,6 +39,18 @@ async function finishExit(page) {
   await page.evaluate(()=>{window.__heldPluginExit.finish();delete window.__heldPluginExit;});
 }
 
+async function checkVerification(dialog, passkey) {
+  const password = dialog.getByLabel('消息锁口令', {exact:true});
+  await password.waitFor();
+  assert.equal(await password.getAttribute('type'), 'password');
+  const button = dialog.getByRole('button', {name:passkey,exact:true});
+  await button.waitFor();
+  assert.ok(await button.locator('svg').count());
+  assert.ok(await password.evaluate(input => input.compareDocumentPosition(
+    input.closest('[role=dialog]').querySelector('.fui-DialogActions')) & Node.DOCUMENT_POSITION_FOLLOWING));
+  assert.doesNotMatch(await dialog.innerText(), /·/);
+}
+
 export async function prepare({survivor,base,mark}) {
   mark('password setup, recovery and public computer mode');
   await survivor.goto(base + '/settings/veil');
@@ -622,17 +634,34 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     mark('client journal lists active package and successful actions without server or content data');
     await new Promise(resolve=>setTimeout(resolve,Math.max(0,nextAssertionWindow-Date.now())));
     await passkeyPage.goto(chat+'?from=search&seq='+seq);
-    await row.locator('[data-bubble-action=reveal]').waitFor();
-    await body.hover();
-    await click(row,'更多消息操作');
-    await passkeyPage.getByRole('menuitem',{name:'转发',exact:true}).click();
     const forward=passkeyPage.getByRole('dialog').filter({hasText:'逐条转发 1 条消息'});
-    await forward.getByText('受保护的消息',{exact:true}).waitFor();
-    assert.ok(!(await forward.innerText()).includes('移动端文字在前'));
-    await forward.locator('[data-conversation-choice="'+conversationId+'"]').click();
-    await click(forward,'转发');
     const authorizeCopy=passkeyPage.getByRole('dialog',{name:'验证后逐条转发 1 条消息'});
-    await authorizeCopy.getByRole('button',{name:'使用通行密钥验证'}).waitFor();
+    async function openCopyReview() {
+      await row.locator('[data-bubble-action=reveal]').waitFor();
+      await body.hover();
+      await click(row,'更多消息操作');
+      await passkeyPage.getByRole('menuitem',{name:'转发',exact:true}).click();
+      await forward.getByText('受保护的消息',{exact:true}).waitFor();
+      assert.ok(!(await forward.innerText()).includes('移动端文字在前'));
+      await forward.locator('[data-conversation-choice="'+conversationId+'"]').click();
+      await click(forward,'转发');
+      await checkVerification(authorizeCopy,'使用通行密钥验证');
+    }
+    await openCopyReview();
+    const changePolicy=authorizeCopy.getByRole('button',{name:'更改',exact:true});
+    await changePolicy.waitFor();
+    assert.match(await changePolicy.evaluate(node=>node.parentElement.textContent),/目标会话中的副本也会继续上锁。更改$/);
+    assert.ok(await authorizeCopy.getByRole('button',{name:'验证并继续'}).isDisabled());
+    await changePolicy.click();
+    await passkeyPage.waitForURL(localBase+'/settings/plugins/closechat.veil');
+    await passkeySurface.getByLabel('当前口令',{exact:true}).waitFor();
+    await passkeyPage.goBack();
+    await row.locator('[data-bubble-action=reveal]').waitFor();
+    assert.equal(await forward.count(),0);
+    assert.equal(await authorizeCopy.count(),0);
+    assert.equal(await body.textContent(),'消息已上锁');
+    mark('opening global settings from copy review dismisses the pending operation');
+    await openCopyReview();
     await click(authorizeCopy,'取消');
     await authorizeCopy.waitFor({state:'detached'});
     assert.equal(await body.textContent(),'消息已上锁');
@@ -644,6 +673,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     assert.equal(await body.textContent(),'消息已上锁');
     mark('protected forwarding can cancel and then commit without revealing the source');
     await row.locator('[data-bubble-action=reveal]').click();
+    await checkVerification(dialog,'用通行密钥查看');
     await click(dialog,'用通行密钥查看');
     await row.locator('[data-bubble-action=conceal]').waitFor();
     await body.hover();
@@ -651,6 +681,7 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await passkeyPage.getByRole('menuitem',{name:'删除',exact:true}).click();
     await click(passkeyPage.getByRole('dialog',{name:'删除消息'}),'删除');
     const verifyDelete=passkeyPage.getByRole('dialog',{name:'验证后删除 1 条消息'});
+    await checkVerification(verifyDelete,'使用通行密钥验证');
     await click(verifyDelete,'取消');
     await verifyDelete.waitFor({state:'detached'});
     assert.match(await body.textContent(),/移动端文字在前/);
@@ -735,6 +766,34 @@ export async function verify({browser,base,sender,password,mark,conversationId,i
     await quoteCard.getByText('消息已上锁',{exact:true}).waitFor();
     assert.ok(!(await quoteCard.innerText()).includes(phrase));
     mark('reply to a protected target keeps the link and uses the provider preview');
+
+    // Exercise registration from both prompts after removing the test authenticator.
+    await passkeyPage.goto(localBase+'/settings/plugins/closechat.veil');
+    await unlock(passkeySurface);
+    await click(passkeySurface,'通行密钥');
+    await click(passkeySurface,'移除');
+    await click(passkeySurface,'移除通行密钥');
+    await passkeySurface.getByText('尚未登记通行密钥').waitFor();
+    await passkeyPage.goto(chat);
+    const reveal=protectedRow.locator('[data-bubble-action=reveal]');
+    await reveal.click();
+    await checkVerification(dialog,'添加通行密钥');
+    await click(dialog,'取消');
+    await dialog.waitFor({state:'detached'});
+    await protectedRow.hover();
+    await click(protectedRow,'更多消息操作');
+    await passkeyPage.getByRole('menuitem',{name:'删除',exact:true}).click();
+    await click(passkeyPage.getByRole('dialog',{name:'删除消息'}),'删除');
+    await checkVerification(verifyDelete,'添加通行密钥');
+    assert.equal(await verifyDelete.getByRole('button',{name:'使用通行密钥验证'}).count(),0);
+    await click(verifyDelete,'添加通行密钥');
+    await passkeyPage.waitForURL(chat+'/plugins/closechat.veil?page=register');
+    await passkeySurface.getByLabel('当前口令',{exact:true}).waitFor();
+    await passkeyPage.goBack();
+    await reveal.waitFor();
+    assert.equal(await verifyDelete.count(),0);
+    assert.equal(await incoming.count(),0);
+    mark('registration from deletion cancels the action and leaves the source protected');
     await passkeyPage.goto(localBase+'/plugins');
     const intro=passkeyPage.getByRole('button',{name:'我已了解，进入插件管理'});
     const toggle=passkeyPage.getByRole('switch',{name:'启用消息锁'});
@@ -775,6 +834,26 @@ export function command(name) {
 
 export async function surface({frame, events, width, menuAction, revokeConversations}) {
   await frame.getByRole('button',{name:'解锁设置',exact:true}).waitFor();
+  const centered=await frame.locator('.credential').evaluate(form=>{
+    const icon=form.querySelector('.emblem svg');
+    const heading=form.querySelector('h2');
+    const input=form.querySelector('input[type=password]');
+    return !form.querySelector('section') && [icon,heading,input].every(node=>{
+      const rect=node?.getBoundingClientRect();
+      return rect?.width>0 && Math.abs(rect.left+rect.width/2-innerWidth/2)<=1;
+    });
+  });
+  assert.ok(centered,'standalone verification keeps the lock, heading and password centered at '+width);
+  const credential=frame.getByLabel('当前口令',{exact:true});
+  await credential.pressSequentially('sample');
+  await click(frame,'显示口令');
+  assert.equal(await credential.getAttribute('type'),'text');
+  await click(frame,'隐藏口令');
+  assert.equal(await credential.getAttribute('type'),'password');
+  await click(frame,'显示口令');
+  await frame.getByRole('button',{name:'取消',exact:true}).focus();
+  assert.equal(await credential.getAttribute('type'),'password','leaving the password field conceals its value');
+  await credential.fill('');
   assert.equal(await frame.getByRole('button',{name:'用恢复码重置口令'}).count(),0);
   assert.ok(events.some(e=>e.method==='log'&&e.args.event==='settingsReady'));
   await menuAction('recover');
@@ -821,6 +900,49 @@ export async function surface({frame, events, width, menuAction, revokeConversat
   assert.equal(await frame.getByRole('button',{name:'立即上锁'}).count(),0);
   await click(frame,'全局设置');
   await frame.getByText('指定会话',{exact:true}).waitFor();
+  const policy=frame.getByRole('button',{name:'逐条转发上锁消息',exact:true});
+  const layout=await policy.evaluate(button=>{
+    const row=button.closest('[data-row-control]').parentElement;
+    const copy=row.firstElementChild.getBoundingClientRect();
+    const trigger=button.getBoundingClientRect();
+    return {stacked:trigger.top>=copy.bottom, aligned:Math.abs(trigger.left-copy.left)<1,
+      hint:row.firstElementChild.innerText, clipped:button.firstElementChild.scrollWidth>button.firstElementChild.clientWidth};
+  });
+  assert.equal(layout.stacked,width===320);
+  if(layout.stacked)assert.ok(layout.aligned);
+  assert.ok(!layout.clipped);
+  assert.match(layout.hint,/合并转发/);
+  assert.doesNotMatch(layout.hint,/·/);
+  const page=policy.page();
+  await page.waitForFunction(()=>document.body.scrollHeight>innerHeight);
+  const scroll=()=>page.evaluate(()=>window.scrollY);
+  await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
+  const position=await scroll();
+  assert.ok(position>0);
+  await policy.click();
+  const current=frame.getByRole('menuitemradio',{name:'我的副本继续上锁'});
+  await current.waitFor();
+  assert.equal(await current.getAttribute('aria-checked'),'true');
+  const popup=frame.locator('.fui-MenuPopover');
+  await popup.evaluate(element=>Promise.all(element.getAnimations().map(animation=>animation.finished)));
+  assert.ok(await popup.evaluate(element=>{
+    const rect=element.getBoundingClientRect();
+    return rect.left>=0 && rect.right<=innerWidth+1 &&
+      element.style.getPropertyValue('--closechat-flyout-start-transform').includes('scale(');
+  }), 'policy menu uses the trigger bounds at '+width);
+  assert.equal(await scroll(),position,'opening a menu must not scroll the host');
+  assert.ok(await current.evaluate(item=>document.activeElement===item));
+  await page.keyboard.press('Escape');
+  await popup.waitFor({state:'detached'});
+  assert.ok(await policy.evaluate(button=>document.activeElement===button));
+  assert.equal(await scroll(),position,'returning focus must keep the reading position');
+  await policy.press('Enter');
+  await current.waitFor();
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await frame.getByRole('menuitemradio').nth(1).evaluate(item=>document.activeElement===item));
+  await page.keyboard.press('Escape');
+  await popup.waitFor({state:'detached'});
+  assert.equal(await scroll(),position,'keyboard navigation must keep the host position');
   await revokeConversations();
   await click(frame,'上锁消息列表');
   await click(frame,'允许访问会话列表');

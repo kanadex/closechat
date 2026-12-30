@@ -16,13 +16,23 @@ test('operation policy never opens a message, accepts a settings ticket or weake
   const ask=command=>authorize(host,'me','device',command,[3]);
   const operation={type:'message.forward',conversation:'one',seqs:[1,3],mode:'single',target:'two',includeSource:true};
   const approve={action:'approveAction',secret:'correct password',operation,revision:7};
+  const review=async op=>(await ask({action:'reviewAction',operation:op})).prompt;
+  const inherited=await review(operation);
+  assert.match(inherited.hint,/目标会话中的副本也会继续上锁。$/);
+  assert.equal(inherited.settingsLink,'更改');
+  for(const type of ['message.delete','message.recall'])
+    assert.equal((await review({type,conversation:'one',seqs:[3]})).settingsLink,undefined);
+  assert.equal((await review({...operation,mode:'group'})).settingsLink,undefined);
   assert.deepEqual(await ask(approve),{decision:'inherit'});
   await assert.rejects(ask({...approve,secret:{ticket:'settings'}}),/access_denied/);
   await assert.rejects(ask({...approve,revision:6}),/plugin_stale/);
   state.forwardPolicy='crossScopeOnly';
+  assert.equal((await review(operation)).settingsLink,undefined);
+  assert.equal((await review({...operation,target:'one'})).settingsLink,'更改');
   await assert.rejects(ask(approve),/access_denied/);
   assert.deepEqual(await ask({...approve,operation:{...operation,target:'one'}}),{decision:'inherit'});
   state.forwardPolicy='never';
+  assert.equal((await review(operation)).settingsLink,undefined);
   await assert.rejects(ask(approve),/access_denied/);
   assert.deepEqual(await ask({...approve,confirmed:true}),{decision:'allow'});
   operation.mode='group';
@@ -36,6 +46,33 @@ test('operation policy never opens a message, accepts a settings ticket or weake
   await assert.rejects(ask({...approve,operation:{type:'message.future'}}),/access_denied/);
   state.passkeys=[{id:'key'}];state.restrictedDevices=['device'];
   await assert.rejects(ask({...approve,action:'actionKeyStart',choice:true}),/access_passkey/);
+});
+
+test('view and operation prompts agree about registration, site, key limits and restrictions',async()=>{
+  const local={id:'id',deviceRef:'self',rpId:'chat.example'};
+  for(const [keys,restricted,use,add] of [
+    [[],false,false,true], [[local],false,true,false],
+    [[{...local,deviceRef:'other'}],false,true,true],
+    [[{...local,rpId:'other.example'}],false,false,true],
+    [Array(16).fill({...local,deviceRef:'other'}),false,true,false],
+    [[local],true,false,false], [[],true,false,false],
+  ]){
+    const state={passkeys:keys,restrictedDevices:restricted?['self']:[]};
+    const host={load:async()=>({settings:state,revision:1}),decode:(_,data)=>data};
+    const status=await executeCommand(host,'me',{action:'status'},'self',false,'chat.example');
+    const context={rows:[{seq:3}],status,local:{},scopedSettings:true,passkeysSupported:true};
+    const view=interact({id:'reveal',phase:'open',context});
+    assert.equal(!!view.key,use);
+    assert.equal(view.shortcutPage==='register',add);
+    for(const type of ['message.delete','message.recall','message.forward']){
+      const operation={type,conversation:'a',seqs:[3],mode:'group',target:'b'};
+      const {prompt}=await authorize(host,'me','self',{action:'reviewAction',operation},[3],'chat.example');
+      assert.equal(prompt.passkey,use);
+      assert.equal(!!prompt.passkeySetup,add);
+      if(add)assert.deepEqual(prompt.passkeySetup,{label:view.shortcut,page:view.shortcutPage});
+      assert.doesNotMatch(JSON.stringify(prompt),/·|chat\.example|deviceRef/);
+    }
+  }
 });
 
 test('selections distinguish protected rows and foreign guards',()=>{

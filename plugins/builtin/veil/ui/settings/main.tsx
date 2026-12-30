@@ -3,11 +3,11 @@
  * and drafts live only in the current surface and expire together.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { LockClosedRegular, FingerprintRegular } from '@fluentui/react-icons';
+import { FingerprintRegular, LockClosedRegular, SettingsRegular } from '@fluentui/react-icons';
 import { Spinner } from '@fluentui/react-components';
 import { createRoot } from 'react-dom/client';
 import type { SurfaceContext, SurfaceInit } from '@closechat/plugin-sdk';
-import { defaultRule, errorLabels, type ForwardPolicy, type Rule, type Timing, type VeilResult } from '../../src/protocol.ts';
+import { defaultRule, errorLabels, passkeyActions, type ForwardPolicy, type Rule, type Timing, type VeilResult } from '../../src/protocol.ts';
 import { Actions, ActionRow, Button, Choice, Code, Field, Group, Hint, Input, Password, PluginRoot, Row, Switch } from '@closechat/plugin-sdk/ui';
 
 const host = window.closechat;
@@ -255,15 +255,15 @@ function Settings() {
           <ActionRow title={status.recoveryAvailable ? '重置恢复码' : '生成恢复码'} onClick={() => go('reissue')} />
         </Group>
         <Group title="聊天" rows>
-          <Row title="逐条转发上锁消息">
+          <Row title="逐条转发上锁消息" stack
+            hint="转发前需验证。只影响你的副本，对方按自己的设置接收。合并转发时另选是否给整份记录上锁。">
             <Choice label="逐条转发上锁消息" value={access.forwardPolicy ?? 'always'} disabled={savingChat}
               options={[
-                {value:'always',label:'本人副本继续上锁'},
-                {value:'crossScopeOnly',label:'仅限原会话并上锁'},
-                {value:'never',label:'确认后不继承'},
+                {value:'always',label:'我的副本继续上锁'},
+                {value:'crossScopeOnly',label:'仅在原会话转发并上锁'},
+                {value:'never',label:'确认后不沿用原锁'},
               ]} onChange={value => void changeChat({forwardPolicy:value as ForwardPolicy})} />
           </Row>
-          <Hint>转发都要验证。合并转发时单独选择是否锁住整份记录。对方按自己的设置接收。</Hint>
           <Row title="上锁与解锁动画">
             <Switch aria-label="上锁与解锁动画" checked={access.preferences?.motion !== false}
               disabled={savingChat} onChange={event => void changeChat({preferences:{motion:event.target.checked}})} />
@@ -347,7 +347,8 @@ function Workflow({ work, access, context, status, current, scan, finish, cancel
     return () => window.clearTimeout(timer);
   }, [secret, next, repeat, recovery, editing, rules]);
 
-  const canUseKey=needsSecret && !isPublic && context.passkeysSupported && keys.some(key=>key.currentSite!==false);
+  const {passkey:canUseKey, passkeySetup} = passkeyActions(keys,
+    !needsSecret || !!isPublic || !context.passkeysSupported);
   async function submit(withKey=false) {
     if (!action || busy || (withKey ? !canUseKey : !canSubmit)) return;
     const ticket = ++current.current;
@@ -511,13 +512,15 @@ function Workflow({ work, access, context, status, current, scan, finish, cancel
         <Field label="再次输入新口令" error={repeat && repeat !== next ? '两次口令不一致' : ''}>
           <Password autoComplete="new-password" maxLength={128} value={repeat} onChange={e => confirm(e.target.value)} /></Field>
       </>}
-      <div className="credentialActions">{action !== 'setup' && <Button type="button" disabled={busy} onClick={cancel}>取消</Button>}
-      <Button type="button" onClick={() => void submit()} appearance="primary" disabled={!canSubmit}>{busy ? '处理中…' : label}</Button></div>
-      {action==='unlock'&&context.page!=='register'&&!isPublic&&context.passkeysSupported&&keys.length<16&&!keys.some(key=>key.currentDevice&&key.currentSite!==false)&&
-        <Button type="button" disabled={busy} onClick={()=>manageKey()}>添加通行密钥</Button>}
-      {canUseKey && <div className="alternateAuth">
-        <Button type="button" appearance="subtle" icon={<FingerprintRegular/>} disabled={busy}
-          onClick={()=>void submit(true)}>使用通行密钥</Button>
+      <div className="credentialActions">
+        {action !== 'setup' && <Button type="button" disabled={busy} onClick={cancel}>取消</Button>}
+        <Button type="button" onClick={() => void submit()} appearance="primary" disabled={!canSubmit}>{busy ? '处理中…' : label}</Button>
+      </div>
+      {(canUseKey || (passkeySetup && context.page !== 'register')) && <div className="alternateAuth">
+        {canUseKey && <Button type="button" appearance="subtle" icon={<FingerprintRegular/>}
+          disabled={busy} onClick={() => void submit(true)}>使用通行密钥</Button>}
+        {passkeySetup && context.page !== 'register' && <Button type="button" appearance="subtle"
+          icon={<SettingsRegular/>} disabled={busy} onClick={() => manageKey()}>{passkeySetup.label}</Button>}
       </div>}
     </div> : <Actions><Button type="button" onClick={cancel}>完成</Button></Actions>}
   </form>;

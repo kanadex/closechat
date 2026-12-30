@@ -7,17 +7,32 @@ body { margin: 0; background: transparent; color: var(--cc-colorNeutralForegroun
 .summary { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .recovery { min-width: 0; overflow-wrap: anywhere; }
 .stack form { width: 100%; max-width: 400px; align-self: center; }
-.credential { margin: clamp(24px, 7vw, 68px) auto 24px; width: min(100%, 324px); display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
-.emblem { width: 84px; height: 84px; display: grid; place-items: center; justify-self: center; font-size: 42px;
-  color: var(--cc-colorBrandForeground1); background: var(--cc-colorBrandBackground2); border-radius: 50%; }
+.credential {
+  width: min(100%, 324px);
+  margin: clamp(24px, 7vw, 68px) auto 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.emblem {
+  width: 84px;
+  height: 84px;
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  font-size: 42px;
+  color: var(--cc-colorBrandForeground1);
+  background: var(--cc-colorBrandBackground2);
+  border-radius: 50%;
+}
 .credential h2 { text-align: center; margin: 0; font-size: 21px; font-weight: 600; line-height: 1.35; }
 .credential > span:not(.emblem) { text-align: center; overflow-wrap: anywhere; }
-.credential .fui-Input { width: 100%; min-height: 36px; }
+.credential .fui-Input { width: 100%; min-width: 0; min-height: 36px; }
 .credentialActions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
 .stack [role="group"] { min-width: 0; }
 @media (max-width: 400px) { .stack .fui-Input { min-width: 0; max-width: 100%; } }
-.alternateAuth { display: flex; justify-content: center; padding-block: 2px 6px; }
-.alternateAuth button { color: var(--cc-colorBrandForeground1); min-height: 36px; }
+.alternateAuth { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
+.alternateAuth button { color: var(--cc-colorBrandForeground1); min-height: 36px; padding-inline: 8px; }
 @media (pointer: coarse) {
   .credentialActions button, .alternateAuth button { min-height: 44px; }
 }

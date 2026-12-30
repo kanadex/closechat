@@ -10,6 +10,14 @@ import { matchesAnyRule, matchesRule, revealLabel } from './rules.ts';
 
 export interface VeilPasskey { rpId?:string; userHandle?:string; deviceRef?: string; id: string; publicKey: string; createdAt: number; signCount: number }
 export interface VeilSettings { forwardPolicy?:ForwardPolicy; timing?:import('../protocol.ts').Timing; motion?: boolean; restrictedDevices?: string[]; owner: string; verifier: string; rules: Rule[]; recovery?: string; passkeys?: VeilPasskey[] }
+export function passkeySummaries(passkeys: readonly VeilPasskey[] | undefined, deviceRef?:string, rpId?:string): VeilPasskeySummary[] {
+  return (passkeys ?? []).map(({ id, createdAt, signCount, deviceRef: registered, rpId: site }) => ({
+    id, createdAt, signCount,
+    ...(site ? { currentSite: site === rpId } : {}),
+    ...(registered && deviceRef ? { currentDevice: registered === deviceRef } : {}),
+  }));
+}
+
 export interface VeilStoredSettings { settings: string; revision: number }
 export interface VeilScanRow { conversation_id: string; seq: number; sender: string; content: MessageContent }
 export interface VeilSelectedRow { seq: number; guarded: boolean; content: MessageContent }
@@ -45,16 +53,12 @@ export function activate(host: { matches: (text: string, keyword: string, gap: n
 
 /** Applies one parsed command to the account's Veil state. */
 export async function executeCommand(host: VeilCommandHost, account: string, command: VeilCommand, deviceRef?: string, authorized = false, rpId?: string): Promise<VeilResult> {
-  const summaries = (passkeys: readonly VeilPasskey[] | undefined): VeilPasskeySummary[] =>
-    (passkeys ?? []).map(({ id, createdAt, signCount, deviceRef: registered, rpId: site }) => ({
-      id, createdAt, signCount, ...(site && rpId ? { currentSite: site===rpId } : {}), ...(registered && deviceRef ? { currentDevice: registered === deviceRef } : {}),
-    }));
   const row = await host.load(command.action !== 'status');
   if (command.action === 'status') {
     if (!row) return { configured: false };
     const settings = host.decode(account, row.settings);
     return { configured: true, preferences:{motion:settings.motion!==false}, ...(deviceRef ? { restricted: settings.restrictedDevices?.includes(deviceRef) ?? false } : {}),
-      recoveryAvailable: Boolean(settings.recovery), passkeys: summaries(settings.passkeys) };
+      recoveryAvailable: Boolean(settings.recovery), passkeys: passkeySummaries(settings.passkeys,deviceRef,rpId) };
   }
   const encode = (settings: VeilSettings) => host.encode(account, settings);
   if (command.action === 'setup') {
@@ -81,7 +85,7 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
   }
   const settingsResult=(revision:number):VeilResult=>({
     configured:true,preferences,forwardPolicy:settings.forwardPolicy??'always',recoveryAvailable:Boolean(settings.recovery),rules:settings.rules,revision,...(settings.timing?{timing:settings.timing}:{}),
-    passkeys:summaries(settings.passkeys),
+    passkeys:passkeySummaries(settings.passkeys,deviceRef,rpId),
   });
   if(command.action==='settingsKeyFinish'){
     if(!settings.passkeys?.length)throw Error('access_passkey');
@@ -100,7 +104,7 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
     if ((settings.passkeys?.length ?? 0) >= 16) throw Error('plugin_limit');
     settings.passkeys = [...(settings.passkeys ?? []), deviceRef ? { ...record, deviceRef } : record];
     await host.update(account, encode(settings));
-    return { configured: true, revision: row.revision + 1, passkeys: summaries(settings.passkeys) };
+    return { configured: true, revision: row.revision + 1, passkeys: passkeySummaries(settings.passkeys,deviceRef,rpId) };
   }
   if (command.action === 'passkeyReveal' || command.action === 'passkeyRelease') {
     if (!settings.passkeys?.length) throw Error('access_passkey');
@@ -128,7 +132,7 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
     } else restricted.delete(deviceRef);
     settings.restrictedDevices = [...restricted];
     await host.update(account, encode(settings));
-    return { configured: true, restricted: command.restricted, revision: row.revision + 1, passkeys: summaries(settings.passkeys) };
+    return { configured: true, restricted: command.restricted, revision: row.revision + 1, passkeys: passkeySummaries(settings.passkeys,deviceRef,rpId) };
   }
   if (command.action === 'settings') return settingsResult(row.revision);
   if (command.action === 'configure') {
@@ -164,7 +168,7 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
     if (next.length === (settings.passkeys?.length ?? 0)) throw Error('plugin_invalid');
     settings.passkeys = next;
     await host.update(account, encode(settings));
-    return { configured: true, revision: row.revision + 1, passkeys: summaries(settings.passkeys) };
+    return { configured: true, revision: row.revision + 1, passkeys: passkeySummaries(settings.passkeys,deviceRef,rpId) };
   }
   if (command.action === 'scan') {
     if (!settings.rules.length) return { configured: true, scanned: 0, locked: 0, changes: [] };
