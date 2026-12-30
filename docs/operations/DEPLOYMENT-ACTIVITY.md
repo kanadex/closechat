@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "解读仪表盘、活跃趋势和缺测数据的统计口径。"
+---
+
 # 本实例的活跃统计与运行监测
 
 部署者要回答三个不同的问题。聊天服务现在是否正常，过去几天有多少账号实际参与收发，管理员执行过哪些操作。三者分别由仪表盘、用户活跃、审计记录提供。新表就绪后，账号活动和用户活跃报表按业务库与时区合并。节点运行快照、旧计数和在线状态仍按 Redis 实例与前缀隔离。这组统计只在部署内使用。[Sentry 遥测](SENTRY.md)单独采集错误、耗时与应用会话状态，不读取此处的活跃账号或统计结果。
@@ -101,3 +108,7 @@ flowchart LR
 - `pnpm run check` 覆盖 HTTP、窗口判定、旧快照、重试、网关字节与双浏览器页面。浏览器使用合成响应，独立核对趋势、键盘、分页、窄屏和 CSV。
 - [Redis 用例](../../packages/api-server/tests/activity.redis.integration.test.ts)只接受回环 Redis 15。在已设置隔离 `CLOSECHAT_TEST_REDIS_URL` 的环境执行 `node --test packages/api-server/tests/activity.redis.integration.test.ts`，验证多进程、跨日、重试、过期、索引遗失与单日损坏。
 - `pnpm run test:integration` 使用[隔离夹具](03-POWERSHELL-AND-CI.md)。[仓储用例](../../packages/api-server/tests/identity.mysql.integration.test.ts)核对首次提交与重复回执。真实部署另需用两台设备登录同一测试账号，跨一轮采样发送并阅读，核对日活只增一、消息按条、连接按设备、刷新后覆盖递增。
+
+---
+
+[文档索引](../index.md#运维) · [多个聊天节点共用业务库时，活跃统计怎么算](../load-balancing/README.md)

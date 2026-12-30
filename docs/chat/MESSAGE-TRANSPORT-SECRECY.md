@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "核对正文、摘要、引用和头像的设备封包与解包边界。"
+---
+
 # 消息与会话元数据的传输保密
 
 服务端在云聊模式下可以解密，但传输格式只允许是设备封包。会话摘要、引用快照、系统事件与头像都按同一条规则处理：服务端投影出站数据时逐设备封包，浏览器用同一把设备密钥打开。
@@ -56,3 +63,7 @@ flowchart TD
 | 媒体响应为密文 | 集成夹具断言 `application/octet-stream` 且解密后才得到 WebP |
 
 相关纪律见前置文档 `_audit/01-消息传输安全与保密边界.md`（维护者本机文档，不入库）。
+
+---
+
+[文档索引](../index.md#聊天) · [架构、部署与安全](../architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)

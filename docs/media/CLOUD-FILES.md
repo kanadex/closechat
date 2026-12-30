@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "了解附件去重、配额计算和个人文件页的操作范围。"
+---
+
 # 附件去重、个人云空间与文件页
 
 云聊服务端能解密。图片是当前唯一支持发送的附件，发送图片时以规范化后的 WebP 或[多帧 GIF](ANIMATED-IMAGES.md)大图为内容；未来按文件发送同一张图时应保留输入字节，不能复用图片转码步骤。预览、密文头和认证标签是派生成本，不进入个人用量。因此 5 GiB 个人限额不能代替桶或本地卷容量监控。
@@ -113,3 +120,7 @@ flowchart TD
 [正式页面](../../packages/frontend/src/pages/files.tsx)在 `/files`。`POST /media/files` 接受 `scope`、`conversationId`、`since`、`until` 和 `cursor`。时间范围左闭右开；按消息时间及媒体 ID 倒序，每页 40 条。`remove` 指向本人发送的媒体 ID，`auto` 为布尔值，两者互斥。响应 `data.packet` 由当前设备打开，筛选不改变总用量。下载仍须通过会话成员与消息受众检查，列表不含签名 URL。
 
 `pnpm run check:browser` 只验证[离线原型](../../dev/ui/files/index.html)与夹具契约。[隔离集成](../../packages/api-server/tests/identity.mysql.integration.test.ts)用合成历史容量测试超额拒绝和重试，不写入 5 GiB 文件。[正式浏览器夹具](../../packages/api-server/tests/chat.browser-fixture.ts)检查双端入口、封包、筛选、开关和权限。运行隔离服务之前不能将这些断言计为通过。
+
+---
+
+[文档索引](../index.md#媒体) · [媒体存储与配置](MEDIA-STORAGE-AND-CONFIGURATION.md)

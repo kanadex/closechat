@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "区分好友、用户名与云聊历史的搜索范围及可见性。"
+---
+
 # 云聊全局搜索
 
 ## 搜索域和产品边界
@@ -143,3 +150,7 @@ flowchart TD
 - 隔离集成以 [MySQL 用例](../../packages/api-server/tests/identity.mysql.integration.test.ts)核对批量转发、嵌套、计数、游标、个人删除与撤回。用[正式浏览器夹具](../../packages/api-server/tests/chat.browser-fixture.ts)检查网络封包、强调、远端定位、最近列表和两端布局。
 - 在[隔离夹具](../../scripts/test-local.mjs)中核对收件端。保持好友页打开，从另一个账号发送、重发、撤销，两个申请角标应依次由无变为 1、保持 1、再消失。无聊天未读时「消息」始终没有角标。设置测试进程的 `CLOSECHAT_TEST_SCREENSHOTS=requests` 后执行 `pnpm run test:local`，桌面接收、窄屏接收和桌面撤销截图分别写入 `.local/friend-requests-received.png`、`.local/friend-requests-mobile.png`、`.local/friend-requests-cancelled.png`。只在隔离环境执行，该命令默认使用 WSL 并重建专用测试库。
 - 人工验收在两个已登录设备上验证最近会话去重、清空和偏好重读。分别测试精确、间隔、非好友历史与空结果。记录浏览器、视口、复现步骤和请求 ID，不粘贴真实消息。
+
+---
+
+[文档索引](../index.md#聊天) · [本地历史与目录缓存](LOCAL-HISTORY.md)

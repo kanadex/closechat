@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { catalog, json, markdown, render, roadmap } from './catalog.mjs';
+import { buildIndex, updateIndex } from './index.mjs';
+import { checkLinks } from './links.mjs';
+
+const topic = 'docs/architecture/PROTOCOL.md';
+const old = 'docs/archive/guide.md';
+const page = (title, status = 'active', extra = '') =>
+  '---\nstatus: ' + status + '\nversion: 0.1.0\nstage: S0\nsummary: "范围 | 验收"\n' +
+  extra + '---\n\n# ' + title + '\n';
+const replacement = path => page('旧版', 'superseded', 'supersededBy: "' + path + '"\n');
+const fixture = () => ({
+  version: '0.1.0',
+  files: ['docs/plugin-development/README.md', 'docs/plugin-loader/README.md'],
+  pages: new Map([
+    ['docs/README.md', page('文档')], [roadmap, page('路线图')], [topic, page('接口')],
+    ['docs/plans/future.md', page('计划', 'planned', 'targetStage: S1\n')],
+    [old, replacement('../architecture/PROTOCOL.md')],
+  ]),
+});
+
+function sandbox(t) {
+  const root = mkdtempSync(join(tmpdir(), 'clct-docs-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('two outputs stay byte-identical across traversal order, CRLF and repeated builds', () => {
+  const input = fixture();
+  input.pages.set('docs/plugin-loader/ignored.md', '# outside the main catalog');
+  input.pages.set('docs/plugin-development/unrelated.md', 'no header');
+  const first = buildIndex(input);
+  const reversed = new Map([...input.pages].reverse().map(([k, v]) => [k, v.replaceAll('\n', '\r\n')]));
+  assert.deepEqual(first.outputs, buildIndex({ ...input, pages: reversed }).outputs);
+  assert.ok(first.outputs.get(markdown).includes('范围 \\| 验收'));
+  const index = JSON.parse(first.outputs.get(json));
+  assert.equal(index.stage, 'S0');
+  assert.equal(index.documents.length, 5);
+  assert.equal(index.documents.find(doc => doc.status === 'planned').targetStage, 'S1');
+  assert.equal(index.documents.at(-1).supersededBy, topic);
+  const pages = new Map([...input.pages, ...first.outputs]);
+  assert.deepEqual(buildIndex({ ...input, pages }).outdated, []);
+  pages.set(markdown, 'manual');
+  assert.deepEqual(buildIndex({ ...input, pages }).outdated, [markdown]);
+});
+
+test('unknown fields, false baselines and invalid lifecycle transitions fail', () => {
+  const input = fixture();
+  const valid = input.pages.get(topic);
+  for (const value of [
+    '# 无文首', valid.replace('status: active', 'status: draft'),
+    valid.replace('stage: S0', 'stage: S1'), valid.replace('0.1.0', '0.2.0'),
+    valid.replace('version: 0.1.0\n', ''), valid.replace('summary:', 'note:'),
+    valid.replace('summary:', 'summary: first\nsummary:'), page('归档', 'archived'),
+    page('现行', 'active', 'targetStage: S1\n'),
+  ]) {
+    input.pages.set(topic, value);
+    assert.throws(() => buildIndex(input), /PROTOCOL.md/);
+  }
+});
+
+test('successor paths must terminate at an active document without cycles', () => {
+  const { pages, version } = fixture();
+  pages.set(old, page('旧版', 'superseded'));
+  assert.throws(() => catalog(pages, version), /supersededBy/);
+  pages.set(old, replacement('gone.md'));
+  assert.throws(() => catalog(pages, version), /找不到替代页/);
+  pages.set(old, replacement('../plans/future.md'));
+  assert.throws(() => catalog(pages, version), /现行文档/);
+  pages.set(old, replacement('second.md'));
+  pages.set('docs/archive/second.md', replacement('guide.md'));
+  assert.throws(() => catalog(pages, version), /成环/);
+});
+
+test('release notes and legal texts retain their own version and date semantics', () => {
+  const { pages, version } = fixture();
+  const release = 'docs/changelogs/v0.1.0.md';
+  pages.set(release, '# CloseChat v0.1.0 (Soule)\n\n## 安装');
+  pages.set('docs/PRIVACY.md', '# 隐私政策\n\n更新于 2026 年 12 月 26 日');
+  const index = JSON.parse(render(catalog(pages, version)).get(json));
+  assert.equal(index.documents.find(doc => doc.path === release).version, version);
+  assert.equal(index.documents.find(doc => doc.path === 'docs/PRIVACY.md').stage, undefined);
+  pages.set(release, '# CloseChat v0.1.1 (Soule)');
+  assert.throws(() => catalog(pages, version), /版本不匹配/);
+});
+
+test('relative links use exact path case and headings, ignoring fenced and inline examples', () => {
+  const pages = new Map([[topic, '# 协议\n\n## 接口\n\n## 接口\n'], [roadmap,
+    '[第二处](PROTOCOL.md#接口-1)\n`[示例](missing.md)`\n~~~md\n[示例](missing.md)\n~~~']]);
+  assert.equal(checkLinks(pages, []), 1);
+  pages.set(roadmap, '[错误](protocol.md)');
+  assert.throws(() => checkLinks(pages, []), /大小写/);
+  pages.set(roadmap, '[错误](PROTOCOL.md#缺失)');
+  assert.throws(() => checkLinks(pages, []), /找不到标题/);
+});
+
+test('staged generation uses only the candidate snapshot and selects only derived files', t => {
+  const root = sandbox(t);
+  const input = fixture();
+  mkdirSync(join(root, 'docs/architecture'), { recursive: true });
+  writeFileSync(join(root, topic), page('尚未暂存'));
+  const selected = [];
+  const stage = files => selected.push(...files);
+  const result = updateIndex(root, input, { stage });
+  assert.equal(result.updated, 2);
+  assert.deepEqual(selected, [markdown, json]);
+  assert.doesNotMatch(readFileSync(join(root, markdown), 'utf8'), /尚未暂存/);
+  assert.equal(readFileSync(join(root, topic), 'utf8'), page('尚未暂存'));
+  for (const file of selected) input.pages.set(file, readFileSync(join(root, file), 'utf8'));
+  assert.equal(updateIndex(root, input, { stage }).updated, 0);
+  input.pages.set(topic, page('更新接口'));
+  writeFileSync(join(root, json), 'manual');
+  assert.throws(() => updateIndex(root, input, { stage }), /未暂存/);
+  assert.equal(readFileSync(join(root, markdown), 'utf8'), input.pages.get(markdown));
+  assert.equal(readFileSync(join(root, json), 'utf8'), 'manual');
+  assert.equal(selected.length, 2);
+});
+
+test('read-only checks report a missing or edited output without repairing it', t => {
+  const root = sandbox(t);
+  const input = fixture();
+  assert.throws(() => updateIndex(root, input, { check: true }), /不一致/);
+  input.pages.set(json, 'changed');
+  assert.throws(() => updateIndex(root, input, { check: true }), /doc-index.json/);
+  assert.throws(() => readFileSync(join(root, json)), { code: 'ENOENT' });
+});

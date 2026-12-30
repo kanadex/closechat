@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "查找聊天、设备、WebSocket 与管理进程的对外契约。"
+---
+
 # 后端接口
 
 聊天 API、WebSocket 与独立管理进程的对外契约集中在这一篇。路径常量来自 `packages/shared/src/endpoints.ts` 与 `packages/shared/src/admin.ts`，任何地方都不得手写字符串拼路径。
@@ -218,3 +225,7 @@ message.send ──▶ 校验封包 ──▶ 事务写入 ──▶ message.ack
 - [发件箱与上传队列](../chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)：客户端两段式发送。
 - [传输保密](../chat/MESSAGE-TRANSPORT-SECRECY.md)：封包投影与解包单点。
 - [管理面板](../operations/06-ADMIN-CONSOLE.md)：进程隔离与审计。
+
+---
+
+[文档索引](../index.md#架构) · [架构、部署与安全](01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)

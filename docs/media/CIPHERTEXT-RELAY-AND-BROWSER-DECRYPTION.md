@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "核对未配置 S3 或直连失败时的同源回退路径。"
+---
+
 # 密文中转与浏览器解密
 
 未配置 S3、启用 `relay` 或直连失败时，浏览器走同源中转。下载接口不提供明文 WebP 或 GIF。
@@ -26,3 +33,7 @@ node packages/api-server/src/media/rekey-cli.ts --apply
 ```
 
 前后端须同版，旧页面需刷新。没有新增数据库结构。
+
+---
+
+[文档索引](../index.md#媒体) · [S3 密文直连下载](S3-CIPHERTEXT-DIRECT-DOWNLOAD.md)

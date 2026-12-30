@@ -1,0 +1,526 @@
+{
+  "schemaVersion": 1,
+  "version": "0.1.0",
+  "stage": "S0",
+  "documents": [
+    {
+      "path": "docs/README.md",
+      "title": "CloseChat 文档",
+      "topic": "阅读指南",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按部署、开发、创作和维护任务选择阅读路径。"
+    },
+    {
+      "path": "docs/architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md",
+      "title": "01 架构、部署与安全",
+      "topic": "架构",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "四个包的职责、设备密钥边界与管理进程隔离。"
+    },
+    {
+      "path": "docs/architecture/04-ROADMAP-AND-STAGE-GATES.md",
+      "title": "04 项目路线图与阶段闸门",
+      "topic": "架构",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按 S0 核对已有证据，按阶段查范围、依赖和退出判据。"
+    },
+    {
+      "path": "docs/architecture/PROTOCOL.md",
+      "title": "后端接口",
+      "topic": "架构",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "查找聊天、设备、WebSocket 与管理进程的对外契约。"
+    },
+    {
+      "path": "docs/architecture/TIME-AND-TIME-ZONES.md",
+      "title": "时间与时区",
+      "topic": "架构",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "判断绝对时间、部署时区与浏览器本地日期各在何处换算。"
+    },
+    {
+      "path": "docs/architecture/identity-flows.md",
+      "title": "身份入口流程",
+      "topic": "架构",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "从注册、设备绑定到管理端初始化，按流程图追踪身份校验。"
+    },
+    {
+      "path": "docs/chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md",
+      "title": "02 私聊契约与验收",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "从身份、页面状态和收发失败场景核对私聊验收条件。"
+    },
+    {
+      "path": "docs/chat/BROWSER-MULTI-TAB-SESSION.md",
+      "title": "浏览器多标签会话与连接",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "浏览器标签页如何共享认证、连接与重连责任。"
+    },
+    {
+      "path": "docs/chat/DELIVERY-AND-UNREAD.md",
+      "title": "重连补漏与未读定位",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "断线后补齐缺失消息，恢复未读位置并同步已读进度。"
+    },
+    {
+      "path": "docs/chat/GLOBAL-SEARCH.md",
+      "title": "云聊全局搜索",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "区分好友、用户名与云聊历史的搜索范围及可见性。"
+    },
+    {
+      "path": "docs/chat/LOCAL-HISTORY.md",
+      "title": "本地历史与目录缓存",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "追踪历史快照、会话目录、缓存失效和升级过程。"
+    },
+    {
+      "path": "docs/chat/MESSAGE-CARDS-AND-FORWARDING.md",
+      "title": "消息卡片、多选与转发",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "消息来源、逐条与合并转发、嵌套记录及删除后的可见性。"
+    },
+    {
+      "path": "docs/chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md",
+      "title": "消息发件箱与上传队列",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "附件上传与消息提交如何分别排队、重试并恢复。"
+    },
+    {
+      "path": "docs/chat/MESSAGE-REACTIONS.md",
+      "title": "消息回应",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "回应的同步、气泡布局、动画素材和阅读位置验收。"
+    },
+    {
+      "path": "docs/chat/MESSAGE-TIMELINE.md",
+      "title": "消息时间线",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "对照会话序号、历史分页、定位和撤回的显示顺序。"
+    },
+    {
+      "path": "docs/chat/MESSAGE-TRANSPORT-SECRECY.md",
+      "title": "消息与会话元数据的传输保密",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "核对正文、摘要、引用和头像的设备封包与解包边界。"
+    },
+    {
+      "path": "docs/chat/TIME-LADDER-AND-TIMELINE-SEPARATORS.md",
+      "title": "时间轴分段与相对时间标签",
+      "topic": "聊天",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "日期分段与相对时间标签如何共用同一时间基准。"
+    },
+    {
+      "path": "docs/settings/CLCT-NOTICES.md",
+      "title": "Clct 服务通知与账号回执",
+      "topic": "设置",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "服务选项变化时，如何通知用户并同步账号回执。"
+    },
+    {
+      "path": "docs/settings/LOGIN-DEVICES.md",
+      "title": "登录设备与重连",
+      "topic": "设置",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "查询登录设备、处理退出通知和重连后的状态恢复。"
+    },
+    {
+      "path": "docs/settings/PROFILE-ACTIVITY.md",
+      "title": "个人主页的活动日历",
+      "topic": "设置",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按访问身份核对主页活动范围、日期选择与跨月加载。"
+    },
+    {
+      "path": "docs/settings/SETTINGS-AND-PERSONALIZATION.md",
+      "title": "设置、个性化与关于页面",
+      "topic": "设置",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "设置页面的范围、个性化选项和关于页面的验收依据。"
+    },
+    {
+      "path": "docs/ui/CHAT-LIST-RENDERING.md",
+      "title": "聊天列表渲染与输入响应",
+      "topic": "界面",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "聊天长列表如何测量、复用和恢复可见消息的位置。"
+    },
+    {
+      "path": "docs/ui/DESKTOP-COMPOSER-AND-MOBILE-MESSAGE-ACTIONS.md",
+      "title": "桌面发送底栏与移动消息操作",
+      "topic": "界面",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "对照桌面发送栏和移动端消息菜单、键盘及可见区域。"
+    },
+    {
+      "path": "docs/ui/FEEDBACK-AND-ERROR-DISPLAY.md",
+      "title": "用户反馈与错误展示",
+      "topic": "界面",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "选择提示、原位反馈或确认对话框，保留可恢复的操作。"
+    },
+    {
+      "path": "docs/ui/MESSAGE-SELECTION.md",
+      "title": "消息多选与操作栏",
+      "topic": "界面",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "核对批量选择、工具栏和退出多选时的交互边界。"
+    },
+    {
+      "path": "docs/media/ANIMATED-IMAGES.md",
+      "title": "动态图片、预览与按需下载",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "多帧 GIF 的预览、原图下载与重复发送。"
+    },
+    {
+      "path": "docs/media/CIPHERTEXT-RELAY-AND-BROWSER-DECRYPTION.md",
+      "title": "密文中转与浏览器解密",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "核对未配置 S3 或直连失败时的同源回退路径。"
+    },
+    {
+      "path": "docs/media/CLOUD-FILES.md",
+      "title": "附件去重、个人云空间与文件页",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "了解附件去重、配额计算和个人文件页的操作范围。"
+    },
+    {
+      "path": "docs/media/ENCRYPTED-MEDIA-CACHE.md",
+      "title": "加密媒体持久缓存",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "本地媒体密文、并发读取、清理和缓存升级的边界。"
+    },
+    {
+      "path": "docs/media/IMMUTABLE-ORIGINS.md",
+      "title": "内置媒体的加密回源",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "内置资源如何按内容寻址、按需写桶并复用设备缓存。"
+    },
+    {
+      "path": "docs/media/MEDIA-PREVIEW-LAYOUT.md",
+      "title": "媒体预览布局",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "在图片加载前确定布局，处理极端宽高比与预览裁切。"
+    },
+    {
+      "path": "docs/media/MEDIA-STORAGE-AND-CONFIGURATION.md",
+      "title": "媒体存储与配置",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "选择存储后端，核对变体、配置变更和旧对象读取。"
+    },
+    {
+      "path": "docs/media/S3-CIPHERTEXT-DIRECT-DOWNLOAD.md",
+      "title": "S3 密文直连下载",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "私有桶的临时读取授权、密文交付和直连失败处理。"
+    },
+    {
+      "path": "docs/media/STICKER-PACKS.md",
+      "title": "动画贴纸的构建、分发与消息",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "从源包构建、安装到发送，追踪贴纸资源与播放生命周期。"
+    },
+    {
+      "path": "docs/media/STICKERS.md",
+      "title": "表情库",
+      "topic": "媒体",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "输入面板 GIF 页的收藏、配额与媒体生命周期。"
+    },
+    {
+      "path": "docs/stickers/AUTHORING.md",
+      "title": "从第一张贴纸开始",
+      "topic": "贴纸制作",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "创建贴纸工程，预览、构建并排查首个贴纸包。"
+    },
+    {
+      "path": "docs/stickers/FORMAT.md",
+      "title": "贴纸源工程与分发格式",
+      "topic": "贴纸制作",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "了解清单、素材约束、包格式和兼容性检查。"
+    },
+    {
+      "path": "docs/stickers/REACTIONS.md",
+      "title": "回应环绕与中心动画",
+      "topic": "贴纸制作",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "制作中心与环绕素材，核对回退行为和播放时序。"
+    },
+    {
+      "path": "docs/operations/03-POWERSHELL-AND-CI.md",
+      "title": "03 PowerShell 与 CI",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "配置开发环境，选择本地检查、隔离集成与归档验证命令。"
+    },
+    {
+      "path": "docs/operations/05-DATABASE-OPERATIONS.md",
+      "title": "数据库结构与运维",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按角色核对数据库结构、增量计划、阻断原因与恢复条件。"
+    },
+    {
+      "path": "docs/operations/06-ADMIN-CONSOLE.md",
+      "title": "06 管理面板",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "管理端初始化、权限、审计和故障恢复。"
+    },
+    {
+      "path": "docs/operations/07-UBUNTU-DEPLOYMENT.md",
+      "title": "07 在 Ubuntu 部署 CloseChat",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "使用 Linux 预编译归档完成首次安装、升级和恢复。"
+    },
+    {
+      "path": "docs/operations/ADMIN-CONSOLE-IMPROVEMENTS.md",
+      "title": "管理端界面对照与改进清单",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "按页面和任务复核管理端的布局、操作反馈与权限边界。"
+    },
+    {
+      "path": "docs/operations/ADMIN-LISTS.md",
+      "title": "管理端的列表、筛选与任务切换",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "核对管理端的筛选、列宽、分页、选人和任务切换。"
+    },
+    {
+      "path": "docs/operations/CONFIGURATION-SCHEMA.md",
+      "title": "配置真源与模板生成",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "从配置声明追踪环境变量模板与实际读取位置。"
+    },
+    {
+      "path": "docs/operations/CONSOLE-CONFIGURATION.md",
+      "title": "管理端配置、文件发布与媒体热更新",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "预览配置差异，判断何时热更新、何时需要重启。"
+    },
+    {
+      "path": "docs/operations/DEPLOYMENT-ACTIVITY.md",
+      "title": "本实例的活跃统计与运行监测",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "解读仪表盘、活跃趋势和缺测数据的统计口径。"
+    },
+    {
+      "path": "docs/operations/RELEASING.md",
+      "title": "CloseChat 发行流程",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "核对版本、代号、发行说明、归档校验与恢复流程。"
+    },
+    {
+      "path": "docs/operations/SENTRY.md",
+      "title": "Sentry 配置与故障诊断",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "排查遥测配置、数据发送范围和故障报告。"
+    },
+    {
+      "path": "docs/load-balancing/README.md",
+      "title": "多个聊天节点共用业务库时，活跃统计怎么算",
+      "topic": "负载均衡",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "处理多个 Redis 节点的统计去重、历史补算与故障恢复。"
+    },
+    {
+      "path": "docs/PRIVACY.md",
+      "title": "CloseChat 隐私政策",
+      "topic": "参考",
+      "status": "active",
+      "summary": "更新于 2026 年 12 月 26 日"
+    },
+    {
+      "path": "docs/TERMS.md",
+      "title": "CloseChat 软件使用协议",
+      "topic": "参考",
+      "status": "active",
+      "summary": "更新于 2026 年 12 月 26 日"
+    },
+    {
+      "path": "docs/reference/DOCUMENTATION.md",
+      "title": "文档维护指南",
+      "topic": "参考",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "选择文档位置，标明适用范围，生成和检查主仓索引。"
+    },
+    {
+      "path": "docs/plans/COMMUNITY-RELEASE.md",
+      "title": "CloseChat 社区发布与验收",
+      "topic": "计划",
+      "status": "planned",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "区分已有预编译归档和原生安装、容器部署的交付条件。"
+    },
+    {
+      "path": "docs/plans/PACKAGING-AND-CLI.md",
+      "title": "打包分发与命令行",
+      "topic": "计划",
+      "status": "planned",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "规划全局命令与安装器，区分当前仓库命令和后续入口。",
+      "targetStage": "S1"
+    },
+    {
+      "path": "docs/plans/PRIMARY-DEVICE.md",
+      "title": "主设备绑定计划",
+      "topic": "计划",
+      "status": "planned",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "绑定、换绑与恢复所需的独立验证条件，当前尚未开放。"
+    },
+    {
+      "path": "docs/changelogs/v0.1.0.md",
+      "title": "CloseChat v0.1.0 (Soule)",
+      "topic": "发行说明",
+      "status": "record",
+      "version": "0.1.0",
+      "summary": "本版内容与升级说明"
+    },
+    {
+      "path": "docs/archive/operations/ADMIN-CONSOLE-IMPROVEMENTS.md",
+      "title": "管理端界面对照与改进清单",
+      "topic": "历史归档",
+      "status": "superseded",
+      "version": "0.1.0",
+      "stage": "S0",
+      "summary": "初次评估、改进顺序和前一阶段的验收记录。",
+      "supersededBy": "docs/operations/ADMIN-CONSOLE-IMPROVEMENTS.md"
+    }
+  ]
+}

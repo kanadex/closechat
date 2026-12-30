@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "从配置声明追踪环境变量模板与实际读取位置。"
+---
+
 # 配置真源与模板生成
 
 环境变量有三类读者：跑开发机的维护者、按文档部署的运维、以及启动时自动补齐缺失键的进程。过去这三者各拿一份文本，注释、默认值与区段标题迟早会互相不一致。现在它们读同一份声明。
@@ -137,3 +144,7 @@ CLOSECHAT_PUBLIC_ORIGINS=self
 | 注释随键进入 `.env` | 同一用例断言注释行出现在追加结果里 |
 | 注释键不重复追加 | 同一用例断言注释键只出现一次 |
 | `self` 等于主入口 | `tests/s0/listener.test.ts`「origin lists keep the canonical entry」 |
+
+---
+
+[文档索引](../index.md#运维) · [管理端配置、文件发布与媒体热更新](CONSOLE-CONFIGURATION.md)

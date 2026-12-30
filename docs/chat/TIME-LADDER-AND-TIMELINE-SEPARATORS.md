@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "日期分段与相对时间标签如何共用同一时间基准。"
+---
+
 # 时间轴分段与相对时间标签
 
 聊天里只要出现时间，就有两个不同的问题：**这条消息属于哪一天**（决定分段）和**这一行该显示什么**（决定标签）。两件事共用一份日历规则，实现只有一处：`packages/shared/src/time-format.ts`。
@@ -118,3 +125,7 @@
 - 在服务端按某个固定偏移生成日期标签。
 - 用 `24 * 60 * 60 * 1000` 相减判断「昨天」。
 - 在前端另写一套日历规则；日历规则只有 `packages/shared/src/time-format.ts` 一处。
+
+---
+
+[文档索引](../index.md#聊天) · [时间与时区](../architecture/TIME-AND-TIME-ZONES.md)

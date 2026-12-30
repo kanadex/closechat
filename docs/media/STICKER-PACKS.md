@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "从源包构建、安装到发送，追踪贴纸资源与播放生命周期。"
+---
+
 # 动画贴纸的构建、分发与消息
 
 发送栏和回应栏共用[已安装目录和包切换栏](../../packages/frontend/src/pages/pack-grid.tsx)。先按包 ID 建立索引，再按安装顺序选取，未选中的包只用目录中的封面。横向滚动条保留整份目录的宽度，只为可见范围、两侧少量相邻项和仍持有焦点的按钮创建控件。重开时把当前选中的包移回可见范围。包数量不决定同时创建的播放器数量。
@@ -178,3 +185,7 @@ pnpm run db:check
 | 已安装的包在新版缺失 | 恢复该包 ID 对应的归档并更新索引，或从设置中移除。旧聊天记录通过自己的媒体记录读取 |
 
 验证使用 `pnpm run check` 和 `pnpm run test:local`。离线覆盖[归档与配额](../../tests/s0/media.test.ts)、[范围、待发投影及重试](../../tests/s0/outbox.test.ts)。隔离集成见[真实存储和权限](../../packages/api-server/tests/identity.mysql.integration.test.ts)与[浏览器发送、回滚列表和归档恢复](../../packages/api-server/tests/chat.browser-fixture.ts)。真机验收应检查慢网下发送中的图文顺序、贴纸首帧、滚动返回、消息锁临时查看过期、移除后的历史可读性和同账号另一台设备的同步。
+
+---
+
+[文档索引](../index.md#媒体) · [从第一张贴纸开始](../stickers/AUTHORING.md)

@@ -1,6 +1,14 @@
+---
+status: planned
+version: 0.1.0
+stage: S0
+targetStage: S1
+summary: "规划全局命令与安装器，区分当前仓库命令和后续入口。"
+---
+
 # 打包分发与命令行
 
-> 状态：计划（S1）。当前已有源码脚本和带运维命令的预编译归档。下文的全局 `closechat` 命令尚未发布。交付顺序与恢复要求见[社区发布与验收](COMMUNITY-RELEASE.md)。
+> 本文以 S1 为目标。当前已有源码脚本和带运维命令的预编译归档。下文的全局 `closechat` 命令尚未发布。交付顺序与恢复要求见[社区发布与验收](COMMUNITY-RELEASE.md)。
 
 ## 1 目标与非目标
 
@@ -68,6 +76,7 @@ closechat init
 | `pnpm run env:example` | 现有归档和仓库均提供，全局 CLI 暂不另设模板生成命令 |
 | `pnpm run check:workspace` | `closechat env check` |
 | `pnpm run secrets:init` | `closechat secrets init` |
+| `pnpm run docs:index`、`pnpm run docs:check` | 预留 `closechat docs index` 与 `closechat docs check`，仅在源码工作区调用同一生成器 |
 | `pnpm run dev` / `dev:build` | 仅仓库使用 |
 | `node packages/api-server/dist/server.js` | `closechat run serve` |
 | `pnpm run db:plan`、`db:check`、`db:sync` | `closechat db plan`、`closechat db check`、`closechat db sync` |
@@ -104,3 +113,7 @@ CI 需要一条“装包 → `init` → `run serve --check`”的黑盒任务，
 ## 9 判据
 
 本页只描述方向，不构成已实现声明。进入 S1 之前，仓库内命令仍以 [PowerShell 与 CI](../operations/03-POWERSHELL-AND-CI.md) 为准；任何命令面改动必须在 `STATUS.md` 写明实现了哪几条、验证到哪一步。
+
+---
+
+[文档索引](../index.md#计划) · [CloseChat 社区发布与验收](COMMUNITY-RELEASE.md)

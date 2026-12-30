@@ -1,0 +1,4 @@
+interface:
+  display_name: "CloseChat 文档维护"
+  short_description: "整理主仓文档的状态、版本、专题导航、历史归档和自动索引"
+  default_prompt: "使用 $clct-docs 整理 CloseChat 主仓文档，核对版本和阶段，重建索引并复核原文与链接。"

@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "制作中心与环绕素材，核对回退行为和播放时序。"
+---
+
 # 回应环绕与中心动画
 
 Telegram 在 [availableReaction](https://core.telegram.org/constructor/availableReaction) 中把点击已有回应的中心图形与环绕特效称为 `center_icon`、`around_animation`。首次激活另有 `activate_animation` 和 `effect_animation`。通用特效见 [Message reactions](https://core.telegram.org/api/reactions)。这里采用「回应环绕动画」一词，简称「环绕」。以下格式与时钟是本 SDK 的实现约定。
@@ -66,3 +73,7 @@ function sample(t) {
 接入端可用 `readArchive(bytes)` 的 `assets`。按 `item.id` 取条目，中心用 `asset.center`，已回退到原片。外圈用 `asset.around`，格式 2 已回退到包内通用。格式 1 若无环绕可用宿主通用资源。是否有专属可直接检查 `item.around`。CloseChat 在目录中提供中心与环绕的资源引用，播放时沿用贴纸的设备授权和媒体缓存。其他宿主可使用自己的加载器。用户快速切换时取消上一条轨道对界面的写入。
 
 主仓库的 `tests/s0/sticker-kit.test.ts` 使用临时工程核对格式兼容、轨道回退、摘要与定格范围。`scripts/check-sticker-kit.mjs` 在浏览器中验证放映室、修改后恢复与离线回读。独立工具包的使用者可以用同一作品分别构建和离线打开，核对主片、中心、环绕和最终停姿。
+
+---
+
+[从第一张贴纸开始](AUTHORING.md) · [贴纸源工程与分发格式](FORMAT.md)

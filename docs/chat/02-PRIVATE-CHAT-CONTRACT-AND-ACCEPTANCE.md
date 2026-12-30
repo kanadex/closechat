@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "从身份、页面状态和收发失败场景核对私聊验收条件。"
+---
+
 # 02 私聊契约与验收
 
 HTTP 用版本化路径与 { code, message, data }；code=0 成功。HTTP 状态、业务错误码、字段错误、分页游标和客户端动作各有稳定契约。注册邀请码在事务内检查次数、过期及消耗；登录错误不区分账户是否存在。浏览器登录成功后刷新令牌写入 HttpOnly、SameSite=Strict、Path=/api/v1/auth 的 cookie，响应只返回短效 access token；刷新轮换 cookie，复用旧令牌撤销整个会话。好友与会话列表有不同 HTTP 资源、store 和组件，不互相过滤生成。HTTP 历史、列表摘要用设备安全上下文封装；代理、日志和浏览器持久缓存不留正文。
@@ -72,3 +79,7 @@ message.send -> 验设备密文和会话权限
 4. 可靠性与发布：双账号三设备跨连接，断线掉线期间写入、补偿分页及 ACK 后队列清除、新设备历史、未读同步；注入提交后进程退出、Redis 中断和代理断连，验证不丢安全闸门与消息；分别构建四包，空机安装及升级/恢复验证。
 
 以上不勾选，直至有对应测试日志。群聊、通用文件附件、语音视频、编辑、对方回执、设备管理 UI、路径映射和 Secret Chat/E2EE 留在后续阶段。个人删除、还原和转发见[消息卡片与转发](MESSAGE-CARDS-AND-FORWARDING.md)。图片、图文、引用和撤回的新增契约见 [消息时间线](MESSAGE-TIMELINE.md)。
+
+---
+
+[文档索引](../index.md#聊天) · [后端接口](../architecture/PROTOCOL.md)

@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "判断绝对时间、部署时区与浏览器本地日期各在何处换算。"
+---
+
 # 时间与时区
 
 聊天消息、会话摘要、好友请求、资料加入时间和管理端的事件时间都以 Unix epoch 毫秒表示。前端只把这个绝对时刻交给浏览器的实际时区格式化；服务端不计算显示时区，也不维护固定 +8。
@@ -26,3 +33,7 @@
 tests/s0/time.test.ts 用同一瞬间检查 UTC、Asia/Shanghai、America/New_York 和 Europe/Berlin 的显示，并检查无效时区退回浏览器时钟。数据库检查使用 UNIX_TIMESTAMP 别名，不依赖本机操作系统时区。
 
 Redis 在线状态是软信号：状态查询失败只显示未知，不阻断会话历史。
+
+---
+
+[文档索引](../index.md#架构) · [时间轴分段与相对时间标签](../chat/TIME-LADDER-AND-TIMELINE-SEPARATORS.md)

@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "回应的同步、气泡布局、动画素材和阅读位置验收。"
+---
+
 # 消息回应
 
 回应把一个已安装的动画贴纸关联到一条可见的云聊消息。它没有独立的时间线位置。点按同一选择取消，选择其他贴纸替换自己的选择。每个账号在同一目标上同时保留一种选择，其他成员可选择相同或不同的贴纸。服务端持有解包所需的密钥，当前没有端到端加密保证。
@@ -117,3 +124,7 @@ sequenceDiagram
 | 回显与动画 | 选择、重复推送、离屏与滚回、失败恢复。正文保持原节点且渲染探针不增加 | [双引擎离线夹具](../../scripts/check-browser-fixture.mjs)、[双账号真实服务](../../packages/api-server/tests/chat.browser-fixture.ts) |
 
 在仓库根目录执行 `pnpm run check`。排查回应可单独运行 `node scripts/check-browser-fixture.mjs --reactions-only`。需要实物归档时，在构建贴纸后执行 `node scripts/check-browser-fixture.mjs --built-pack`。该步骤在 CI 中直接读取本轮归档，检查多行播放、折叠重开时封面节点复用、主线程与专用线程的边界。真实服务走隔离的 `pnpm run test:local` 或 CI 的 `pnpm run test:integration`。手工复核 320、600 和 960 像素、深浅主题、系统减少动态效果、长气泡、滚动中的徽标以及移动端键盘交接。自动化通过无法替代维护者对动画连贯性和真机触感的判断。
+
+---
+
+[文档索引](../index.md#聊天) · [动画贴纸的构建、分发与消息](../media/STICKER-PACKS.md)

@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "按角色核对数据库结构、增量计划、阻断原因与恢复条件。"
+---
+
 # 数据库结构与运维
 
 CloseChat 的运行时使用 MySQL。表结构由 [schema.ts](../../packages/api-server/src/schema.ts) 声明，连接由 [database.ts](../../packages/api-server/src/database.ts) 解析。业务、密钥和审计是三个逻辑角色。先选部署布局，再为每个实际使用的连接配置主机、端口、库名与身份。
@@ -147,3 +154,7 @@ flowchart TD
 管理面板的同步接口只执行根据已安装清单重新计算的加法计划，要求 `plugin.schema.apply` 一次性动作票据并记录 `plugin.schema` 审计；它没有执行任意 SQL、修改核心表或删表的入口。安装、启停、升级和卸载不触发结构同步，卸载也不删除数据表。`plugin_migrations` 只记每个插件最近一次应用的结构摘要与时间，不是任意迁移脚本历史。参见[保护数据与操作次序](../plugin-loader/PROTECTION.md)。
 
 外部插件安装包目录位于部署根的 `.local/plugins/store/<插件 ID>/<版本>/`，与数据库分开备份；管理进程和聊天进程必须看到同一份目录。注册表 JSON 不保存可执行程序，包丢失会使对应插件读取失败并显示固定错误，不会退回数据库副本。迁移、备份或换机时要把该目录与数据库一起带走；卸载保留插件数据表与插件私有状态，只清理不再引用的包目录。
+
+---
+
+[文档索引](../index.md#运维) · [配置真源与模板生成](CONFIGURATION-SCHEMA.md)

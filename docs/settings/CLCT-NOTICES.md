@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "服务选项变化时，如何通知用户并同步账号回执。"
+---
+
 # Clct 服务通知与账号回执
 
 新增一个默认开启的搜索选项时，升级当晚可能只有几位用户在线。搜索服务必须立即给出一致的结果，打开聊天面板的人也应有机会了解变化、关闭选项。这里有两个不同的事实。**设置决定此刻的行为，回执记录用户已处理哪一版说明。** 在设备本地记一个“弹过了”的布尔值，无法覆盖换机、清缓存、同时登录或通知改版。
@@ -108,3 +115,7 @@ sequenceDiagram
 4. 测试入口为[离线契约](../../tests/s0/social.test.ts)、[共享业务库](../../packages/api-server/tests/identity.mysql.integration.test.ts)和[正式聊天夹具](../../packages/api-server/tests/chat.browser-fixture.ts)。跨实例节点只有共用通知通道才保证实时扇出，分离 Redis 时重新连接可读取已提交事实。
 
 Telegram 公开了[查询条款更新](https://core.telegram.org/method/help.getTermsOfServiceUpdate)和[接受指定条款](https://core.telegram.org/method/help.acceptTermsOfService)两个方法。可借鉴的是版本化的检查与独立回执。它没有替本站决定默认值或告知义务。[生日更新接口](https://core.telegram.org/method/account.updateBirthday)也无法证明其数据库采用哪种静态加密。
+
+---
+
+[文档索引](../index.md#设置) · [个人主页的活动日历](PROFILE-ACTIVITY.md)

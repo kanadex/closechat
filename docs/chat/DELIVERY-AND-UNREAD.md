@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "断线后补齐缺失消息，恢复未读位置并同步已读进度。"
+---
+
 # 重连补漏与未读定位
 
 适用于私聊、浏览器共享连接和后续原生客户端。帧定义见[协议表](../architecture/PROTOCOL.md)和[共享类型](../../packages/shared/src/protocol.ts)。历史、会话摘要、引用及保护状态沿用设备封包。服务端持有设备密钥，可以解密云聊。
@@ -92,3 +99,7 @@ sequenceDiagram
 - `pnpm run test` 覆盖[十万条设备积压、过期确认、批量转发、可见行及旧端兼容](../../packages/ws-server/tests/gateway.test.ts)和[结构兼容](../../packages/api-server/tests/schema.test.ts)。
 - `pnpm run check:browser` 在[浏览器夹具](../../scripts/check-browser-fixture.mjs)中检查手动滚动、跨页跳转、两端计数、批量投递及贴底恢复。断开 WS 的用例验证 39 条旧格式来信。跨页用例从第 103 条增加到第 354 条，分别延迟历史与回执，检查请求次数、旧页位置、原按钮样式和消失时机。要求 WebKit 时设置 `CLOSECHAT_BROWSER_REQUIRE_WEBKIT=1`。
 - `pnpm run test:local -- --skip-offline` 仅限[隔离夹具](../../scripts/test-local.mjs)，验证真实 SQL、投递范围、无实时推送的 39 条来信、累计读位与角标。禁止用夹具写读位代替浏览器回执。全量发布判据见[项目入口](../../README.md)。
+
+---
+
+[文档索引](../index.md#聊天) · [消息时间线](MESSAGE-TIMELINE.md)

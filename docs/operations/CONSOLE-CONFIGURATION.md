@@ -1,3 +1,10 @@
+---
+status: active
+version: 0.1.0
+stage: S0
+summary: "预览配置差异，判断何时热更新、何时需要重启。"
+---
+
 # 管理端配置、文件发布与媒体热更新
 
 ## 一、谁维护什么
@@ -128,3 +135,7 @@ $preview.diff | Format-Table kind, line, text
 - `tests/s0/service.test.ts` 验证权限、目标绑定、测试窗口隔离、探测超时和审计积压。`tests/s0/http.test.ts` 经回环管理应用完成认证、预览、替换、发布和回读，验证响应与审计不含新旧凭据。
 - `scripts/check-browser-fixture.mjs` 在隔离目录核对文件差异与实际落盘，并覆盖跨页草稿、恢复文本、确认、撤销和窄屏。夹具拦截 API，不能代替 HTTP 契约或真实服务验证。
 - `pnpm run check` 是源码离线门禁。安装包校验和隔离 MySQL、Redis、对象存储及双端验收需分别检查对应任务。未经执行的项目记录为未验证。
+
+---
+
+[文档索引](../index.md#运维) · [配置真源与模板生成](CONFIGURATION-SCHEMA.md)
