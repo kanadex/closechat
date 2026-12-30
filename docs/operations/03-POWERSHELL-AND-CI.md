@@ -1,11 +1,15 @@
----
+<!--
 status: active
 version: 0.1.0
 stage: S0
 summary: "配置开发环境，选择本地检查、隔离集成与归档验证命令。"
----
+-->
 
 # 03 PowerShell 与 CI
+
+> **现行** · `0.1.0` · S0
+>
+> 从源码根运行检查时，文档校验排在贴纸构建之前。解压发布包后，请改用归档提供的运维入口。
 
 ## 环境
 
@@ -26,15 +30,19 @@ pnpm install --frozen-lockfile
 
 ## 命令
 
-文档索引由独立的 CI 步骤检查。运行 `pnpm run docs:check` 只读核对，运行 `pnpm run docs:index` 重建。提交前如何自动生成及处理部分暂存，见[文档维护指南](../reference/DOCUMENTATION.md)。
+2026-12-31，增加文档生成和只读检查两个入口（`6731841`）。编辑正文后可以先做只读检查，只有派生内容变化时才需重建。
 
-发布门禁 `pnpm run check` 依次检查插件、环境模板、工作区、三个包的类型、离线测试和浏览器夹具。真实数据库与浏览器业务链由 `pnpm run check:release` 或 CI 的 integration 任务执行，后者依赖 check 与 frontend 两个任务同时通过。
+主仓发布门禁 `pnpm run check` 首先执行 `pnpm run docs:check`，只读核对索引并运行文档测试。失败时门禁在贴纸构建前停止。只改文档时可单独运行 `pnpm run docs:check`。如索引过期，运行 `pnpm run docs:index` 重建并核对差异。提交前如何自动生成及处理部分暂存，见[文档维护指南](../reference/DOCUMENTATION.md)。
+
+文档检查通过后，门禁依次构建贴纸、检查插件、环境模板、工作区和三个包的类型，再运行离线测试和浏览器夹具。真实数据库与浏览器业务链由 `pnpm run check:release` 或 CI 的 integration 任务执行，后者依赖 check 与 frontend 两个任务同时通过。
 
 ```powershell
 # ---- 测试 ----
 pnpm run test                 # 只跑全部离线测试（不连数据库、不开浏览器）
 pnpm run typecheck            # api-server + ws-server + frontend 的无输出类型检查
-pnpm run check                # 发布门禁：环境契约 + typecheck + 全部离线测试 + 浏览器夹具契约
+pnpm run docs:check           # 只读核对文档索引、站内链接并运行文档测试
+pnpm run docs:index           # 重建 Markdown 和 JSON 索引
+pnpm run check                # 发布门禁，从文档检查到浏览器夹具契约
 pnpm run check:server         # 服务端发布门禁：委托 check:api 与 check:ws
 pnpm run check:api            # API 服务端类型与测试
 pnpm run check:ws             # WebSocket 服务端类型与测试
@@ -132,7 +140,11 @@ Invoke-WebRequest http://127.0.0.1:17883/health/live
 
 ## 构建与发布包
 
-CI 在 `.github/workflows/ci.yml`，只有三个任务：`check` 安装 Chromium 和 WebKit 后跑发布门禁，`frontend` 做双入口与后端构建并上传产物，`integration` 依赖两者，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`package.yml` 验证平台归档，`release.yml` 校验标签后复用 CI，重新打包并验证三个平台的归档，生成[发行草稿](RELEASING.md)。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`：前者跑 3 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，共 6 个构建；`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
+2026-12-06，将持续检查、平台打包和发布拆成三条工作流（`3fb1614`）。排查一份归档时，从构建该平台的任务查起，发行任务负责汇总对应版本。
+
+CI 在 `.github/workflows/ci.yml`。`check` 安装 Chromium 和 WebKit 后运行主仓的 `pnpm run check`，每次工作流只在这里检查一次文档。`frontend` 做双入口与后端构建并上传产物，`integration` 依赖这两个任务，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`stickers` 单独验证贴纸制作套件和各个贴纸包。
+
+`package.yml` 验证平台归档，`release.yml` 校验标签后复用 CI，重新打包并验证三个平台的归档，生成[发行草稿](RELEASING.md)。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`，前者跑 4 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务。`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
 
 本地构建：
 
@@ -323,7 +335,7 @@ node scripts/check-browser-fixture.mjs
 
 ## 独立插件与开发入口
 
-`pnpm run check` 先独立编译插件，回读目录中的包校验摘要并执行插件工程测试。工作流还单独导出三个工程到运行器临时目录，逐个安装、类型检查、编译和执行测试，防止工作区依赖遮住发布缺项。独立源码制品和编译后的安装包用途见[发版与验收](../plugin-development/RELEASE.md)。
+`pnpm run check` 在插件检查阶段独立编译插件，回读目录中的包校验摘要并执行插件工程测试。工作流还把三个导出的插件工程和一个新建的示例工程放到运行器临时目录，逐个安装、类型检查、编译和执行测试，防止工作区依赖遮住发布缺项。这些工程各自的 `pnpm run check` 不会调用主仓文档检查。独立源码制品和编译后的安装包用途见[发版与验收](../plugin-development/RELEASE.md)。
 
 插件专项测试还覆盖 `ui.shortcut.v1` 的清单约束、`scan` 命令字段、消息锁规则匹配与历史扫描逻辑、插件日志表计划和 SQLite 结构计划。`build:server` 检查 QuickJS 隔离运行时只进入聊天服务打包，管理端与 CLI 包不得携带，避免生产 `--prod` 安装缺少动态依赖或扩大管理面。隔离集成在真实 MySQL 上验证目录变更、共享日志、历史扫描、搜索与投影；浏览器夹具在独立实例上验证插件安装、调色板 QuickJS 执行、消息菜单快捷入口打开工具页并运行，以及聊天日志隔离。
 

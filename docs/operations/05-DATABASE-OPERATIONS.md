@@ -1,11 +1,15 @@
----
+<!--
 status: active
 version: 0.1.0
 stage: S0
 summary: "按角色核对数据库结构、增量计划、阻断原因与恢复条件。"
----
+-->
 
 # 数据库结构与运维
+
+> **现行** · `0.1.0` · S0
+>
+> 升级前先读结构同步计划，逐项确认受影响的库和权限。管理面板从 2026-12-28 起提供同步入口（`3cc55e4`），适用范围限于下文列出的业务扩展表。
 
 CloseChat 的运行时使用 MySQL。表结构由 [schema.ts](../../packages/api-server/src/schema.ts) 声明，连接由 [database.ts](../../packages/api-server/src/database.ts) 解析。业务、密钥和审计是三个逻辑角色。先选部署布局，再为每个实际使用的连接配置主机、端口、库名与身份。
 

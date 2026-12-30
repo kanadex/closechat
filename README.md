@@ -102,9 +102,9 @@ pnpm run dev:frontend -- --target=<已有服务器>   # 仅前端：本地页面
 pnpm run admin:reset-mfa -- <用户名>
 pnpm run admin:reset-mfa -- <用户名> --confirm
 
-pnpm run docs:index	         # 重建索引
-pnpm run docs:check	         # 索引的只读检查与自动化测试
-pnpm run docs:hooks	         # 启用提交 commit 前的自动索引生成
+pnpm run docs:index	          # 重建索引
+pnpm run docs:check	          # 索引的只读检查与自动化测试
+pnpm run docs:hooks	          # 启用提交 commit 前的自动索引生成
 ```
 
 CI 的 integration job 使用隔离 MySQL、Redis、MinIO 和 Chromium，执行真实浏览器业务链。集成只接受 `127.0.0.1` 上的 `closechat_test`、`closechat_keys_test`、`closechat_audit_test` 与 Redis 数据库 15；测试在连接前拒绝其他主机或库名。`test:local` 会在指定 WSL 发行版重建这些专用测试库，不读取或修改 `.env`，也不连接开发实例使用的数据库。

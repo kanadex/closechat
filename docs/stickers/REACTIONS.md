@@ -1,11 +1,15 @@
----
+<!--
 status: active
 version: 0.1.0
 stage: S0
 summary: "制作中心与环绕素材，核对回退行为和播放时序。"
----
+-->
 
 # 回应环绕与中心动画
+
+> **现行** · `0.1.0` · S0
+>
+> 制作时可以单独看中心动作何时结束，再叠加环绕素材。2026-12-30 加入的轨道预览（`88e7365`）只负责展示素材，消息里触发回应和同步计数由宿主处理。
 
 Telegram 在 [availableReaction](https://core.telegram.org/constructor/availableReaction) 中把点击已有回应的中心图形与环绕特效称为 `center_icon`、`around_animation`。首次激活另有 `activate_animation` 和 `effect_animation`。通用特效见 [Message reactions](https://core.telegram.org/api/reactions)。这里采用「回应环绕动画」一词，简称「环绕」。以下格式与时钟是本 SDK 的实现约定。
 

@@ -20,10 +20,10 @@ export function isSource(file) {
   return /^docs\/(?!plugin-development\/|plugin-loader\/).+\.md$/u.test(file) && file !== markdown;
 }
 
-// A flat YAML mapping. Scalars are plain identifiers or JSON-quoted strings.
+// Keep the flat YAML mapping out of GitHub's rendered page header.
 function frontmatter(file, text) {
-  const block = /^---\n([\s\S]+?)\n---\n+/.exec(text);
-  if (!block) throw Error(file + ' 缺少文首元数据');
+  const block = /^<!--\n([\s\S]+?)\n-->\n\n/.exec(text);
+  if (!block || /--!?>/.test(block[1])) throw Error(file + ' 文首需要用 <!-- 和 --> 包围 YAML 元数据');
   const data = {};
   for (const line of block[1].split('\n')) {
     const pair = /^([a-zA-Z]+): (.+)$/.exec(line);
@@ -59,7 +59,12 @@ function frontmatter(file, text) {
   if (supersededBy && !['superseded', 'deprecated', 'archived'].includes(status)) {
     throw Error(file + ' 现行文档不能指定替代页');
   }
-  return { data, body: text.slice(block[0].length) };
+  const body = text.slice(block[0].length);
+  const label = '> **' + states.get(status) + '** · `' + version + '` · ' + stage +
+    (targetStage ? ' · 目标 ' + targetStage : '');
+  const [, separator, statusLine] = body.split('\n', 3);
+  if (separator !== '' || statusLine !== label) throw Error(file + ' 一级标题下空一行，标明 ' + label);
+  return { data, body };
 }
 
 function readEntry(file, text) {
@@ -152,7 +157,7 @@ export function render(index) {
   const lines = [
     '# CloseChat（clct）文档索引', '',
     '> 版本 ' + index.version + ' · 当前阶段 ' + index.stage + ' · [按任务查阅](README.md) · [机器索引](_meta/doc-index.json)',
-    '>', '> 各篇标注写作时的项目基线。计划另列目标阶段，发行说明只标对应版本。', '',
+    '>', '> 未另标的专题沿用上述基线。计划另列已确定的目标阶段，发行说明按版本查阅，隐私政策和服务条款以更新日期为准。', '',
     '<!-- 由 pnpm run docs:index 生成，请不要手动编辑喵。 -->', '',
   ];
   const sections = Map.groupBy(index.documents, entry => entry.topic);
@@ -161,13 +166,16 @@ export function render(index) {
     lines.push('## ' + topic, '');
     const archive = topic === '历史归档';
     if (archive) lines.push('<details>', '<summary>查看历史原文及其后续文档</summary>', '');
-    lines.push('| 文档 | 状态 | 版本与阶段 | 内容 |', '| --- | --- | --- | --- |');
     for (const item of rows) {
-      const basis = [item.version, item.stage].filter(Boolean).join(' · ') || '见原文';
-      const state = states.get(item.status) + (item.targetStage ? '（目标 ' + item.targetStage + '）' : '');
+      const notes = [];
+      if (item.status !== 'active') notes.push(states.get(item.status));
+      if (item.version !== index.version || item.stage !== index.stage) {
+        notes.push(...[item.version, item.stage].filter(Boolean));
+      }
+      if (item.targetStage) notes.push('目标 ' + item.targetStage);
+      const label = notes.length ? '（' + notes.join(' · ') + '）' : '';
       const successor = item.supersededBy ? ' [后续文档](' + link(item.supersededBy) + ')' : '';
-      lines.push('| [' + plain(item.title) + '](' + link(item.path) + ') | ' + state + ' | ' + basis + ' | ' +
-        plain(item.summary) + successor + ' |');
+      lines.push('- [' + plain(item.title) + '](' + link(item.path) + ')' + label + '　' + plain(item.summary) + successor);
     }
     lines.push('');
     if (archive) lines.push('</details>', '');

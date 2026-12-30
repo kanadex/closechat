@@ -1,11 +1,15 @@
----
+<!--
 status: active
 version: 0.1.0
 stage: S0
 summary: "查找聊天、设备、WebSocket 与管理进程的对外契约。"
----
+-->
 
 # 后端接口
+
+> **现行** · `0.1.0` · S0
+>
+> 核对旧客户端的兼容性时，除了字段，还要看双方按什么顺序收发帧。这份接口清单于 2026-12-09 入库（`7bfc4de`），后续的重连行为见下文。
 
 聊天 API、WebSocket 与独立管理进程的对外契约集中在这一篇。路径常量来自 `packages/shared/src/endpoints.ts` 与 `packages/shared/src/admin.ts`，任何地方都不得手写字符串拼路径。
 
@@ -126,6 +130,8 @@ summary: "查找聊天、设备、WebSocket 与管理进程的对外契约。"
 上传初始化请求可声明 `mime`，原图只允许 `image/webp` 或 `image/gif`，省略时按 WebP 校验。下载票据按变体给出 MIME，预览固定为 WebP。图片和表情的初始化、完成、从消息添加与物化成功时，`data` 只含 `ciphertext`。服务端使用当前设备封包，浏览器必须先解包再读取结果。细节见[动态图片](../media/ANIMATED-IMAGES.md)。
 
 ## 3 WebSocket
+
+2026-12-20，恢复了重连后的增量同步（`bda8f35`）。收到 `more_pending: true` 时还有后续批次，不能把首批响应当作本次同步结束。
 
 连接后必须先 `auth`，再 `sync.request`，收到 `sync.response` 后才允许发送；`message.send` 在提交事务后才回 `message.ack`。
 

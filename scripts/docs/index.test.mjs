@@ -9,9 +9,12 @@ import { checkLinks } from './links.mjs';
 
 const topic = 'docs/architecture/PROTOCOL.md';
 const old = 'docs/archive/guide.md';
-const page = (title, status = 'active', extra = '') =>
-  '---\nstatus: ' + status + '\nversion: 0.1.0\nstage: S0\nsummary: "范围 | 验收"\n' +
-  extra + '---\n\n# ' + title + '\n';
+const page = (title, status = 'active', extra = '') => {
+  const state = { active: '现行', planned: '计划', superseded: '已取代', archived: '已归档' }[status];
+  const target = extra.includes('targetStage: S1') ? ' · 目标 S1' : '';
+  return '<!--\nstatus: ' + status + '\nversion: 0.1.0\nstage: S0\nsummary: "范围 | 验收"\n' +
+    extra + '-->\n\n# ' + title + '\n\n> **' + state + '** · `0.1.0` · S0' + target + '\n';
+};
 const replacement = path => page('旧版', 'superseded', 'supersededBy: "' + path + '"\n');
 const fixture = () => ({
   version: '0.1.0',
@@ -48,12 +51,36 @@ test('two outputs stay byte-identical across traversal order, CRLF and repeated 
   assert.deepEqual(buildIndex({ ...input, pages }).outdated, [markdown]);
 });
 
+test('reader labels match the metadata and the list keeps exceptions to the common baseline', () => {
+  const input = fixture();
+  const valid = input.pages.get(topic);
+  for (const mismatch of [
+    valid.replace('**现行**', '**计划**'), valid.replace('`0.1.0`', '`0.0.9`'),
+    valid.replace('· S0', '· S1'), valid.replace('范围', '-->'), valid.replace('范围', '--!>'),
+    valid.replace('-->\n\n#', '-->\n#'), valid.replace('接口\n\n>', '接口\n插入说明\n>'),
+  ]) {
+    input.pages.set(topic, mismatch);
+    assert.throws(() => buildIndex(input), /PROTOCOL.md/);
+  }
+  input.pages.set(topic, valid.replaceAll('0.1.0', '0.0.9'));
+  const output = buildIndex(input).outputs.get(markdown);
+  assert.doesNotMatch(output, /^\|/m);
+  assert.match(output, /^- .*PROTOCOL\.md.*0\.0\.9.*S0/m);
+  assert.match(output, /^- .*future\.md.*目标 S1/m);
+  assert.match(output, /^- .*guide\.md.*后续文档.*PROTOCOL\.md/m);
+  input.pages.set(old, page('旧版', 'archived'));
+  assert.match(buildIndex(input).outputs.get(markdown), /guide\.md.*已归档/);
+  const plan = 'docs/plans/future.md';
+  input.pages.set(plan, input.pages.get(plan).replace(' · 目标 S1', ''));
+  assert.throws(() => buildIndex(input), /future.md/);
+});
+
 test('unknown fields, false baselines and invalid lifecycle transitions fail', () => {
   const input = fixture();
   const valid = input.pages.get(topic);
   for (const value of [
     '# 无文首', valid.replace('status: active', 'status: draft'),
-    valid.replace('stage: S0', 'stage: S1'), valid.replace('0.1.0', '0.2.0'),
+    valid.replaceAll('S0', 'S1'), valid.replaceAll('0.1.0', '0.2.0'),
     valid.replace('version: 0.1.0\n', ''), valid.replace('summary:', 'note:'),
     valid.replace('summary:', 'summary: first\nsummary:'), page('归档', 'archived'),
     page('现行', 'active', 'targetStage: S1\n'),

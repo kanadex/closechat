@@ -31,7 +31,7 @@
     "sticker": "node dev/sticker-kit/cli.mjs",
     "stickers:export": "node scripts/build/sticker-kit.mjs",
     "stickers:build": "node scripts/build/stickers.mjs",
-    "check": "pnpm run stickers:build && pnpm run plugins:check && pnpm run check:env && pnpm run check:workspace && pnpm run typecheck && pnpm run test && pnpm run check:browser",
+    "check": "pnpm run docs:check && pnpm run stickers:build && pnpm run plugins:check && pnpm run check:env && pnpm run check:workspace && pnpm run typecheck && pnpm run test && pnpm run check:browser",
     "check:release": "pnpm run check && pnpm run test:integration",
     "check:server": "pnpm run check:api && pnpm run check:ws",
     "check:frontend": "pnpm --filter @closechat/frontend run typecheck && node --test --test-timeout=30000 tests/s0/history.test.ts tests/s0/timeline.test.ts tests/s0/feedback.test.ts tests/s0/frontend-errors.test.ts tests/s0/platform-crypto.test.ts tests/s0/route-path.test.ts tests/s0/upload-queue.test.ts tests/s0/outbox.test.ts tests/s0/dev-frontend.test.ts tests/s0/sentry.test.ts packages/frontend/test/*.test.ts",

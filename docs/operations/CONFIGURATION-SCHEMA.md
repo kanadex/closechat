@@ -1,15 +1,21 @@
----
+<!--
 status: active
 version: 0.1.0
 stage: S0
 summary: "从配置声明追踪环境变量模板与实际读取位置。"
----
+-->
 
 # 配置真源与模板生成
+
+> **现行** · `0.1.0` · S0
+>
+> 新增键时从声明入手，随后分别核对模板、已有实例补齐和运行时读取。
 
 环境变量有三类读者：跑开发机的维护者、按文档部署的运维、以及启动时自动补齐缺失键的进程。过去这三者各拿一份文本，注释、默认值与区段标题迟早会互相不一致。现在它们读同一份声明。
 
 ## 1 真源在哪
+
+2026-12-12，把配置声明和模板生成集中到同一处（`07a4509`）。追溯某个默认值时，应查声明的变更和实际读取点，生成文件的提交日期只能说明模板何时更新。
 
 `packages/api-server/src/config-schema.ts` 是唯一真源。每个键在所属区段里声明为 `{ key, value, comments, title }`，并按用途声明 `control`、`secret` 或 `runtime`。`value` 就是开发默认值，`comments` 就是写进文件的注释行。
 
@@ -44,11 +50,9 @@ pnpm run check                               # 门禁已包含 check:env
 
 只在 schema 的 `comments` 数组里。一条注释只属于一个键，会同时出现在：
 
-| 去处 | 形态 |
-| --- | --- |
-| `.env.example` | 键上方，逐行 `#` 开头 |
-| 升级时追加进 `.env` | 同一批注释行随键一起写入 |
-| 文档 | 引用同一段措辞，不另写一遍 |
+- **`.env.example`**　键上方，逐行 `#` 开头
+- **升级时追加进 `.env`**　同一批注释行随键一起写入
+- **文档**　引用同一段措辞，不另写一遍
 
 这解决了旧行为里的一个真实缺口：模板中被注释掉的键（例如 `#CLOSECHAT_PUBLIC_ORIGINS=...`）不会进入补齐全集，因为解析器只认 `KEY=` 行；那些注释于是成了孤儿，既不会被追加，也不会跟随任何键。
 
@@ -131,19 +135,19 @@ CLOSECHAT_PUBLIC_ORIGINS=self
 
 ## 10 与运维的关系
 
+2026-12-25，增加管理面板配置入口（`7f2e41a`）。修改声明时，除了检查模板，还要核对面板预览和进程对新值的采纳时机。
+
 运维看到的仍然是一份扁平 `.env`：注释、区段、默认值与手写时完全一样。差别只在于这些内容来自 schema，而不是某个人上次编辑时顺手写的。
 
 因此升级时不需要“复制模板覆盖”这种危险动作：补齐只追加缺失键，运维的值永远不会被模板冲掉。
 
 ## 11 判据
 
-| 检查 | 证据 |
-| --- | --- |
-| 模板与真源一致 | `node scripts/build-env-example.mjs --check` |
-| 补齐只追加 | `tests/s0/workspace.test.ts`「appends missing keys with their schema comments」 |
-| 注释随键进入 `.env` | 同一用例断言注释行出现在追加结果里 |
-| 注释键不重复追加 | 同一用例断言注释键只出现一次 |
-| `self` 等于主入口 | `tests/s0/listener.test.ts`「origin lists keep the canonical entry」 |
+- **模板与真源一致**　`node scripts/build-env-example.mjs --check`
+- **补齐只追加**　`tests/s0/workspace.test.ts`「appends missing keys with their schema comments」
+- **注释随键进入 `.env`**　同一用例断言注释行出现在追加结果里
+- **注释键不重复追加**　同一用例断言注释键只出现一次
+- **`self` 等于主入口**　`tests/s0/listener.test.ts`「origin lists keep the canonical entry」
 
 ---
 

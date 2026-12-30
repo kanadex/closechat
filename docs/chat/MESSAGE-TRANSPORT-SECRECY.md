@@ -1,11 +1,15 @@
----
+<!--
 status: active
 version: 0.1.0
 stage: S0
 summary: "核对正文、摘要、引用和头像的设备封包与解包边界。"
----
+-->
 
 # 消息与会话元数据的传输保密
+
+> **现行** · `0.1.0` · S0
+>
+> 会话摘要和头像等内容于 2026-12-08 纳入设备投影（`e330b0a`）。核对线上响应时，除了消息正文，还应检查列表、引用和系统行。这里的设备封包不提供端到端加密保证。
 
 服务端在云聊模式下可以解密，但传输格式只允许是设备封包。会话摘要、引用快照、系统事件与头像都按同一条规则处理：服务端投影出站数据时逐设备封包，浏览器用同一把设备密钥打开。
 
@@ -36,14 +40,12 @@ flowchart TD
 
 ## 实现位置
 
-| 职责 | 文件 |
-| --- | --- |
-| 仓储状态（明文，内部） | `packages/shared/src/chat-store.ts` 的 `StoredConversationState` |
-| 线上状态（密文） | `packages/shared/src/protocol.ts` 的 `ConversationState` |
-| 唯一投影实现 | `packages/shared/src/projection.ts` |
-| 唯一解包实现 | `packages/frontend/src/secure-projection.ts` |
-| WebSocket 投影 | `packages/ws-server/src/gateway.ts` |
-| HTTP 投影 | `packages/api-server/src/social.ts` 与 `server.ts` |
+- **仓储状态（明文，内部）**　`packages/shared/src/chat-store.ts` 的 `StoredConversationState`
+- **线上状态（密文）**　`packages/shared/src/protocol.ts` 的 `ConversationState`
+- **唯一投影实现**　`packages/shared/src/projection.ts`
+- **唯一解包实现**　`packages/frontend/src/secure-projection.ts`
+- **WebSocket 投影**　`packages/ws-server/src/gateway.ts`
+- **HTTP 投影**　`packages/api-server/src/social.ts` 与 `server.ts`
 
 ## 多设备
 
@@ -55,12 +57,10 @@ flowchart TD
 
 ## 判据
 
-| 检查 | 证据 |
-| --- | --- |
-| 投影不含明文 | `tests/s0/transport-secrecy.test.ts` |
-| WS 帧不含明文 | `packages/ws-server/tests/gateway.test.ts` |
-| 会话列表原始 JSON 不含明文 | 浏览器夹具截取 `GET /api/v1/conversations` |
-| 媒体响应为密文 | 集成夹具断言 `application/octet-stream` 且解密后才得到 WebP |
+- **投影不含明文**　`tests/s0/transport-secrecy.test.ts`
+- **WS 帧不含明文**　`packages/ws-server/tests/gateway.test.ts`
+- **会话列表原始 JSON 不含明文**　浏览器夹具截取 `GET /api/v1/conversations`
+- **媒体响应为密文**　集成夹具断言 `application/octet-stream` 且解密后才得到 WebP
 
 相关纪律见前置文档 `_audit/01-消息传输安全与保密边界.md`（维护者本机文档，不入库）。
 

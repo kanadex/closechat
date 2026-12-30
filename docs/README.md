@@ -1,13 +1,17 @@
----
+<!--
 status: active
 version: 0.1.0
 stage: S0
 summary: "按部署、开发、创作和维护任务选择阅读路径。"
----
+-->
 
 # CloseChat 文档
 
+> **现行** · `0.1.0` · S0
+>
 > CloseChat（clct）处于工程基线阶段。查阅[全部主仓文档](index.md)，或从[路线图](architecture/04-ROADMAP-AND-STAGE-GATES.md)核对各阶段的退出条件。
+>
+> 专题中的短提交号可用 `git show` 查到当时的改动。版本交付范围见[发行说明](index.md#发行说明)。
 
 部署者可以从[安装与升级](operations/07-UBUNTU-DEPLOYMENT.md)开始，按需查阅[数据库布局](operations/05-DATABASE-OPERATIONS.md)、[媒体存储](media/MEDIA-STORAGE-AND-CONFIGURATION.md)与[管理端恢复](operations/06-ADMIN-CONSOLE.md)。这些操作适用于各自管理的实例。
 
@@ -15,22 +19,34 @@ summary: "按部署、开发、创作和维护任务选择阅读路径。"
 
 ## 按任务查阅
 
-| 领域 | 文档 |
-| --- | --- |
-| 架构 | [架构与接口](index.md#架构)涵盖[身份入口](architecture/identity-flows.md)、协议、时间和运行边界。 |
-| 聊天 | 从[私聊契约](chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)了解收发与补偿，再查[消息相关专题](index.md#聊天)。 |
-| 插件装载器 | [架构与运行边界](plugin-loader/README.md)、[包文件与运行原理](plugin-loader/PACKAGE-RUNTIME.md)、[隔离界面、路由与宿主桥](plugin-loader/UI-SURFACES.md)、[管理接口与策略](plugin-loader/PROTOCOL.md)、[消息锁与保护数据](plugin-loader/PROTECTION.md)、[阶段推进与验收](plugin-loader/plan/README.md) |
-| 插件开发 | [独立工程](plugin-development/README.md)、[动态视图与保护实作](plugin-development/VIEW-AND-PROTECTION.md)、[清单和兼容性](plugin-development/MANIFEST.md)、[宿主接口](plugin-development/HOST-API.md)、[入口与调试](plugin-development/DEBUGGING.md)、[发版与验收](plugin-development/RELEASE.md) |
-| 设置 | [账户、设备与个性化](index.md#设置)涵盖登录设备、外观和个人主页。 |
-| 账号与服务变更 | [Clct 通知、隐私选项与回执](settings/CLCT-NOTICES.md)、[联系人、双向申请与搜索](chat/GLOBAL-SEARCH.md)、[主页活动日历与会话权限](settings/PROFILE-ACTIVITY.md) |
-| 负载均衡 | [多个节点共用业务库](load-balancing/README.md)时，核对活动统计和去重规则。 |
-| 界面 | [列表、输入与反馈](index.md#界面)按桌面和移动端的操作场景组织。 |
-| 媒体 | 从[存储与配置](media/MEDIA-STORAGE-AND-CONFIGURATION.md)进入[上传、回源、下载与缓存](index.md#媒体)。 |
-| 贴纸制作 | 从[第一张贴纸](stickers/AUTHORING.md)开始，查阅[格式与动画](index.md#贴纸制作)。 |
-| 计划 | [社区发布、主设备和全局命令](index.md#计划)分别列出前提与验收条件。 |
-| 运维 | [部署、配置与恢复](index.md#运维)包括管理面板、日志诊断和发行流程。 |
-| 参考 | [隐私政策和软件使用协议](index.md#参考)随程序归档分发。 |
-| 版本与历史 | [发行说明](index.md#发行说明)按版本查阅。[历史归档](index.md#历史归档)保留早期判断和现行入口。 |
+### 部署与运行
+
+- **运维**　[部署、配置与恢复](index.md#运维)包括管理面板、日志诊断和发行流程。
+- **负载均衡**　[多个节点共用业务库](load-balancing/README.md)时，核对活动统计和去重规则。
+- **版本与历史**　[发行说明](index.md#发行说明)按版本查阅。[历史归档](index.md#历史归档)保留早期判断和现行入口。
+
+### 理解产品与接口
+
+- **架构**　[架构与接口](index.md#架构)涵盖[身份入口](architecture/identity-flows.md)、协议、时间和运行边界。
+- **聊天**　从[私聊契约](chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)了解收发与补偿，再查[消息相关专题](index.md#聊天)。
+- **设置**　[账户、设备与个性化](index.md#设置)涵盖登录设备、外观和个人主页。
+- **账号与服务变更**　[Clct 通知、隐私选项与回执](settings/CLCT-NOTICES.md)、[联系人、双向申请与搜索](chat/GLOBAL-SEARCH.md)、[主页活动日历与会话权限](settings/PROFILE-ACTIVITY.md)
+- **界面**　[列表、输入与反馈](index.md#界面)按桌面和移动端的操作场景组织。
+
+### 媒体与创作
+
+- **媒体**　从[存储与配置](media/MEDIA-STORAGE-AND-CONFIGURATION.md)进入[上传、回源、下载与缓存](index.md#媒体)。
+- **贴纸制作**　从[第一张贴纸](stickers/AUTHORING.md)开始，查阅[格式与动画](index.md#贴纸制作)。
+
+### 开发扩展
+
+- **插件开发**　[独立工程](plugin-development/README.md)、[动态视图与保护实作](plugin-development/VIEW-AND-PROTECTION.md)、[清单和兼容性](plugin-development/MANIFEST.md)、[宿主接口](plugin-development/HOST-API.md)、[入口与调试](plugin-development/DEBUGGING.md)、[发版与验收](plugin-development/RELEASE.md)
+- **插件装载器**　[架构与运行边界](plugin-loader/README.md)、[包文件与运行原理](plugin-loader/PACKAGE-RUNTIME.md)、[隔离界面、路由与宿主桥](plugin-loader/UI-SURFACES.md)、[管理接口与策略](plugin-loader/PROTOCOL.md)、[消息锁与保护数据](plugin-loader/PROTECTION.md)、[阶段推进与验收](plugin-loader/plan/README.md)
+
+### 后续计划与使用条款
+
+- **计划**　[社区发布、主设备和全局命令](index.md#计划)分别列出前提与验收条件。
+- **参考**　[隐私政策和软件使用协议](index.md#参考)随程序归档分发。
 
 ## 维护文档
 

@@ -1,14 +1,18 @@
----
+<!--
 status: superseded
 version: 0.1.0
 stage: S0
 supersededBy: "../../operations/ADMIN-CONSOLE-IMPROVEMENTS.md"
 summary: "初次评估、改进顺序和前一阶段的验收记录。"
----
+-->
 
 # 管理端界面对照与改进清单
 
-> 这份对照保留初次评估与当时的验收结果。原第八节仍在[现行页面与验收顺序](../../operations/ADMIN-CONSOLE-IMPROVEMENTS.md#8-现行页面与验收顺序)。
+> **已取代** · `0.1.0` · S0
+>
+> 最初的界面对照和用户详情改动收录于 2026-12-12（`140be89`）。前七节于 2026-12-31（`6731841`）归档，保留当时的优先级、判断和验收依据。
+>
+> 2026-12-25 补入的第八节（`2a2fc87`）仍用于验收，见[现行页面与验收顺序](../../operations/ADMIN-CONSOLE-IMPROVEMENTS.md#8-现行页面与验收顺序)。
 
 这一篇只做一件事：把参考管理端（`geo-adminweb`）已经验证过的界面规范逐项对照到 CloseChat 的管理端，列出**当前缺什么、为什么缺、按什么顺序补**。判据以代码位置与可见行为为准，不写口号。
 
