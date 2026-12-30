@@ -93,13 +93,16 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   let lastTransport:import('node:stream').Duplex|undefined;
   const socketStarts = new Map<string, number>();
   const packBatches: number[] = [];
-  const packReads = { tickets:new Map<string,string>(), relay:new Set<string>() };
+  const packReads = { tickets:new Map<string,string>(), relay:new Set<string>(), direct:new Map<string,string>() };
   const gateway = new ChatGateway({
     packTickets: async (address,owner,device,items) => {
       packBatches.push(items.length);
       const result = await fixture.stickers.packTickets(address,owner,device,items);
       if (owner === sender.id && 'tickets' in result) {
-        for (const ticket of result.tickets) if (ticket) packReads.tickets.set(ticket.sticker_id+'/'+ticket.variant,ticket.sha256);
+        for (const ticket of result.tickets) if (ticket) {
+          packReads.tickets.set(ticket.sticker_id+'/'+ticket.variant,ticket.sha256);
+          if (ticket.direct_url) packReads.direct.set(ticket.sha256,new URL(ticket.direct_url).pathname);
+        }
       }
       return result;
     },
@@ -3431,7 +3434,7 @@ async function verifyComposer(page: Page, base: string, conversation: string, ma
 }
 
 async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; message?:Promise<void> }, peer:Page,
-  packReads:{tickets:Map<string,string>;relay:Set<string>}, mark:(label:string)=>void) {
+  packReads:{tickets:Map<string,string>;relay:Set<string>;direct:Map<string,string>}, mark:(label:string)=>void) {
   // A mounted player can still be paused or stuck on its poster. Sample only its pixels,
   // after the fade, without leaving the conversation or opening the full-screen viewer.
   async function expectMotion(button: import('playwright').Locator) {
@@ -3473,6 +3476,22 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
   await editor.press('ArrowRight');
   await page.getByRole('button',{name:'表情',exact:true}).click();
   await popup.getByRole('button',{name:'贴纸',exact:true}).click();
+  // A healthy bucket bypasses the relay. Fail only pack posters while letting tracks use signed GETs.
+  const endpoint = process.env.CLOSECHAT_TEST_S3_ENDPOINT;
+  const failed = new Set<string>();
+  const fetched = new Set<string>();
+  const posterUrl = (url:URL) => url.origin === endpoint && url.pathname.includes('/packs/') && url.pathname.endsWith('/preview.enc');
+  const recordDirect = (response:import('playwright').Response) => {
+    const url = new URL(response.url());
+    if (url.origin === endpoint && response.request().method() === 'GET' && response.status() === 200) fetched.add(url.pathname);
+  };
+  if (endpoint) {
+    page.on('response',recordDirect);
+    await page.route(posterUrl,route=>{
+      failed.add(new URL(route.request().url()).pathname);
+      return route.abort('failed');
+    });
+  }
   await popup.getByRole('button',{name:'热门表情',exact:true}).click();
   assert.equal(await popup.getByRole('button',{name:'关闭贴纸',exact:true}).count(),0);
   const panelColor = () => popup.locator('[data-input-panel]').evaluate(el=>getComputedStyle(el).backgroundColor);
@@ -3489,6 +3508,12 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
   const cover = tile.locator('[data-motion-sticker]');
   const retained = await cover.locator('img').elementHandle();
   assert.ok(await grid.locator('[data-pack-tile]').count() < 64,'only nearby rows mount on open');
+  const player = await tile.locator(motion).elementHandle();
+  await grid.evaluate(el=>{ el.scrollTop=el.querySelector<HTMLElement>('[data-pack-row]')!.offsetHeight+50; });
+  await grid.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  await grid.evaluate(el=>{ el.scrollTop=0; });
+  await expectMotion(tile);
+  assert.ok(await player.evaluate(el=>el.isConnected),'reversing within overscan must resume the same player');
   await grid.evaluate(el=>{ el.scrollTop=el.scrollHeight; });
   await tile.locator('[data-motion-sticker="poster"] img').waitFor({state:'attached'});
   const poster = await cover.locator('img').getAttribute('src');
@@ -3498,6 +3523,20 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
   assert.ok(await retained.evaluate(el=>el instanceof HTMLImageElement && el.isConnected && el.naturalWidth > 0),'returning to the top retains the decoded cover');
   const asset = await tile.getAttribute('data-pack-tile');
   assert.ok(asset?.startsWith('pack-'));
+  if (endpoint) {
+    await page.unroute(posterUrl);
+    page.off('response',recordDirect);
+  }
+  for (const variant of ['preview','original']) {
+    const digest = packReads.tickets.get(asset+'/'+variant);
+    assert.ok(digest,'cold tile lacks a device ticket: '+variant);
+    const relay = !endpoint || variant === 'preview';
+    if (endpoint) {
+      const path = packReads.direct.get(digest);
+      assert.ok(path && (relay ? failed : fetched).has(path),'signed pack read was not exercised: '+variant);
+    }
+    assert.equal(packReads.relay.has(digest),relay,'wrong cold tile delivery path: '+variant);
+  }
   const reads: string[] = [];
   const record = (r: import('playwright').Request) => reads.push(new URL(r.url()).pathname);
   page.on('request',record);
@@ -3521,7 +3560,11 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
       const digest = packReads.tickets.get(id+'/'+variant);
       assert.ok(paths.includes(endpoint.download(id,variant)) || (id.startsWith('pack-') && digest),
         'each reference must obtain its own ticket');
-      if (digest) assert.ok(!packReads.relay.has(digest),'warm pack object was downloaded again');
+      if (digest) {
+        assert.ok(!packReads.relay.has(digest),'warm pack object was relayed again');
+        const direct = packReads.direct.get(digest);
+        if (direct) assert.ok(!paths.includes(direct),'warm pack object was fetched from the bucket again');
+      }
       assert.ok(!paths.includes(endpoint.object(id,variant)), 'verified cache hit should not fetch the object: '+variant);
     }
   };
@@ -3538,6 +3581,26 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
   const picker = page.locator('[data-reaction-picker]');
   const reaction = picker.locator('[data-pack-tile]').first();
   await reaction.locator('[data-motion-sticker="playing"]').waitFor();
+  // The menu may cover the message on screen. Sample the original canvas itself.
+  const advancing = await inline.locator('canvas').evaluate(async canvas => {
+    const sample = document.createElement('canvas');
+    sample.width = sample.height = 32;
+    const context = sample.getContext('2d',{willReadFrequently:true})!;
+    const pixels = () => {
+      context.clearRect(0,0,32,32);
+      context.drawImage(canvas as HTMLCanvasElement,0,0,32,32);
+      return context.getImageData(0,0,32,32).data;
+    };
+    const start = performance.now();
+    const first = pixels();
+    while (performance.now()-start < 1800) {
+      await new Promise(requestAnimationFrame);
+      if (pixels().some((value,i)=>value!==first[i])) return canvas.isConnected;
+    }
+    return false;
+  });
+  assert.ok(advancing,'the reaction menu paused an existing sticker');
+  assert.ok(await picker.isVisible());
   const sticker = await reaction.getAttribute('data-pack-tile');
   assert.ok(sticker);
   const playback = page.locator('[data-reaction-motion="playing"] canvas').first().waitFor().then(()=>true,()=>false);
@@ -3635,7 +3698,6 @@ async function verifyPackPicker(page: Page, gate: { materialize?:Promise<void>; 
   const sentStickers = pair.getByRole('button',{name:'查看贴纸 😀'});
   await expectMotion(sentStickers.first());
   await expectMotion(sentStickers.nth(1));
-  assert.ok(packReads.relay.size > 0,'cold pack objects must exercise the authenticated relay');
   mark('new page obtains device tickets and reuses verified pack objects');
   packReads.tickets.clear();
   packReads.relay.clear();

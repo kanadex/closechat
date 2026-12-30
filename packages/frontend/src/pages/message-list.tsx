@@ -1027,7 +1027,11 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const closingAtBottom = (element:HTMLElement) => !touching.current && pinnedTop.current !== undefined &&
     element.scrollTop < pinnedTop.current && !!element.querySelector('[data-reaction-exit]');
   const observer = useRef<ResizeObserver>();
+  // Paging and route restoration own the same message until the reader moves.
+  // A snapshot may arrive before the first size records or in several later batches.
+  const reader = useRef<{row:HTMLElement; offset:number}>();
   const discardShift = () => {
+    reader.current = undefined;
     extents.current = [];
     pendingShift.current = 0;
     // Rebaseline even when locating another row in an unchanged window.
@@ -1062,6 +1066,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       waiting?.();
     };
     const releasePin=(event:Event)=>{
+      reader.current = undefined;
       if (event.type==='pointerdown' && event.target!==element) return;
       pinnedTop.current=undefined;
     };
@@ -1099,6 +1104,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
           const delta=anchor&&element.contains(anchor)&&before!==undefined
             ?anchor.getBoundingClientRect().top-before:element.scrollHeight-oldHeight;
           if(Math.abs(delta)>0.01)element.scrollTop=origin+delta;
+          if (anchor && before !== undefined) reader.current = {row:anchor,offset:before-top};
           lastScrollTop.current=element.scrollTop;
           atBottom.current=element.scrollHeight-element.clientHeight-element.scrollTop<=2;
           timelineRef.current.follow(!timelineRef.current.hasNewer&&atBottom.current);
@@ -1213,7 +1219,10 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if(outside(element))return;
     const movement = element.scrollTop - lastScrollTop.current;
     renderViewport(element, Math.abs(movement) >= element.clientHeight);
-    if (movement) pinnedTop.current = undefined;
+    if (movement) {
+      pinnedTop.current = undefined;
+      reader.current = undefined;
+    }
     // 自己写入的滚动位置已同步到 ref。事件到达时可见高度可能已经是下一帧的值。
     if (movement === 0) return;
     if (movement && !props.selecting && anchorFrame.current !== undefined) {
@@ -1281,6 +1290,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         const row = element.querySelector<HTMLElement>(`[data-seq="${anchor.seq}"]`);
         if (row) {
           discardShift();
+          reader.current = {row,offset:anchor.offset};
           element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
           lastScrollTop.current = element.scrollTop;
           atBottom.current = !timeline.hasNewer && element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
@@ -1383,7 +1393,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (!element || !body) return;
     let width = element.clientWidth;
     let visibleHeight = element.parentElement?.clientHeight ?? element.clientHeight;
-    const reactionHeights = new WeakMap<Element, number>();
+    const reactionHeights = new Map<string, number>();
     const watch = new ResizeObserver(changes => {
       const history = measured.current;
       if (!history) return;
@@ -1394,9 +1404,10 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         if (!observed.current.has(node)) continue;
         const strip = node.querySelector<HTMLElement>('[data-reaction-strip]');
         const height = strip && !strip.closest('[data-reaction-exit]') ? strip.offsetHeight : 0;
-        const previous = reactionHeights.get(node);
-        if (previous !== undefined && height !== previous) reactionResize = true;
-        reactionHeights.set(node,height);
+        const key = node.dataset.timelineRow!;
+        if ((reactionHeights.get(key) ?? 0) !== height) reactionResize = true;
+        if (height) reactionHeights.set(key,height);
+        else reactionHeights.delete(key);
         heights.push([node.dataset.timelineRow!, change.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height]);
       }
       const viewport = changes.find(entry => entry.target === element);
@@ -1425,6 +1436,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       const reflow = width !== element.clientWidth;
       width = element.clientWidth;
       if (before === next && !resized) return;
+      const retained = reader.current;
       if (selectionAnchor.current && element.contains(selectionAnchor.current.bubble)) {
         correctSelectionAnchor();
         return;
@@ -1435,6 +1447,15 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       const following = !timelineRef.current.hasNewer && atBottom.current &&
         pinnedTop.current !== undefined && Math.abs(pinnedTop.current-lastScrollTop.current)<=1 &&
         (Math.abs(element.scrollTop-lastScrollTop.current)<=1 || element.scrollHeight-element.clientHeight<lastScrollTop.current);
+      if (retained && element.contains(retained.row) &&
+          !touching.current && !moving.current && !outside(element) && !following) {
+        const delta = retained.row.getBoundingClientRect().top - element.getBoundingClientRect().top - retained.offset;
+        const previousTop = element.scrollTop;
+        if (Math.abs(delta) >= .5) element.scrollTop = Math.round(previousTop + delta);
+        lastScrollTop.current = element.scrollTop;
+        if (reactionResize && before.length && !resized) moveReactionRows(element,before,next,element.scrollTop-previousTop);
+        return;
+      }
       if (!before.length) {
         if (following && !touching.current && !moving.current && !outside(element)) {
           element.scrollTop = element.scrollHeight;
@@ -1442,8 +1463,8 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
         }
         return;
       }
-      const bottom = visibleHeight + lastScrollTop.current + pendingShift.current;
-      const delta = readingShift(before, next, bottom);
+      const top = lastScrollTop.current + pendingShift.current;
+      const delta = readingShift(before, next, top + visibleHeight, reactionResize ? top : undefined);
       const pinned = atBottom.current && !timelineRef.current.hasNewer && !touching.current &&
         (following || performance.now() - lastScrollAt.current > 160);
       if (touching.current || moving.current || outside(element) || pendingShift.current) {
@@ -1456,6 +1477,7 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
       if ((pinned || Math.abs(delta) >= 0.01) && Math.abs(desired-element.scrollTop) >= 0.01) {
         element.scrollTop = desired;
       }
+      if (pinned || delta) reader.current = undefined;
       if (pinned) pinnedTop.current = element.scrollTop;
       if (reactionResize && !resized) moveReactionRows(element,before,next,element.scrollTop-previousTop);
       lastScrollTop.current = element.scrollTop;

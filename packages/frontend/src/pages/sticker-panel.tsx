@@ -232,7 +232,8 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
   const reduced = useReducedMotion();
   const observe = useMemo(() => observeLibrary(embedded), [embedded]);
   const [open, setOpen] = useState(embedded);
-  const present = useDeferredValue(open);
+  // Packs already mount by row. Start their subscriptions with the flyout.
+  const present = useDeferredValue(packs || open);
   const setting = useMessagePreferences(open && (gif || packs) && !embedded);
   const direct = embedded || !!setting.value?.desktop_sticker_direct;
   const ready = embedded || !!setting.value;
@@ -356,7 +357,7 @@ export function StickerPicker({ conversationId, canSend, disabled = false, class
         </button> : null}
   </>;
   const panel = renderPanel(<div className={embedded ? styles.embedded : styles.desktop}
-    data-sticker-panel aria-label={packs ? '贴纸' : '表情库'}>{packs && contentReady
+    data-sticker-panel aria-label={packs ? '贴纸' : '表情库'}>{packs
       ? <PackPanel mobile={embedded} disabled={!canSend || !ready} choose={choose}
           failed={setting.failed} retry={setting.retry} close={() => { setOpen(false); onClose?.(); }} />
       : library}</div>, contentReady);

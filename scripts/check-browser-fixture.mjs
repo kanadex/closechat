@@ -21,7 +21,7 @@ import { compile } from '../plugins/sdk/cli.mjs';
 import { sealSurfaceDocument } from '../packages/plugin-loader/ui-surface.ts';
 import { decodePlaintext, encodePlaintext, openMessage, sealMessage } from '../packages/shared/src/crypto.ts';
 import { projectConversation } from '../packages/shared/src/projection.ts';
-import { defaultSearchPreferences, messageSummary, summaryCovers } from '../packages/shared/src/protocol.ts';
+import { defaultSearchPreferences, MAX_STICKER_PACKS, messageSummary, summaryCovers } from '../packages/shared/src/protocol.ts';
 import { encodeOutline } from '../packages/shared/src/sticker-format.ts';
 import { AdminService, serviceChecks } from '../packages/api-server/src/admin/admin-service.ts';
 import { notices } from '../packages/api-server/src/clct.notices.ts';
@@ -686,7 +686,7 @@ check('symbol worker fits wide emoji or keeps native keys usable without Offscre
     'wide emoji lost or leaked into next cell ' + JSON.stringify(result));
 }, phone);
 
-let hostBundle, encoderBundle, tileBundle, projectionBundle;
+let hostBundle, encoderBundle, tileBundle, projectionBundle, cacheBundle;
 async function openHost(page, path, adminRoute) {
   const sdk = readFileSync(new URL('../plugins/sdk/plugin-ui.js', import.meta.url), 'utf8').replace(/<\/script/gi, '<\\/script');
   const html = '<!doctype html><html><head><script data-closechat-runtime>' + sdk + '</script></head>' +
@@ -773,6 +773,7 @@ async function openHost(page, path, adminRoute) {
         sharedChat.reconnectNow = () => {};
         // This host has no session worker. Reaction scenarios install the encrypted peer below.
         sharedChat.reaction = () => crypto.randomUUID();
+        tabResume.visit(sessionStore.get().identity.session_id,location.pathname);
         window.readFixture = {api,sharedChat,conversationsStore,socketStore};
       }
       function Reading() {
@@ -908,6 +909,11 @@ async function openHost(page, path, adminRoute) {
     if (target === 'https://fixture.test/host.js') return route.fulfill({ contentType:'text/javascript', body:js });
     if (target === 'https://fixture.test/symbol-worker.ts') return route.fulfill({contentType:'text/javascript',
       body:stripTypeScriptTypes(readFileSync(new URL('../packages/frontend/src/pages/symbol-worker.ts', import.meta.url), 'utf8'))});
+    if (target === 'https://fixture.test/media-cache-worker.ts') {
+      cacheBundle ??= build({bundle:true,write:false,format:'esm',
+        entryPoints:[fileURLToPath(new URL('../packages/frontend/src/media-cache-worker.ts',import.meta.url))]});
+      return cacheBundle.then(bundle=>route.fulfill({contentType:'text/javascript',body:bundle.outputFiles[0].text}));
+    }
     if (target === 'https://fixture.test/projection-worker.ts') {
       projectionBundle ??= build({bundle:true,write:false,format:'esm',
         entryPoints:[fileURLToPath(new URL('../packages/frontend/src/projection-worker.ts',import.meta.url))]});
@@ -3265,14 +3271,37 @@ check('sticker pack cache exposes stored covers and effects without downloading 
   assert(await rows.first().evaluate(node=>node.scrollWidth<=node.clientWidth),'narrow pack card overflow');
 },{viewport:{width:320,height:780}});
 
-check('sticker pack cache keeps concurrent grids inside the scope and clear barriers',async page=>{
+for (const worker of [true,false]) check('sticker pack cache keeps concurrent grids inside the scope and clear barriers '
+  +(worker?'in a worker':'without workers'),async page=>{
   await openHost(page,'/media-cache');
-  const stats=await page.evaluate(async()=>{
-    const cache=window.fixtureMedia.mediaCache;
+  const key = Buffer.alloc(32,15).toString('base64');
+  const records = await Promise.all(Array.from({length:80},async (_,i)=>{
+    const sticker_id='pack-'+i.toString(16).padStart(64,'0');
+    const object_key='packs/'+sticker_id.slice(5)+'/preview.enc';
+    const {envelope,sha256}=await encryptImageVariant(key,object_key,new Uint8Array(2971).fill(i).buffer);
+    return {ticket:{sticker_id,key,object_key,sha256,size:envelope.size,variant:'preview',mime:'image/webp',direct_url:null},
+      data:Buffer.from(await envelope.arrayBuffer()).toString('base64')};
+  }));
+  const stats=await page.evaluate(async ({records,worker})=>{
+    const {api,mediaCache:cache}=window.fixtureMedia;
+    const jobs = {read:0,touch:0,put:0};
+    const original = window.Worker;
+    const send = original.prototype.postMessage;
+    if (!worker) window.Worker = undefined;
+    else original.prototype.postMessage = function(message,...args) {
+      const batch = message?.batch;
+      if (batch && Object.hasOwn(jobs,batch.type)) {
+        jobs[batch.type]++;
+        if (batch.type==='put' && batch.entries.some(entry=>'item' in entry)) throw Error('unfiltered cache write');
+      }
+      return send.call(this,message,...args);
+    };
     await cache.activateScope('pack-device');
-    const inputs=Array.from({length:80},(_,i)=>{
-      const digest=i.toString(16).padStart(64,'0');
-      return {mediaId:'sticker/pack-'+digest,source:'sticker/pack-'+digest,variant:'preview',digest};
+    const inputs=records.map(({ticket,data},index)=>{
+      const mediaId='sticker/'+ticket.sticker_id;
+      const input={mediaId,source:mediaId,variant:ticket.variant,digest:ticket.sha256};
+      const blob=new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))]);
+      return {input,blob,index,ticket};
     });
     const scans=IDBIndex.prototype.getAll;
     let scansAtWrite=0;
@@ -3296,29 +3325,43 @@ check('sticker pack cache keeps concurrent grids inside the scope and clear barr
       for(let i=0;i<inputs.length;i+=8) await Promise.all(inputs.slice(i,i+8).map(fn));
       return Math.round(performance.now()-start);
     };
-    const write=async input=>{
-      const bytes=new Uint8Array(3000);
-      bytes[0]=1;
-      bytes[1]=parseInt(input.digest,16);
-      if (!await cache.write(input,new Blob([bytes]))) throw Error('pack write');
+    const write=async ({input,blob})=>{
+      if (!await cache.write(input,blob)) throw Error('pack write');
     };
     const writeMs=await run(write);
     IDBIndex.prototype.getAll=scans;
-    const readMs=await run(async input=>{
+    const readMs=await run(async ({input,blob})=>{
       const hit=await cache.read(input,undefined,true);
-      if(!hit || new Uint8Array(await hit.arrayBuffer())[1]!==parseInt(input.digest,16)) throw Error('wrong cache entry');
+      if (!hit || hit.size!==blob.size || await hit.text()!==await blob.text()) throw Error('wrong cache entry');
     });
+    const snapshots=()=>jobs.read+(transactions['readonly/keys,payloads,records']?.count ?? 0);
+    const reads=snapshots();
+    const device=new Uint8Array(256);
+    const {signal}=new AbortController();
+    const openMs=await run(async ({ticket,index})=>{
+      const hit=await api.sticker(ticket.sticker_id,ticket.variant,device,signal,undefined,undefined,false,ticket);
+      if (hit.size!==2971 || new Uint8Array(await hit.arrayBuffer()).some(value=>value!==index)) throw Error('wrong pack bytes');
+    });
+    const ticketReads=snapshots()-reads;
+    window.Worker=original;
+    original.prototype.postMessage=send;
     IDBDatabase.prototype.transaction=transaction;
     const tail=inputs.slice(-8).map(write);
     const change=cache.activateScope('next-device');
-    const after=inputs.slice(-8).map(input=>cache.read(input,undefined,true));
+    const after=inputs.slice(-8).map(({input})=>cache.read(input,undefined,true));
     await Promise.all([...tail,change]);
     if ((await Promise.all(after)).some(Boolean)) throw Error('pack crossed scope');
-    return {writeMs,readMs,scansAtWrite,transactions};
-  });
+    return {writeMs,readMs,openMs,scansAtWrite,reads,ticketReads,transactions,jobs};
+  },{records,worker});
   console.log('pack cache 80',stats);
+  if (worker) {
+    deepStrictEqual(stats.jobs,{read:20,touch:20,put:10});
+    assert(!stats.transactions['readonly/keys,payloads,records'] && !stats.transactions['readwrite/payloads,records']
+      && !stats.transactions['readwrite/records'],'cache worker fell back to page transactions');
+  }
   assert(stats.scansAtWrite>0 && stats.scansAtWrite<=10,'redundant per-object cache scans');
-  assert(stats.transactions['readonly/keys,payloads,records']?.count===10,
+  assert(stats.ticketReads===10,'opening a granted batch split its encrypted cache window');
+  assert(stats.reads===10,
     'scope key, records and payloads must share the same read transaction per window');
   assert(stats.transactions['readonly/keys']?.count===10,'unexpected independent key lookups on read');
 });
@@ -4409,19 +4452,22 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
     const frames = [];
     const poses = [];
     if (inspectTimeline) {
-      // Seek the panel alone before the first paint to catch independently timed child layers.
+      // Seek the document-clock group only after verifying a common start.
+      // During natural playback below, no timeline is touched.
       const observer = new MutationObserver(() => {
         if (panel.dataset.expanded !== 'false') return;
         observer.disconnect();
         const motion = panel.getAnimations()[0];
         if (!motion) return;
-        const time = motion.currentTime;
         const head = panel.querySelector('[data-reaction-header]');
         const grid = panel.querySelector('[data-pack-grid]');
+        const group = [motion,head.parentElement.getAnimations()[0],head.getAnimations()[0]];
+        if (!group.every(a=>a && a.startTime!==null && a.startTime===motion.startTime)) return;
+        const times = group.map(a=>a.currentTime);
         try {
           for (const fraction of [.2, .997]) {
-            motion.currentTime = motion.effect.getComputedTiming().duration * fraction;
-            const box = panel.getBoundingClientRect();
+            for (const animation of group) animation.currentTime = motion.effect.getComputedTiming().duration * fraction;
+            const box = window.readFixture.railBox(panel);
             poses.push({
               height: box.height,
               alpha: Number(getComputedStyle(head).opacity),
@@ -4432,7 +4478,7 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
             });
           }
         } finally {
-          motion.currentTime = time;
+          group.forEach((a,i)=>{a.currentTime=times[i];});
         }
       });
       observer.observe(panel, { attributes: true, attributeFilter: ['data-expanded'] });
@@ -4445,7 +4491,7 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
         const animation = panel.getAnimations()[0];
         frames.push({
           ms: Math.round(performance.now() - start),
-          height: panel.getBoundingClientRect().height,
+          height: window.readFixture.railBox(panel).height,
           alpha: head ? Number(getComputedStyle(head).opacity) : null,
           progress: animation?.effect.getComputedTiming().progress ?? null,
           expanded: panel.dataset.expanded === 'true',
@@ -4486,6 +4532,34 @@ async function collapseReactionPicker(picker, closed, inspectTimeline = false) {
   }
 }
 
+// Hold only the surface motion. No wall-clock threshold: even on a busy runner
+// the first row must load and play without waiting for the flyout to finish.
+async function expectConcurrentStickers(trigger, surface, tile) {
+  const motion = await trigger.evaluateHandle(async (button, selector) => {
+    button.click();
+    for (let i=0;i<8;i++) {
+      await new Promise(requestAnimationFrame);
+      const animations = document.querySelector(selector)?.getAnimations() ?? [];
+      if (!animations.length) continue;
+      for (const animation of animations) {
+        animation.pause();
+        animation.currentTime = animation.effect.getTiming().duration / 2;
+      }
+      return animations;
+    }
+    throw Error('missing opening motion '+selector);
+  },surface);
+  try {
+    await tile.locator('img').evaluate(image=>image.decode());
+    await tile.locator('[data-motion-sticker="playing"] canvas').waitFor({state:'attached'});
+    assert(await motion.evaluate(animations=>animations.every(a=>a.playState==='paused')),
+      'surface finished before its sticker started');
+  } finally {
+    await motion.evaluate(animations=>animations.forEach(a=>a.play()));
+    await motion.dispose();
+  }
+}
+
 for (const width of [320,960]) for (const follow of [true,false]) check((follow
   ? 'reaction history keeps its bottom and reader position at '
   : 'reaction picker, live encrypted update and physical visibility at ')+width, async page => {
@@ -4515,7 +4589,14 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     }
   }
   const packs=[{id:'smiles',title:'示例包',revision:'ab',count:items.length,featured:items.slice(0,5)}];
-  const directory=installed=>seal({installed,packs,large:true,dynamic:false,archived:[]});
+  // Exercise the full directory on desktop without fabricating another archive.
+  // Only the active pack's details should enter the grid.
+  if (width===960 && !follow && !profile) {
+    for (let i=1;i<MAX_STICKER_PACKS;i++) {
+      packs.push({id:'pack'+i,title:'贴纸包 '+i,revision:'revision'+i,count:items.length,featured:[items[i%items.length]]});
+    }
+  }
+  const directory=installed=>seal({installed:installed.length ? packs.map(p=>p.id) : [],packs,large:true,dynamic:false,archived:[]});
   await page.exposeFunction('issueTickets',(request_id,items)=>seal({account:'fixture',request_id,
     tickets:items.map(([sticker_id,variant])=>({sticker_id,variant}))}));
   await page.evaluate(()=>{
@@ -4534,6 +4615,16 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     const f=window.readFixture;
     const listeners=new Set();
     f.sharedChat.subscribe=fn=>{listeners.add(fn);return ()=>listeners.delete(fn);};
+    // Layout bounds remain constant during a clip reveal. Measure the visible
+    // edge, including the unclipped compact/expanded endpoints.
+    f.railBox = node => {
+      const {top,height}=node.getBoundingClientRect();
+      const clip=getComputedStyle(node).clipPath;
+      if (clip==='none') return {top,height};
+      const edges=clip.split(' round')[0].match(/-?[\d.]+px/g)?.map(parseFloat);
+      if (!clip.startsWith('inset(') || !edges?.length) throw Error('unexpected reaction clip '+clip);
+      return {top,height:height-edges[0]-(edges[2]??edges[0])};
+    };
     f.commands=[];
     f.socketStore.set({...f.socketStore.get(),packTickets:true});
     f.batches=[];
@@ -4667,6 +4758,49 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     await bubble.locator('[data-reaction-strip]').waitFor({state:'attached'});
     await settle();
     assert(Math.abs(await history.evaluate(el=>el.scrollTop)-before)<2,'reader pinned during history');
+
+    // The route saves the first visible message. Replay the same snapshot after each
+    // real unmount, with reactions both above and inside the restored viewport.
+    const anchor=history.locator('[data-seq="5"]');
+    const offset=()=>anchor.evaluate(el=>el.getBoundingClientRect().top-el.closest('[data-message-history]').getBoundingClientRect().top);
+    await anchor.evaluate(el=>{
+      const list=el.closest('[data-message-history]');
+      list.scrollTop+=el.getBoundingClientRect().top-list.getBoundingClientRect().top+8;
+    });
+    await settle();
+    const expected=await offset();
+    await page.evaluate(rows=>{
+      const f=window.readFixture;
+      f.api.history=async(_,query)=>{
+        if (query.before_seq===3) return {messages:rows.slice(0,2),next_before:1,next_after:2,has_more:false,has_newer:true};
+        f.restored=query.around_seq;
+        return {messages:rows.slice(2),next_before:3,next_after:18,has_more:true,has_newer:false};
+      };
+    },rows);
+    const visits=[];
+    for (let i=0;i<3;i++) {
+      await page.evaluate(()=>window.go('/media-cache'));
+      await history.waitFor({state:'detached'});
+      await page.goBack();
+      await anchor.waitFor({state:'attached'});
+      await settle();
+      await notify(wave([3,5,6,7]));
+      await anchor.locator('[data-reaction-strip]').waitFor({state:'attached'});
+      await settle();
+      visits.push([await page.evaluate(()=>window.readFixture.restored),await offset()]);
+    }
+    await history.evaluate(el=>{el.scrollTop=0;});
+    const first=history.locator('[data-seq="3"]');
+    await first.waitFor({state:'attached'});
+    await history.locator('[data-seq="1"]').waitFor({state:'attached'});
+    await settle();
+    const retained=await first.evaluate(el=>el.getBoundingClientRect().top);
+    await notify(wave([1,2,4]));
+    await history.locator('[data-seq="2"] [data-reaction-strip]').waitFor({state:'attached'});
+    await settle();
+    const drift=await first.evaluate(el=>el.getBoundingClientRect().top)-retained;
+    assert(visits.every(([seq,y])=>seq===5 && Math.abs(y-expected)<=1) && Math.abs(drift)<=1,
+      'late reaction displacement '+JSON.stringify({expected,visits,drift}));
     return;
   }
   const original=await bubble.elementHandle();
@@ -4732,7 +4866,7 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
   await picker.evaluate(node=>{
     window.railSamples=[];
     const sample=()=>{
-      const box=node.getBoundingClientRect();
+      const box=window.readFixture.railBox(node);
       window.railSamples.push({top:box.top,height:box.height});
       if (node.isConnected && box.height<343) requestAnimationFrame(sample);
     };
@@ -4740,10 +4874,11 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
   });
   await expand.click();
   await picker.getByRole('button',{name:'管理贴纸包'}).waitFor();
-  await page.waitForFunction(()=>document.querySelector('[data-reaction-picker]')?.offsetHeight>300);
+  await page.waitForFunction(()=>window.readFixture.railBox(document.querySelector('[data-reaction-picker]')).height>300);
   await picker.evaluate(async node=>{await Promise.allSettled(node.getAnimations().map(a=>a.finished));});
   const opened=await picker.boundingBox();
   const samples=await page.evaluate(()=>window.railSamples);
+  assert(samples.some(s=>s.height>closed.height+1 && s.height<opened.height-1),'missing reveal between compact and full');
   assert(samples.every((s,i)=>s.top<=closed.y+1 && s.top>=opened.y-1 &&
     (!i || s.top<=samples[i-1].top+1)) && Math.abs(opened.y-Math.min(closed.y,780-8-opened.height))<1,
     'reaction rail jumped or lost its anchor '+JSON.stringify({closed,opened,samples}));
@@ -4772,17 +4907,100 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     });
     if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-panel-'+width+'.png'});
   }
+  const grid=picker.locator('[data-pack-grid]');
+  if (packs.length>1) {
+    const tabs=picker.getByRole('group',{name:'已添加的贴纸包'});
+    const last=packs.at(-1);
+    const tail=tabs.getByRole('button',{name:last.title,exact:true});
+    assert(await tabs.locator('button').count()<=16,'opening a pack mounted the entire directory');
+    await tabs.evaluate(node=>{node.scrollLeft=node.scrollWidth;});
+    await tail.click();
+    await picker.getByRole('button',{name:'收起回应'}).click();
+    await expand.click();
+    await tabs.getByRole('button',{name:last.title,exact:true,pressed:true}).waitFor();
+    assert(await tail.evaluate(el=>{
+      const viewport=el.closest('[role=group]').getBoundingClientRect();
+      const rect=el.getBoundingClientRect();
+      return rect.left>=viewport.left-1 && rect.right<=viewport.right+1;
+    }),'selected pack scrolled out of view on reopen');
+    await tabs.evaluate(node=>{node.scrollLeft=0;});
+    await tabs.getByRole('button',{name:packs[0].title,exact:true}).click();
+    await first.locator('[data-motion-sticker="playing"]').waitFor();
+  }
+  if (actualPack) {
+    // Move a decoded preview just below the fold into view. A late visibility
+    // event may resume the player but must never restart the tile from zero.
+    const tile = grid.locator('[data-pack-row]').nth(8).locator('button').first();
+    await tile.locator('img').evaluate(image=>image.decode());
+    await tile.locator('[data-sticker-outline]').waitFor({state:'detached'});
+    const samples = await tile.evaluate(async item=>{
+      const list = item.closest('[data-pack-grid]');
+      const slot = item.parentElement;
+      await Promise.allSettled(slot.getAnimations({subtree:true}).map(a=>a.finished));
+      const edge = list.getBoundingClientRect().bottom;
+      const rect = item.getBoundingClientRect();
+      const opacity = () => Number(getComputedStyle(slot).opacity) * Number(getComputedStyle(item).opacity);
+      const before = opacity();
+      list.scrollTop += rect.bottom-edge+2;
+      const start = performance.now();
+      let min = before;
+      do {
+        await new Promise(requestAnimationFrame);
+        min = Math.min(min,opacity());
+      } while (performance.now()-start<520);
+      return {before,min,below:rect.top>=edge,shown:item.getBoundingClientRect().bottom<=edge+1};
+    });
+    assert(samples.below && samples.shown && samples.before===1 && samples.min===1,
+      'prefetched sticker flashed during scroll '+JSON.stringify(samples));
+  }
+  const canvas=await first.locator('canvas').elementHandle();
+  await grid.evaluate(list=>{list.scrollTop=list.querySelector('[data-pack-row]').offsetHeight+10;});
+  await grid.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await grid.evaluate(list=>{list.scrollTop=0;});
+  await first.locator('[data-motion-sticker="playing"]').waitFor();
+  assert(await canvas.evaluate(el=>el.isConnected),'a short scroll rebuilt the animation');
   await collapseReactionPicker(picker, closed);
   if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-bar-'+width+'.png'});
   const originalTile=await first.elementHandle();
   const readsBefore=await page.evaluate(()=>window.readFixture.reads.length);
   await expand.click();
-  const retainedPoster=await picker.locator('[data-pack-tile]').nth(20).locator('img').elementHandle();
+  const retainedTile=picker.locator('[data-pack-tile]').nth(20);
+  const retainedPoster=await retainedTile.locator('img').elementHandle();
+  const retainedPlayer=actualPack ? await retainedTile.locator('canvas').elementHandle() : null;
   await retainedPoster.evaluate(el=>el.decode());
   await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
   await collapseReactionPicker(picker, closed, true);
   assert(await originalTile.evaluate(node=>node.isConnected),'compact row was recreated');
+  assert(await grid.evaluate(list=>{
+    const rows=list.querySelector('[data-pack-rows]');
+    if (!rows) return true;
+    if (rows.getAttribute('aria-hidden')!=='true') return false;
+    const buttons = rows.querySelectorAll('button');
+    for (const button of buttons) {
+      button.focus({preventScroll:true});
+      if (document.activeElement===button) return false;
+    }
+    return true;
+  }), 'closed grid still exposes focusable tiles');
   assert(await retainedPoster.evaluate(node=>node.isConnected && node.complete),'reopening rebuilt a loaded row');
+  if (retainedPlayer) {
+    assert(await retainedPlayer.evaluate(el=>el.isConnected),'collapse destroyed a live pack player');
+    await expand.click();
+    await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
+    // A retained canvas and a "playing" marker alone cannot prove the row resumed.
+    await page.waitForFunction(canvas=>{
+      if (!canvas.isConnected || !canvas.width) return false;
+      const buffer = document.createElement('canvas');
+      buffer.width = buffer.height = 24;
+      const ctx = buffer.getContext('2d',{willReadFrequently:true});
+      ctx.drawImage(canvas,0,0,24,24);
+      const pixels = ctx.getImageData(0,0,24,24).data;
+      if (!pixels.some(Boolean)) return false;
+      window.readFixture.previousPose ??= pixels;
+      return pixels.some((value,index)=>value!==window.readFixture.previousPose[index]);
+    },retainedPlayer);
+    await collapseReactionPicker(picker,closed);
+  }
   const stable=await picker.boundingBox();
   assert(Math.abs(stable.y-closed.y)<=1 && Math.abs(stable.height-closed.height)<=1,'second collapse displaced rail '+JSON.stringify({closed,stable}));
   if (process.argv.includes('--reaction-preview')) {
@@ -4930,6 +5148,44 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     await picker.waitFor({state:'detached'});
   }
 
+  if (width===960 && actualPack) {
+    const more=row.getByRole('button',{name:'更多消息操作'});
+    await expectConcurrentStickers(more,'[data-reaction-picker]',picker.locator('[data-pack-tile]').first());
+    await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
+    await expectConcurrentStickers(expand,'[data-reaction-picker]',picker.locator('[data-pack-row] [data-pack-tile]').first());
+
+    // Jump to the end, destroy the portal, then reopen at the top. A cached
+    // preview must be present even before its row becomes a playback target.
+    const tail = grid.locator('[data-pack-row]').last();
+    await grid.evaluate(list=>{list.scrollTop=list.scrollHeight;});
+    const cover = await tail.locator('button img').first().evaluate(async img=>{
+      await img.decode();
+      return img.src;
+    });
+    const distant = grid.locator('[data-pack-row]').first();
+    await distant.locator('[data-motion-sticker=poster] img').first().waitFor({state:'attached'});
+    await distant.locator('canvas').first().waitFor({state:'detached'});
+    await page.mouse.click(2,2);
+    await picker.waitFor({state:'detached'});
+    await more.click();
+    await expand.click();
+    strictEqual(await tail.locator('img').first().getAttribute('src'),cover);
+    await grid.evaluate(list=>{list.scrollTop=list.scrollHeight;});
+    await tail.locator('[data-motion-sticker=playing] canvas').first().waitFor();
+    strictEqual(await tail.locator('button img').first().getAttribute('src'),cover);
+    await page.mouse.click(2,2);
+    await picker.waitFor({state:'detached'});
+
+    const input=page.locator('[data-chat-composer]').getByRole('button',{name:'表情',exact:true});
+    const popover=page.locator('[data-input-popover]');
+    await page.evaluate(()=>{window.readFixture.api.messageSettings=async()=>({desktop_sticker_direct:true});});
+    await input.click();
+    await popover.getByRole('button',{name:'贴纸',exact:true}).click();
+    await popover.locator('[data-pack-tile] [data-motion-sticker=playing]').first().waitFor();
+    await page.mouse.click(2,2);
+    await popover.waitFor({state:'detached'});
+    await expectConcurrentStickers(input,'[data-input-popover]',popover.locator('[data-pack-tile]').first());
+  }
 }, {viewport:{width,height:780},hasTouch:width===320,reducedMotion:'no-preference'});
 
 for (const width of [960,320,600]) check('reply always focuses the editor and preserves the draft at '+width, async page => {
@@ -5605,6 +5861,10 @@ check('settings page and embedded SDK surface become interactive and recover fro
     await enter(to);
     await active();
     await page.evaluate(()=>window.go('/settings'));
+    // PageTransition keeps the departing iframe alive until its exit completes.
+    // The lost-ready listener below must only observe the next document.
+    await page.locator('[data-plugin-viewport] iframe').waitFor({state:'detached'});
+    await page.locator('[data-settings-mobile-root]').waitFor();
   }
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.evaluate(()=>{

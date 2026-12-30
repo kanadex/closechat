@@ -2,16 +2,16 @@
  * The picker and the strip observe one reaction entry. Geometry belongs to the
  * measured history, while the two animation tracks follow a live badge anchor.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Spinner, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ChevronDownRegular, ChevronUpRegular, StickerAddRegular } from '@fluentui/react-icons';
 import type { PackSticker, ReactionSnapshot } from '@closechat/shared/protocol';
 import { chooseReaction, finishFlight, playedReaction, useReactions, type Target } from '../reactions.ts';
-import { StickerRow, useGridRows } from './pack-grid.tsx';
+import { PackTabs, StickerRow, useInstalledPacks } from './pack-grid.tsx';
 import { PackTile, readsFor } from '../media/sticker-assets.tsx';
-import { usePacks, usePack, invalidatePacks } from '../media/sticker-library.ts';
+import { usePack, invalidatePacks } from '../media/sticker-library.ts';
 import { playReaction } from '../media/lottie.tsx';
-import { observePlayback, usePlaybackSurface } from '../media/playback.ts';
+import { observePlayback } from '../media/playback.ts';
 import { useThemeMode } from '../theme.tsx';
 import { prefersReducedMotion } from '../motion.tsx';
 import { sessionStore } from '../stores.ts';
@@ -26,48 +26,64 @@ const surface = {
   backgroundColor:tokens.colorNeutralBackground2, boxShadow: tokens.shadow16, borderRadius:'18px',
   border: '1px solid ' + tokens.colorTransparentStroke, boxSizing:'border-box',
 } as const;
-const railContent = {
-  '& > :not([data-reaction-prompt])': { '--cc-reaction-open': '0' },
-  transform: 'translateY(calc((var(--cc-reaction-open) - 1) * 46px))',
-} as const;
+// A returning row already owns its canvases and entrance effects. Replay the
+// same keyframes without rebuilding selector matches for the entire pack.
+const entrances = new WeakMap<Element,Animation>();
+function enterTiles(row:HTMLElement) {
+  if (prefersReducedMotion()) return;
+  for (const tile of row.children) {
+    let effect = entrances.get(tile);
+    if (!effect) {
+      effect = new Animation(new KeyframeEffect(tile,
+        [{opacity:0,transform:'translateY(-12px) scale(.58)'},{opacity:1,transform:'none'}],
+        {duration:260,easing:'cubic-bezier(.2,.7,.24,1)',fill:'backwards'}),document.timeline);
+      entrances.set(tile,effect);
+    }
+    effect.play();
+  }
+}
+
 const useStyles = makeStyles({
   root: { display:'flex', flexDirection:'column', alignItems:'center', position:'relative', gap:'12px' },
   slot:{width:'100%',height:'54px',position:'relative',zIndex:1},
-  rail: { ...surface, '--cc-reaction-open':'0', position:'absolute', inset:0,
-    height:'calc(54px + (var(--reaction-height, 344px) - 54px) * var(--cc-reaction-open))',
-    borderRadius:'calc(28px - 10px * var(--cc-reaction-open))',
-    transform:'translateY(calc(var(--reaction-shift, 0px) * var(--cc-reaction-open)))',
+  rail: { ...surface, position:'absolute', inset:0,height:'54px',borderRadius:'28px',
     '::before':{ content:'""',position:'absolute',width:'17px',height:'17px',right:'14%',bottom:'-8px',
       borderRadius:'50%',backgroundColor:tokens.colorNeutralBackground2 },
     '::after':{ content:'""',position:'absolute',width:'8px',height:'8px',right:'12%',bottom:'-18px',
       borderRadius:'50%',backgroundColor:tokens.colorNeutralBackground2 },
-    '&[data-expanded=true]':{'--cc-reaction-open':'1',
-      '::before': {display:'none'}, '::after': {display:'none'}},
   },
+  // The full grid never inherits an animated property or a changing layout height.
+  // Only the empty shadow layer scales. Text and artwork keep their native size.
+  opened:{height:'var(--reaction-height,344px)',borderRadius:'18px',boxShadow:'none',
+    transform:'translateY(var(--reaction-shift,0px))',overflow:'hidden',
+    '::before':{display:'none'},'::after':{display:'none'}},
+  folding:{transform:'none',clipPath:'inset(0 0 calc(var(--reaction-height,344px) - 54px) 0 round 28px)',
+    '& > div':{transform:'translateY(-46px)'},
+    '& [data-reaction-header]':{opacity:0},
+    '& [data-pack-grid]':{overflowY:'hidden'}},
+  shade:{position:'absolute',inset:0,pointerEvents:'none',boxShadow:tokens.shadow16,
+    borderRadius:'18px',transformOrigin:'top',height:'var(--reaction-height,344px)',
+    transform:'translateY(var(--reaction-shift,0px))'},
   clip:{ display:'flex',flexDirection:'column',overflow:'hidden',height:'100%',borderRadius:'inherit' },
-  head:{ ...railContent,opacity:'var(--cc-reaction-open)',height:'46px',flexShrink:0,display:'flex',alignItems:'center',paddingInline:'6px',gap:'4px',
+  head:{height:'46px',flexShrink:0,display:'flex',alignItems:'center',paddingInline:'6px',gap:'4px',
     borderBottom:'1px solid '+tokens.colorNeutralStroke2 },
-  packs:{display:'flex',flex:'1',minWidth:0,overflowX:'auto',scrollbarWidth:'none',gap:'2px',
-    '& button':{padding:'5px',width:'36px',minWidth:'36px',height:'36px'}},
-  grid:{display:'grid',gridTemplateColumns:'repeat(8,minmax(0,1fr))',alignContent:'start',padding:'6px',
+  grid:{display:'grid',contain:'layout paint style',gridTemplateColumns:'repeat(8,minmax(0,1fr))',alignContent:'start',padding:'6px',
     overflowY:'auto',overscrollBehavior:'contain',scrollbarWidth:'none',minHeight:0,flexGrow:1,
     '& [data-pack-tile]':{display:'grid',placeItems:'center',boxSizing:'border-box',contain:'size layout paint',padding:'1px',backgroundColor:'transparent',border:'0',borderRadius:tokens.borderRadiusLarge,
-      minWidth:0, width:'100%',aspectRatio:'1',cursor:'pointer',touchAction:'manipulation',
-      ':hover':{backgroundColor:tokens.colorNeutralBackground1Hover}, ':disabled':{cursor:'default'}},
+      minWidth:0, width:'100%',aspectRatio:'1',touchAction:'manipulation',
+      ':enabled:hover':{backgroundColor:tokens.colorNeutralBackground1Hover,cursor:'pointer'}},
     '& img':{width:'100%',height:'100%',objectFit:'contain'},
     '& [data-pack-tile]:focus-visible': {outlineOffset:'-2px'},
     '& [data-pack-tile][aria-pressed=true]':{backgroundColor:tokens.colorBrandBackground2},
   },
-  row:{display:'grid',gridTemplateColumns:'repeat(8,minmax(0,1fr))',gridColumn:'1 / -1',
-    '@media (prefers-reduced-motion: no-preference)':{
-      '& [data-pack-tile]':{animationDuration:'260ms',animationTimingFunction:'cubic-bezier(.2,.7,.24,1)',
-        animationName:{from:{opacity:0,transform:'translateY(-12px) scale(.58)'},to:{opacity:1,transform:'none'}}}}},
-  compact:{overflow:'hidden',alignContent:'center',alignItems:'center',paddingBlock:0,
-    '& > [data-pack-row]':{display:'none'}},
-  full:{...railContent,height:'calc(var(--reaction-height, 344px) - 48px)',flexShrink:0,boxSizing:'border-box',
+  row:{display:'grid',gridTemplateColumns:'repeat(8,minmax(0,1fr))',gridColumn:'1 / -1'},
+  compact:{maxHeight:'52px',overflow:'clip',
+    '& > [data-pack-tile]:nth-child(8)':{display:'none'},
+    '& > [data-pack-rows]':{contentVisibility:'hidden','@supports not (content-visibility: hidden)':{display:'none'}}},
+  rows:{gridColumn:'1 / -1',padding:0,margin:0,border:0,minWidth:0},
+  full:{height:'calc(var(--reaction-height, 344px) - 48px)',flexShrink:0,boxSizing:'border-box',
     paddingTop:'calc(26px - (100% - 12px) / 16)'},
-  folding:{'& [data-pack-grid]':{overflowY:'hidden'}},
-  toggle:{minWidth:'28px',width:'32px',height:'32px',padding:0,justifySelf:'center',
+  toggle:{alignSelf:'center',minWidth:'28px',width:'32px',height:'32px',padding:0,justifySelf:'center',
     borderRadius:tokens.borderRadiusCircular,backgroundColor:tokens.colorNeutralBackground3},
   blank:{gridColumn:'1 / 8',justifySelf:'start',height:'52px',display:'flex',alignItems:'center'},
   withoutTiles:{paddingTop:0},
@@ -110,30 +126,35 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
   const styles = useStyles();
   const target = {conversation,seq};
   const state = useReactions(target);
-  const {value,failed} = usePacks();
-  const packs = value?.installed.flatMap(id => value.packs.filter(p => p.id === id)) ?? [];
-  const [selected,select] = useState('');
-  const [expanded,expand] = useState(false);
-  const [closing,retain] = useState(false);
+  const {value,failed,packs,pack,select} = useInstalledPacks();
+  const [phase,setPhase] = useState<'initial'|'expanded'|'closing'|'collapsed'>('initial');
+  const expanded = phase === 'expanded';
+  const closing = phase === 'closing';
   const full = expanded || closing;
-  const pack = packs.find(p => p.id === selected) ?? packs[0];
   const {detail,failed:badPack,retry} = usePack(pack?.revision);
-  const surface = usePlaybackSurface();
   const rail = useRef<HTMLDivElement>(null);
+  const shade = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const commands = useRef<HTMLDivElement>(null);
   const previous = useRef<number>();
   const anchor = useRef<HTMLDivElement>(null);
-  const rows = useGridRows(grid, full ? pack?.revision : undefined);
   const chosen = state.groups.find(group => group.chosen)?.sticker.id;
-  const items = [...(pack?.featured ?? []), ...(detail?.items ?? []).filter(item => !pack?.featured.some(f => f.id === item.id))];
+  const items = useMemo(() => {
+    const featured = pack?.featured ?? [];
+    const ids = new Set(featured.map(item=>item.id));
+    return [...featured,...(detail?.items ?? []).filter(item=>!ids.has(item.id))];
+  },[pack,detail]);
+  const choosePack = useCallback((id:string) => {
+    select(id);
+    if (grid.current) grid.current.scrollTop = 0;
+  },[select]);
 
   function toggle() {
     const panel = rail.current;
     if (!panel) return;
-    previous.current = Number(getComputedStyle(panel).getPropertyValue('--cc-reaction-open'));
-    retain(expanded && !prefersReducedMotion());
-    expand(!expanded);
+    const header = panel.querySelector('[data-reaction-header]');
+    previous.current = header ? Number(getComputedStyle(header).opacity) : 0;
+    setPhase(!expanded ? 'expanded' : prefersReducedMotion() ? 'collapsed' : 'closing');
   }
   useLayoutEffect(() => {
     const before = previous.current;
@@ -150,57 +171,86 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
       return () => entrance.cancel();
     }
     const panel = rail.current;
-    const focus = panel.querySelector<HTMLElement>('[data-reaction-toggle]');
-    if (expanded) focus?.focus({preventScroll:true});
-    else if (commands.current) commands.current.querySelector<HTMLElement>('[role=menuitem]')?.focus({preventScroll:true});
-    if (grid.current) grid.current.scrollTop = 0;
-    // The Fluent positioning surface always keeps its compact footprint.
-    // Grow over the commands. Move the rail only to fit the visible viewport.
-    const view = window.visualViewport;
+    const viewport = window.visualViewport;
+    const header = panel.querySelector<HTMLElement>('[data-reaction-header]');
     const prompt = panel.querySelector<HTMLElement>('[data-reaction-prompt]');
+    const focus = panel.querySelector<HTMLElement>('[data-reaction-toggle]');
+    const shadow = shade.current;
+    const slot = anchor.current!;
+    let height = 54, dy = 0, x = 0, y = 0;
+    const translate = (p:number) => `translateY(${dy*p}px)`;
+    const centre = (p:number) => `translate(${x*p}px,${y*p}px)`;
+    const shadowPose = (p:number) => `${translate(p)} scaleY(${(54+(height-54)*p)/height})`;
     const layout = () => {
-      const slot = anchor.current!.getBoundingClientRect();
-      const top = (view?.offsetTop ?? 0)+8;
-      const height = Math.min(344,(view?.height ?? innerHeight)-16);
-      const bottom = top+(view?.height ?? innerHeight)-16;
-      panel.style.setProperty('--reaction-height',height+'px');
-      if (expanded) {
-        const dy = Math.max(top-slot.top, Math.min(0,bottom-height-slot.top));
-        panel.style.setProperty('--reaction-shift',dy+'px');
-      }
+      const origin = slot.getBoundingClientRect().top;
+      const top = (viewport?.offsetTop ?? 0)+8;
+      const room = (viewport?.height ?? innerHeight)-16;
+      height = Math.min(344,room);
+      dy = expanded ? Math.max(top-origin,Math.min(0,top+room-height-origin))
+        : parseFloat(panel.style.getPropertyValue('--reaction-shift')) || 0;
       if (prompt) {
-        const x = (panel.clientWidth-12-prompt.offsetWidth)/2;
-        const y = (height-100)/2;
-        prompt.style.transform = `translate(calc(${x}px * var(--cc-reaction-open)), calc(${y}px * var(--cc-reaction-open)))`;
+        x = (panel.clientWidth-12-prompt.offsetWidth)/2;
+        y = (height-100)/2;
+        prompt.style.transform = expanded ? centre(1) : 'none';
+      }
+      panel.style.setProperty('--reaction-height',height+'px');
+      panel.style.setProperty('--reaction-shift',dy+'px');
+      if (shadow) {
+        shadow.style.height = height+'px';
+        shadow.style.transform = shadowPose(expanded ? 1 : 0);
       }
     };
     layout();
+    if (!expanded && grid.current) grid.current.scrollTop = 0;
+    if (expanded) focus?.focus({preventScroll:true});
+    else commands.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus({preventScroll:true});
+
     const animations: Animation[] = [];
-    if (!prefersReducedMotion()) {
-      // A single interpolated value keeps the whole rail aligned when frames are skipped.
-      const transition = panel.animate([
-        {'--cc-reaction-open': String(before)},
-        {'--cc-reaction-open': expanded ? '1' : '0'},
-      ], {duration:340,easing:'cubic-bezier(.22,.76,.22,1)'});
-      animations.push(transition);
-      if (!expanded) void transition.finished.then(() => {
-        if (!panel.isConnected) return;
-        retain(false);
-        requestAnimationFrame(()=>panel.querySelector<HTMLElement>('[data-reaction-toggle]')?.focus({preventScroll:true}));
-      },()=>{});
+    if (!prefersReducedMotion() && header && shadow) {
+      if (expanded && grid.current) {
+        const list = grid.current;
+        const bottom = list.scrollTop + list.clientHeight;
+        const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-pack-row]'));
+        rows.filter(row=>row.offsetTop < bottom && row.offsetTop + row.offsetHeight > list.scrollTop)
+          .forEach(enterTiles);
+      }
+      const to = expanded ? 1 : 0;
+      const timing = {duration:340,easing:'cubic-bezier(.22,.76,.22,1)',fill:'backwards' as const};
+      const move = (node:Element, pose:(p:number)=>Keyframe) => {
+        const animation = node.animate([pose(before),pose(to)],timing);
+        animations.push(animation);
+        return animation;
+      };
+      const transition = move(panel,p=>({
+        transform:translate(p),
+        clipPath:`inset(0px 0px ${(height-54)*(1-p)}px 0px round ${28-10*p}px)`,
+      }));
+      move(header.parentElement!,p=>({transform:`translateY(${(p-1)*46}px)`}));
+      move(header,p=>({opacity:p}));
+      move(shadow,p=>({transform:shadowPose(p)}));
+      if (prompt) move(prompt,p=>({transform:centre(p)}));
       if (commands.current) animations.push(commands.current.animate([
         {visibility:'visible',opacity:1,transform:'none'},
         {visibility:'visible',opacity:0,transform:'translateY(-12px) scale(.94)'},
-      ],{duration:190,direction:expanded ? 'normal' : 'reverse',easing:'ease-out'}));
-    } else retain(false);
+      ],{duration:190,direction:expanded ? 'normal' : 'reverse',easing:'ease-out',fill:'backwards'}));
+      // Stamp the whole group after layout and focus. Starting from the last
+      // refresh tick would skip the first poses whenever the click took a frame.
+      const start = performance.now();
+      for (const animation of animations) animation.startTime = start;
+      if (!expanded) void transition.finished.then(() => {
+        if (!panel.isConnected) return;
+        setPhase('collapsed');
+        requestAnimationFrame(()=>panel.querySelector<HTMLElement>('[data-reaction-toggle]')?.focus({preventScroll:true}));
+      },()=>{});
+    }
     window.addEventListener('resize',layout);
-    view?.addEventListener('resize',layout);
-    view?.addEventListener('scroll',layout);
+    viewport?.addEventListener('resize',layout);
+    viewport?.addEventListener('scroll',layout);
     return () => {
       window.removeEventListener('resize',layout);
-      view?.removeEventListener('resize',layout);
-      view?.removeEventListener('scroll',layout);
-      animations.forEach(animation => animation.cancel());
+      viewport?.removeEventListener('resize',layout);
+      viewport?.removeEventListener('scroll',layout);
+      animations.forEach(animation=>animation.cancel());
     };
   },[expanded]);
 
@@ -214,44 +264,43 @@ export function ReactionPicker({conversation,seq,close,children}: PickerProps) {
   const toggleButton = <Button disabled={closing} className={styles.toggle} appearance="subtle" data-reaction-toggle
     aria-label={full ? '收起回应' : '展开回应'} aria-expanded={full} onClick={toggle}
     icon={full ? <ChevronUpRegular/> : <ChevronDownRegular/>}/>;
-  return <div data-reaction-surface className={styles.root} ref={surface} onKeyDownCapture={event => {
+  return <div data-reaction-surface className={styles.root} onKeyDownCapture={event => {
     if (expanded && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggle(); return; }
     if (!grid.current?.contains(event.target as Node)) return;
     const step = {ArrowUp:-8,ArrowDown:8,ArrowLeft:-1,ArrowRight:1}[event.key];
     if (!step) return;
-    const list = [...grid.current.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+    const list = [...grid.current.querySelectorAll<HTMLButtonElement>(
+      expanded ? 'button:not(:disabled)' : ':scope > [data-pack-tile]:nth-child(-n+7):not(:disabled)')];
     const next = list[list.indexOf(event.target as HTMLButtonElement)+step];
     if (next) { event.stopPropagation(); event.preventDefault(); next.focus(); }
   }}>
     <div className={styles.slot} ref={anchor}>
-      <div className={styles.rail} ref={rail} data-reaction-picker data-expanded={expanded}>
-      <div className={mergeClasses(styles.clip,closing && styles.folding)}>
-        {full && <div className={styles.head} data-reaction-header ref={node=>{if (node) node.inert = closing;}}>
-          <div className={styles.packs} role="group" aria-label="已添加的贴纸包">
-            {packs.map(p => <Button key={p.id} aria-label={p.title} title={p.title} aria-pressed={p === pack}
-              appearance={p === pack ? 'secondary' : 'subtle'} onClick={() => {
-                select(p.id);
-                if (grid.current) grid.current.scrollTop = 0;
-              }}><PackTile item={p.featured[0]!} animated={false}/></Button>)}
-          </div>
-          <Button appearance="subtle" aria-label="管理贴纸包" title="管理贴纸包" onClick={manage} icon={<StickerAddRegular/>}/>
-          {toggleButton}
-        </div>}
-        <div className={mergeClasses(styles.grid,full ? styles.full : styles.compact,!items.length && styles.withoutTiles)} data-pack-grid ref={grid} role="group" aria-label="回应">
-          {items.slice(0,full ? 8 : 7).map(item => <PackTile key={item.id} item={item} choose={choose}
-            pressed={chosen === item.id} disabled={state.busy}/>)}
-          {rows && Array.from({length:Math.max(0,Math.ceil(items.length/8)-1)},(_,i) => {
-            const start = (i+1)*8;
-            return <StickerRow key={items[start]!.id} rowClass={styles.row} rows={rows}
-              items={items.slice(start,start+8)} disabled={state.busy} choose={choose} chosen={chosen}/>;
-          })}
-          {((expanded && badPack) || !items.length) && <div data-reaction-prompt className={styles.blank}>
-            {failed || badPack ? <Button appearance="subtle" onClick={failed ? invalidatePacks : retry}>重新加载贴纸包</Button>
-              : !value || pack ? <Spinner size="tiny"/>
-              : <Button appearance="subtle" icon={<StickerAddRegular/>} onClick={manage}>添加贴纸包</Button>}
+      {full && <div className={styles.shade} ref={shade} aria-hidden/>}
+      <div className={mergeClasses(styles.rail,full && styles.opened,closing && styles.folding)}
+        ref={rail} data-reaction-picker data-expanded={expanded}>
+        <div className={styles.clip}>
+          {full && <div className={styles.head} data-reaction-header ref={node=>{if (node) node.inert = closing;}}>
+            <PackTabs packs={packs} pack={pack} choose={choosePack} compact/>
+            <Button appearance="subtle" aria-label="管理贴纸包" title="管理贴纸包" onClick={manage} icon={<StickerAddRegular/>}/>
+            {toggleButton}
           </div>}
-          {!full && <div style={{gridColumn:8,display:'grid'}}>{toggleButton}</div>}
-        </div>
+          <div className={mergeClasses(styles.grid,styles.full,!full && styles.compact,!items.length && styles.withoutTiles)} data-pack-grid ref={grid} role="group" aria-label="回应">
+            {items.slice(0,phase === 'initial' ? 7 : 8).map(item => <PackTile key={item.id} item={item} featured choose={choose}
+              pressed={chosen === item.id} disabled={state.busy}/>)}
+            {phase !== 'initial' && items.length > 8 && <div aria-hidden={!full} data-pack-rows className={styles.rows}>
+              {Array.from({length:Math.max(0,Math.ceil(items.length/8)-1)},(_,i) => {
+                const start = (i+1)*8;
+                return <StickerRow key={items[start]!.id} rowClass={styles.row} enter={enterTiles} firstRow={expanded && i===0}
+                  items={items.slice(start,start+8)} disabled={state.busy} choose={choose} chosen={chosen}/>;
+              })}
+            </div>}
+            {((expanded && badPack) || !items.length) && <div data-reaction-prompt className={styles.blank}>
+              {failed || badPack ? <Button appearance="subtle" onClick={failed ? invalidatePacks : retry}>重新加载贴纸包</Button>
+                : !value || pack ? <Spinner size="tiny"/>
+                : <Button appearance="subtle" icon={<StickerAddRegular/>} onClick={manage}>添加贴纸包</Button>}
+            </div>}
+            {!full && <div style={{gridColumn:8,gridRow:1,display:'grid',alignSelf:'center'}}>{toggleButton}</div>}
+          </div>
         </div>
       </div>
     </div>

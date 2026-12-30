@@ -227,11 +227,15 @@ node packages/api-server/src/admin/admin-server.ts      # 127.0.0.1:17883，直�
 
 ## 集成测试（需真实服务）
 
-本地完整验证运行 `pnpm run test:local`。脚本先校验夹具参数，再调用 `pnpm run check`，要求 WebKit 可用。门禁失败时停止，不会启动 WSL 或重建测试库。通过后自动发现本机 WSL 发行版（可用 `CLOSECHAT_TEST_WSL_DISTRO` 指定），启动 MySQL 与 Redis、重建三个测试库、按需重建前端产物，再把 `CLOSECHAT_TEST_*` 传给集成用例。已经自行提供四个 URL 时直接用，不再碰 WSL。`--skip-offline` 只跑集成，`--no-wsl` 在缺 URL 时直接报错而不探测 WSL。
+本地完整验证运行 `pnpm run test:local`。脚本先校验夹具参数，再调用 `pnpm run check`，要求 WebKit 可用。门禁失败时停止，不会启动 WSL 或重建测试库。通过后自动发现本机 WSL 发行版（可用 `CLOSECHAT_TEST_WSL_DISTRO` 指定），启动 MySQL 与 Redis。冷启动时最多轮询约 15 秒确认 MySQL 套接字就绪，再检查两个回环端口。通过后重建三个测试库、按需重建前端产物，再把 `CLOSECHAT_TEST_*` 传给集成用例。已经自行提供四个 URL 时直接用，不再碰 WSL。`--skip-offline` 只跑集成，`--no-wsl` 在缺 URL 时直接报错而不探测 WSL。
 
 [本地脚本](../../scripts/test-local.mjs)在连接前校验四个 URL 是否齐全、协议、回环地址、指定库名与路径，拒绝额外查询参数和片段。只设置浏览器开关不算已配置数据库。隔离集成会重建测试库，禁止与使用同一组库的其他测试并行。
 
 [前端构建入口](../../scripts/build/build-frontend.mjs)默认按顺序构建聊天、管理两个入口，逐一核验 HTML 引用的主脚本存在且非空。隔离服务只使用聊天产物。[本地测试入口](../../scripts/test-local.mjs)校验前端、共享源码、插件装载器、入口配置、包清单、锁文件、构建脚本与聊天产物的内容摘要。只有输入和产物两项均与上次本地测试记录一致才复用，否则调用同一脚本的 `--chat` 模式。构建前后若输入变化则终止测试，保存文件后重新运行。摘要记录仅存于 `.local/test-client.sha256`，缺失会重新构建，不能用入口时间推断异步分块已更新。若手工删过 assets、更新过依赖或切换分支后时间戳失真，用 `node scripts/build/build-frontend.mjs --chat` 重建聊天产物。不要清理账号数据、数据库或其他入口。
+
+验证贴纸桶路径时，按 [CI 的隔离 S3 步骤](../../.github/workflows/ci.yml)准备空的临时 MinIO、两个测试桶和浏览器跨域策略。仅在测试进程设置 `CLOSECHAT_TEST_S3_ENDPOINT=http://127.0.0.1:9000`，再运行 `pnpm run test:local`。测试结束关闭临时实例。禁止指向部署桶。
+
+[浏览器集成](../../packages/api-server/tests/chat.browser-fixture.ts)只拦截当前页面的包封面签名读取，核对该项的密文摘要出现在鉴权中继中。动画原件应直读成功，摘要不得出现在中继中。无桶时两者均走中继。另开设置页重新授权后，同一贴纸两种变体都不应再次下载。失败时依次核对是否配置了隔离桶、签名请求是否到达、直读响应与中继摘要是否对应，禁止输出签名参数。
 
 完整用例总预算为 420 秒，内层浏览器阶段上限为 360 秒。新增双账号回应、撤销和新页面授权复用后，旧的 315 秒上限可能在贴纸阶段截断后续退出验证。各阶段独立打印耗时，整个用例仍受外层预算限制。网络、定位和操作保留各自的短超时。发生失败先查 TAP 的首个失败及最近一条带耗时的 `[fixture]` 记录。动图与输入的验证顺序为双区拖入、跨页同步、手动下载与刷新、移动端图标与文字过渡。核对[动图回归依据](../media/ANIMATED-IMAGES.md)，本地未配置隔离 MinIO 时必须单列桶路径未验证。
 

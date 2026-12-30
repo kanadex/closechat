@@ -10,16 +10,25 @@ type Download = (id: string, variant: Variant, signal: AbortSignal, reserve: (by
 type Task = { refreshed?: boolean; ticket?: StickerDownloadTicket | null; preparing?: boolean; cacheOnly:CacheMode; name:string; display:string|undefined; id: string; variant: Variant; controller: AbortController; listeners: Map<Consumer, () => boolean>;
   running: boolean; retries: number; bytes: number; grant?: () => void; reject?: () => void };
 const MiB = 1024 ** 2;
+const REQUESTS_PER_MINUTE = [350, 330, 240] as const; // original, visible preview, prefetch
 const PREVIEW_CACHE_ENTRIES = 512;
 const PREVIEW_CACHE_BYTES = 64 * MiB;
 const ORIGINAL_CACHE_ENTRIES = 16;
 const ORIGINAL_CACHE_BYTES = 64 * MiB;
 interface CacheBucket {
-  entries: Map<string, { blob: Blob; bytes: number; used: number }>;
+  entries: Map<string, { blob: Blob; bytes: number; used: number; url?: string }>;
   bytes: number;
   maxEntries: number;
   maxBytes: number;
 }
+function evict(bucket: CacheBucket, id: string) {
+  const entry = bucket.entries.get(id);
+  if (!entry) return;
+  if (entry.url) URL.revokeObjectURL(entry.url);
+  bucket.entries.delete(id);
+  bucket.bytes -= entry.bytes;
+}
+
 function lane(max: number, budget: number) {
   return { max, budget, limit: max, active: 0, bytes: 0, successes: 0, reducedUntil: 0 };
 }
@@ -49,9 +58,8 @@ export class MediaScheduler {
   private cooldown: () => number;
 
   private batch: (() => Batch | undefined) | undefined;
-  private batchTimer?: ReturnType<typeof setTimeout>;
   private inFlight = new Set<AbortController>();
-  private nextBatch = 0;
+  private batchStarts: number[] = [];
 
   constructor(download: Download, cooldown: () => number, batch?: () => Batch | undefined) {
     this.batch = batch;
@@ -60,6 +68,13 @@ export class MediaScheduler {
   }
 
   has(id: string, variant: Variant) { return this.bucket(id, variant).entries.has(id); }
+
+  // Reading a warm cover during render must not allocate a URL or move the LRU.
+  // The subscription still records use. Only immutable pack previews share URLs.
+  packCover(id: string) {
+    const entry = this.caches.preview.entries.get(id);
+    return entry?.url ? {url:entry.url,blob:entry.blob} : undefined;
+  }
 
   subscribe(id: string, variant: Variant, listener: Consumer, visible: () => boolean, display?:string, cacheOnly:CacheMode = false) {
     const name = JSON.stringify([variant, id, display, cacheOnly]);
@@ -101,16 +116,13 @@ export class MediaScheduler {
     for (const bucket of [...Object.values(this.caches), this.packAnimations]) {
       for (const [id, entry] of bucket.entries) {
         if (entry.used >= cutoff) continue;
-        bucket.entries.delete(id);
-        bucket.bytes -= entry.bytes;
+        evict(bucket,id);
       }
     }
   }
 
   dispose() {
     clearTimeout(this.wake);
-    clearTimeout(this.batchTimer);
-    delete this.batchTimer;
     for (const controller of this.inFlight) controller.abort();
     this.inFlight.clear();
     for(const task of this.tasks.values()){
@@ -119,7 +131,9 @@ export class MediaScheduler {
       task.reject?.();
     }
     this.tasks.clear();
-    for(const bucket of [...Object.values(this.caches),this.packAnimations]){bucket.entries.clear();bucket.bytes=0;}
+    for (const bucket of [...Object.values(this.caches),this.packAnimations]) {
+      for (const id of bucket.entries.keys()) evict(bucket,id);
+    }
   }
 
   private scheduled = false;
@@ -149,26 +163,16 @@ export class MediaScheduler {
   }
 
   private canBatch(task: Task) {
-    return !task.running && !task.preparing && task.ticket === undefined && !task.display
+    return task.ticket === undefined && !task.display
       && task.cacheOnly !== true && task.id.startsWith('pack-');
   }
 
-  // Collect one paint's subscriptions. Don't hold a transfer lane while waiting for tickets.
-  private async prepare() {
-    delete this.batchTimer;
-    const batch = this.batch?.();
-    const now = performance.now();
-    const ticketRank = (task:Task) => task.variant==='preview' && this.rank(task)===1 ? 0 : this.rank(task)+1;
-    const tasks = [...this.tasks.values()].filter(task => this.canBatch(task))
-      .sort((a,b) => ticketRank(a)-ticketRank(b)).slice(0, MAX_PACK_TICKETS);
-    if (!batch || !tasks.length || now < this.resumeAt || this.cooldown() > 0
-      || this.starts.length >= this.cap(tasks[0]!)) return this.pump();
+  private async prepare(batch: Batch, tasks: Task[], now: number) {
     this.starts.push(now);
-    this.nextBatch = now + 125;
+    this.batchStarts.push(now);
     const controller = new AbortController();
     this.inFlight.add(controller);
     for (const task of tasks) task.preparing = true;
-    this.pump();
     try {
       // Inspect and display can share the grant, never the result of a download.
       const indices = new Map<string, number>();
@@ -194,11 +198,9 @@ export class MediaScheduler {
     } finally {
       for (const task of tasks) delete task.preparing;
       this.inFlight.delete(controller);
-      this.pump();
+      this.requestPump();
     }
   }
-
-  private cap(task: Task) { return [350, 330, 240][this.rank(task)]!; }
 
   private retry(task: Task, error: unknown) {
     const e = error as { status?: number; retryAfterMs?: number; name?: string };
@@ -220,11 +222,15 @@ export class MediaScheduler {
     if (!this.tasks.size) return;
     const now = performance.now();
     while (this.starts.length && this.starts[0]! <= now - 60000) this.starts.shift();
-    const ordered = [...this.tasks.values()].sort((a, b) => this.rank(a) - this.rank(b));
+    // Sample each visibility callback once. Stable FIFO within a priority, even
+    // while dozens of decodes finish and new rows enter the viewport.
+    const ordered: Task[][] = [[], [], []];
+    for (const task of this.tasks.values()) ordered[this.rank(task)]!.push(task);
     // A ticket already admitted can continue to reserve/read during a new-ticket cooldown.
-    for (const task of ordered) {
-      const lane = this.windowFor(task);
-      if (task.grant) {
+    for (const queue of ordered) {
+      for (const task of queue) {
+        if (!task.grant) continue;
+        const lane = this.windowFor(task);
         // A valid oversized preview can run alone, never alongside other transfers.
         if (lane.bytes && lane.bytes + task.bytes > lane.budget) continue;
         lane.bytes += task.bytes;
@@ -239,46 +245,70 @@ export class MediaScheduler {
       return;
     }
     let wake = Infinity;
-    const batching = !!this.batch?.();
-    const buffered = batching ? ordered.filter(task => task.ticket !== undefined).length : 0;
-    for (const task of ordered) {
-      if (task.grant) continue;
-      const lane = this.windowFor(task);
-      if (task.running || task.preparing) continue;
-      const rank = this.rank(task);
-      if (rank === 2 && lane.active >= 2) continue;
-      const cap = this.cap(task);
-      if (task.ticket === undefined && this.starts.length >= cap) {
-        wake = Math.min(wake, this.starts[this.starts.length - cap]! + 60000 - now);
-        continue;
-      }
-      if (batching && this.canBatch(task)) {
-        if (!this.batchTimer && this.inFlight.size < 2 && buffered < MAX_PACK_TICKETS) {
-          this.batchTimer = setTimeout(() => void this.prepare(), Math.max(16, this.nextBatch - now));
+    const batch = this.batch?.();
+    const originals: Task[] = [], previews: Task[] = [], nearby: Task[] = [];
+    const waiting = [originals, previews, nearby];
+    let buffered = 0, foreground = 0;
+    for (const [rank, queue] of ordered.entries()) {
+      const cap = REQUESTS_PER_MINUTE[rank]!;
+      for (const task of queue) {
+        if (task.ticket !== undefined) {
+          buffered++;
+          if (rank < 2) foreground++;
         }
-        continue;
+        if (task.running || task.preparing) continue;
+        const lane = this.windowFor(task);
+        if (task.ticket === undefined && this.starts.length >= cap) {
+          wake = Math.min(wake, this.starts[this.starts.length - cap]! + 60000 - now);
+          continue;
+        }
+        if (batch && this.canBatch(task)) {
+          waiting[rank]!.push(task);
+          continue;
+        }
+        if (lane.active >= lane.limit || (rank === 2 && lane.active >= 2)) continue;
+        task.running = true;
+        lane.active++;
+        if (task.ticket === undefined) this.starts.push(now);
+        void this.fetch(task);
       }
-      if (lane.active >= lane.limit) continue;
-      task.running = true;
-      lane.active++;
-      if (task.ticket === undefined) this.starts.push(now);
-      void this.fetch(task);
     }
-    if (Number.isFinite(wake)) this.wake = setTimeout(() => this.pump(), Math.ceil(wake));
+
+    // A ready prefetch must not hold up a newly visible row. Fill both WS slots
+    // directly from this subscription turn, waking only for an exhausted budget.
+    if (batch && this.inFlight.size < 2 && foreground < MAX_PACK_TICKETS) {
+      const pending = [...previews, ...originals];
+      if (buffered < MAX_PACK_TICKETS && (pending.length || this.lanes.preview.active < 2)) {
+        pending.push(...nearby);
+      }
+      while (this.batchStarts.length && this.batchStarts[0]! <= now - 1000) this.batchStarts.shift();
+      while (pending.length && this.inFlight.size < 2) {
+        if (this.batchStarts.length >= 8) {
+          wake = Math.min(wake, this.batchStarts[0]! + 1000 - now);
+          break;
+        }
+        const cap = REQUESTS_PER_MINUTE[this.rank(pending[0]!)]!;
+        if (this.starts.length >= cap) {
+          wake = Math.min(wake, this.starts[this.starts.length - cap]! + 60000 - now);
+          break;
+        }
+        void this.prepare(batch, pending.splice(0, MAX_PACK_TICKETS), now);
+      }
+    }
+    if (Number.isFinite(wake)) this.wake = setTimeout(() => this.requestPump(), Math.ceil(wake));
   }
 
   private remember(variant: Variant, id: string, blob: Blob) {
     const bucket = this.bucket(id, variant);
     if (blob.size > bucket.maxBytes) return;
-    const previous = bucket.entries.get(id);
-    if (previous) { bucket.entries.delete(id); bucket.bytes -= previous.bytes; }
-    bucket.entries.set(id, { blob, bytes: blob.size, used: Date.now() });
+    evict(bucket,id);
+    const cover = variant === 'preview' && id.startsWith('pack-');
+    bucket.entries.set(id, {blob, bytes:blob.size, used:Date.now(), ...(cover && {url:URL.createObjectURL(blob)})});
     bucket.bytes += blob.size;
     while (bucket.entries.size > bucket.maxEntries || bucket.bytes > bucket.maxBytes) {
-      const oldest = bucket.entries.entries().next().value;
-      if (!oldest) break;
-      bucket.entries.delete(oldest[0]);
-      bucket.bytes -= oldest[1].bytes;
+      const oldest = bucket.entries.keys().next();
+      if (oldest.done) break;
+      evict(bucket,oldest.value);
     }
   }
 

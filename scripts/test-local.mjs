@@ -87,9 +87,11 @@ async function provisionWsl() {
     throw new Error('WSL 缺少 MySQL 或 Redis 客户端：在 ' + distro + ' 内执行 sudo apt-get install -y mysql-server redis-server');
   }
   step('WSL 夹具 · 发行版=' + distro);
-  wsl(distro, 'service mysql start >/dev/null 2>&1 || sudo -n mysqld_safe --user=mysql >/tmp/mysqld.log 2>&1 & sleep 1; '
+  wsl(distro, 'service mysql start >/dev/null 2>&1 || sudo -n mysqld_safe --user=mysql >/tmp/mysqld.log 2>&1 & '
     + 'command -v redis-server >/dev/null && (redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes --port 6379); true');
-  const alive = wsl(distro, 'mysqladmin ping 2>&1 || true').trim();
+  // A cold MySQL can create its local socket after the service command returns.
+  const alive = wsl(distro, 'for i in {1..30}; do mysqladmin ping 2>/dev/null && exit 0; sleep 0.5; done; '
+    + 'mysqladmin ping 2>&1 || true').trim();
   if (!alive.includes('alive')) throw new Error('WSL 内 MySQL 未启动：' + alive);
   await waitForPort(3306, 'MySQL');
   await waitForPort(6379, 'Redis');

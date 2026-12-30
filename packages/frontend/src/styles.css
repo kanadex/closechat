@@ -1,9 +1,4 @@
 :root { font-synthesis: none; }
-@property --cc-reaction-open {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
 @property --cc-panel-size {
   syntax: '<length>';
   inherits: false;

@@ -211,6 +211,10 @@ test('reading anchor follows the next surviving row across reflows, removals and
   const before=sizes(['a',64],['day',30],['b',1800],['c',60],['d',52]);
   const short=sizes(['a',64],['day',30],['b',40],['c',60],['d',52]);
   assert.equal(readingShift(before,short,1910),-1760);
+  const reactions=sizes(['a',100],['day',30],['b',76],['c',96],['d',52]);
+  assert.equal(readingShift(short,reactions,200,100),36,'only reactions before the reader count');
+  assert.equal(readingShift(reactions,short,240,136),-36,'removal keeps the same message');
+  assert.equal(readingShift(short,reactions,200,0),0,'first visible reaction expands below the reader');
   assert.equal(readingShift(short,before,120),1760);
   assert.equal(readingShift(before,short,60),0);
   assert.equal(readingShift(before,sizes(['a',64],['d',52]),1900),-1890);

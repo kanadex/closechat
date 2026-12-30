@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { mediaRuntime } from '../../packages/api-server/src/env-command.ts';
@@ -555,8 +556,26 @@ test('animation archive rejects malformed data, external references and expansio
 import { MediaScheduler } from '../../packages/frontend/src/media-scheduler.ts';
 import { mediaDownloadBudget } from '../../packages/api-server/src/rate-limit.ts';
 
+test('pack reads: two full visible batches start together, ahead of a queued prefetch', async t => {
+  const batches: string[][] = [];
+  const scheduler = new MediaScheduler(async () => new Blob(), () => 0, () => (items, signal) => {
+    batches.push(items.map(([id]) => id));
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  });
+  t.after(() => scheduler.dispose());
+  const subscribe = (i: number, visible: boolean) =>
+    scheduler.subscribe('pack-'+i.toString(16).padStart(64,'0'), 'preview', () => {}, () => visible);
+  subscribe(0, false);
+  for (let i=1; i<=65; i++) subscribe(i, true);
+  await Promise.resolve();
+  assert.deepEqual(batches.map(batch => batch.length), [32,32]);
+  assert.ok(!batches.flat().includes('pack-'+'0'.repeat(64)));
+});
+
 test('pack reads: 200 previews and 200 originals share 13 device requests and no requests on revisit', async t => {
   const batches: number[] = [];
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
   let reads = 0;
   const scheduler = new MediaScheduler(async (id, variant, _signal, reserve, _grant, _only, ticket) => {
     assert.equal(ticket?.sticker_id, id);
@@ -573,7 +592,15 @@ test('pack reads: 200 previews and 200 originals share 13 device requests and no
   const load = () => Promise.all(Array.from({length:400}, (_,i) => new Promise<Blob|null>(resolve => {
     scheduler.subscribe('pack-'+String(i%200).padStart(64,'0'), i<200?'preview':'original', resolve, () => true);
   })));
-  const [first, parallel] = await Promise.all([load(), load()]);
+  const pending = Promise.all([load(), load()]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(batches.length,8);
+  now = 999;
+  scheduler.pump();
+  assert.equal(batches.length,8);
+  now = 1000;
+  scheduler.pump();
+  const [first, parallel] = await pending;
   assert.ok(first.every((blob,i) => blob && blob === parallel[i]));
   assert.deepEqual(await load(), first);
   assert.equal(reads,400);
@@ -913,6 +940,30 @@ test('temporary media shares the scheduler but never reads or populates its ordi
   assert.equal(await read(),'ordinary');
   assert.deepEqual(calls,[undefined,'a','a','b']);
   scheduler.dispose();
+});
+
+test('pack preview URLs follow the device cache, not the lifetime of a panel',async t=>{
+  const scheduler = new MediaScheduler(async id=>new Blob([id]),()=>0);
+  t.after(()=>scheduler.dispose());
+  const preview = (id:string, display?:string) => new Promise<Blob|null>(resolve=>
+    scheduler.subscribe(id,'preview',resolve,()=>true,display));
+  await preview('message');
+  await preview('pack-limited','temporary');
+  assert.equal(scheduler.packCover('message'),undefined);
+  assert.equal(scheduler.packCover('pack-limited'),undefined);
+  await preview('pack-item');
+  const first = scheduler.packCover('pack-item')!;
+  assert.equal(await resolveObjectURL(first.url)?.text(),'pack-item');
+  assert.equal(await preview('pack-item'),first.blob);
+  assert.equal(scheduler.packCover('pack-item')?.url,first.url);
+  scheduler.clearBefore(Date.now()+1);
+  assert.equal(resolveObjectURL(first.url),undefined);
+  assert.equal(scheduler.packCover('pack-item'),undefined);
+  await preview('pack-item');
+  const next = scheduler.packCover('pack-item')!;
+  assert.notEqual(next.url,first.url);
+  scheduler.dispose();
+  assert.equal(resolveObjectURL(next.url),undefined);
 });
 
 test('manual image cleanup expires idle blobs and prevents a late download from repopulating the cache',async t=>{

@@ -21,9 +21,11 @@ export type RowExtent = {key:string; height:number; message:boolean};
 /**
  * Compare the same row's two content offsets. Prefer the last surviving
  * visible message, moving to its successor if that last message itself changed.
+ * Reaction snapshots instead preserve the top reader, just like route restoration and paging.
  * This includes adjacent date markers but excludes new rows after the anchor.
  */
-export function readingShift(before: readonly RowExtent[], after: readonly RowExtent[], bottom: number): number {
+export function readingShift(before: readonly RowExtent[], after: readonly RowExtent[], bottom: number,
+  readerTop?: number): number {
   if (!before.length || !after.length || bottom <= 0) return 0;
   const positions = new Map<string,{top:number; height:number}>();
   let top = 0;
@@ -37,6 +39,11 @@ export function readingShift(before: readonly RowExtent[], after: readonly RowEx
     if (top >= bottom && !successor) break;
     const next = positions.get(row.key);
     if (row.message && next) {
+      if (readerTop !== undefined) {
+        if (top + row.height > readerTop) return next.top - top;
+        top += row.height;
+        continue;
+      }
       shift = next.top - top;
       if (top >= bottom) break;
       successor = Math.abs(row.height - next.height) > 0.01;

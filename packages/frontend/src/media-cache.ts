@@ -1,6 +1,8 @@
 /* 图片信封、设备历史封包与账号表情目录共享本机作用域和清理队列。
  * 媒体必须重新取票，历史必须经服务器确认当前投影。目录不保存下载票据。 */
 import { MAX_PACK_OBJECT_BYTES, MAX_PACK_OBJECTS, type StickerList } from '@closechat/shared/protocol';
+import { committed, request, runBatch, type CacheBatch, type CacheHit, type CacheReply,
+  type CacheSnapshot, type StoredImage } from './media-batches.ts';
 import type { HistoryMessage } from './api.ts';
 type MediaVariant = 'preview' | 'original';
 
@@ -50,8 +52,7 @@ interface ImageWrite {
   resolve:(stored:boolean)=>void;
 }
 type WriteGroup = Map<string,ImageWrite>;
-type EncryptedEntry = {record:MediaCacheMeta;payload:{iv:Uint8Array;ciphertext:ArrayBuffer};item:ImageWrite};
-type CacheHit = { record?:MediaCacheMeta; payload?:EncryptedEntry['payload'] };
+type EncryptedEntry = StoredImage & {item:ImageWrite};
 type ReadWindow = {
   hits?: Map<string,CacheHit>;
   encryptionKey?:Promise<CryptoKey|null>;
@@ -60,9 +61,9 @@ type ReadWindow = {
 type ReadGroup = Map<string,{ input?:MediaCacheInput; run:(window:ReadWindow)=>Promise<void> }>;
 
 export interface MediaCacheStore {
-  readEntries?(scope:string, keys:string[]):Promise<{hits:Map<string,CacheHit>; key:CryptoKey|undefined}>;
+  readEntries?(scope:string, keys:string[]):Promise<CacheSnapshot>;
   touchEntries?(entries:MediaCacheMeta[]):Promise<void>;
-  putEntries?(entries: Pick<EncryptedEntry,'record'|'payload'>[]): Promise<void>;
+  putEntries?(entries: StoredImage[]): Promise<void>;
   database?(): Promise<IDBDatabase>;
   onUpgradeSettled?: () => void;
   installKey?(scope: string, key: CryptoKey): Promise<CryptoKey>;
@@ -147,21 +148,6 @@ export function isWebpBytes(bytes: Uint8Array): boolean {
 
 export function cacheCutoff(now: number, ageMs: number): number {
   return Math.max(0, now - Math.max(0, ageMs));
-}
-
-function request<T>(value: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    value.onsuccess = () => resolve(value.result);
-    value.onerror = () => reject(value.error);
-  });
-}
-
-function committed(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error('media_cache_transaction_aborted'));
-    transaction.onerror = () => reject(transaction.error ?? new Error('media_cache_transaction_failed'));
-  });
 }
 
 interface SnapshotSize { entries: number; bytes: number }
@@ -408,55 +394,60 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
     return request(index.getAll(IDBKeyRange.bound([scope, 'original'], [scope, 'original', []])));
   }
 
-  async readEntries(scope:string, keys:string[]) {
-    const db = await this.database();
-    const tx = db.transaction(['keys','records','payloads']);
-    const hits = new Map<string,CacheHit>();
-    const [key] = await Promise.all([
-      request<CryptoKey|undefined>(tx.objectStore('keys').get(scope)),
-      ...keys.map(async name => {
-        const record = await request<MediaCacheMeta|undefined>(tx.objectStore('records').get(name));
-        if (!record) {
-          hits.set(name,{});
-          return;
-        }
-        const payload = await request<EncryptedEntry['payload']|undefined>(tx.objectStore('payloads').get(name));
-        hits.set(name,{record,...(payload && {payload})});
-      }),
-    ]);
-    return {hits,key};
-  }
+  private storageWorker: Worker | undefined;
+  private workerUnavailable = false;
 
-  async touchEntries(entries:MediaCacheMeta[]) {
+  // EncryptedMediaCache.serial owns ordering across reads, writes, clears and
+  // scope changes. Keep the complete transaction inside that same queue slot.
+  private async run(batch: CacheBatch) {
     const db = await this.database();
-    const tx = db.transaction('records','readwrite');
-    const records = tx.objectStore('records');
-    for (const entry of entries) {
-      const read = records.get(entry.key);
-      read.onsuccess = ()=>{
-        const current:MediaCacheMeta|undefined = read.result;
-        if (current && current.digest === entry.digest && current.lastAccessed < entry.lastAccessed)
-          records.put({...current,lastAccessed:entry.lastAccessed});
-      };
+    const local = () => runBatch(db,batch);
+    if (this.workerUnavailable || typeof Worker !== 'function' ||
+        (batch.type === 'put' && !batch.entries.every(({record})=>record.mediaId.startsWith('sticker/pack-')))) {
+      return local();
     }
-    await committed(tx);
-  }
-
-  async putEntries(entries: Pick<EncryptedEntry,'record'|'payload'>[]) {
-    const db = await this.database();
-    const tx = db.transaction(['records','payloads'],'readwrite');
-    const done = committed(tx);
     try {
-      for (const {record,payload} of entries) {
-        tx.objectStore('records').put(record);
-        tx.objectStore('payloads').put(payload,record.key);
-      }
-    } catch (error) {
-      tx.abort();
-      await done.catch(()=>{});
-      throw error;
+      this.storageWorker ??= new Worker(new URL('./media-cache-worker.ts',import.meta.url),{type:'module'});
+    } catch {
+      this.workerUnavailable = true;
+      return local();
     }
-    await done;
+    const worker = this.storageWorker;
+    const result = await new Promise<CacheReply | undefined>(resolve => {
+      const stop = () => resolve(undefined);
+      const timer = setTimeout(stop,15_000);
+      worker.onmessage = ({data}: MessageEvent<CacheReply>) => {
+        clearTimeout(timer);
+        resolve(data);
+      };
+      worker.onmessageerror = worker.onerror = () => { clearTimeout(timer); stop(); };
+      try { worker.postMessage({name:db.name,version:db.version,batch}); }
+      catch { clearTimeout(timer); stop(); }
+    });
+    worker.onmessage = worker.onerror = worker.onmessageerror = null;
+    if (!result || ('error' in result && ['DataCloneError','SecurityError','NotSupportedError'].includes(result.error))) {
+      worker.terminate();
+      this.storageWorker = undefined;
+      this.workerUnavailable = true;
+      return local();
+    }
+    if ('error' in result) throw new DOMException('Media cache transaction failed',result.error);
+    return result.snapshot;
+  }
+
+  async readEntries(scope:string, keys:string[]) {
+    const snapshot = await this.run({type:'read',scope,keys});
+    if (!snapshot) throw Error('media_cache_snapshot_missing');
+    return snapshot;
+  }
+
+  async touchEntries(entries: MediaCacheMeta[]) {
+    await this.run({type:'touch',entries});
+  }
+
+  async putEntries(entries: StoredImage[]) {
+    // Drop write callbacks, signals and the source blob before crossing threads.
+    await this.run({type:'put',entries:entries.map(({record,payload})=>({record,payload}))});
   }
 
   async putRecord(record: MediaCacheMeta): Promise<void> {
@@ -533,6 +524,8 @@ class IndexedDbMediaCacheStore implements MediaCacheStore {
   }
 
   close(): void {
+    this.storageWorker?.terminate();
+    this.storageWorker = undefined;
     this.connection?.close();
     this.connection = undefined;
     this.opening = undefined;

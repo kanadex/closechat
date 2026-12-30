@@ -14,7 +14,7 @@ import type { SettingsSection } from '../route-path.ts';
 import { PickerSearch } from './picker-search.tsx';
 import { AppDialog, AppMenu, AppPopover, useDialogContent } from '../surface-motion.tsx';
 import { ConfirmDialog, ErrorState, PageHeader, PageSpinner, SettingRow, SettingsBody, SettingsGroup } from '../ui.tsx';
-import { PackGrid, usePackStyles } from './pack-grid.tsx';
+import { PackGrid, PackTabs, useInstalledPacks, usePackStyles } from './pack-grid.tsx';
 
 const settings = '/settings/messages/stickers';
 const popular = settings + '/popular';
@@ -27,10 +27,7 @@ function watchLayout(notify:()=>void) {
 const narrow = () => matchMedia(mobileQuery).matches;
 const useStyles = makeStyles({
   top:{display:'flex',alignItems:'center',gap:'6px',marginBottom:'6px',flexShrink:0},
-  tabs:{display:'flex',alignItems:'center',gap:'4px',flex:1,minWidth:0,overflowX:'auto',scrollbarWidth:'none'},
-  badge:{width:'30px',height:'30px',display:'block',flexShrink:0},
   cover:{width:'44px',height:'44px',display:'grid',placeItems:'center',flexShrink:0},
-  thumb:{minWidth:'36px',width:'36px',height:'36px',padding:'3px'},
   muted:{color:tokens.colorNeutralForeground3},
   empty:{flex:1,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:'10px',paddingBottom:'52px'},
   pop:{display:'flex',flexDirection:'column',gap:'6px',width:'min(398px, 88vw)',maxWidth:'none',boxSizing:'border-box',
@@ -110,7 +107,6 @@ function LibraryError() {
 
 function PopularList({popup=false}: {popup?:boolean}) {
   const s = useStyles();
-  const surface = usePlaybackSurface();
   const packStyles = usePackStyles();
   const [query,search] = useState('');
   const [selected,select] = useState<StickerPackSummary|null>(null);
@@ -118,7 +114,7 @@ function PopularList({popup=false}: {popup?:boolean}) {
   const packs = value?.packs.filter(pack=>pack.title.toLowerCase().includes(query.trim().toLowerCase()));
   return <>
     <PickerSearch label="搜索热门表情包" value={query} change={search}/>
-    <div ref={surface} data-pack-list="" className={mergeClasses(packStyles.tiles,popup && s.list)}>
+    <div data-pack-list="" className={mergeClasses(packStyles.tiles,popup && s.list)}>
       {failed ? <LibraryError/> : !packs ? <PageSpinner/> : !packs.length ? <Text>没有匹配的贴纸包</Text> :
         packs.map(pack=><section key={pack.id} className={s.card} data-settings-group={pack.id}>
           <div className={s.top}>
@@ -163,26 +159,18 @@ export function PackPanel({mobile,disabled,failed,retry,choose,close}: {
   mobile:boolean; disabled:boolean; failed:boolean; retry:()=>void; choose:(item:PackSticker,blob:Blob)=>void; close:()=>void;
 }) {
   const s = useStyles();
-  const state = usePacks();
-  const [current,select] = useState('');
-  const packs = state.value?.installed.flatMap(id=>state.value?.packs.filter(pack=>pack.id===id) ?? []) ?? [];
-  const pack = packs.find(item=>item.id===current) ?? packs[0];
+  const {value,failed:directoryFailed,packs,pack,select} = useInstalledPacks();
   return <>
     <div className={s.top}>
       <Browse mobile={mobile} compact/>
-      <div className={s.tabs} role="group" aria-label="我的贴纸包">
-        {packs.map(entry=><Button appearance={entry===pack?'secondary':'subtle'} aria-pressed={entry===pack}
-          title={entry.title} key={entry.id} aria-label={entry.title} className={s.thumb} onClick={()=>select(entry.id)}>
-          <span className={s.badge}><PackTile animated={false} item={entry.featured[0]!}/></span>
-        </Button>)}
-      </div>
+      <PackTabs packs={packs} pack={pack} choose={select}/>
       <Button appearance="subtle" icon={<SettingsRegular/>} title="贴纸与表情" aria-label="贴纸与表情"
         onClick={()=>{close();navigate(settings);}}/>
       {mobile && <Button appearance="subtle" icon={<DismissRegular/>} title="关闭贴纸" aria-label="关闭贴纸"
         onClick={close}/>}
     </div>
-    {state.failed ? <LibraryError/> : failed ? <ErrorState message="发送设置读取失败" onRetry={retry}/> :
-      !state.value ? <PageSpinner/> : pack ? <PackGrid key={pack.revision} panel pack={pack} disabled={disabled} choose={choose}/>
+    {directoryFailed ? <LibraryError/> : failed ? <ErrorState message="发送设置读取失败" onRetry={retry}/> :
+      !value ? <PageSpinner/> : pack ? <PackGrid key={pack.revision} panel pack={pack} disabled={disabled} choose={choose}/>
       : <div className={s.empty}><StickerRegular fontSize={36}/><Text weight="semibold">还没有贴纸包</Text>
         <Text className={s.muted}>点击左上角的加号，从热门表情中添加</Text></div>}
   </>;

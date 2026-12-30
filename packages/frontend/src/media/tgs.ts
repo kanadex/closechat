@@ -1,3 +1,14 @@
+import type { AnimationConfigWithData, LottiePlayer } from 'lottie-web';
+
+// A pre-sized context keeps lottie-web from appending a canvas and synchronously
+// reading the wrapper's layout for every tile. Both renderers use physical pixels.
+export function createCanvasPlayer(lottie: LottiePlayer, animationData: unknown,
+  context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) {
+  // The standalone context overload has no DOM container in either environment.
+  return lottie.loadAnimation({animationData, renderer:'canvas', autoplay:false, loop:true,
+    rendererSettings:{context,dpr:1,preserveAspectRatio:'xMidYMid meet'}} as AnimationConfigWithData<'canvas'>);
+}
+
 /** Decompress only bounded, self-contained vector sticker artwork. Used on both rendering threads. */
 export async function unpack(blob: Blob, signal: AbortSignal) {
   if (blob.type !== 'application/x-tgsticker' || blob.size > 65536) throw Error('invalid_sticker');

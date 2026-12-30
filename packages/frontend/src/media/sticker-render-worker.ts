@@ -1,6 +1,6 @@
 /** A dedicated canvas renderer for visible library tiles. Never receives media keys or ticket URLs. */
-import type { AnimationItem, AnimationConfigWithData } from 'lottie-web';
-import { unpack } from './tgs.ts';
+import type { AnimationItem } from 'lottie-web';
+import { createCanvasPlayer, unpack } from './tgs.ts';
 
 export type TileCommand = { id:number; blob:Blob; canvas:OffscreenCanvas } | { id:number; stop:true } | {id:number; active:boolean};
 const jobs = new Map<number,{request:AbortController; active:boolean; player?:AnimationItem}>();
@@ -42,10 +42,7 @@ async function start({id,blob,canvas}: Extract<TileCommand,{blob:Blob}>) {
     if (!job) return;
     const context = canvas.getContext('2d');
     if (!context || typeof requestAnimationFrame !== 'function') return fail();
-    // lottie-web accepts a standalone 2d context without a DOM container. Its TS signature
-    // only describes the HTMLCanvasElement overload.
-    const player = lottie.loadAnimation({animationData, renderer:'canvas', autoplay:false, loop:true,
-      rendererSettings:{context,dpr:1,preserveAspectRatio:'xMidYMid meet'}} as unknown as AnimationConfigWithData<'canvas'>);
+    const player = createCanvasPlayer(lottie,animationData,context);
     job.player = player;
     player.addEventListener('error',fail);
     player.addEventListener('data_failed',fail);

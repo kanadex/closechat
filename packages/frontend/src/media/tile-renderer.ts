@@ -28,12 +28,16 @@ function acquire() {
   return entry;
 }
 
-export function renderTile(host:HTMLElement, blob:Blob, notify:(ok:boolean)=>void) {
+export function tileCanvas(width:number) {
   const canvas = document.createElement('canvas');
-  const edge = Math.ceil(host.clientWidth * devicePixelRatio);
-  if (!canvas.transferControlToOffscreen || !edge) return;
-  canvas.width = canvas.height = Math.min(512,edge);
+  canvas.width = canvas.height = Math.min(512,Math.ceil(width * devicePixelRatio));
   canvas.style.cssText = 'display:block;width:100%;height:100%';
+  return canvas;
+}
+
+export function renderTile(host:HTMLElement, width:number, blob:Blob, notify:(ok:boolean)=>void) {
+  if (!width || !HTMLCanvasElement.prototype.transferControlToOffscreen) return;
+  const canvas = tileCanvas(width);
   const target = canvas.transferControlToOffscreen();
   const entry = acquire();
   const id = ++nextId;

@@ -2,8 +2,8 @@
 import { startTransition, useEffect, useRef, useState, type ReactNode } from 'react';
 import { makeStyles, mergeClasses } from '@fluentui/react-components';
 import type { AnimationItem } from 'lottie-web';
-import { unpack } from './tgs.ts';
-import { renderTile } from './tile-renderer.ts';
+import { createCanvasPlayer, unpack } from './tgs.ts';
+import { renderTile, tileCanvas } from './tile-renderer.ts';
 import { observePlayback } from './playback.ts';
 
 const useStyles = makeStyles({
@@ -14,24 +14,56 @@ const useStyles = makeStyles({
   fadeOut:{opacity:0,'@media (prefers-reduced-motion: no-preference)':{transition:'opacity 120ms ease-in 20ms'}},
 });
 
-// Batch layout reads and give input and surface transitions a paint between player starts.
-const waiting = new Set<() => void>();
-let scheduled = 0;
-function admitTiles() {
-  scheduled = 0;
-  const deadline = performance.now() + 4;
-  let count = 0;
-  for (const start of waiting) {
-    waiting.delete(start);
-    start();
-    if (++count === 4 || performance.now() >= deadline) break;
-  }
-  if (waiting.size) scheduled = requestAnimationFrame(admitTiles);
+// Read all pending widths before inserting canvases. Yield between short
+// batches of player initialisation without waiting for another paint.
+type MountTile = (width:number) => void;
+const waiting = new Map<MountTile,HTMLElement>();
+const measured = new Map<MountTile,number>();
+let framePending = false;
+let continuation: MessageChannel | undefined;
+
+function queueMount(host:HTMLElement, mount:MountTile) {
+  waiting.set(mount,host);
+  if (framePending) return;
+  framePending = true;
+  requestAnimationFrame(()=>{
+    framePending = false;
+    const busy = measured.size > 0;
+    for (const [start,node] of waiting) measured.set(start,node.clientWidth);
+    waiting.clear();
+    if (!busy && measured.size) admitTiles();
+  });
 }
 
-export function MotionSticker({blob, label, children, grid}: {
-  blob?: Blob | undefined; label:string; children?:ReactNode; grid?:boolean;
+function cancelMount(mount:MountTile) {
+  waiting.delete(mount);
+  measured.delete(mount);
+}
+
+function admitTiles() {
+  const deadline = performance.now() + 4;
+  for (const [start,width] of measured) {
+    measured.delete(start);
+    start(width);
+    if (performance.now() >= deadline) break;
+  }
+  if (!measured.size) return;
+  if (!continuation) {
+    continuation = new MessageChannel();
+    continuation.port1.onmessage = admitTiles;
+  }
+  continuation.port2.postMessage(null);
+}
+
+export function MotionSticker({blob, label, children, grid, paused = false}: {
+  blob?: Blob | undefined; label:string; children?:ReactNode; grid?:boolean; paused?:boolean;
 }) {
+  const suspended = useRef(paused);
+  const sync = useRef<() => void>();
+  useEffect(() => {
+    suspended.current = paused;
+    sync.current?.();
+  },[paused]);
   const node = useRef<HTMLSpanElement>(null);
   const [ready,setReady] = useState<Blob>();
   const styles = useStyles();
@@ -45,7 +77,13 @@ export function MotionSticker({blob, label, children, grid}: {
     let active = false;
     let started = false;
     let frame = 0;
-    const stop = () => { tile?.release(); player?.destroy(); player = undefined; };
+    let canvas: HTMLCanvasElement | undefined;
+    const stop = () => {
+      tile?.release();
+      player?.destroy();
+      player = undefined;
+      canvas?.remove();
+    };
     const fail = () => { stop(); if (!request.signal.aborted) setReady(undefined); };
     const reveal = () => {
       // Give the browser a paint opportunity before beginning the crossfade.
@@ -53,20 +91,27 @@ export function MotionSticker({blob, label, children, grid}: {
         if (!request.signal.aborted) startTransition(() => setReady(blob));
       });
     };
-    let buildPlayer:(()=>void) | undefined;
+    let buildPlayer:MountTile | undefined;
     const playInline = () => {
       const renderer = grid ? import('lottie-web/build/player/lottie_light_canvas')
         : import('lottie-web/build/player/lottie_light');
       void Promise.all([renderer,unpack(blob,request.signal)])
         .then(([module, animationData]) => {
           if (request.signal.aborted) return;
-          buildPlayer = () => {
-            if (request.signal.aborted) return;
+          buildPlayer = width => {
+            if (request.signal.aborted || (grid && (!active || !width))) return;
+            buildPlayer = undefined;
             try {
-              player = grid ? module.default.loadAnimation({container:host,animationData,renderer:'canvas',
-                autoplay:false,loop:true,rendererSettings:{preserveAspectRatio:'xMidYMid meet',dpr:devicePixelRatio}})
-                : module.default.loadAnimation({container:host,animationData,renderer:'svg',
-                autoplay:false,loop:true,rendererSettings:{preserveAspectRatio:'xMidYMid meet'}});
+              if (grid) {
+                canvas = tileCanvas(width);
+                const context = canvas.getContext('2d');
+                if (!context) return fail();
+                player = createCanvasPlayer(module.default,animationData,context);
+                host.append(canvas);
+              } else {
+                player = module.default.loadAnimation({container:host,animationData,renderer:'svg',
+                  autoplay:false,loop:true,rendererSettings:{preserveAspectRatio:'xMidYMid meet'}});
+              }
               player.addEventListener('data_failed',fail);
               player.addEventListener('error',fail);
               player.addEventListener('DOMLoaded',() => {
@@ -76,17 +121,16 @@ export function MotionSticker({blob, label, children, grid}: {
               });
             } catch { fail(); }
           };
-          if (!grid) return buildPlayer();
-          waiting.add(buildPlayer);
-          if (!scheduled) scheduled = requestAnimationFrame(admitTiles);
+          if (!grid) return buildPlayer(0);
+          if (active) queueMount(host,buildPlayer);
         }).catch(fail);
     };
-    const start = () => {
+    const start = (width:number) => {
       if (!active || started) return;
       started = true;
       if (grid) {
         try {
-          tile = renderTile(host,blob,ok=>{
+          tile = renderTile(host,width,blob,ok=>{
             if (request.signal.aborted) return;
             if (ok) reveal();
             else { tile?.release(); tile = undefined; setReady(undefined); playInline(); }
@@ -96,24 +140,39 @@ export function MotionSticker({blob, label, children, grid}: {
       }
       playInline();
     };
-    const unsubscribe = observePlayback(host,next => {
+    let foreground = false;
+    sync.current = () => {
+      const next = foreground && !suspended.current;
       if (active === next) return;
       active = next;
       if (!started) {
         cancelAnimationFrame(frame);
-        waiting.delete(start);
-        if (active && grid) {
-          waiting.add(start);
-          if (!scheduled) scheduled = requestAnimationFrame(admitTiles);
-        } else if (active) frame = requestAnimationFrame(start);
+        cancelMount(start);
+        if (active && grid && !HTMLCanvasElement.prototype.transferControlToOffscreen) {
+          // Unpack immediately. Only the measured canvas mount needs a frame.
+          started = true;
+          playInline();
+        } else if (active && grid) {
+          queueMount(host,start);
+        } else if (active) frame = requestAnimationFrame(()=>start(0));
+      } else if (buildPlayer) {
+        // A row may scroll away during decompression. Keep its data, but
+        // only measure and attach a canvas while the row has a layout box.
+        if (active) queueMount(host,buildPlayer);
+        else cancelMount(buildPlayer);
       } else if (tile) tile.play(active);
       else if (active) player?.play();
       else player?.pause();
+    };
+    const unsubscribe = observePlayback(host,allowed => {
+      foreground = allowed;
+      sync.current?.();
     });
     return () => {
+      sync.current = undefined;
       request.abort();
-      waiting.delete(start);
-      if (buildPlayer) waiting.delete(buildPlayer);
+      cancelMount(start);
+      if (buildPlayer) cancelMount(buildPlayer);
       cancelAnimationFrame(frame);
       unsubscribe();
       stop();
