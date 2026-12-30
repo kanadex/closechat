@@ -210,14 +210,14 @@ export const sharedChat = {
     sendAction({ type: 'reaction', command }, id);
     return id;
   },
-  recall(conversationId: string, seq: number): string {
+  recall(conversationId: string, seq: number, tickets?: string[]): string {
     const id = randomUuid();
-    sendAction({ type: 'recall', conversationId, seq }, id);
+    sendAction({ type: 'recall', tickets, conversationId, seq }, id);
     return id;
   },
-  deleteMessages(conversationId: string, seqs: number[]): string {
+  deleteMessages(conversationId: string, seqs: number[], tickets?: string[]): string {
     const id = randomUuid();
-    sendAction({ type: 'delete', conversationId, seqs }, id);
+    sendAction({ type: 'delete', tickets, conversationId, seqs }, id);
     return id;
   },
   restoreMessages(conversationId: string, seqs: number[]): string {
@@ -225,9 +225,9 @@ export const sharedChat = {
     sendAction({ type: 'restore', conversationId, seqs }, id);
     return id;
   },
-  forwardMessages(sourceConversationId: string, conversationId: string, seqs: number[], mode: 'single' | 'group', includeSource: boolean): string {
+  forwardMessages(sourceConversationId: string, conversationId: string, seqs: number[], mode: 'single' | 'group', includeSource: boolean, tickets?: string[]): string {
     const id = randomUuid();
-    sendAction({ type: 'forward', conversationId, sourceConversationId, seqs, mode, includeSource, clientMsgId: id }, id);
+    sendAction({ type: 'forward', tickets, conversationId, sourceConversationId, seqs, mode, includeSource, clientMsgId: id }, id);
     return id;
   },
 };

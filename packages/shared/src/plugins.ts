@@ -2,7 +2,7 @@
  * Plugin wire formats are data only. Unknown fields and unbounded contributions
  * must fail before persistence, including when reloading the browser database.
  */
-import type { MessageContent } from './protocol.ts';
+import type { ClientFrame, MessageContent } from './protocol.ts';
 import { z } from 'zod';
 
 const id = z.string().max(64).regex(/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/);
@@ -113,12 +113,24 @@ export const policySchema = z.enum(['optional', 'recommended', 'required', 'forb
 export const dependencySchema = z.union([id, z.object({ id, version: label }).strict()]);
 export type PluginDependency = z.infer<typeof dependencySchema>;
 const operationName = z.string().regex(/^[a-z][a-zA-Z0-9_-]{0,40}$/).refine(s=>!['constructor','prototype','closeDisplay','closeSettings','activeView','guardCount','guardRead','guardPage'].includes(s));
+// Selecting existing messages in a sealed WS command requires a declared effect.
+// Restore only removes the caller's deletion marker. Its original guards survive.
+type SelectionFrame = Extract<ClientFrame, { ciphertext:string } & ({seq:number}|{seqs:number[]})>;
+export const selectionEffects = {
+  'message.forward':'copy',
+  'message.delete':'hide',
+  'message.recall':'withdraw',
+  'message.restore':'restore',
+} as const satisfies Record<SelectionFrame['type'],'copy'|'hide'|'withdraw'|'restore'>;
+export const operationKinds = ['review','authorize','authorizeChallenge','authorizeKey'] as const;
 export const accessSchema = z.object({
+  effects:z.array(z.enum(['message.forward','message.delete','message.recall'])).min(1).max(3)
+    .refine(list=>new Set(list).size===list.length).optional(),
   nativeCollection:z.literal(true).optional(), collection:z.literal(true).optional(), activeView:z.literal(true).optional(), table: identifier, passwordField: operationName, alternateField: operationName.optional(),
   credentialsField: operationName.optional(), alternateInput: operationName.optional(),
   operations:z.array(z.object({
     name:operationName, outputs:z.array(operationName).max(16).optional(),
-    kind:z.enum(['status','create','open','manage','end','alternate','enroll','attest','openChallenge','openKey','challenge','scan','mark','view','viewKey','release','releaseKey']),
+    kind:z.enum(['status','create','open','manage','end','alternate','enroll','attest','openChallenge','openKey','challenge','scan','mark','view','viewKey','release','releaseKey',...operationKinds]),
     fields:z.record(operationName,z.enum(['string','boolean','integer','password','json','optional-json'])).optional(),
   }).strict()).min(1).max(48),
 }).strict();
@@ -162,9 +174,9 @@ export const manifestSchema = z.object({
   requires: z.array(dependencySchema).max(16), optional: z.array(dependencySchema).max(16),
   access: accessSchema.optional(),
   services: z.array(z.enum(['account.sealed.v1','credentials.argon2.v1','credentials.webauthn.v1',
-    'messages.selection.v1','messages.history.v1','events.protection.v1'])).min(1).max(6).optional(),
+    'messages.selection.v1','messages.history.v1','events.protection.v1','messages.authorize.v1'])).min(1).max(7).optional(),
   permissions: z.array(z.enum(['theme.palette.v1','theme.tokens.v1','settings.page.v1','ui.view.v1','ui.surface.v1','ui.message.badge.v1','ui.message.bubble.v1','ui.feedback.v1','ui.interaction.v1','message.text.v1',
-    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.active.v1','message.collection.v1','events.protection.v1','message.protect.v1','message.limit.v1','message.validate.v1','message.before_send.v1','message.after_send.v1','ui.shortcut.v1','ui.action.v1','ui.chat.toolbar.v1','ui.message.menu.v1','ui.selection.menu.v1','server.command.v1','storage.kv.v1','storage.objects.v1','storage.schema.v1','storage.data.v1','http.route.v1','http.public.v1','server.task.v1','network.fetch.v1','client.conversations.v1','server.rpc.v1','server.rpc.provide.v1'])).min(1).max(48),
+    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.authorize.v1','message.active.v1','message.collection.v1','events.protection.v1','message.protect.v1','message.limit.v1','message.validate.v1','message.before_send.v1','message.after_send.v1','ui.shortcut.v1','ui.action.v1','ui.chat.toolbar.v1','ui.message.menu.v1','ui.selection.menu.v1','server.command.v1','storage.kv.v1','storage.objects.v1','storage.schema.v1','storage.data.v1','http.route.v1','http.public.v1','server.task.v1','network.fetch.v1','client.conversations.v1','server.rpc.v1','server.rpc.provide.v1'])).min(1).max(48),
   release:z.object({source:z.string().max(160).regex(/^https:\/\/github\.com\/[\w-]+\/[\w.-]+$/),
     key:z.string().regex(/^[a-f0-9]{64}$/),signature:z.string().regex(/^[A-Za-z0-9_-]{86}$/)}).strict().optional(),
   administration:z.object({title:label,manual:z.string().trim().min(1).max(8192)}).strict().optional(),
@@ -251,6 +263,23 @@ const scanCursor = z.object({
   revision: z.number().int().positive().safe(), scope: z.union([z.literal('all'), z.string().uuid()]),
 }).strict();
 const settingsTicket = z.object({ ticket: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+export const messageOperationSchema = z.discriminatedUnion('type', [
+  z.object({ type:z.literal('message.forward'), ...selection, target:z.string().uuid(),
+    mode:z.enum(['single','group']), includeSource:z.boolean() }).strict(),
+  z.object({ type:z.literal('message.delete'), ...selection }).strict(),
+  z.object({ type:z.literal('message.recall'), ...selection }).strict(),
+]).refine(op => op.seqs.every((seq,i) => !i || seq > op.seqs[i-1]!)
+  && (op.type !== 'message.forward' || op.mode !== 'group' || op.includeSource));
+export type MessageOperation = z.infer<typeof messageOperationSchema>;
+
+const promptText = z.string().trim().min(1).max(240).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/);
+const operationPrompt = z.object({
+  title:promptText.max(64), hint:promptText, passkey:z.boolean(), blocked:z.literal(true).optional(),
+  choice:z.object({ label:promptText, initial:z.boolean() }).strict().optional(),
+  confirmUnchecked:promptText.optional(),
+}).strict();
+export type OperationPrompt = z.infer<typeof operationPrompt>;
+
 const settingsProof = z.union([secret, settingsTicket]);
 const preferences = z.record(z.string().regex(/^[a-z][a-zA-Z0-9]{0,31}$/), z.boolean())
   .refine(value => Object.keys(value).length <= 16);
@@ -276,6 +305,13 @@ export function accessCommand(contract: AccessContract) {
       case 'guardCount':shape.conversation=selection.conversation;break;
       case 'guardRead':Object.assign(shape,selection,{ticket:settingsTicket.shape.ticket});break;
       case 'guardPage':Object.assign(shape,{...(contract.nativeCollection?{native:z.literal(true).optional()}:{}),secret:settingsTicket,scope:scanCursor.shape.scope,cursor:scanCursor.optional()});break;
+      case 'review':shape.operation=messageOperationSchema;break;
+      case 'authorize':case 'authorizeKey':case 'authorizeChallenge':
+        Object.assign(shape,{operation:messageOperationSchema,revision:z.number().int().positive().safe(),
+          choice:z.boolean().optional(),confirmed:z.literal(true).optional()});
+        if(kind==='authorize')shape.secret=secret;
+        if(kind==='authorizeKey')shape.credential=passkeyAssertionSchema;
+        break;
       case 'challenge':
         if(contract.collection && input.whole===true)Object.assign(shape,{whole:z.literal(true),conversation:selection.conversation});
         break;
@@ -310,6 +346,7 @@ export function accessCommand(contract: AccessContract) {
 }
 
 export type AccessInput = Record<string,unknown> & {
+  operation?:MessageOperation; choice?:boolean; confirmed?:true; revision?:number;
   action:string; secret?: string | {ticket:string}; display?:true; whole?:true; begin?:true; native?:true;
   conversation:string; seqs:number[]; ticket:string; seq?:number;
   scope:string; cursor?:z.infer<typeof scanCursor>;
@@ -325,6 +362,8 @@ export interface CollectionView {
   cursor?:z.infer<typeof scanCursor>;
 }
 export interface AccessResult {
+  review?: {prompt:OperationPrompt; revision:number; providers:string[]};
+  permit?: string;
   collectionView?:CollectionView;
   total?:number;
   collection?:GuardPage;
@@ -343,6 +382,8 @@ export interface AccessResult {
 
 // Receipts and credentials are always constructed by the host.
 export const protectionResultSchema=z.object({
+  permit:z.never().optional(),review:z.never().optional(),
+  prompt:operationPrompt.optional(), decision:z.enum(['allow','inherit']).optional(),
   preferences:preferences.optional(),
   rows:z.array(z.object({seq:z.number().int().positive().safe(),text:z.string()}).strict()).max(100).optional(),
   collectionView:z.never().optional(),total:z.never().optional(),collection:z.never().optional(),activeView:z.never().optional(),grant:z.never().optional(),display:z.never().optional(),marked:z.never().optional(),cursor:z.never().optional(),

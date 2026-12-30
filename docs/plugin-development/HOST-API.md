@@ -223,6 +223,32 @@ export interface NetworkResponse { status: number; contentType: string; body: st
 
 `render` 与 `event` 组成通用页面程序，`selection` 只处理序号与保护来源。`inspect` 同步判断，`protect` 按次等待宿主服务。参数、权限、请求示例、预算和失败测试见[动态视图与保护服务](VIEW-AND-PROTECTION.md)。任何来源都不直接取得数据库连接或 DOM。
 
+### 受保护消息的操作
+
+保护程序在 `access.effects` 声明支持的消息操作，并同时申请 `message.authorize.v1` 和 `messages.authorize.v1`。以下是可以放入 `access` 的字段示例。动作名由插件定义，宿主按 `kind` 调用。
+
+```json
+{
+  "effects": ["message.forward", "message.delete", "message.recall"],
+  "operations": [
+    { "name": "explain", "kind": "review" },
+    { "name": "consent", "kind": "authorize" },
+    { "name": "beginAssertion", "kind": "authorizeChallenge" },
+    { "name": "finishAssertion", "kind": "authorizeKey" }
+  ]
+}
+```
+
+前两种用途各声明一次。使用通行密钥时同时提供后两种用途、凭据字段和 WebAuthn 服务。这些动作不接受自定义输入或输出字段，不能从嵌入页面代替用户提交。
+
+1. `command.operation` 提供来源会话和升序序号。转发另有目标会话、逐条或合并模式及署名选择。宿主从数据库计算 `guarded` 和 `impact`，前者只列出本提供者命中的序号，后者包含操作效果、本人发送的条数、批量与跨会话标志。不能自行提供这些事实。
+2. 预审返回 `{prompt}`。提示可包含一个布尔选项、放弃时的确认文案或明确的拒绝。提交时按当前设置复算，检查 `revision`、`choice` 和 `confirmed`。不得依赖用户一定看过预审。
+3. 口令调用 `verify`，通行密钥使用 `assertionOptions` 和 `assert`，后者只可更新已验证凭据的计数器。成功返回 `{decision:"allow"}`，转发还可返回 `{decision:"inherit"}`。宿主核实验证结果后才签发操作票据。程序不能读取正文、改标记或返回自制票据。
+
+一次选择 1 至 100 个不重复的正整数序号。提示标题最多 64 字符，说明、选项和确认文字各最多 240 字符。口令长度为 10 至 128 字符。单次命令最多携带 4 张操作票据。声明缺少验证动作、重复指定用途、用设置票据代替口令，或在提交时更换目标，都不能获得相应操作权限。
+
+[协议类型](../../plugins/sdk/index.d.ts)与[事务边界](../plugin-loader/PROTECTION.md#受保护消息的操作授权)共同定义可用能力。新增选择已有消息的加密命令时，先在[共享契约](../../packages/shared/src/plugins.ts)定义实际效果并接入写入检查。宿主不从菜单文案推断风险，插件也不能把已有命令降级为普通访问。
+
 ## 权限对应
 
 | 权限 | 对应声明或能力 | 说明 |
@@ -249,6 +275,7 @@ export interface NetworkResponse { status: number; contentType: string; body: st
 | `server.rpc.v1` | `server.uses` | 通过 `host.rpc.call` 调用声明的其他插件服务 |
 | `server.rpc.provide.v1` | `server.provides` | 向其他插件提供版本化服务 |
 | `message.protect.v1` | 已审批的保护程序 | 还需核对相应服务、观察与 UI 权限 |
+| `message.authorize.v1` | 受保护消息的操作授权 | 还需 `messages.authorize.v1`、操作范围与验证动作 |
 
 权限与槽位必须和清单声明严格对应，多报、漏报与重复都会在安装或装载前失败。归档上限 2 MiB、README 与单端程序的大小限制见[清单与版本判断](MANIFEST.md)。
 

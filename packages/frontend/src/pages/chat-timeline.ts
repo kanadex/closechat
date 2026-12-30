@@ -889,10 +889,10 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     setPendingRows(previous => previous.filter(item => item.clientMsgId !== clientMsgId));
   }
 
-  function requestRecall(seq: number): void {
+  function requestRecall(seq: number, tickets?: string[]): void {
     if (recallAction.current) return;
     try {
-      const id = socket.recall(conversationId, seq);
+      const id = socket.recall(conversationId, seq, tickets);
       reportProblem('');
       setRecallPending(seq);
       recallAction.current = { id, timer: window.setTimeout(() => {
@@ -903,7 +903,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     } catch { reportProblem('连接尚未就绪，请重试'); }
   }
 
-  function requestRecallMany(seqs: number[]): void {
+  function requestRecallMany(seqs: number[], tickets?: string[]): void {
     if (recallBatch.current || recallAction.current) return;
     const unique = [...new Set(seqs)].sort((left, right) => left - right);
     if (!unique.length) return;
@@ -917,7 +917,7 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
       const seq = unique[index++];
       if (seq === undefined || recallBatch.current !== batch) return;
       try {
-        batch.ids.add(socket.recall(conversationId, seq));
+        batch.ids.add(socket.recall(conversationId, seq, tickets));
       } catch {
         window.clearTimeout(batch.timer);
         window.clearTimeout(batch.queueTimer);
@@ -938,12 +938,12 @@ export function useChatTimeline(conversationId: string, accountId: string, keys:
     }, pendingTimeoutMs + unique.length * 60);
   }
 
-  function requestDelete(input: number | number[]): void {
+  function requestDelete(input: number | number[], tickets?: string[]): void {
     if (deleteAction.current) return;
     const seqs = (Array.isArray(input) ? input : [input]).slice().sort((left, right) => left - right);
     if (!seqs.length) return;
     try {
-      const id = socket.deleteMessages(conversationId, seqs);
+      const id = socket.deleteMessages(conversationId, seqs, tickets);
       reportProblem('');
       setDeletePending(seqs.length === 1 ? seqs[0] : undefined);
       setDeleteBatchPending(seqs.length > 1);

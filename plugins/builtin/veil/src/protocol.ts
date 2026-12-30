@@ -1,6 +1,7 @@
 /* The account policy and the public operations of this plugin travel with its package. */
 import type { PasskeyAssertionCredential, PasskeyAssertionOptions, PasskeyRegistrationCredential, PasskeyRegistrationOptions } from '@closechat/plugin-sdk';
 
+export type ForwardPolicy = 'always' | 'crossScopeOnly' | 'never';
 export type Timing=Record<string,'now'|'leave'|'60'|'300'|'900'>;
 export type Rule = {kind?:'any'|'attachment'|'record'|undefined;keyword:string;match:'exact'|'fuzzy';sender:string;conversation:string|null};
 export const defaultRule:Rule={keyword:'',match:'exact',sender:'all',conversation:null};
@@ -28,7 +29,7 @@ export type VeilCommand =
   | {action:'status'}
   | {action:'setup';secret:string}
   | {action:'settings';secret:string}
-  | {action:'configure';timing?:Timing;preferences?:Record<string,boolean>;secret:string;rules:Rule[];revision:number}
+  | {action:'configure';forwardPolicy?:ForwardPolicy;timing?:Timing;preferences?:Record<string,boolean>;secret:string;rules:Rule[];revision:number}
   | {action:'rotate';secret:string;next:string}
   | {action:'newRecovery';secret:string}
   | {action:'recover';recovery:string;secret:string}
@@ -46,6 +47,7 @@ export type VeilCommand =
   | {action:'reveal';whole?:true;conversation:string;seqs:number[];secret:string}
   | {action:'release';conversation:string;seqs:number[];secret:string};
 export interface VeilResult {
+  forwardPolicy?:ForwardPolicy;
   timing?:Timing; preferences?:Record<string,boolean>; configured:boolean; recoveryAvailable?:boolean; revision?:number; rules?:Rule[]; rows?:{seq:number;text:string}[]; recoveryCode?:string;
   restricted?:boolean; passkeys?:VeilPasskeySummary[]; passkeyRegistration?:PasskeyRegistrationOptions; passkeyAssertion?:PasskeyAssertionOptions;
   cursor?:{created:string;conversation:string;seq:number;revision:number;scope:string};
@@ -67,6 +69,8 @@ function validRule(value: Rule): boolean {
 
 export function validate(command: VeilCommand) {
   if (command.action === 'configure') {
+    if(command.forwardPolicy!==undefined && !['always','crossScopeOnly','never'].includes(command.forwardPolicy))
+      throw Error('plugin_invalid');
     const times=command.timing;
     if(times!==undefined && (!times || typeof times!=='object' || Array.isArray(times) ||
       Object.keys(times).length>65 || Object.entries(times).some(([key,value])=>

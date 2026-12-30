@@ -35,6 +35,10 @@ client.view 启用 render 与 event。client.interactions 启用 activate 返回
 在 client.journal 和 server.journal 中声明 loaded、success 固定说明。客户端还可通过 events 声明级别和文字，再由页面调用 window.closechat.log(event)。只传事件名，不传正文或输入。徽标可用 align: "bottom" 与气泡底边对齐。动态片段与最终提交并行，成功回执等待两者完成。SDK 在主题应用后通知宿主显示 iframe。
 
 
+## 保护操作授权
+
+`MessageOperation` 描述用户本次选中的消息和目标。`OperationImpact` 和命中序号由宿主核实。申请 `message.authorize.v1` 和 `messages.authorize.v1` 后，在 `access.effects` 声明支持的操作，按 `review` 返回 `OperationPrompt`，按 `authorize` 对 `OperationRequest` 复核策略并验证独立口令。支持通行密钥时配对声明 `authorizeChallenge`、`authorizeKey`。验证后可允许本次操作，转发还可以要求本人副本继承保护。验证不提供消息正文，不建立查看或管理会话。
+
 ## 分发和诊断
 
 - 独立工程中 `node sdk/cli.mjs --sign-key /keys/author.pem --source https://github.com/author/project` 使用部署方已固定的 Ed25519 公钥对应私钥签名。私钥留在发布环境。安装前由管理员复核来源和撤销列表。

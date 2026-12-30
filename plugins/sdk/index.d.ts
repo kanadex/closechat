@@ -179,10 +179,25 @@ export type MessageContent = {text:string;attachment?:boolean;system?:unknown;is
 export type StoredMessage<T extends MessageContent> = {conversation_id:string;seq:number;body:string;content?:T};
 /** Called at page entry. false denies, zero allows while present, otherwise 30..3600 seconds of inactivity. */
 export type ActiveView<T>=(input:{settings:T;conversation:string;deviceRef:string})=>false|number;
+export type MessageOperation = { conversation:string; seqs:number[] } & (
+  | { type:'message.forward'; target:string; mode:'single'|'group'; includeSource:boolean }
+  | { type:'message.delete'|'message.recall' }
+);
+export interface OperationImpact {
+  effect:'copy'|'hide'|'withdraw'; owned:number; batch:boolean; crossConversation:boolean;
+}
+export interface OperationPrompt {
+  title:string; hint:string; passkey:boolean; blocked?:true;
+  choice?:{label:string;initial:boolean}; confirmUnchecked?:string;
+}
+export interface OperationRequest {
+  operation:MessageOperation; revision:number; choice?:boolean; confirmed?:true;
+}
 export interface AccessContract {
+  effects?:MessageOperation['type'][];
   nativeCollection?:true;collection?:true;activeView?:true;
   table:string;passwordField:string;alternateField?:string;credentialsField?:string;alternateInput?:string;
-  operations:{name:string;kind:'status'|'create'|'open'|'manage'|'end'|'alternate'|'enroll'|'attest'|'openChallenge'|'openKey'|'challenge'|'scan'|'mark'|'view'|'viewKey'|'release'|'releaseKey';
+  operations:{name:string;kind:'status'|'create'|'open'|'manage'|'end'|'alternate'|'enroll'|'attest'|'openChallenge'|'openKey'|'challenge'|'scan'|'mark'|'view'|'viewKey'|'release'|'releaseKey'|'review'|'authorize'|'authorizeChallenge'|'authorizeKey';
     fields?:Record<string,'string'|'boolean'|'integer'|'password'|'json'|'optional-json'>;outputs?:string[]}[];
 }
 export interface InteractionItem {

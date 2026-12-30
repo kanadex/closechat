@@ -5,6 +5,7 @@
 import type { ActiveView, ProtectionCall } from '@closechat/plugin-sdk';
 import { activate, executeCommand, type VeilSettings } from './server/state.ts';
 import { matchesAnyRule, matchesText } from './server/rules.ts';
+import { authorize, isAction, type ActionCommand } from './server/operations.ts';
 import { createAdapter } from './server/adapter.ts';
 import { validate, type VeilCommand } from './protocol.ts';
 
@@ -25,9 +26,10 @@ export function inspect(input: { settings: VeilSettings; sender: string; convers
   return matchesAnyRule(input.settings.rules, input.settings.owner, input.sender, input.conversation, input.text, matchesText, input);
 }
 
-export async function protect(input: { account: string; deviceRef: string; rpId?: string; authorized?: boolean; command: VeilCommand; nonce: string }, call: ProtectionCall) {
-  validate(input.command);
+export async function protect(input: { account: string; deviceRef: string; rpId?: string; authorized?: boolean; command: VeilCommand | ActionCommand; guarded?:number[]; nonce: string }, call: ProtectionCall) {
   const { host, flush } = createAdapter(call, input.nonce);
+  if(isAction(input.command))return authorize(host,input.account,input.deviceRef,input.command,input.guarded,input.rpId);
+  validate(input.command);
   const result = await executeCommand(host, input.account, input.command, input.deviceRef, input.authorized, input.rpId);
   await flush();
   return result;

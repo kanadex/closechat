@@ -14,6 +14,7 @@ import {
 } from '@fluentui/react-icons';
 import { openMediaResult } from '../secure-projection.ts';
 import { MAX_FORWARD_MESSAGES, messageSummary, type MessageReplyHeader } from '@closechat/shared/protocol';
+import { useMessageOperations } from '../plugins/message-operations.tsx';
 import { ChatScopeSlot, ChatToolbarSlot, SelectionToolbarSlot } from '../plugins/web-slots.tsx';
 import { ShortcutToolbar, ShortcutSelectionActions } from '../plugins/shortcuts.tsx';
 import { api, type Conversation } from '../api.ts';
@@ -108,6 +109,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   const canDelete = status.state === 'ready' && status.synced;
   const resumeKey = useRouteKey('history');
   const timeline = useChatTimeline(conversationId, accountId, keys, socket, conversation, resumeKey, status.synced);
+  const {authorize,available:canOperate,dialog:verification}=useMessageOperations(conversationId);
   const { above, below, target: unreadTarget, reply: unreadReply } = timeline.reading;
   // Keep only the link in the composer. Never retain text from a temporary display.
   const target = useMemo(() => replyLink && timeline.messages.find(row => row.seq === replyLink.reply_to_msg_id),
@@ -221,7 +223,17 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
   }, [accountId, conversation.peer_account_id]);
 
   const quoteJump = useCallback((sourceSeq: number) => setReturnTo(sourceSeq), []);
-  const deleteMessage = useCallback((seq: number) => { timelineRef.current.requestDelete(seq); }, []);
+  const changeMessages = useCallback(async (type:'message.delete'|'message.recall', input:number|number[])=>{
+    const seqs=Array.isArray(input)?input:[input];
+    const tickets=await authorize({type,conversation:conversationId,seqs},timelineRef.current.messages);
+    if(!tickets)return;
+    const proof=tickets.length?tickets:undefined;
+    if(type==='message.delete')timelineRef.current.requestDelete(input,proof);
+    else if(Array.isArray(input))timelineRef.current.requestRecallMany(input,proof);
+    else timelineRef.current.requestRecall(input,proof);
+  },[authorize,conversationId]);
+  const deleteMessage=useCallback((seq:number)=>void changeMessages('message.delete',seq),[changeMessages]);
+  const recallMessage=useCallback((seq:number)=>void changeMessages('message.recall',seq),[changeMessages]);
   const forwardMessage = useCallback((seq: number) => { setForwardRequest({ mode: 'single', seqs: [seq] }); }, []);
   const collectSticker = useCallback(async (mediaId: string) => {
     try {
@@ -301,7 +313,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       <MessageListView ref={listRef} timeline={timeline} conversation={conversation} accountId={accountId}
         selfName={selfName} selfAvatar={self?.avatar ?? null} peerName={peerName} peerAvatar={conversation.peer_avatar}
         canRecall={canRecall} canDelete={canDelete}
-        onDelete={deleteMessage}
+        onDelete={deleteMessage} onRecall={recallMessage} canOperate={canOperate}
         onForward={forwardMessage}
         onCollectSticker={collectSticker}
         selecting={selecting} selectedSeqs={selectedSeqs}
@@ -344,7 +356,7 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         <AppMenu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" shape="circular" icon={<ArrowForwardRegular />} aria-label="转发"
-              title="转发" disabled={protectedSelection || !canDelete || selectedSeqs.size === 0} />
+              title="转发" disabled={!canDelete || !selectedSeqs.size || selectedMessages.some(row=>!canOperate(row,'message.forward'))} />
           </MenuTrigger>
           <MenuPopover>
             <MenuList>
@@ -356,10 +368,10 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
         <Button appearance="subtle" shape="circular" icon={<CopyRegular />} aria-label="复制所选消息" title="复制所选消息"
           disabled={!selectedCopyable} onClick={copySelection} />
         <Button appearance="subtle" shape="circular" icon={<ArrowUndoRegular />} aria-label="撤回所选消息" title="撤回所选消息"
-          disabled={!canRecallSelected || timeline.recallBatchPending}
-          onClick={() => timeline.requestRecallMany(selectedForwardSeqs)} />
+          disabled={!canRecallSelected || timeline.recallBatchPending || selectedMessages.some(row=>!canOperate(row,'message.recall'))}
+          onClick={() => void changeMessages('message.recall',selectedForwardSeqs)} />
         <Button appearance="subtle" shape="circular" icon={<DeleteRegular />} aria-label="删除所选消息" title="删除所选消息"
-          disabled={!canDelete || timeline.deleteBatchPending} onClick={() => setMultiDeleteOpen(true)} />
+          disabled={!canDelete || timeline.deleteBatchPending || selectedMessages.some(row=>!canOperate(row,'message.delete'))} onClick={() => setMultiDeleteOpen(true)} />
         <Button appearance="subtle" shape="circular" icon={<DismissRegular />} aria-label="取消选择" title="取消选择"
           onClick={exitSelection} />
       </div>
@@ -369,13 +381,15 @@ export const ChatPane = memo(function ChatPane({ conversation, backTo = '/messag
       message: '删除后消息会从你的聊天中移除并进入设置中的消息回收站，不会影响对方的聊天记录。',
       confirmLabel: '删除', danger: true, busy: timeline.deleteBatchPending,
     }} onCancel={() => setMultiDeleteOpen(false)}
-      onConfirm={() => { setMultiDeleteOpen(false); timeline.requestDelete(selectedForwardSeqs); }} />
-    {forwardRequest ? <ForwardTargetDialog mode={forwardRequest.mode} sourceConversationId={conversationId}
+      onConfirm={() => { setMultiDeleteOpen(false); void changeMessages('message.delete',selectedForwardSeqs); }} />
+    {forwardRequest ? <ForwardTargetDialog authorize={authorize} mode={forwardRequest.mode} sourceConversationId={conversationId}
       seqs={forwardRequest.seqs} messages={timeline.messages} onClose={() => setForwardRequest(null)}
       onDone={() => { setForwardRequest(null); if (selecting) exitSelection(); }} /> : null}
+    {verification}
   </ChatScopeSlot>;
 });
-function ForwardTargetDialog({ mode, sourceConversationId, seqs, messages, onClose, onDone }: {
+function ForwardTargetDialog({ mode, sourceConversationId, seqs, messages, onClose, onDone, authorize }: {
+  authorize:ReturnType<typeof useMessageOperations>['authorize'];
   messages: readonly TimelineMessage[];
   mode: 'single' | 'group'; sourceConversationId: string; seqs: number[]; onClose: () => void; onDone: () => void;
 }) {
@@ -388,17 +402,20 @@ function ForwardTargetDialog({ mode, sourceConversationId, seqs, messages, onClo
   const done = useRef(false);
   const recipient = conversations.find(item => item.conversation_id === target);
   const selected = messages.filter(item => seqs.includes(item.seq));
-  const available = selected.length === seqs.length && selected.every(item => !item.protected_by && !item.is_recalled);
-  const preview = available ? selected.map(messageSummary).join('、').slice(0, 180) : '所选消息已不可转发';
+  const available = selected.length === seqs.length && selected.every(item => !item.is_recalled && !item.system);
+  const preview = available ? selected.map(item=>item.protected_by?'受保护的消息':messageSummary(item)).join('、').slice(0, 180) : '所选消息已不可转发';
   const accountId = sessionStore.get().identity?.account_id ?? '';
   const [busy, setBusy] = useState(false);
   const [includeSource, setIncludeSource] = useState(true);
-  const send = () => {
+  const send = async () => {
     if (!recipient || !available || busy || !open) return;
     setBusy(true);
     let id = '';
     const sourceAttribution = mode === 'group' ? true : includeSource;
-    try { id = sharedChat.forwardMessages(sourceConversationId, target, seqs, mode, sourceAttribution); }
+    const tickets=await authorize({type:'message.forward',conversation:sourceConversationId,seqs,
+      target,mode,includeSource:sourceAttribution},selected);
+    if(!tickets){setBusy(false);return;}
+    try { id = sharedChat.forwardMessages(sourceConversationId, target, seqs, mode, sourceAttribution,tickets.length?tickets:undefined); }
     catch (error) { setBusy(false); toast.error('转发失败', error); return; }
     let settled = false;
     let stop = () => undefined as void;

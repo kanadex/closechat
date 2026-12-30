@@ -20,6 +20,7 @@ import { promotePacks } from './media/sticker-packs.ts';
 import { validateStickerRanges, summaryCovers, forwardCardPreview, messageSummary, placedImages, projectReply, replySnapshot, MAX_FORWARD_DEPTH, MAX_FORWARD_GROUP_ITEMS, MAX_FORWARD_GROUP_TEXT, MAX_FORWARD_MESSAGES, type ForwardGroup, type ForwardGroupBody, type ForwardGroupItem, type ImageAttachment, type MessageContent } from '@closechat/shared/protocol';
 import type { StoredConversationState } from '@closechat/shared/chat-store';
 import { matchesRequestedImages, messageContent, requestedImages, type AppendInput, type AppendResult, type DeleteInput, type DeviceKeyStore, type ForwardInput, type ForwardResult, type HistoryQuery, type MessageStore, type RecallInput, type RestoreInput, type StoredMessage, type SystemMessageInput, type TrashCursor, type TrashEntry, type TrashFilter } from '@closechat/shared/chat-store';
+import { inheritedProviders, OperationDenied } from './plugins/operations.ts';
 import { buildForwardContent, buildForwardSource, forwardItemText, isForwardable } from '@closechat/shared/forward';
 import { deriveMediaKey, messageAttachment, sealMediaOutline, imageId, openVariant, sealVariant, type Descriptor } from './media/images.ts';
 import type { SessionPorts } from './session.ts';
@@ -288,6 +289,9 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         await connection.commit();
         return null;
       }
+      if(input.proof && input.proof.device!==input.senderDeviceId)throw Error('recall_forbidden');
+      await this.plugins.authorizeOperation(connection,input.senderAccountId,
+        {type:'message.recall',conversation:input.conversationId,seqs:[input.seq]},input.proof,'recall_forbidden');
       await connection.execute('UPDATE messages SET recalled_at = UTC_TIMESTAMP(3) WHERE conversation_id = UUID_TO_BIN(?) AND seq = ?',
         [input.conversationId, input.seq]);
       if (this.search.ready) await connection.execute(
@@ -302,6 +306,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       return system;
     } catch (error) {
       await connection.rollback().catch(() => undefined);
+      if(error instanceof OperationDenied)await error.record(connection);
       throw error;
     } finally {
       connection.release();
@@ -374,6 +379,8 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       );
       const found = new Map((messageRows as Array<{ seq: number; system_kind: string | null }>).map(row => [Number(row.seq), row.system_kind]));
       if (input.seqs.some(seq => !found.has(seq) || found.get(seq))) throw new Error('delete_forbidden');
+      await this.plugins.authorizeOperation(connection,input.accountId,
+        {type:'message.delete',conversation:input.conversationId,seqs:input.seqs},input.proof,'delete_forbidden');
       // 删除只能影响发起账号自己的可见性，永远不能替会话另一方隐藏消息。
       for (const seq of input.seqs) {
         await connection.execute(
@@ -385,6 +392,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       return input.seqs.slice();
     } catch (error) {
       await connection.rollback().catch(() => undefined);
+      if(error instanceof OperationDenied)await error.record(connection);
       throw error;
     } finally {
       connection.release();
@@ -605,11 +613,16 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
         await connection.commit();
         return { messages: previous, duplicate: true };
       }
-      if (await this.plugins.blocked(connection,input.senderAccountId,input.sourceConversationId,input.seqs)) throw Error('invalid_forward');
+      if(input.proof && input.proof.device!==input.senderDeviceId)throw Error('invalid_forward');
+      const inherited=await this.plugins.authorizeOperation(connection,input.senderAccountId,{
+        type:'message.forward',conversation:input.sourceConversationId,seqs:input.seqs,
+        target:input.conversationId,mode:input.mode,includeSource:input.includeSource,
+      },input.proof,'invalid_forward');
       const [sourceRows] = await connection.execute(
         'SELECT ' + this.selectedMessageColumns + ' FROM messages m WHERE m.conversation_id = UUID_TO_BIN(?) AND m.seq IN ('
-        + input.seqs.map(() => '?').join(',') + ')',
-        [input.sourceConversationId, ...input.seqs],
+        + input.seqs.map(() => '?').join(',') + ') AND NOT EXISTS (SELECT 1 FROM message_visibility mv '
+        + 'WHERE mv.conversation_id=m.conversation_id AND mv.seq=m.seq AND mv.account_id=UUID_TO_BIN(?) AND mv.deleted_at IS NOT NULL FOR SHARE) FOR SHARE',
+        [input.sourceConversationId, ...input.seqs, input.senderAccountId],
       );
       const bySeq = new Map((sourceRows as Record<string, any>[]).map(row => [Number(row.seq), row]));
       const ordered = input.seqs.map(seq => bySeq.get(seq));
@@ -725,7 +738,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
           conversationId: input.conversationId, senderAccountId: input.senderAccountId,
           senderDeviceId: input.senderDeviceId, clientMsgId, chatType: 'cloud',
           body: item.content.text, forwardBatchId: batchKey, now: input.now,
-        }, item.content);
+        }, item.content, undefined, undefined, inheritedProviders(inherited,input.mode==='group'?undefined:input.seqs[index]));
         for (const mediaId of item.media.created) {
           await connection.execute(
             'UPDATE media_objects SET message_seq = ? WHERE media_id = UUID_TO_BIN(?) AND owner_id = UUID_TO_BIN(?) AND message_seq IS NULL',
@@ -753,6 +766,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       return { messages: created, duplicate: false };
     } catch (error) {
       await connection.rollback().catch(() => undefined);
+      if(error instanceof OperationDenied)await error.record(connection);
       if ((error as { code?: string } | null)?.code === 'ER_DUP_ENTRY') throw new Error('duplicate_conflict');
       throw error;
     } finally {
@@ -778,7 +792,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
     return (rows as Record<string, any>[])[0];
   }
 
-  private async insertMessage(connection: PoolConnection, input: AppendInput, content: MessageContent, audienceAccountId?: string, anchorSeq?: number): Promise<StoredMessage> {
+  private async insertMessage(connection: PoolConnection, input: AppendInput, content: MessageContent, audienceAccountId?: string, anchorSeq?: number, inherited?: readonly string[]): Promise<StoredMessage> {
     const [seqRows] = await connection.execute(
       'UPDATE conversations SET seq = LAST_INSERT_ID(seq + 1) WHERE conversation_id = UUID_TO_BIN(?)', [input.conversationId],
     );
@@ -822,7 +836,7 @@ export class MySqlChatStore implements MessageStore, DeviceKeyStore, SessionPort
       [input.conversationId, seq, messageId, input.senderAccountId, input.senderDeviceId, input.clientMsgId, input.chatType,
         body, input.now, ...extraParams],
     );
-    await this.plugins.onInsert(connection,input.conversationId,seq,input.senderAccountId,content,messageId);
+    await this.plugins.onInsert(connection,input.conversationId,seq,input.senderAccountId,content,messageId,inherited);
     if (!content.system && !content.forward_group && input.chatType === 'cloud') {
       await this.search.index(connection, input.conversationId, seq, content.text);
     }

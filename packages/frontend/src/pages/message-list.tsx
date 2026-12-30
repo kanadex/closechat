@@ -266,6 +266,7 @@ interface MessageRowProps {
   onRecall?: (seq: number) => void;
   onDelete?: (seq: number) => void;
   onForward?: (seq: number) => void;
+  canForward?: boolean;
   canDelete?: boolean;
   deletePending?: boolean;
   selecting?: boolean;
@@ -571,7 +572,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       {sent && !props.readOnly ? <MessageMenuSlot message={source} /> : null}
       {sent && !props.readOnly && !message.protected_by ? <ShortcutMessageItems text={message.text} /> : null}
       {!message.protected_by && props.onCopy && message.text ? <MenuItem icon={<CopyRegular />} onClick={() => props.onCopy?.(message)}>复制</MenuItem> : null}
-      {!message.protected_by && props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={Boolean(!props.canDelete)} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
+      {props.onForward ? <MenuItem icon={<ArrowForwardRegular />} disabled={!props.canForward} onClick={() => props.onForward?.(message.seq)}>转发</MenuItem> : null}
       {images.map(({ attachment }, index) => props.onOpenImage ? <MenuItem key={attachment.id} icon={<ImageRegular />} onClick={() => props.onOpenImage?.(attachment.id, message.seq)}>
         {attachment.lottie ? '查看贴纸 ' + attachment.lottie.alt : attachment.presentation === 'sticker'
           ? images.length === 1 ? '查看动画表情' : '查看第 ' + (index + 1) + ' 个动画表情'
@@ -933,6 +934,8 @@ export interface MessageListViewProps {
   canRecall: boolean;
   canDelete: boolean;
   onDelete: (seq: number) => void;
+  onRecall: (seq: number) => void;
+  canOperate: (row:TimelineMessage,type:import('@closechat/shared/plugins').MessageOperation['type'])=>boolean;
   onForward: (seq: number) => void;
   onCollectSticker?: (mediaId: string) => void;
   selecting: boolean;
@@ -1547,7 +1550,6 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
   const callbacks = useMemo(() => ({
     retry: (message: TimelineMessage) => { if (message.clientMsgId) props.onRetrySend?.(message.clientMsgId); },
     discard: (message: TimelineMessage) => { if (message.clientMsgId) props.onDiscardSend?.(message.clientMsgId); },
-    recall: (seq: number) => timelineRef.current.requestRecall(seq),
     copy: (message: TimelineMessage) => {
       void navigator.clipboard.writeText(normalizeMessageEnding(message.text, true)).then(() => toast.success('已复制消息'))
         .catch(() => toast.notify('error', '复制失败', '浏览器没有授予剪贴板权限'));
@@ -1569,13 +1571,13 @@ export const MessageListView = forwardRef<MessageListHandle, MessageListViewProp
     if (row.kind === 'notice') return <NoticeRow key={row.key} row={row} conversation={conversation} selecting={props.selecting}
       accountId={accountId} selfName={selfName} selfAvatar={selfAvatar} peerName={peerName} peerAvatar={peerAvatar} onProfile={props.onProfile} />;
     return <MessageRow key={row.key} peerId={conversation.peer_account_id} conversationId={conversationId} message={row.message} now={now} highlighted={highlight === row.message.seq}
-      canReply={conversation.is_friend} canRecall={props.canRecall} recallPending={timeline.recallPending === row.message.seq}
-      canDelete={props.canDelete} deletePending={timeline.deletePending === row.message.seq} onDelete={props.onDelete}
-      onForward={props.onForward}
+      canReply={conversation.is_friend} canRecall={props.canRecall && props.canOperate(row.message,'message.recall')} recallPending={timeline.recallPending === row.message.seq}
+      canDelete={props.canDelete && props.canOperate(row.message,'message.delete')} deletePending={timeline.deletePending === row.message.seq} onDelete={props.onDelete}
+      onForward={props.onForward} canForward={props.canDelete && props.canOperate(row.message,'message.forward')}
       selecting={props.selecting} selected={props.selectedSeqs.has(row.message.seq)}
       onStartSelect={startSelection} onToggleSelect={props.onToggleSelect} onOpenGroup={props.onOpenGroup}
       accountId={accountId} selfName={selfName} selfAvatar={selfAvatar} peerName={peerName} peerAvatar={peerAvatar}
-      onProfile={props.onProfile} onReply={props.onReply} onRecall={callbacks.recall} onRetry={callbacks.retry}
+      onProfile={props.onProfile} onReply={props.onReply} onRecall={props.onRecall} onRetry={callbacks.retry}
       {...(props.onDiscardSend ? { onDiscard: callbacks.discard } : {})}
       onCopy={callbacks.copy} onQuoteJump={callbacks.quote} onOpenImage={callbacks.openImage}
       {...(props.onCollectSticker ? { onCollectSticker: props.onCollectSticker } : {})} />;

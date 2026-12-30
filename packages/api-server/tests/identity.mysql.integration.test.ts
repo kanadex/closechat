@@ -2201,6 +2201,86 @@ test('schema source is replayable and supports registration transactions', async
           const cleanup=await lifecycle();
           assert.ok(cleanup.some(e=>e.message.includes('访问 closeSettings · 完成')));
           assert.ok(!cleanup.some(e=>e.message.includes('访问  ·')||e.message.includes(continued.grant!.ticket)));
+          await guardTest.test('operation authorization is independent of display, scoped to each source and recipient',async()=>{
+            const create=(id:string)=>store.append({...actor,conversationId:sourceConv,clientMsgId:id,chatType:'cloud',body:id});
+            const source=await create('action-private'), normal=await create('action-normal');
+            const seqs=[source.stored.seq,normal.stored.seq];
+            await command({action:'lock',conversation:sourceConv,seqs:[source.stored.seq]});
+            const operation={type:'message.forward',conversation:sourceConv,target:targetConv,seqs,mode:'single',includeSource:false};
+            const review=async(operation:unknown)=>(await wholeKey({action:'reviewAction',operation})).review!;
+            const plan=await review(operation);
+            assert.deepEqual(plan.providers,[veilBundle.id]);
+            assert.ok(plan.prompt.passkey && !JSON.stringify(plan).includes('action-private'));
+            const request={operation,revision:plan.revision};
+            await assert.rejects(wholeKey({...request,action:'approveAction',secret:{ticket:entered.grant!.ticket}}),/plugin_invalid/);
+            const start=await wholeKey({...request,action:'actionKeyStart'});
+            const finish={...request,action:'actionKeyFinish',credential:passkey.assertion(start.passkeyAssertion!.challenge,origin,4)};
+            await assert.rejects(wholeKey({...finish,operation:{...operation,includeSource:true}}),/access_passkey/);
+            const prove=async(input:unknown)=>{
+              const result=await wholeKey(input);
+              assert.deepEqual(Object.keys(result),['permit']);
+              return {tickets:[result.permit!],device,login:loginId};
+            };
+            const authorize=async(operation:unknown,extra={})=>prove({action:'approveAction',secret,operation,
+              revision:(await review(operation)).revision,...extra});
+            const proof=await prove(finish);
+            await assert.rejects(wholeKey(finish),/plugin_stale|access_passkey/);
+            const forward={...actor,sourceConversationId:sourceConv,conversationId:targetConv,mode:'single' as const,
+              includeSource:false,clientMsgId:'action-copy',seqs,proof};
+            for(const change of [{conversationId:sourceConv},{proof:{...proof,login:randomUUID()}},
+              {includeSource:true},{seqs:[source.stored.seq]}])
+              await assert.rejects(store.forward({...forward,...change}),/invalid_forward/);
+            const copied=await store.forward(forward);
+            assert.equal((await store.forward(forward)).duplicate,true);
+            await assert.rejects(store.forward({...forward,clientMsgId:'reused-proof'}),/invalid_forward/);
+            const hidden={text:'',protected_by:veilBundle.id};
+            const peer=credentials.get(fwdC)!.deviceId;
+            assert.deepEqual(await store.projectedContent(copied.messages[0]!,device),hidden);
+            assert.equal((await store.projectedContent(copied.messages[1]!,device)).text,'action-normal');
+            assert.equal((await store.projectedContent(copied.messages[0]!,peer)).text,'action-private');
+            assert.deepEqual(await store.projectedContent(source.stored,device),hidden);
+            const merged={...operation,mode:'group',includeSource:true};
+            await assert.rejects(authorize(merged,{choice:false}),/access_denied/);
+            const group=await store.forward({...forward,mode:'group',includeSource:true,clientMsgId:'action-group',
+              proof:await authorize(merged,{choice:true})});
+            assert.deepEqual(await store.projectedContent(group.messages[0]!,device),hidden);
+            const card=await store.projectedContent(group.messages[0]!,peer);
+            assert.ok(card.forward_group);
+            assert.ok(!await store.forwardGroup(fwdA,targetConv,card.forward_group.group_id));
+            const stale=await authorize(operation);
+            const changePolicy=async(forwardPolicy:string)=>{
+              const revision=(await review(operation)).revision;
+              await command({action:'configure',secret,rules,revision,forwardPolicy});
+              const settings=await command({action:'settings',secret});
+              assert.equal(settings.forwardPolicy,forwardPolicy);
+              assert.deepEqual(settings.rules,rules);
+            };
+            await changePolicy('crossScopeOnly');
+            await assert.rejects(store.forward({...forward,clientMsgId:'superseded',proof:stale}),/invalid_forward/);
+            assert.equal((await review(operation)).prompt.blocked,true);
+            await assert.rejects(authorize(operation),/access_denied/);
+            await changePolicy('never');
+            await assert.rejects(authorize(operation),/access_denied/);
+            const shared=await store.forward({...forward,clientMsgId:'confirmed-copy',
+              proof:await authorize(operation,{confirmed:true})});
+            assert.equal((await store.projectedContent(shared.messages[0]!,device)).text,'action-private');
+            assert.deepEqual(await store.projectedContent(source.stored,device),hidden);
+            await changePolicy('always');
+            const [outcomes]=await business.execute(
+              "SELECT DISTINCT outcome FROM audit_outbox WHERE actor_id=UUID_TO_BIN(?) AND action='plugin.access' AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.operation'))='message.forward'",[fwdA]);
+            assert.deepEqual((outcomes as {outcome:string}[]).map(row=>row.outcome).sort(),['denied','success']);
+            const own={accountId:fwdA,conversationId:sourceConv,seqs,now:Date.now()};
+            await assert.rejects(store.deleteMessages(own),/delete_forbidden/);
+            const remove=await authorize({type:'message.delete',conversation:sourceConv,seqs});
+            const recall={...actor,conversationId:sourceConv,seq:source.stored.seq};
+            await assert.rejects(store.recall(recall),/recall_forbidden/);
+            await assert.rejects(store.recall({...recall,proof:remove}),/recall_forbidden/);
+            assert.deepEqual(await store.deleteMessages({...own,proof:remove}),seqs);
+            await store.restoreMessages(own);
+            assert.deepEqual(await store.projectedContent(source.stored,device),hidden);
+            const withdraw=await authorize({type:'message.recall',conversation:sourceConv,seqs});
+            for(const seq of seqs)assert.ok(await store.recall({...recall,seq,proof:withdraw}));
+          });
           const policy=await command({action:'devicePolicy',secret,restricted:true});
           assert.equal(policy.restricted,true);
           assert.deepEqual(policy.passkeys,[]);

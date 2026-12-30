@@ -26,10 +26,10 @@ export type OwnerRequest = { id: string } & (
   | { type: 'outbox-discard'; clientMsgId: string }
   | { type: 'pack-tickets'; items: import('@closechat/shared/protocol').PackRequest[] }
   | { type: 'reaction'; command: import('@closechat/shared/protocol').ReactionCommand }
-  | { type: 'recall'; conversationId: string; seq: number }
-  | { type: 'delete'; conversationId: string; seqs: number[] }
+  | { type: 'recall'; tickets?: string[] | undefined; conversationId: string; seq: number }
+  | { type: 'delete'; tickets?: string[] | undefined; conversationId: string; seqs: number[] }
   | { type: 'restore'; conversationId: string; seqs: number[] }
-  | { type: 'forward'; conversationId: string; sourceConversationId: string; seqs: number[]; mode: 'single' | 'group'; includeSource: boolean; clientMsgId: string }
+  | { type: 'forward'; tickets?: string[] | undefined; conversationId: string; sourceConversationId: string; seqs: number[]; mode: 'single' | 'group'; includeSource: boolean; clientMsgId: string }
   | { type: 'read'; conversationId: string; seq: number }
   | { type: 'view'; conversationId: string; pivot: number; visible: number[] }
 );
@@ -350,11 +350,11 @@ export function createSessionOwner() {
             break;
           case 'recall':
             if (!socket) throw new Error('连接尚未就绪，请重试');
-            socket.recall(message.conversationId, message.seq, message.id);
+            socket.recall(message.conversationId, message.seq, message.id, message.tickets);
             break;
           case 'delete':
             if (!socket) throw new Error('连接尚未就绪，请重试');
-            socket.deleteMessages(message.conversationId, message.seqs, message.id);
+            socket.deleteMessages(message.conversationId, message.seqs, message.id, message.tickets);
             break;
           case 'restore':
             if (!socket) throw new Error('连接尚未就绪，请重试');
@@ -362,7 +362,7 @@ export function createSessionOwner() {
             break;
           case 'forward':
             if (!socket) throw new Error('连接尚未就绪，请重试');
-            socket.forwardMessages(message.conversationId, message.sourceConversationId, message.seqs, message.mode, message.includeSource, message.clientMsgId);
+            socket.forwardMessages(message.conversationId, message.sourceConversationId, message.seqs, message.mode, message.includeSource, message.clientMsgId, message.tickets);
             break;
           default:
             throw new Error('会话所有者不支持该请求，请刷新页面');

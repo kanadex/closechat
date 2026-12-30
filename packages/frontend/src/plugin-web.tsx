@@ -41,7 +41,7 @@ export async function invokeClientHostCall(entry: Entry, call: ClientHostCall): 
       const input = request.input as Record<string, unknown>;
       if ('display' in input || request.name==='closeDisplay' || 'begin' in input || typeof input.secret === 'object' || request.name === 'closeSettings') throw Error('plugin_invalid');
       const op=entry.bundle.access?.operations.find(item=>item.name===request.name);
-      if(!op || ['openKey','openChallenge','view','viewKey','release','releaseKey','mark'].includes(op.kind))throw Error('plugin_invalid');
+      if(!op || ['review','authorize','authorizeChallenge','authorizeKey','openKey','openChallenge','view','viewKey','release','releaseKey','mark'].includes(op.kind))throw Error('plugin_invalid');
       const {grant,display,...data}=await protectMessages(entry.bundle.id,{...input,action:request.name});
       recordSuccess(entry.bundle,request.name);
       return data;

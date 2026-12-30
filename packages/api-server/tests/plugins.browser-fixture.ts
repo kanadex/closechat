@@ -49,6 +49,14 @@ export async function preparePlugins(survivor:Page, context:Context) {
     await context.upgradeHosted();
     const dialog=desktop.getByRole('dialog');
     await dialog.getByText('确认新增权限').waitFor();
+    await dialog.getByLabel(/^插件版本 /).waitFor();
+    const identity=dialog.locator('dl');
+    assert.deepEqual(await identity.locator('dt').allTextContents(),['作者','插件标识']);
+    assert.equal(await identity.locator('dd').last().textContent(),'fixture.hosted');
+    assert.ok(await identity.evaluate(dl=>{
+      const [author,id]=Array.from(dl.querySelectorAll('dd'),cell=>cell.getBoundingClientRect());
+      return author && id && author.left===id.left && author.bottom<=id.top && dl.scrollWidth<=dl.clientWidth;
+    }));
     assert.equal(downloads.length,1);
     await dialog.getByRole('button',{name:'稍后再说'}).click();
     await desktop.getByRole('link',{name:'插件',exact:true}).click();

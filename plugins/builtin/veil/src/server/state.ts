@@ -5,11 +5,11 @@
  */
 import type { MessageContent, PasskeyAssertionCredential, PasskeyAssertionOptions, PasskeyRegistrationCredential,
   PasskeyRegistrationOptions } from '@closechat/plugin-sdk';
-import type { Rule, VeilCommand, VeilPasskeySummary, VeilResult } from '../protocol.ts';
+import type { ForwardPolicy, Rule, VeilCommand, VeilPasskeySummary, VeilResult } from '../protocol.ts';
 import { matchesAnyRule, matchesRule, revealLabel } from './rules.ts';
 
 export interface VeilPasskey { rpId?:string; userHandle?:string; deviceRef?: string; id: string; publicKey: string; createdAt: number; signCount: number }
-export interface VeilSettings { timing?:import('../protocol.ts').Timing; motion?: boolean; restrictedDevices?: string[]; owner: string; verifier: string; rules: Rule[]; recovery?: string; passkeys?: VeilPasskey[] }
+export interface VeilSettings { forwardPolicy?:ForwardPolicy; timing?:import('../protocol.ts').Timing; motion?: boolean; restrictedDevices?: string[]; owner: string; verifier: string; rules: Rule[]; recovery?: string; passkeys?: VeilPasskey[] }
 export interface VeilStoredSettings { settings: string; revision: number }
 export interface VeilScanRow { conversation_id: string; seq: number; sender: string; content: MessageContent }
 export interface VeilSelectedRow { seq: number; guarded: boolean; content: MessageContent }
@@ -80,7 +80,7 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
     return { configured: true, recoveryAvailable: true, revision: row.revision + 1, recoveryCode: recovery, passkeys: [] };
   }
   const settingsResult=(revision:number):VeilResult=>({
-    configured:true,preferences,recoveryAvailable:Boolean(settings.recovery),rules:settings.rules,revision,...(settings.timing?{timing:settings.timing}:{}),
+    configured:true,preferences,forwardPolicy:settings.forwardPolicy??'always',recoveryAvailable:Boolean(settings.recovery),rules:settings.rules,revision,...(settings.timing?{timing:settings.timing}:{}),
     passkeys:summaries(settings.passkeys),
   });
   if(command.action==='settingsKeyFinish'){
@@ -136,9 +136,10 @@ export async function executeCommand(host: VeilCommandHost, account: string, com
     if (command.preferences && Object.keys(command.preferences).some(key => key !== 'motion')) throw Error('plugin_invalid');
     settings.motion = command.preferences?.motion ?? preferences.motion;
     if(command.timing)settings.timing=command.timing;
+    if(command.forwardPolicy)settings.forwardPolicy=command.forwardPolicy;
     settings.rules = command.rules;
     await host.update(account, encode(settings));
-    return { configured: true, preferences: { motion: settings.motion }, revision: row.revision + 1 };
+    return { configured: true, forwardPolicy:settings.forwardPolicy??'always', preferences: { motion: settings.motion }, revision: row.revision + 1 };
   }
   if (command.action === 'rotate') {
     if (!command.next.trim()) throw Error('plugin_invalid');

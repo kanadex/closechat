@@ -3,6 +3,7 @@ import { decide, negotiate, negotiateGraph, publishCatalog, verifyResource, webP
 import { pluginProfileSchema, type PublicPlugin } from '../../packages/shared/src/plugins.ts';
 import { isPluginPage } from '../../packages/shared/src/endpoints.ts';
 import { ActiveViews, DisplayGrants } from '../../packages/api-server/src/plugins/display.ts';
+import { OperationPermits, inheritedProviders } from '../../packages/api-server/src/plugins/operations.ts';
 import { SettingsSessions } from '../../packages/api-server/src/plugins/settings-session.ts';
 /*
  * Exercise the same SDK output imported by the two installers, including
@@ -185,7 +186,7 @@ test('version gates, strict permissions, namespace, platform and graph order',()
   }
   const veil=builtin.find(bundle=>bundle.id===veilId)!;
   assert.deepEqual(veil.permissions.slice().sort(),['ui.interaction.v1','message.protect.v1','settings.page.v1','ui.chat.toolbar.v1','ui.message.menu.v1','ui.selection.menu.v1',
-    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.active.v1','message.collection.v1',
+    'storage.sealed.v1','auth.password.v1','auth.passkey.v1','message.selection.v1','message.scan.v1','message.observe.v1','message.active.v1','message.authorize.v1','message.collection.v1',
     'events.protection.v1','ui.message.bubble.v1','ui.feedback.v1','ui.message.badge.v1','ui.surface.v1','client.conversations.v1','storage.schema.v1'].sort());
   assert.throws(()=>parseBundle({...veil,permissions:veil.permissions.filter(permission=>permission!=='ui.message.menu.v1')},true));
   assert.throws(()=>parseBundle({...veil,permissions:veil.permissions.filter(p=>p!=='message.active.v1')},true));
@@ -820,11 +821,47 @@ test('conversation plugin links resolve only under chat and only for a conversat
   assert.equal(isPluginPage(link+'/script.js'),false);
 });
 
+test('message permits require every provider and cannot move between requests, actors or login sessions',t=>{
+  const permits=new OperationPermits();
+  const actor={account:'a',login:'l',device:'d'};
+  const operation={type:'message.forward' as const,conversation:crypto.randomUUID(),target:crypto.randomUUID(),
+    mode:'single' as const,includeSource:true,seqs:[1,2,3]};
+  const scope={...actor,operation,plugin:'fixture.alpha',version:'1.0.0',revision:1,catalog:2,
+    guarded:[1,2],inherit:true,method:'password' as const};
+  const owners=new Map([[scope.plugin,[1,2]],['fixture.beta',[2]]]);
+  const first=permits.issue(scope);
+  const second=permits.issue({...scope,plugin:'fixture.beta',guarded:[2]});
+  const both=[first,second];
+  assert.throws(()=>permits.consume(actor,operation,owners,[first]),/access_denied/);
+  assert.throws(()=>permits.consume(actor,operation,owners,[first,first]),/access_denied/);
+  for(const key of ['account','device','login'])
+    assert.throws(()=>permits.consume({...actor,[key]:'other'},operation,owners,both),/access_denied/);
+  for(const change of [{target:'other'},{seqs:[2]},{mode:'group' as const},{includeSource:false}])
+    assert.throws(()=>permits.consume(actor,{...operation,...change},owners,both),/access_denied/);
+  assert.throws(()=>permits.consume(actor,operation,new Map([[scope.plugin,[2]]]),both),/access_denied/);
+  assert.equal(permits.consume(actor,operation,owners,both).size,2);
+  assert.throws(()=>permits.consume(actor,operation,owners,both),/access_denied/);
+  assert.deepEqual(inheritedProviders(owners,1),[scope.plugin]);
+  assert.deepEqual(inheritedProviders(owners,2),[...owners.keys()]);
+  assert.deepEqual(inheritedProviders(owners,3),[]);
+  assert.deepEqual(inheritedProviders(owners),[...owners.keys()]);
+  const recall={type:'message.recall' as const,conversation:operation.conversation,seqs:[1,2]};
+  const ticket=permits.issue({...scope,operation:recall,inherit:false});
+  const consume=(seq:number)=>permits.consume(actor,{...recall,seqs:[seq]},new Map([[scope.plugin,[seq]]]),[ticket]);
+  assert.equal(consume(1).size,1);
+  assert.throws(()=>consume(1),/access_denied/);
+  assert.throws(()=>consume(3),/access_denied/);
+  const expired=performance.now()+60_001;
+  t.mock.method(performance,'now',()=>expired);
+  assert.throws(()=>consume(2),/access_denied/);
+});
+
 test('guard manifests can drop slots, declare distinct operations and compose ordinary services',async()=>{
   const seed=builtin.find(b=>b.id===veilId)!;
   const guard=parseBundle({...seed,id:'fixture.combined',client:{...seed.client,
     optionalSlots:['selection.toolbar'],slots:seed.client!.slots.filter(s=>s!=='chat.toolbar'&&s!=='message.badge')},
     access:{...seed.access,nativeCollection:undefined,collection:undefined,table:'policy',operations:[{name:'pin',kind:'mark'},
+      {name:'explain',kind:'review'},{name:'consent',kind:'authorize'},
       {name:'save',kind:'manage',fields:{choices:'json',enabled:'boolean'}}]},
     storage:{tables:[{...seed.storage!.tables![0],name:'policy'}],buckets:[{name:'clips',quotaBytes:70000}]},
     permissions:[...seed.permissions.filter(p=>p!=='message.collection.v1'&&p!=='ui.chat.toolbar.v1'&&p!=='ui.message.badge.v1'),
@@ -839,13 +876,22 @@ test('guard manifests can drop slots, declare distinct operations and compose or
   const parse=accessCommand(guard.access!);
   const pin={action:'pin',conversation:crypto.randomUUID(),seqs:[1]};
   assert.equal(parse.parse(pin).kind,'mark');
+  const operation={type:'message.forward',conversation:pin.conversation,seqs:[1,3],target:crypto.randomUUID(),mode:'group',includeSource:true};
+  const approve={action:'consent',operation,revision:1,secret:'fixture credential'};
+  assert.equal(parse.parse(approve).kind,'authorize');
+  for(const invalid of [{...approve,secret:{ticket:'a'.repeat(64)}},{...approve,display:true},
+    {...approve,decision:'allow'},{...approve,operation:{...operation,type:'message.future'}},
+    {...approve,operation:{...operation,includeSource:false}},{...approve,operation:{...operation,seqs:[3,1]}}])
+    assert.equal(parse.safeParse(invalid).success,false);
+  assert.throws(()=>parseBundle({...guard,access:{...guard.access,effects:undefined}}));
+  assert.throws(()=>parseBundle({...guard,access:{...guard.access,operations:guard.access!.operations.filter(op=>op.kind!=='review')}}));
   for(const invalid of [{...pin,verified:true},{...pin,action:'lock'},{...pin,seqs:[1,1]},
     {action:'save',enabled:true,secret:'longenough'},{action:'save',enabled:1,choices:[],secret:'longenough'}])
     assert.equal(parse.safeParse(invalid).success,false);
   for(const op of [{name:'count',kind:'mark'},{name:'pin',kind:'scan'},
     {name:'sample',kind:'manage',fields:{secret:'json'}},{name:'closeDisplay',kind:'mark'}])
     assert.throws(()=>parseBundle({...guard,access:{...guard.access,operations:[...guard.access!.operations,op]}}));
-  for(const p of ['message.before_send.v1','network.fetch.v1','storage.objects.v1','ui.interaction.v1'])
+  for(const p of ['message.authorize.v1','message.before_send.v1','network.fetch.v1','storage.objects.v1','ui.interaction.v1'])
     assert.throws(()=>parseBundle({...guard,permissions:guard.permissions.filter(x=>x!==p)}));
   const noToolbar=parseBundle({...seed,id:'fixture.compact',
     permissions:seed.permissions.filter(p=>p!=='ui.chat.toolbar.v1'&&p!=='ui.message.badge.v1'),client:guard.client});

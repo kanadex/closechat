@@ -63,11 +63,15 @@ export function messageContent(message: StoredMessage): MessageContent {
   return message.content ?? { text: message.body };
 }
 
-export type RecallInput = Pick<AppendInput, 'conversationId' | 'senderAccountId' | 'senderDeviceId' | 'now'> & { seq: number };
+/** Derived from the authenticated socket and the sealed action body. */
+export interface OperationProof { login:string; device:string; tickets:string[] }
+
+export type RecallInput = Pick<AppendInput, 'conversationId' | 'senderAccountId' | 'senderDeviceId' | 'now'> & { seq: number; proof?: OperationProof | undefined };
 
 export type ForwardMode = 'single' | 'group';
 
 export interface ForwardInput {
+  proof?: OperationProof | undefined;
   /** 目标会话：转发落在接收者自己的聊天里。 */
   conversationId: string;
   sourceConversationId: string;
@@ -89,6 +93,7 @@ export interface ForwardResult {
 }
 
 export interface DeleteInput {
+  proof?: OperationProof | undefined;
   conversationId: string;
   accountId: string;
   seqs: number[];

@@ -291,12 +291,12 @@ export async function handleSocial(ctx: any, deps: SocialDeps, claims: { sub: st
         const origin=ctx.get('origin');
         const result = await host.command(claims.sub,claims.deviceId,command,origin || ctx.origin,pluginId,claims.sessionId,
           async (mode,continuation)=>{
-            if(['enroll','attest','openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode)
+            if(['authorizeChallenge','authorizeKey','enroll','attest','openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode)
               && (!origin || !(deps.passkeyOrigins ?? [ctx.origin]).includes(origin)))throw Error('access_passkey');
             // Only host-resolved action kinds can enter the WebAuthn budget.
             // A single platform assertion uses both a challenge and a proof.
-            const passkey=['openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode);
-            if(!continuation && !['status','guardCount','guardRead','closeDisplay','activeView','mark'].includes(mode)){
+            const passkey=['authorizeChallenge','authorizeKey','openChallenge','openKey','challenge','viewKey','releaseKey'].includes(mode);
+            if(!continuation && !['status','review','guardCount','guardRead','closeDisplay','activeView','mark'].includes(mode)){
               let ok;
               try { ok=await deps.pluginOperationLimit!(ctx.request.ip,claims.sub,passkey); }
               catch {throw Error('plugin_admission_unavailable');}

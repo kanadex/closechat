@@ -4,12 +4,14 @@
  * A guest may only change guards for rows selected in this transaction.
  */
 import { ActiveViews, DisplayGrants } from './display.ts';
+import { OperationPermits, operationGuards } from './operations.ts';
 import { SettingsSessions } from './settings-session.ts';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash,randomBytes,randomUUID } from 'node:crypto';
 import type { Pool,PoolConnection } from 'mysql2/promise';
 import { projectReply, type MessageContent } from '@closechat/shared/protocol';
 import { replyGuard } from './loader.ts';
-import { accessCommand, protectionResultSchema, type AccessResult, type AccessMode } from '@closechat/shared/plugins';
+import { accessCommand, selectionEffects, protectionResultSchema, type AccessResult, type AccessMode } from '@closechat/shared/plugins';
 import { invoke, invokeProtection } from '../../../plugin-loader/isolate.ts';
 import { pluginTableName, type Bundle } from '../../../plugin-loader/registry.ts';
 import { hashPassword,verifyPassword } from '../password.ts';
@@ -30,7 +32,7 @@ const visible = ` FROM messages m JOIN conversation_members cm ON cm.conversatio
     AND mv.deleted_at IS NULL AND (m.audience_account_id IS NULL OR m.audience_account_id=cm.account_id)`;
 const guardMatch='g.account_id=cm.account_id AND g.conversation_id=m.conversation_id AND g.seq=m.seq';
 
-async function addGuards(db:PoolConnection, owner:string, plugin:string, rows:{conversation:string;seq:number}[]) {
+export async function addGuards(db:PoolConnection, owner:string, plugin:string, rows:{conversation:string;seq:number}[]) {
   if(!rows.length)return;
   await db.execute('INSERT INTO plugin_guards (account_id,conversation_id,seq,plugin_id) VALUES '
     + rows.map(()=>'(UUID_TO_BIN(?),UUID_TO_BIN(?),?,?)').join(',')+' ON DUPLICATE KEY UPDATE plugin_id=plugin_id',
@@ -51,7 +53,7 @@ export function messageFacts(content:MessageContent) {
 }
 
 export async function inspectMessage(db:PoolConnection,codec:MessageCodec,bundle:Bundle,conversation:string,seq:number,sender:string,content:MessageContent,
-  windows:ActiveViews,catalog:number,messageId:string) {
+  windows:ActiveViews,catalog:number,messageId:string, inherited=false) {
   if(content.system || content.is_recalled || !bundle.server?.guard || !bundle.server.program || !bundle.permissions.includes('message.observe.v1'))return;
   const settingsTable='`'+pluginTableName(bundle.id,bundle.access!.table)+'`';
   const [rows]=await db.execute(`SELECT BIN_TO_UUID(a.plugin_account_id) owner,a.settings,a.revision FROM ${settingsTable} a
@@ -63,7 +65,7 @@ export async function inspectMessage(db:PoolConnection,codec:MessageCodec,bundle
     if(typeof result!=='boolean')throw Error('plugin_response');
     if(result){
       await addGuards(db,owner,bundle.id,[{conversation,seq}]);
-      if(bundle.access?.activeView)windows.observe(bundle.id,owner.toLowerCase(),conversation.toLowerCase(),catalog,Number(revision),seq,messageId);
+      if(bundle.access?.activeView && !(inherited && owner.toLowerCase()===sender.toLowerCase()))windows.observe(bundle.id,owner.toLowerCase(),conversation.toLowerCase(),catalog,Number(revision),seq,messageId);
       matched++;
     }
   }
@@ -72,6 +74,7 @@ export async function inspectMessage(db:PoolConnection,codec:MessageCodec,bundle
 
 // Challenges never migrate across operations, revisions, devices or providers.
 export class ProtectionService {
+  readonly permits=new OperationPermits();
   readonly windows=new ActiveViews();
   readonly displays=new DisplayGrants();
   private readonly sessions=new SettingsSessions();
@@ -84,9 +87,9 @@ export class ProtectionService {
     const selected=new Map<number,MessageContent>();
     const db=await pool.getConnection();
     let plugin='';
-    let operation='', count=0;
+    let operation='', count=0, effect='';
     const audit=async(outcome:'success'|'denied')=>{
-      const fields={plugin,operation,device,...(count?{count:String(count)}:{})};
+      const fields={plugin,operation,device,...(effect?{effect}:{}),...(count?{count:String(count)}:{})};
       await db.execute(`INSERT INTO audit_outbox (event_id,request_id,actor_id,action,target_type,target_id,outcome,metadata,occurred_at)
         VALUES (UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),'plugin.access','plugin',NULL,?,?,NOW(3))`,
         [randomUUID(),requestId,account,outcome,JSON.stringify(fields)]);
@@ -102,7 +105,9 @@ export class ProtectionService {
       if(!parsed.success)throw Error('plugin_invalid');
       const {command,kind}=parsed.data;
       operation=command.action;
-      count=command.seqs?.length??0;
+      const intent=command.operation;
+      effect=intent?.type??'';
+      count=intent?.seqs.length??command.seqs?.length??0;
       const display=command.display===true;
       if((display || kind==='activeView'||kind==='closeDisplay'||kind==='openChallenge'||kind==='openKey') && !login)throw Error('plugin_invalid');
       await admit?.(kind,typeof command.secret==='object');
@@ -127,6 +132,27 @@ export class ProtectionService {
       // providers at the same origin must not overwrite each other's credential.
       const handle=createHash('sha256').update(JSON.stringify([plugin,account])).digest('base64url');
       const deviceRef=createHash('sha256').update(JSON.stringify([plugin,account,device])).digest('hex');
+      let guards:Map<string,number[]>|undefined;
+      let owned=0;
+      if(intent){
+        requireService('messages.authorize.v1');
+        if(!contract.effects?.includes(intent.type) || !login || !row)throw Error('access_unavailable');
+        if(kind!=='review' && command.revision!==revision)throw Error('plugin_stale');
+        const [source]=await db.execute(`SELECT m.seq,BIN_TO_UUID(m.sender_account_id) sender ${visible}
+          AND m.conversation_id=UUID_TO_BIN(?) AND m.seq IN (${intent.seqs.map(()=>'?').join(',')}) FOR SHARE`,
+          [account,intent.conversation,...intent.seqs]);
+        const selectedRows=source as {seq:number;sender:string}[];
+        owned=selectedRows.filter(m=>m.sender.toLowerCase()===account.toLowerCase()).length;
+        if(selectedRows.length!==intent.seqs.length || (selectionEffects[intent.type]==='withdraw' && owned!==selectedRows.length))
+          throw Error('access_unavailable');
+        if(intent.type==='message.forward'){
+          const [target]=await db.execute('SELECT 1 FROM conversation_members WHERE account_id=UUID_TO_BIN(?) AND conversation_id=UUID_TO_BIN(?)',
+            [account,intent.target]);
+          if(!(target as unknown[]).length)throw Error('access_unavailable');
+        }
+        guards=await operationGuards(db,account,intent);
+        if(!guards.has(plugin))throw Error('access_unavailable');
+      }
       const collection=kind==='guardCount'||kind==='guardRead'||kind==='guardPage';
       if(collection||command.whole){
         if(!login||!contract.collection||!bundle.permissions.includes('message.collection.v1'))throw Error('plugin_invalid');
@@ -271,7 +297,7 @@ export class ProtectionService {
       // No ticket or client-supplied authorization flag crosses into the guest.
       const guestCommand={...command,...(access?{secret:undefined}:{}),display:undefined,begin:undefined};
       // A challenge for a message must never authorize the settings document.
-      const challengeKey=JSON.stringify([key,kind==='openChallenge'||kind==='openKey'?'settings':
+      const challengeKey=JSON.stringify([key,intent ? ['operation',intent,command.choice,command.confirmed,guards?.get(plugin)] : kind==='openChallenge'||kind==='openKey'?'settings':
         kind==='attest'||kind==='enroll'?'enrollment':command.whole?['conversation',command.conversation.toLowerCase()]:'selection']);
       const issue=(registration:boolean)=>{
         const now=Date.now();
@@ -298,12 +324,15 @@ export class ProtectionService {
           if(used.has(method))throw Error('plugin_host_limit');
           used.add(method);
         }
+        if(intent && method!=='load' && !(kind==='authorize' && method==='verify') &&
+          !(kind==='authorizeChallenge' && method==='assertionOptions') &&
+          !(kind==='authorizeKey' && (method==='assert'||method==='update')))throw Error('plugin_invalid');
         switch(method){
           case 'load':return row?{settings:JSON.stringify(settings),revision}:null;
           case 'hash':
           case 'verify':{
             requireService('credentials.argon2.v1');
-            if(!['open','create','manage','end','alternate','scan','enroll','view','release'].includes(kind))throw Error('plugin_invalid');
+            if(!['open','create','manage','end','alternate','scan','enroll','view','release','authorize'].includes(kind))throw Error('plugin_invalid');
             if(++credentials>3)throw Error('plugin_host_limit');
             const secret=method==='hash'?args:args?.secret;
             if(typeof secret!=='string'||secret.length<10||secret.length>128)throw Error('plugin_input');
@@ -319,7 +348,7 @@ export class ProtectionService {
           case 'registerOptions':case 'assertionOptions':{
             requireService('credentials.webauthn.v1');
             const registration=method==='registerOptions';
-            if(registration ? kind!=='enroll'||!verified : kind!=='challenge'&&kind!=='openChallenge')throw Error('access_passkey');
+            if(registration ? kind!=='enroll'||!verified : kind!=='challenge'&&kind!=='openChallenge'&&kind!=='authorizeChallenge')throw Error('access_passkey');
             const keys:StoredPasskey[]=settings?.[contract.credentialsField!]??[];
             const {challenge,rpId}=issue(registration);
             const ids=keys.filter(k=>!k.rpId || k.rpId===rpId).map(({id})=>({type:'public-key' as const,id}));
@@ -341,12 +370,13 @@ export class ProtectionService {
           }
           case 'assert':{
             requireService('credentials.webauthn.v1');
-            if(kind!=='viewKey'&&kind!=='releaseKey'&&kind!=='openKey')throw Error('access_passkey');
+            if(kind!=='viewKey'&&kind!=='releaseKey'&&kind!=='openKey'&&kind!=='authorizeKey')throw Error('access_passkey');
             const stored=(settings?.[contract.credentialsField!] as StoredPasskey[]|undefined)?.find(k=>k.id===command.credential.id);
             if(!stored)throw Error('access_passkey');
             const returned=(command.credential as AssertionCredential).userHandle;
             if(returned!=null&&returned!==(stored.userHandle??Buffer.from(account).toString('base64url')))throw Error('access_passkey');
             const count=verifyPasskeyAssertion(command.credential as AssertionCredential,consume(false),stored);
+            if(kind==='authorizeKey')stored.signCount=count;
             verified=true;
             return count;
           }
@@ -356,6 +386,8 @@ export class ProtectionService {
               || typeof args!=='string'||Buffer.byteLength(args)>65536)throw Error('plugin_invalid');
             const value=JSON.parse(args);
             if(value.owner!==account)throw Error('plugin_owner');
+            // Action approval may advance the verified counter, never edit policy or enroll a key.
+            if(kind==='authorizeKey' && !isDeepStrictEqual(value,settings))throw Error('plugin_invalid');
             const sealed=codec.seal(Buffer.from(args));
             if(creating)await db.execute('INSERT INTO '+settingsTable+' (plugin_account_id,slot,settings,revision) VALUES (UUID_TO_BIN(?),?,?,1)',[account,'main',sealed]);
             else await db.execute('UPDATE '+settingsTable+' SET settings=?,revision=revision+1 WHERE plugin_account_id=UUID_TO_BIN(?) AND slot=?',[sealed,account,'main']);
@@ -447,17 +479,26 @@ export class ProtectionService {
         }
       };
       const parsedResult=protectionResultSchema.safeParse(await invokeProtection(bundle.server.program,
-        {account,command:guestCommand,authorized:Boolean(access),deviceRef,
+        {account,command:guestCommand,authorized:Boolean(access),deviceRef,...(guards && intent ? {
+            guarded:guards.get(plugin), impact:{effect:selectionEffects[intent.type],owned,
+              batch:intent.seqs.length>1,crossConversation:intent.type==='message.forward' &&
+                intent.target.toLowerCase()!==intent.conversation.toLowerCase()},
+          }:{}),
           ...(contract.credentialsField&&URL.canParse(origin)?{rpId:new URL(origin).hostname}:{}),
           nonce:randomBytes(16).toString('hex')},call));
       if(!parsedResult.success)throw Error('plugin_response');
-      const {passkeyRegistration,passkeyAssertion,changes:ignored,...data}=parsedResult.data;
+      const {passkeyRegistration,passkeyAssertion,changes:ignored,prompt,decision,...data}=parsedResult.data;
       const outputs=contract.operations.find(op=>op.name===command.action)?.outputs??[];
       if(Object.keys(data).some(key=>!['preferences','rows'].includes(key) && !outputs.includes(key)))throw Error('plugin_response');
       const result:AccessResult={...options};
       Object.assign(result,data);
-      if(!['status','create','mark','challenge','openChallenge'].includes(kind)&&!verified)throw Error('access_denied');
-      if(kind==='enroll'&&!options.passkeyRegistration || (kind==='openChallenge'||kind==='challenge')&&!options.passkeyAssertion || kind==='openKey'&&!wrote ||
+      const authorizing=kind==='authorize'||kind==='authorizeKey';
+      if(Boolean(prompt)!==(kind==='review') || Boolean(decision)!==authorizing ||
+        (decision==='inherit' && intent?.type!=='message.forward') ||
+        (intent && Object.keys(data).length))throw Error('plugin_response');
+      if(prompt && guards)result.review={prompt,revision,providers:[...guards.keys()]};
+      if(!['review','authorizeChallenge','status','create','mark','challenge','openChallenge'].includes(kind)&&!verified)throw Error('access_denied');
+      if(kind==='enroll'&&!options.passkeyRegistration || (kind==='authorizeChallenge'||kind==='openChallenge'||kind==='challenge')&&!options.passkeyAssertion || (kind==='openKey'||kind==='authorizeKey')&&!wrote ||
         kind==='create'&&!wrote || kind==='mark'&&!row)throw Error('plugin_response');
       const viewing=kind==='view'||kind==='viewKey';
       if(result.rows && (!verified || !viewing || !command.seqs ||
@@ -480,9 +521,14 @@ export class ProtectionService {
       }
       if(command.whole && viewing && (!used.has('selection')||result.rows?.length!==0))throw Error('plugin_response');
       if(display && !command.whole && (!result.rows?.length || result.rows.some(r=>!selected.has(r.seq))))throw Error('plugin_response');
-      if(kind!=='status')await audit('success');
+      if(kind!=='status')await audit(prompt?.blocked?'denied':'success');
       if(access && performance.now()>=access.expires)throw Error('plugin_expired');
       await db.commit();
+      if(authorizing && intent && guards && login){
+        result.permit=this.permits.issue({account,device,login,plugin,catalog,version:bundle.version,
+          revision:revision+(wrote?1:0),operation:intent,guarded:guards.get(plugin)!,
+          inherit:decision==='inherit',method:kind==='authorizeKey'?'passkey':'password'});
+      }
       if(changes.size||wrote)this.windows.invalidate(account);
       if(changes.size || (wrote && kind!=='viewKey'))this.displays.invalidate(account);
       if(display && 'conversation' in command && result.rows){

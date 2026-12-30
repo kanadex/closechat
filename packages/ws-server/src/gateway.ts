@@ -655,6 +655,14 @@ export class ChatGateway {
     }
   }
 
+  private operationProof(session:Session, body:object) {
+    if(!('tickets' in body))return;
+    const tickets=body.tickets;
+    if(!session.login || !Array.isArray(tickets) || !tickets.length || tickets.length>4 ||
+      tickets.some(t=>typeof t!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(t)))throw Error('invalid_selection');
+    return {device:session.deviceId,login:session.login,tickets:tickets as string[]};
+  }
+
   private async onRecall(session: Session, frame: Extract<ClientFrame, { type: 'message.recall' }>): Promise<void> {
     const body = await this.openAction(session, frame.ciphertext) as { conversation_id?: string; seq?: number; action?: string } | null;
     if (body?.conversation_id !== frame.conversation_id || body.seq !== frame.seq || body.action !== 'recall') {
@@ -664,12 +672,13 @@ export class ChatGateway {
     let system: StoredMessage | null;
     try {
       system = await this.options.store.recall({
+        proof:this.operationProof(session,body),
         conversationId: frame.conversation_id, seq: frame.seq, senderAccountId: session.accountId,
         senderDeviceId: session.deviceId, now: this.now(),
       });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      if (code !== 'recall_forbidden' && code !== 'not_a_member' && code !== 'secret_unsupported' && code !== 'message_upgrade_pending') throw error;
+      if (code !== 'invalid_selection' && code !== 'recall_forbidden' && code !== 'not_a_member' && code !== 'secret_unsupported' && code !== 'message_upgrade_pending') throw error;
       this.fail(session.socket, code, frame.request_id, code);
       return;
     }
@@ -697,6 +706,7 @@ export class ChatGateway {
     let forwarded;
     try {
       forwarded = await this.options.store.forward({
+        proof:this.operationProof(session,body),
         conversationId: frame.conversation_id, sourceConversationId: frame.source_conversation_id,
         senderAccountId: session.accountId, senderDeviceId: session.deviceId,
         clientMsgId: frame.client_msg_id, seqs: frame.seqs, mode: frame.mode, includeSource: frame.include_source, now: this.now(),
@@ -731,12 +741,13 @@ export class ChatGateway {
     }
     try {
       await this.options.store.deleteMessages({
+        proof:this.operationProof(session,body),
         conversationId: frame.conversation_id, accountId: session.accountId,
         seqs: frame.seqs, now: this.now(),
       });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      if (code !== 'not_a_member' && code !== 'secret_unsupported' && code !== 'delete_forbidden'
+      if (code !== 'invalid_selection' && code !== 'not_a_member' && code !== 'secret_unsupported' && code !== 'delete_forbidden'
         && code !== 'message_upgrade_pending') throw error;
       this.fail(session.socket, code as ErrorCode, frame.request_id, code);
       return;

@@ -7,7 +7,7 @@ import { LockClosedRegular, FingerprintRegular } from '@fluentui/react-icons';
 import { Spinner } from '@fluentui/react-components';
 import { createRoot } from 'react-dom/client';
 import type { SurfaceContext, SurfaceInit } from '@closechat/plugin-sdk';
-import { defaultRule, errorLabels, type Rule, type Timing, type VeilResult } from '../../src/protocol.ts';
+import { defaultRule, errorLabels, type ForwardPolicy, type Rule, type Timing, type VeilResult } from '../../src/protocol.ts';
 import { Actions, ActionRow, Button, Choice, Code, Field, Group, Hint, Input, Password, PluginRoot, Row, Switch } from '@closechat/plugin-sdk/ui';
 
 const host = window.closechat;
@@ -32,7 +32,7 @@ function Settings() {
   const [context, setContext] = useState<SurfaceContext>();
   const [access, setAccess] = useState<VeilResult>();
   const [status, setStatus] = useState<Status>();
-  const [savingMotion, setSavingMotion] = useState(false);
+  const [savingChat, setSavingChat] = useState(false);
   const [failed, setFailed] = useState(false);
   const [reload, retry] = useState(0);
   const [session, reset] = useState(0);
@@ -153,19 +153,19 @@ function Settings() {
     clear();
     void host.back().catch(() => host.toast('error', '无法返回，请使用页面导航'));
   }
-  async function changeMotion(motion: boolean) {
-    if (!access?.rules || savingMotion) return;
+  async function changeChat(change: {preferences:{motion:boolean}} | {forwardPolicy:ForwardPolicy}) {
+    if (!access?.rules || savingChat) return;
     const ticket = current.current;
-    setSavingMotion(true);
+    setSavingChat(true);
     try {
-      const result = await host.settings.run<VeilResult>('configure', {revision: access.revision, rules: access.rules, preferences: {motion}});
+      const result = await host.settings.run<VeilResult>('configure', {revision: access.revision, rules: access.rules, ...change});
       if (ticket === current.current) {
         setAccess(previous => previous && { ...previous, ...result });
         setScan(undefined);
       }
     } catch {
-      if (ticket === current.current) void host.toast('error', '无法保存动画设置，请重新进入设置后重试');
-    } finally { setSavingMotion(false); }
+      if (ticket === current.current) void host.toast('error', '无法保存聊天设置，请重新进入设置后重试');
+    } finally { setSavingChat(false); }
   }
   async function choose() {
     try {
@@ -255,9 +255,18 @@ function Settings() {
           <ActionRow title={status.recoveryAvailable ? '重置恢复码' : '生成恢复码'} onClick={() => go('reissue')} />
         </Group>
         <Group title="聊天" rows>
+          <Row title="逐条转发上锁消息">
+            <Choice label="逐条转发上锁消息" value={access.forwardPolicy ?? 'always'} disabled={savingChat}
+              options={[
+                {value:'always',label:'本人副本继续上锁'},
+                {value:'crossScopeOnly',label:'仅限原会话并上锁'},
+                {value:'never',label:'确认后不继承'},
+              ]} onChange={value => void changeChat({forwardPolicy:value as ForwardPolicy})} />
+          </Row>
+          <Hint>转发都要验证。合并转发时单独选择是否锁住整份记录。对方按自己的设置接收。</Hint>
           <Row title="上锁与解锁动画">
             <Switch aria-label="上锁与解锁动画" checked={access.preferences?.motion !== false}
-              disabled={savingMotion} onChange={event => void changeMotion(event.target.checked)} />
+              disabled={savingChat} onChange={event => void changeChat({preferences:{motion:event.target.checked}})} />
           </Row>
         </Group>
         {local}

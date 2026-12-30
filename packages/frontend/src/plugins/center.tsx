@@ -34,6 +34,7 @@ const permissions = {
   'ui.view.v1':'生成交互式设置页','ui.message.badge.v1':'显示消息保护状态',
   'storage.sealed.v1':'读写本插件的账号加密设置','auth.password.v1':'生成和校验独立口令及恢复码',
   'auth.passkey.v1':'请求系统登记和验证通行密钥','message.selection.v1':'读取本人选中的消息',
+  'message.authorize.v1':'验证受保护消息的操作，决定本人副本是否继承保护',
   'message.scan.v1':'按请求扫描本人可见的历史文字','message.collection.v1':'统计本人受保护的消息，经验证后分页查看与定位','message.active.v1':'仅为已打开的会话临时显示新命中的消息',
   'message.observe.v1':'在入库时检查新消息文字',
   'events.protection.v1':'将保护变更通知本账号的其他设备',
@@ -74,6 +75,12 @@ const useStyles = makeStyles({
   title:{display:'block',margin:'0',fontSize:'16px',lineHeight:'22px',fontWeight:tokens.fontWeightSemibold},
   sticky:{position:'sticky',top:0,zIndex:2,backgroundColor:tokens.colorNeutralBackground2,margin:0,padding:'12px 0',fontSize:'16px'},
   muted:{color:tokens.colorNeutralForeground3,fontSize:tokens.fontSizeBase200},
+  identity:{display:'grid',gridTemplateColumns:'auto minmax(0,1fr)',alignItems:'center',
+    columnGap:tokens.spacingHorizontalM,marginBlock:'8px 16px',overflowWrap:'anywhere'},
+  byline:{display:'grid',gridTemplateColumns:'max-content minmax(0,1fr)',alignItems:'baseline',
+    columnGap:tokens.spacingHorizontalS,rowGap:tokens.spacingVerticalXXS,margin:'4px 0 0',
+    fontSize:tokens.fontSizeBase200,lineHeight:tokens.lineHeightBase200,
+    color:tokens.colorNeutralForeground3,'& dd':{margin:0,color:tokens.colorNeutralForeground2}},
   pair:{display:'grid',gridTemplateColumns:'minmax(72px,25%) minmax(0,1fr)',gap:'10px',borderBottom:'1px solid '+tokens.colorNeutralStroke2,paddingBottom:'10px'},
   manual:{lineHeight:'1.75',fontSize:'15px','& h3':{margin:'22px 0 8px',fontSize:'18px'},
     '& h3[data-depth="1"]':{fontSize:'24px',marginTop:'4px'},'& p':{margin:'6px 0'},'& a':{color:tokens.colorBrandForegroundLink},
@@ -162,10 +169,18 @@ function PermissionDialog({item,busy,cancel,approve}:{item:Review|null;busy:bool
       <DialogBody>
         <DialogTitle>{content.title}</DialogTitle>
         <DialogContent>
-          <div className={s.row} style={{marginBlock:'8px 16px'}}>
+          <div className={s.identity}>
             <PluginIcon id={b.id} icon={b.icon}/>
-            <div className={s.fill}><strong className={s.title}>{b.name}</strong>　v{b.version}
-              <div className={s.muted}>{b.author}　{b.id}</div></div>
+            <div>
+              <div className={s.row}>
+                <strong className={s.title}>{b.name}</strong>
+                <Badge appearance="outline" aria-label={'插件版本 '+b.version}>v{b.version}</Badge>
+              </div>
+              <dl className={s.byline}>
+                <dt>作者</dt><dd><bdi>{b.author}</bdi></dd>
+                <dt>插件标识</dt><dd dir="ltr">{b.id}</dd>
+              </dl>
+            </div>
           </div>
           <Text>{content.detail}</Text>
           <ul style={{listStyle:'none',padding:0,margin:'12px 0 0'}}>

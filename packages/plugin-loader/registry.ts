@@ -33,6 +33,7 @@ export const servicePermissions = {
   'credentials.webauthn.v1':'auth.passkey.v1',
   'messages.selection.v1':'message.selection.v1',
   'messages.history.v1':'message.scan.v1',
+  'messages.authorize.v1':'message.authorize.v1',
   'events.protection.v1':'events.protection.v1',
 } as const;
 export type Compatibility = 'compatible'|'undeclared'|'invalid-range'|'incompatible';
@@ -330,8 +331,13 @@ function validateFor(input:unknown,shipped:boolean,profile:HostProfile):Bundle {
     const contract = b.access;
     if (!server.program || !contract || !b.services || new Set(b.services).size !== b.services.length) throw Error('plugin_invalid');
     const names = new Set(server.commands?.map(item=>item.name));
-    const reserved = new Set(['secret','action','begin','ticket','display','credential','verified','authorized','conversation','seqs','seq','whole','cursor','scope']);
+    const reserved = new Set(['secret','action','begin','ticket','display','credential','verified','authorized','conversation','seqs','seq','whole','cursor','scope','operation','choice','confirmed']);
     const keys = [contract.passwordField,contract.alternateField,contract.credentialsField].filter(Boolean);
+    const count=(kind:string)=>contract.operations.filter(op=>op.kind===kind).length;
+    const authorizes=b.services.includes('messages.authorize.v1');
+    if (!!contract.effects!==authorizes || count('review')!==Number(authorizes) || count('authorize')!==Number(authorizes)
+      || count('authorizeKey')!==count('authorizeChallenge') || count('authorizeKey')>Number(authorizes))
+      throw Error('plugin_invalid');
     const starts=contract.operations.filter(op=>op.kind==='openChallenge');
     const finishes=contract.operations.filter(op=>op.kind==='openKey');
     if (starts.length!==finishes.length || starts.length>1 || [...starts,...finishes].some(op=>op.fields)
@@ -339,16 +345,17 @@ function validateFor(input:unknown,shipped:boolean,profile:HostProfile):Bundle {
         new Set(keys).size !== keys.length || (contract.alternateInput && reserved.has(contract.alternateInput))) throw Error('plugin_invalid');
     for (const op of contract.operations) {
       const outputs=op.outputs??[];
-      if (new Set(outputs).size!==outputs.length || outputs.some(key=>['activeView','grant','display','marked','cursor','changes','passkeyRegistration','passkeyAssertion'].includes(key)))
+      if ((op.kind==='review'||op.kind.startsWith('authorize')) && (op.fields||outputs.length)) throw Error('plugin_invalid');
+      if (new Set(outputs).size!==outputs.length || outputs.some(key=>['permit','review','decision','prompt','activeView','grant','display','marked','cursor','changes','passkeyRegistration','passkeyAssertion'].includes(key)))
         throw Error('plugin_invalid');
       if (names.has(op.name) || Object.keys(op.fields??{}).length>16 ||
           Object.keys(op.fields??{}).some(field=>reserved.has(field)||field===contract.alternateInput)) throw Error('plugin_invalid');
       names.add(op.name);
       if (op.kind==='alternate' && !(contract.alternateField && contract.alternateInput)) throw Error('plugin_invalid');
       if (op.kind==='scan' && !b.services.includes('messages.history.v1')) throw Error('plugin_invalid');
-      if (['openChallenge','openKey','challenge','enroll','attest','viewKey','releaseKey'].includes(op.kind)
+      if (['authorizeChallenge','authorizeKey','openChallenge','openKey','challenge','enroll','attest','viewKey','releaseKey'].includes(op.kind)
         && !(contract.credentialsField && b.services.includes('credentials.webauthn.v1'))) throw Error('plugin_invalid');
-      if (!['status','openChallenge','openKey','challenge','attest','viewKey','releaseKey','mark'].includes(op.kind)
+      if (!['review','authorizeKey','authorizeChallenge','status','openChallenge','openKey','challenge','attest','viewKey','releaseKey','mark'].includes(op.kind)
         && !b.services.includes('credentials.argon2.v1')) throw Error('plugin_invalid');
     }
     if(contract.nativeCollection&&(!contract.collection||!b.client?.context?.includes('conversations')))throw Error('plugin_invalid');

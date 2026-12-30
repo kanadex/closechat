@@ -4,7 +4,39 @@ import { readFileSync } from 'node:fs';
 import { bubble, motion, poseAt } from '../src/client/bubble.ts';
 import { defaultRule, validate } from '../src/protocol.ts';
 import { activate, selection, interact } from '../src/client.ts';
+import { authorize } from '../src/server/operations.ts';
 import { activate as server, executeCommand, inspect, activeView } from '../src/server.ts';
+
+test('operation policy never opens a message, accepts a settings ticket or weakens a merged copy silently', async()=>{
+  const state={owner:'me',verifier:'stored',rules:[]};
+  const host={
+    load:async()=>({revision:7,settings:state}), decode:(_,value)=>value,
+    verify:async(hash,secret)=>hash==='stored'&&secret==='correct password',
+  };
+  const ask=command=>authorize(host,'me','device',command,[3]);
+  const operation={type:'message.forward',conversation:'one',seqs:[1,3],mode:'single',target:'two',includeSource:true};
+  const approve={action:'approveAction',secret:'correct password',operation,revision:7};
+  assert.deepEqual(await ask(approve),{decision:'inherit'});
+  await assert.rejects(ask({...approve,secret:{ticket:'settings'}}),/access_denied/);
+  await assert.rejects(ask({...approve,revision:6}),/plugin_stale/);
+  state.forwardPolicy='crossScopeOnly';
+  await assert.rejects(ask(approve),/access_denied/);
+  assert.deepEqual(await ask({...approve,operation:{...operation,target:'one'}}),{decision:'inherit'});
+  state.forwardPolicy='never';
+  await assert.rejects(ask(approve),/access_denied/);
+  assert.deepEqual(await ask({...approve,confirmed:true}),{decision:'allow'});
+  operation.mode='group';
+  assert.equal((await ask({action:'reviewAction',operation})).prompt.choice.initial,true);
+  await assert.rejects(ask(approve),/plugin_invalid/);
+  await assert.rejects(ask({...approve,choice:false}),/access_denied/);
+  assert.deepEqual(await ask({...approve,choice:false,confirmed:true}),{decision:'allow'});
+  assert.deepEqual(await ask({...approve,choice:true}),{decision:'inherit'});
+  for(const type of ['message.delete','message.recall'])
+    assert.deepEqual(await ask({...approve,operation:{type,conversation:'one',seqs:[3]}}),{decision:'allow'});
+  await assert.rejects(ask({...approve,operation:{type:'message.future'}}),/access_denied/);
+  state.passkeys=[{id:'key'}];state.restrictedDevices=['device'];
+  await assert.rejects(ask({...approve,action:'actionKeyStart',choice:true}),/access_passkey/);
+});
 
 test('selections distinguish protected rows and foreign guards',()=>{
   const manifest=JSON.parse(readFileSync(new URL('../manifest.json',import.meta.url)));

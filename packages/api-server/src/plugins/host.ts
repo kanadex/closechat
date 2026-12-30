@@ -12,7 +12,8 @@ import { projectReply, placedImages } from '@closechat/shared/protocol';
 import { runIsolatedCommand } from './command-worker.ts';
 import { checkServerEntry, invokeHostedHook, validateMessage } from '../../../plugin-loader/isolate.ts';
 import type { HostCall } from '../../../plugin-loader/isolate.ts';
-import { ProtectionService, inspectMessage, type MessageCodec } from './protection.ts';
+import { OperationDenied } from './operations.ts';
+import { ProtectionService, addGuards, inspectMessage, type MessageCodec } from './protection.ts';
 import type { PluginHttpResponse, AccessResult } from '@closechat/shared/plugins';
 import { digest, compatibility, findPluginRoute, validatePluginHttpResponse, type Bundle } from '../../../plugin-loader/registry.ts';
 import { PluginRegistry } from './loader.ts';
@@ -182,7 +183,23 @@ export class PluginHost extends PluginRegistry {
     }
   }
 
-  async onInsert(db: PoolConnection, id: string, seq: number, sender: string, content: MessageContent, messageId:string) {
+  async authorizeOperation(db:PoolConnection, account:string, operation:import('@closechat/shared/plugins').MessageOperation,
+    proof:import('@closechat/shared/chat-store').OperationProof|undefined, denied:string) {
+    if(!this.ready){
+      if(proof)throw Error(denied);
+      return new Map<string,number[]>();
+    }
+    try {
+      return await this.protection.permits.enforce(db,account,operation,proof,()=>this.read(db,true));
+    } catch(error) {
+      if(error instanceof Error && error.message==='access_denied')
+        throw new OperationDenied(denied,account,operation,proof?.device);
+      throw error;
+    }
+  }
+
+  async onInsert(db: PoolConnection, id: string, seq: number, sender: string, content: MessageContent, messageId:string, inherited:readonly string[]=[]) {
+    for(const plugin of inherited)await addGuards(db,sender,plugin,[{conversation:id,seq}]);
     if (!this.ready || content.system) return;
     const { items,revision } = await this.read(db);
     for (const { enabled, bundle, policy } of items) {
@@ -209,7 +226,8 @@ export class PluginHost extends PluginRegistry {
       if (!(await this.storageReady(bundle, db))) continue;
       try {
         const start=performance.now();
-        const matched=await inspectMessage(db,this.codec,bundle,id,seq,sender,content,this.protection.windows,revision,messageId);
+        const carry=inherited.includes(bundle.id);
+        const matched=await inspectMessage(db,this.codec,bundle,id,seq,sender,content,this.protection.windows,revision,messageId,carry);
         if(matched){
           const requestId=randomUUID();
           // Automated inspection has no acting user. Keep both records in
