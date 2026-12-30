@@ -1187,7 +1187,8 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await waitForNumber(async () => (await size()).width,
     width => Math.abs(width - fitted.width) < 2, 'reset restores the fitted width');
   await mobile.keyboard.press('Escape');
-  for (const width of [320, 600, 960]) {
+  await viewer.waitFor({ state: 'detached' });
+  for (const width of [320, 600, 960, 390]) {
     await mobile.setViewportSize({ width, height: 780 });
     assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   }
@@ -1196,12 +1197,17 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await assertDesktopActions('浏览器图文夹具', true);
   mark('encrypted quote, cached preview and live recall');
   const photoSeq = await own.getAttribute('data-seq');
-  const quoted = list.locator('[data-reply-to="' + photoSeq + '"]');
+  assert.ok(photoSeq);
+  const quoteSelector = '[data-reply-to="' + photoSeq + '"]';
+  const quoted = list.locator(quoteSelector);
   await own.hover();
   await own.getByRole('button', { name: '回复', exact: true }).click();
   await editor.fill('图文回复专项');
   await editor.press('Enter');
-  await mobile.setViewportSize({ width: 390, height: 780 });
+  await desktopList.locator('[data-send-state="sent"]').filter({ hasText: '图文回复专项' }).locator(quoteSelector).waitFor();
+  await list.getByText('图文回复专项', { exact: true }).waitFor();
+  // 查看大图期间仍会收到消息。引用框可以在屏外，预览只在接近视口时加载。
+  await quoted.locator('[data-reply-image]').scrollIntoViewIfNeeded();
   await quoted.getByAltText('引用图片').evaluate(image => (image as HTMLImageElement).decode());
   await quoted.getByText('浏览器图文夹具', { exact: true }).waitFor();
   await quoted.getByRole('button', { name: '查看引用图片' }).click();

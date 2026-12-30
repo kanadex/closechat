@@ -37,6 +37,8 @@ flowchart LR
 
 ## 禁止行为与判据
 
+引用单图时，[引用框](../../packages/frontend/src/pages/chat-images.tsx)可以随消息一起出现，预览只在靠近视口时加载。接收端若停在历史中段，先核对回复正文和引用目标，再滚到引用框检查图片能否解码。移出视口后预览可以释放，滚回时仍应能打开原图。相关用例见[浏览器夹具](../../scripts/check-browser-fixture.mjs)与[双端集成](../../packages/api-server/tests/chat.browser-fixture.ts)。
+
 | 行为 | 验收判据 |
 | --- | --- |
 | 等缩略图加载后才创建气泡或图片框 | 限速时收到消息后立即出现图片框 |

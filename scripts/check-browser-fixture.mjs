@@ -4378,7 +4378,7 @@ for (const width of [960, 320]) check('reply image, jump and live recall at '+wi
     {salt:0n,sessionId:0n,msgId:0n,seqNo:0,timestamp:0},Buffer.from(JSON.stringify(content))),
     'server-to-client').toString('base64');
   const rows = [
-    {text:'原消息'},
+    {text:width === 320 ? '原消息\n'.repeat(48) : '原消息'},
     {text:'多图回复',reply_to:{...link,reply_media:'image',image_count:3,quote_text:'多图说明'}},
     {text:'回复正文',reply_to:{...link,reply_media:'sticker',image}},
   ].map((content,i)=>({seq:i+1,at:at+i*1000,sender:i===1?'fixture':'peer',ciphertext:encrypted(content)}));
@@ -4437,6 +4437,14 @@ for (const width of [960, 320]) check('reply image, jump and live recall at '+wi
   }
   if(process.argv.includes('--navigation-preview')) await page.screenshot({path:'.local/diagnosis-reply-'+width+'.png'});
   if (width===320) {
+    const history = page.getByLabel('消息历史');
+    const frame = card.locator('[data-reply-image]');
+    await history.evaluate(list => { list.scrollTop = 0; });
+    await card.locator('img').waitFor({ state: 'detached' });
+    assert(await frame.evaluate(node => node.getBoundingClientRect().top >= innerHeight),
+      'offscreen reply keeps its frame without the preview');
+    await frame.scrollIntoViewIfNeeded();
+    await card.getByAltText('引用图片').evaluate(image => image.decode());
     await card.getByText('单图说明').tap();
     assert(!await page.getByRole('button',{name:'返回引用消息'}).count(),'caption jumped');
     await card.getByRole('button',{name:'查看引用图片'}).tap();
