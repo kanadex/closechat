@@ -3,7 +3,8 @@
  * A missing flag must never resolve to the developer's configuration or service.
  */
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import childProcess, { execFile, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { randomBytes, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -13,7 +14,10 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { parseEnv, promisify, stripVTControlCharacters } from 'node:util';
-import { definition, listeners, prerequisite, serviceInstructions, setupResult, installationPage, setupScope, taskRegistration } from '../../packages/api-server/src/operations/native-services.ts';
+import {
+  definition, listeners, managerFor, prepareSystemd, prerequisite, registerServices, runningServices,
+  serviceInstructions, setupResult, installationPage, setupScope, taskRegistration,
+} from '../../packages/api-server/src/operations/native-services.ts';
 import { repositoryRoot } from '../../packages/api-server/src/local-paths.ts';
 import { renderEnvExample } from '../../packages/api-server/src/config-schema.ts';
 import { entryLines, localDeadline } from '../../packages/api-server/src/log.ts';
@@ -291,22 +295,83 @@ test('task scheduler registration prepares two hidden user jobs without invoking
 });
 
 test('platform instructions and services use separate roles, recovery policy and no embedded credentials',()=>{
-  const scope=setupScope('/path to/node','/path to/cli.js',true);
+  const user=managerFor('linux',1000);
+  const scope=setupScope('/path to/node','/path to/cli.js',true,user);
   assert.ok(scope.includes('--scope') && scope.includes('--user'));
   assert.deepEqual(scope.slice(-4),['/path to/node','/path to/cli.js','setup','--listen']);
-  const linux=definition('/home/Application Data','admin','linux').body;
+  const linux=definition('/home/Application Data','admin',user).body;
   assert.match(linux,/After=closechat-chat\.service/);
   assert.doesNotMatch(linux,/Requires=|PASSWORD|SECRET/);
   assert.match(linux,/Restart=on-failure/);
   assert.match(linux,/run admin/);
-  const mac=definition('/Users/test & me','chat','darwin').body;
+  const mac=definition('/Users/test & me','chat',managerFor('darwin',501)).body;
   assert.match(mac,/&amp;/);
   assert.match(mac,/<string>serve<\/string>/);
   for (const os of ['linux','win32','darwin'] as const) {
     assert.match(prerequisite('MySQL','127.0.0.1',3306,[],os).commands.join(' '),/mysql/i);
     assert.match(prerequisite('Redis','127.0.0.1',6379,[],os).commands.join(' '),/redis/i);
-    assert.match(serviceInstructions(os),/admin/);
+    assert.match(serviceInstructions(managerFor(os)),/admin/);
   }
+});
+
+test('a macOS system install uses LaunchDaemons, a desktop install uses its login domain',()=>{
+  const system=managerFor('darwin',0), desktop=managerFor('darwin',501);
+  assert.equal(definition('/app','admin',system).file,join('/Library/LaunchDaemons','org.closechat.admin.plist'));
+  assert.ok(definition('/app','admin',desktop).file.endsWith(join('Library','LaunchAgents','org.closechat.admin.plist')));
+  assert.match(serviceInstructions(system),/kickstart -k system\/org\.closechat\.admin/);
+  assert.match(serviceInstructions(desktop),/kickstart -k gui\/501\/org\.closechat\.admin/);
+});
+
+for (const uid of [0,1000]) test('Linux setup, registration and maintenance use one systemd scope for uid '+uid,async t=>{
+  const {cwd,root}=fixture(t);
+  const user=uid!==0;
+  const manager=managerFor('linux',uid);
+  const admin=definition(root,'admin',manager);
+  assert.equal(admin.file.endsWith(join('systemd','user','closechat-admin.service')),user);
+  if (!user) assert.equal(admin.file,join('/etc/systemd/system','closechat-admin.service'));
+  assert.ok(admin.body.includes('WantedBy='+(user?'default':'multi-user')+'.target'));
+  assert.equal(serviceInstructions(manager).includes('--user'),user);
+  assert.deepEqual(setupScope('/node','/cli',false,manager),
+    [...(user?['--user']:[]),'--scope','--quiet','--collect','/node','/cli','setup']);
+
+  const local={...manager,directory:join(cwd,'units')};
+  const active=new Set<string>();
+  const calls:string[]=[];
+  const spawn=t.mock.method(childProcess,'spawnSync',(command:string,args:string[])=>{
+    const ok=(stdout='')=>({status:0,stdout});
+    calls.push([command,...args].join(' '));
+    if (command==='systemd-run') return ok();
+    if (command==='loginctl') return ok('yes');
+    assert.equal(command,'systemctl');
+    assert.equal(args.includes('--user'),user);
+    const [op,name,...rest]=args.filter(arg=>arg!=='--user');
+    if (op==='enable') rest.forEach(unit=>active.add(unit));
+    if (op==='disable') rest.forEach(unit=>active.delete(unit));
+    if (op==='stop') active.delete(name);
+    if (op==='start') active.add(name);
+    if (op==='show' && name.startsWith('closechat-')) {
+      const path=join(local.directory,name+'.service');
+      return ok('FragmentPath='+path+'\nActiveState='+(active.has(name)?'active':'inactive')+'\nMainPID=123');
+    }
+    return ok();
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{ spawn.mock.restore(); syncBuiltinESMExports(); });
+  prepareSystemd(local);
+  assert.equal(calls.some(line=>line.startsWith('loginctl ')),user);
+  registerServices(root,false,local);
+  assert.deepEqual([...active],['closechat-chat','closechat-admin']);
+  const probe=async()=>({live:true,pid:123});
+  const jobs=runningServices(root,probe,local);
+  assert.equal(jobs.length,2);
+  jobs[1]!.stop();
+  assert.deepEqual(runningServices(root,probe,local).map(job=>job.role),['chat']);
+  jobs[1]!.start();
+  assert.ok(await jobs[1]!.healthy());
+  assert.throws(()=>registerServices(join(cwd,'other'),true,local),/服务定义/);
+  registerServices(root,true,local);
+  assert.equal(active.size,0);
+  assert.ok(!existsSync(definition(root,'admin',local).file));
 });
 
 test('release assembly rejects incomplete sets and binds mirrored downloads to the original archive',t=>{

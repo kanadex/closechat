@@ -10,7 +10,7 @@ import {
   appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync,
   unlinkSync, writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createServer, isIP } from 'node:net';
 import { createInterface } from 'node:readline/promises';
@@ -20,12 +20,14 @@ import { debuglog, parseEnv, stripVTControlCharacters, styleText } from 'node:ut
 import { heading } from '../log.ts';
 import { listenerOrigin, hostForUrl, describeAddresses, localAdapters, readListenerConfig, readOriginList } from '../listener.ts';
 import { registerServices, runningServices, serviceInstructions, prerequisites, localListeners, progress, setupResult, installationPage,
-  prepareUserManager, setupScope } from './native-services.ts';
+  prepareSystemd, serviceManager, setupScope } from './native-services.ts';
 import { switchProgram, type ServiceRole } from './maintenance.ts';
 
 export { serviceInstructions };
 const windows = process.platform === 'win32';
 const platform = windows ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
+// sudo can preserve the caller's HOME. Keep system launchers and PATH in the effective account.
+const installHome = () => serviceManager.system && process.env.SUDO_USER ? userInfo().homedir : homedir();
 const cli = 'packages/api-server/dist/cli.js';
 const log = (message:string) => console.error(message);
 
@@ -242,7 +244,7 @@ function question(input:NodeJS.ReadableStream=process.stdin,output:NodeJS.Writab
 }
 
 const defaults = parseEnv(renderEnvExample());
-const manager = windows ? '任务计划程序' : platform==='macos' ? 'launchd' : 'systemd 用户服务';
+const manager = serviceManager.name;
 const settingsSteps = ['选择管理面板监听范围','确认管理和聊天端口','打开管理面板','填写入口、MySQL 和 Redis','审阅数据库计划','启动并检查两项服务'];
 
 function listenerDefaults() {
@@ -376,7 +378,7 @@ export async function configure({root,program,dry,json,packaged,sandbox,listen}:
     const result=spawnSync('systemd-run',setupScope(process.execPath,join(program,cli),!!listen),{
       cwd:program,stdio:'inherit',env:{...process.env,CLOSECHAT_ROOT:root,CLCT_SETUP_SCOPE:'1'},
     });
-    if (result.status!==0) stop('请核对 systemd 用户会话与管理面板状态。',result.status??1);
+    if (result.status!==0) stop('请核对 '+manager+'与管理面板状态。',result.status??1);
     return;
   }
   const lease=join(root,'.local/setup.json');
@@ -669,10 +671,11 @@ export function registerPath(base:string,remove=false) {
     if (!remove && result.stdout.trim()==='added') writeFileSync(marker,'{}\n',{mode:0o600});
   } else {
     const profiles=['.zprofile','.bash_profile','.bash_login','.profile'];
+    const home=installHome();
     const name=previous?.profile ?? (process.env.SHELL?.endsWith('/zsh')?'.zprofile':
-      profiles.slice(1).find(file=>existsSync(join(homedir(),file)))??'.profile');
+      profiles.slice(1).find(file=>existsSync(join(home,file)))??'.profile');
     if (!profiles.includes(name)) stop('请核对终端登录文件。');
-    const profile=join(homedir(),name);
+    const profile=join(home,name);
     if (existsSync(profile) && !lstatSync(profile).isFile()) stop('登录文件不是普通文件，命令位于 '+bin);
     const content=existsSync(profile)?readFileSync(profile,'utf8'):'';
     const changed=profilePath(content,bin,remove);
@@ -767,7 +770,7 @@ interface Install extends Omit<Setup,'root'> {
 
 export async function install({program,prefix,packaged,upgrade,repair,portable,dry,json,build,probe}:Install) {
   const report = (message:string,level?:'ok') => { if (!json) progress(message,level); };
-  const base = resolve(prefix || join(homedir(),'.closechat'));
+  const base = resolve(prefix || join(installHome(),'.closechat'));
   if (portable && !prefix) stop('独立安装请使用 --prefix 指定独立目录。',4);
   if (prefix && !isAbsolute(prefix) || /[\r\n%]/.test(base)) stop('请为 --prefix 指定绝对路径。',4);
   const root = join(base,'instance');
@@ -795,7 +798,6 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
   if (dry) { console.log(json?JSON.stringify(plan):[...lines,'操作      '+action].join('\n')); return; }
   if (!packaged || JSON.parse(readFileSync(join(program,'package.json'),'utf8')).clctPlatform!==platform)
     stop('请在对应平台解压的发布包中运行安装命令。');
-  if (!portable && process.getuid?.()===0) stop('请使用普通服务账户安装。系统服务不应长期以 root 运行。');
   if (existsSync(join(base,'install.lock'))) stop('安装目录已锁定，请核对上一次安装是否结束。');
   if (current) {
     verifyFiles(root);
@@ -824,7 +826,8 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
       if (current && !portable) log('准备完成后短暂停服，切换版本并恢复原先运行的托管服务。');
       if (!current) {
         log('数据库同步后通过'+manager+'自动启动聊天和管理服务。');
-        if (platform==='linux') log('为当前账号启用 linger，退出 SSH 后用户服务继续运行。');
+        if (serviceManager.system) log('两项服务将以 root 身份运行，随系统启动。');
+        else if (platform==='linux') log('为当前账号启用 linger，退出 SSH 后用户服务继续运行。');
       }
       const prompt=repair?'已备份，修复当前版本？y/n':upgrade?'已备份，继续升级？y/n':'继续安装并登记当前用户 PATH？y/n';
       const answer=await input.ask(prompt,current?'n':'y',answer=>/^[yn]$/i.test(answer));
@@ -840,8 +843,8 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     if (!portable) {
       const registered=commandPaths(base).flatMap(({found})=>found?[dirname(dirname(found))]:[])
         .filter(path=>existsSync(join(path,'path-registration.json')));
-      releaseReservation=reserveInstallation(base,homedir(),registered);
-      if (!current && platform==='linux') prepareUserManager();
+      releaseReservation=reserveInstallation(base,installHome(),registered);
+      if (!current && platform==='linux') prepareSystemd();
     }
     report('准备独立版本目录');
     const slot = randomUUID();

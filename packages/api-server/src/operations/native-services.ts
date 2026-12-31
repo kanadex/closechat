@@ -1,7 +1,7 @@
 /*
  * Service definitions invoke the same installed command as a foreground run.
- * Keep registration scoped to the installing account and refuse to replace
- * another application's job. The OS owns supervision and stop signals.
+ * Installation, setup and maintenance must address the same service manager.
+ * The OS owns supervision and stop signals.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -87,7 +87,10 @@ export function prerequisite(name:LocalService, host:string, port:number, table:
       'wsl -d Ubuntu -- sudo apt-get install '+pkg,
       'wsl -d Ubuntu -- sudo service '+service+' start');
     else if (os==='darwin') commands.push('brew install '+brew,'brew services start '+brew);
-    else commands.push('sudo apt-get update','sudo apt-get install '+pkg,'sudo systemctl enable --now '+service);
+    else {
+      const prefix=serviceManager.system?'':'sudo ';
+      commands.push(prefix+'apt-get update',prefix+'apt-get install '+pkg,prefix+'systemctl enable --now '+service);
+    }
   }
   if (local && os==='win32' && state==='forwarded') commands.push('wsl -- service '+service+' status');
   if (local) commands.push(os==='win32'?'Test-NetConnection '+host+' -Port '+port:
@@ -203,22 +206,45 @@ function failed(message:string):never {
   throw Object.assign(Error(message),{exit:1});
 }
 
-export function serviceInstructions(os=process.platform) {
-  if (os==='win32') return 'Get-ScheduledTask -TaskName CloseChat-*\nStart-ScheduledTask -TaskName CloseChat-admin\nStop-ScheduledTask -TaskName CloseChat-admin';
-  if (os==='darwin') return 'launchctl print gui/$(id -u)/org.closechat.admin\nlaunchctl kickstart -k gui/$(id -u)/org.closechat.admin';
-  return 'systemctl --user status closechat-chat closechat-admin\nsystemctl --user restart closechat-admin\njournalctl --user -u closechat-chat -u closechat-admin';
+export function managerFor(os=process.platform,uid=process.geteuid?.()) {
+  const system=os!=='win32' && uid===0;
+  const scope=system?' 系统服务':' 用户服务';
+  const common={os,uid,system,flags:[] as string[],directory:'',domain:''};
+  if (os==='win32') return {...common,name:'任务计划程序'};
+  if (os==='darwin') return {
+    ...common,name:'launchd'+scope,domain:system?'system':'gui/'+uid,
+    directory:system?'/Library/LaunchDaemons':join(homedir(),'Library','LaunchAgents'),
+  };
+  return {
+    ...common,name:'systemd'+scope,flags:system?[]:['--user'],
+    directory:system?'/etc/systemd/system':join(process.env.XDG_CONFIG_HOME||join(homedir(),'.config'),'systemd','user'),
+  };
 }
 
-export function definition(base:string,role:Role,os=process.platform) {
+export const serviceManager=managerFor();
+
+export function serviceInstructions(manager=serviceManager) {
+  if (manager.os==='win32') return 'Get-ScheduledTask -TaskName CloseChat-*\nStart-ScheduledTask -TaskName CloseChat-admin\nStop-ScheduledTask -TaskName CloseChat-admin';
+  if (manager.os==='darwin') {
+    const target=manager.domain+'/org.closechat.admin';
+    return 'launchctl print '+target+'\nlaunchctl kickstart -k '+target;
+  }
+  const control=['systemctl',...manager.flags].join(' ');
+  const logs=['journalctl',...manager.flags].join(' ');
+  return [control+' status closechat-chat closechat-admin',control+' restart closechat-admin',
+    logs+' -u closechat-chat -u closechat-admin'].join('\n');
+}
+
+export function definition(base:string,role:Role,manager=serviceManager) {
   const entry=join(base,'bin','clct');
   const action=role==='chat'?'serve':'admin';
   const name='closechat-'+role;
-  if (os==='darwin') {
+  if (manager.os==='darwin') {
     const xml=(text:string)=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
     const label = 'org.closechat.'+role;
     const log = xml(join(base,role+'.log'));
     return {
-      name:label, file:join(homedir(),'Library','LaunchAgents',label+'.plist'),
+      name:label, file:join(manager.directory,label+'.plist'),
       body:[
         '<?xml version="1.0" encoding="UTF-8"?>','<plist version="1.0"><dict>',
         '<key>Label</key><string>'+label+'</string>',
@@ -231,27 +257,29 @@ export function definition(base:string,role:Role,os=process.platform) {
     };
   }
   const escape = (value:string)=>value.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%').replaceAll('$','$$$$');
-  return {name,file:join(process.env.XDG_CONFIG_HOME||join(homedir(),'.config'),'systemd','user',name+'.service'),
+  return {name,file:join(manager.directory,name+'.service'),
     body:[
       '[Unit]','Description=CloseChat '+role,...(role==='admin'?['After=closechat-chat.service']:[]),
       'StartLimitIntervalSec=60','StartLimitBurst=5','','[Service]','Type=simple',
       'ExecStart="'+escape(entry)+'" run '+action,'Restart=on-failure','RestartSec=5','UMask=0077',
-      'NoNewPrivileges=true','TimeoutStopSec=45','','[Install]','WantedBy=default.target','',
+      'NoNewPrivileges=true','TimeoutStopSec=45','','[Install]',manager.system?'WantedBy=multi-user.target':'WantedBy=default.target','',
     ].join('\n')};
 }
 
 // A detached child can still belong to the SSH session's cgroup. Run the
-// interactive setup in a user scope so the panel can outlive that session.
-export function setupScope(node:string,entry:string,listen:boolean) {
-  return ['--user','--scope','--quiet','--collect',node,entry,'setup',...(listen?['--listen']:[])];
+// interactive setup in its own scope so the panel can outlive that session.
+export function setupScope(node:string,entry:string,listen:boolean,manager=serviceManager) {
+  return [...manager.flags,'--scope','--quiet','--collect',node,entry,'setup',...(listen?['--listen']:[])];
 }
 
-export function prepareUserManager() {
-  const uid=String(process.getuid!());
+export function prepareSystemd(manager=serviceManager) {
   const check=(command:string,args:string[])=>spawnSync(command,args,{encoding:'utf8',timeout:10000});
-  if (check('systemctl',['--user','show','--property=Version']).status!==0 ||
+  if (check('systemctl',[...manager.flags,'show','--property=Version']).status!==0 ||
       check('systemd-run',['--version']).status!==0)
-    failed('无法连接 systemd 用户服务。请用安装账号直接登录启用了 systemd 的主机。');
+    failed(manager.system?'无法连接 systemd 系统服务。请核对 systemd 和 systemd-run 是否可用。':
+      '无法连接 systemd 用户服务。请用安装账号直接登录启用了 systemd 的主机。');
+  if (manager.system) return;
+  const uid=String(manager.uid);
   const persistent=()=>{
     const result=check('loginctl',['show-user',uid,'--property=Linger','--value']);
     return result.status===0 && result.stdout.trim()==='yes';
@@ -265,7 +293,7 @@ export function prepareUserManager() {
 function run(command:string,args:string[],env:NodeJS.ProcessEnv=process.env) {
   const result=spawnSync(command,args,{env,encoding:'utf8',windowsHide:true,timeout:90000});
   if (result.status!==0) failed('服务管理器执行失败  '+command+'\n'+serviceInstructions()+
-    '\n请核对当前用户的登录会话与服务权限。可以用 clct run serve 和 clct run admin 分别在前台启动。');
+    '\n请核对服务管理器状态与权限。可以用 clct run serve 和 clct run admin 分别在前台启动。');
   return result.stdout.trim();
 }
 
@@ -331,24 +359,24 @@ function taskOperation(base:string,role:Role,action:'inspect'|'start'|'stop') {
     {...process.env,CLCT_INSTALL:base,CLCT_ROLE:role})==='running';
 }
 
-export function runningServices(base:string,probe:(role:ServiceRole)=>Promise<{live:boolean;pid:unknown}>) {
+export function runningServices(base:string,probe:(role:ServiceRole)=>Promise<{live:boolean;pid:unknown}>,manager=serviceManager) {
   const running:ManagedService[]=[];
   for (const role of roles) {
-    if (process.platform==='win32') {
+    if (manager.os==='win32') {
       if (taskOperation(base,role,'inspect')) running.push({
         role,stop:()=>taskOperation(base,role,'stop'),start:()=>taskOperation(base,role,'start'),
         healthy:async()=>(await probe(role)).live && taskOperation(base,role,'inspect'),
       });
       continue;
     }
-    const job=definition(base,role);
+    const job=definition(base,role,manager);
     if (!existsSync(job.file)) continue;
     const mismatch=()=>failed('服务定义与安装目录不符，未操作 '+job.name+'。请核对 '+job.file);
     const owned=()=>{
       if (readFileSync(job.file,'utf8')!==job.body) mismatch();
     };
-    if (process.platform==='darwin') {
-      const domain='gui/'+process.getuid!();
+    if (manager.os==='darwin') {
+      const {domain}=manager;
       const state=()=>{
         owned();
         const result=spawnSync('launchctl',['print',domain+'/'+job.name],{encoding:'utf8',timeout:10000});
@@ -369,7 +397,7 @@ export function runningServices(base:string,probe:(role:ServiceRole)=>Promise<{l
     } else {
       const state=()=>{
         owned();
-        const raw=run('systemctl',['--user','show',job.name,'--property=FragmentPath,ActiveState,MainPID,NeedDaemonReload,DropInPaths']);
+        const raw=run('systemctl',[...manager.flags,'show',job.name,'--property=FragmentPath,ActiveState,MainPID,NeedDaemonReload,DropInPaths']);
         const fields=Object.fromEntries(raw.split('\n').map(line=>[line.split('=')[0],line.slice(line.indexOf('=')+1)]));
         if (fields.FragmentPath!==job.file || fields.DropInPaths || fields.NeedDaemonReload==='yes') mismatch();
         if (fields.ActiveState==='inactive' || fields.ActiveState==='failed') return 0;
@@ -377,8 +405,8 @@ export function runningServices(base:string,probe:(role:ServiceRole)=>Promise<{l
         return Number(fields.MainPID);
       };
       if (state()) running.push({
-        role,stop:()=>{ if (state()) run('systemctl',['--user','stop',job.name]); },
-        start:()=>{ if (!state()) run('systemctl',['--user','start',job.name]); },
+        role,stop:()=>{ if (state()) run('systemctl',[...manager.flags,'stop',job.name]); },
+        start:()=>{ if (!state()) run('systemctl',[...manager.flags,'start',job.name]); },
         healthy:async()=>{
           const {live,pid}=await probe(role);
           return live && pid===state();
@@ -389,12 +417,12 @@ export function runningServices(base:string,probe:(role:ServiceRole)=>Promise<{l
   return running;
 }
 
-export function registerServices(base:string,remove:boolean) {
-  if (process.platform==='win32') windowsTasks(base,remove);
+export function registerServices(base:string,remove:boolean,manager=serviceManager) {
+  if (manager.os==='win32') windowsTasks(base,remove);
   else {
-    const mac=process.platform==='darwin';
-    const jobs=roles.map(role=>definition(base,role));
-    const domain='gui/'+process.getuid!();
+    const mac=manager.os==='darwin';
+    const jobs=roles.map(role=>definition(base,role,manager));
+    const {domain,flags}=manager;
     for (const job of jobs) {
       if (existsSync(job.file) && readFileSync(job.file,'utf8')!==job.body)
         failed('服务定义已有其他内容，请核对 '+job.file);
@@ -403,7 +431,7 @@ export function registerServices(base:string,remove:boolean) {
       if (remove) {
         if (!existsSync(job.file)) continue;
         if (mac) run('launchctl',['bootout',domain,job.file]);
-        else run('systemctl',['--user','disable','--now',job.name]);
+        else run('systemctl',[...flags,'disable','--now',job.name]);
         unlinkSync(job.file);
       } else {
         if (!existsSync(job.file)) {
@@ -418,10 +446,10 @@ export function registerServices(base:string,remove:boolean) {
       }
     }
     if (!mac) {
-      run('systemctl',['--user','daemon-reload']);
-      if (!remove) run('systemctl',['--user','enable','--now',...jobs.map(job=>job.name)]);
+      run('systemctl',[...flags,'daemon-reload']);
+      if (!remove) run('systemctl',[...flags,'enable','--now',...jobs.map(job=>job.name)]);
     }
   }
-  console.error(remove?'已移除用户服务，实例数据保留。':serviceInstructions());
+  console.error(remove?'已移除服务，实例数据保留。':serviceInstructions(manager));
   return !remove;
 }

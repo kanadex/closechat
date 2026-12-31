@@ -42,7 +42,7 @@ const commands = {
   'admin token': '在本机终端显示有效的根初始化令牌',
   'run serve': '在前台启动聊天服务',
   'run admin': '在前台启动管理服务',
-  'service install': '注册两个用户服务并启动，需 --confirm',
+  'service install': '注册并启动聊天和管理服务，需 --confirm',
   'service status': '显示本机服务管理命令与监听状态',
   'service remove': '停用并移除本次注册的服务，保留数据，需 --confirm',
   'rollback': '停服后切回上次安装的程序，需 --confirm',
@@ -351,7 +351,7 @@ async function main() {
     const release=await checkRelease(program,build.version,mirror,key);
     return output(release,['更新源  '+release.source,'当前    '+build.display,'稳定版  '+release.latest,
       release.verified?'发布清单验签通过':'仅检查 HTTPS 来源，未指定发布公钥。',
-      release.state==='newer'?'有新版本。请核对发行说明，备份并停服后使用新版安装脚本升级。':
+      release.state==='newer'?'有新版本。请核对发行说明，备份后使用新版安装脚本升级。安装器会自动恢复原先运行的托管服务。':
         release.state==='ahead'?'当前版本高于稳定版。':'当前版本与稳定版一致。']);
   }
   if (command === 'guide') { end(); const lines=guide(); return output({lines},lines); }

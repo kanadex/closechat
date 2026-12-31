@@ -9,6 +9,7 @@ node_version='@NODE@'
 official='@RELEASES@'
 mirror="${CLCT_MIRROR:-@MIRROR@}"
 node_mirror="${CLCT_NODE_MIRROR:-@NODEMIRROR@}"
+if ((EUID==0)) && [[ -n "${SUDO_USER:-}" ]]; then HOME=~root; fi
 prefix="$HOME/.closechat"
 archive=''
 dry=0
@@ -108,13 +109,17 @@ preflight() {
   fi
   if ((${#missing[@]})); then
     printf '  缺少基础工具  %s\n' "${missing[*]}" >&2
+    local package_cmd=(dnf)
+    if ((apt)); then package_cmd=(apt-get); fi
+    if ((EUID!=0)); then package_cmd=(sudo "${package_cmd[@]}"); fi
     if ((apt)); then
-      printf '  sudo apt-get update && sudo apt-get install %s\n' "${packages[*]}" >&2
-      if ((!dry && !no_auto && !preflight_after_install && !portable && !download_only && EUID!=0)) && [[ -t 0 && -t 2 ]] && command -v sudo >/dev/null; then
+      printf '  %s update && %s install %s\n' "${package_cmd[*]}" "${package_cmd[*]}" "${packages[*]}" >&2
+      if ((!dry && !no_auto && !preflight_after_install && !portable && !download_only)) &&
+          [[ -t 0 && -t 2 ]] && command -v "${package_cmd[0]}" >/dev/null; then
         printf '  安装以上系统软件包？[y/N] ' >&2
         read -r answer || answer=''
         if [[ "$answer" = y || "$answer" = Y ]]; then
-          if ! sudo apt-get update || ! sudo apt-get install "${packages[@]}"; then
+          if ! "${package_cmd[@]}" update || ! "${package_cmd[@]}" install "${packages[@]}"; then
             die '系统软件包安装未完成。请按上面的命令核对软件源和权限，再运行安装脚本。'
           fi
           builtin hash -r
@@ -125,7 +130,7 @@ preflight() {
     elif [[ "$os" = macos ]]; then
       printf '  请恢复系统工具，或在已有 Homebrew 的环境中安装缺失的 curl、gnu-tar、gzip、coreutils。\n' >&2
     elif command -v dnf >/dev/null; then
-      printf '  sudo dnf install %s ca-certificates\n' "${packages[*]}" >&2
+      printf '  %s install %s ca-certificates\n' "${package_cmd[*]}" "${packages[*]}" >&2
     else
       printf '  请用本机包管理器安装缺少的工具及 HTTPS 根证书。\n' >&2
     fi
@@ -170,7 +175,6 @@ if ((dry)); then
   exit 0
 fi
 if ((!download_only && (!portable || upgrade))); then
-  if ((!portable && EUID==0)); then die '请切换到普通部署账户运行安装脚本。'; fi
   [[ -t 2 ]] || die '请在交互式终端中安装。'
   if [[ ! -t 0 ]]; then exec </dev/tty; fi
 fi

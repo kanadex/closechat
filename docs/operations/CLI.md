@@ -9,7 +9,7 @@ summary: "从试装进入运维终端，核对实例、服务与插件，处理�
 
 > **现行**（版本 `0.1.0`，阶段 S1）
 >
-> `clct` 是 `closechat` 的等价别名。两者选择同一个实例，接受相同的参数，返回相同的结果和退出码。本文适用于当前源码和含运维入口的候选归档。公开下载地址在对应版本发布后生效。
+> `clct` 是 `closechat` 的等价别名。两者选择同一个实例，接受相同的参数，返回相同的结果和退出码。
 >
 > 第一次安装见[安装与升级](07-UBUNTU-DEPLOYMENT.md)。已有实例先运行 `closechat status` 核对目录、版本和监听，再决定是否修改。配置密钥用于保存服务器设置。管理服务就绪后，另用初始化令牌创建根管理员。
 
@@ -24,13 +24,13 @@ summary: "从试装进入运维终端，核对实例、服务与插件，处理�
 
 ### 通过 SSH 管理服务器
 
-在自己电脑的终端中，用安装 CloseChat 的账号登录服务器。将 `operator` 换成 SSH 用户名，`host.example.org` 换成服务器域名或 IP。
+在自己电脑的终端中登录服务器。将 `operator` 换成 SSH 用户名，`host.example.org` 换成服务器域名或 IP。
 
 ```bash
 ssh operator@host.example.org
 ```
 
-登录后，在任意目录运行 `clct` 查看命令，或用 `clct status` 核对当前实例。刚装好时，原来的 SSH 窗口还没有载入命令路径，重新登录或用安装结果中打印的完整路径即可。独立安装和手动解压的入口见[选择实例](#选择实例)。
+一键安装会为当前账号登记命令路径。该账号登录后，在任意目录运行 `clct` 查看命令，或用 `clct status` 核对当前实例。原来的 SSH 窗口还没有载入命令路径，重新登录或用安装结果中打印的完整路径即可。独立安装和手动解压的入口见[选择实例](#选择实例)。在 Linux 上用其他账号管理服务，见[Linux 用户服务](07-UBUNTU-DEPLOYMENT.md#linux-用户服务)。
 
 使用这些命令无需转发端口。若要在自己电脑的浏览器中[打开服务器上的管理面板](07-UBUNTU-DEPLOYMENT.md#打开管理面板)填写安装配置，另开一个终端建立 SSH 隧道。
 
@@ -195,7 +195,7 @@ pnpm -s run install:live --wizard
 | `closechat config show`、`closechat config validate` | 脱敏查看、离线校验 | 是 |
 | `closechat config set <键> <值> [--confirm]` | 只接受热更新项，默认预览。沿用管理端的版本检查、校验和发布逻辑 | 按版本 |
 | `closechat admin token` | 在本机终端查看尚未过期且可用的初始化令牌 | 只读 |
-| `closechat service install --confirm`、`closechat service remove --confirm` | 注册并启动或停用并移除两个用户服务，保留数据 | 核对注册状态 |
+| `closechat service install --confirm`、`closechat service remove --confirm` | 注册并启动或停用并移除两项[托管服务](07-UBUNTU-DEPLOYMENT.md#启动停止与恢复)，保留数据 | 核对注册状态 |
 | `closechat rollback --confirm` | 停服后复核先前程序的依赖、配置与结构，切回程序 | 需先检查 |
 | `closechat plugin list`、`closechat plugin info <ID>` | 离线校验预置包与依赖，显示版本、文档、权限及摘要。实际启用状态见管理面板 | 是 |
 | `closechat audit query [--limit 20]` | 本机运维记录末尾 256 KiB 内的最近操作，最多 200 条，按写入顺序倒排 | 是 |

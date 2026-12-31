@@ -13,13 +13,13 @@ summary: "在终端选择监听范围，到管理面板配置入口与数据库�
 >
 > 已经在使用 CloseChat？可以直接[修改配置](CONSOLE-CONFIGURATION.md)、[查看服务状态](CLI.md#日常运维)，或[修复与升级](#重复安装修复与升级)。
 
-## S1 候选版安装
+## 一键安装
 
-第一次安装，请用平时管理这台服务器的账户，在终端执行对应平台的一行命令。安装器会按需准备独立的 Node.js 和 pnpm，不会替换系统 Node.js。MySQL 8 和 Redis 可以稍后接入。
+第一次安装，在终端执行对应平台的一行命令即可。安装器会按需准备独立的 Node.js 和 pnpm，不会替换系统 Node.js。MySQL 8 和 Redis 可以稍后接入。
 
-Linux 使用普通账户和 systemd 用户服务。安装确认时会说明为当前账号启用 linger 的影响。退出 SSH 后，用户服务仍可运行。Windows 和 macOS 使用当前登录账号，关闭安装窗口不影响后台服务。
+Linux 和 macOS 都支持 root 和普通用户安装。以 root 安装时，两项服务以 root 身份随系统启动。普通用户安装时，服务由当前用户托管。Windows 使用任务计划程序。
 
-**以下地址在首个稳定版发布并启用安装站点后生效。**
+以下命令安装[最新稳定版](https://github.com/kanadex/closechat/releases/latest)。已有实例请先看[修复与升级](#重复安装修复与升级)。
 
 **Linux 和 macOS**
 
@@ -143,19 +143,95 @@ ssh -N -L 127.0.0.1:17883:127.0.0.1:17883 operator@host.example.org
 
 **只保存了配置**　运行 `closechat setup --finish`，在终端核对目标库、SQL 和摘要，完成备份后再确认执行，按提示启动服务。
 
-**管理服务尚未就绪**　用 `clct status` 核对实际端口、入口和进程号，再运行 `clct health`。任一服务未就绪时，健康检查会返回非零，按下表查看对应服务的状态。
+**管理服务尚未就绪**　用 `clct status` 核对实际端口、入口和进程号，再运行 `clct health`。任一服务未就绪时，健康检查会返回非零，按下文[查看对应服务的状态](#启动停止与恢复)。
 
 **中途退出了怎么办？** 查看计划用 `closechat db plan`。备份并核对后执行 `closechat db sync --digest=<已核对摘要> --confirm`，再用 `closechat db check` 复查。MySQL DDL 可能部分生效，执行失败后先重新读取结构和计划，不要重放旧摘要。已通过结构检查但服务注册失败时，排除故障后，运行 `closechat service install --confirm` 即可。
 
 ### 启动、停止与恢复
 
-| 平台 | 服务管理 |
-| --- | --- |
-| Linux | `systemctl --user status closechat-chat closechat-admin`，替换动作为 `start`、`stop`、`restart`。用 `journalctl --user -u closechat-admin` 查日志 |
-| macOS | `launchctl print gui/$(id -u)/org.closechat.admin`，`launchctl kickstart -k gui/$(id -u)/org.closechat.admin`。聊天标签为 `org.closechat.chat` |
-| Windows | `Get-ScheduledTask -TaskName CloseChat-*`，`Start-ScheduledTask -TaskName CloseChat-admin`，`Stop-ScheduledTask -TaskName CloseChat-admin`。聊天任务为 `CloseChat-chat` |
+一键安装并完成数据库同步后，聊天服务和管理服务会自动启动。维护时可以单独启停其中一项。
 
-两项服务可单独维护。默认使用安装账户的用户会话，Windows 计划任务和 macOS LaunchAgent 需用户登录。Linux 安装器会检查系统是否允许当前账号退出后保留用户服务。要求不同系统身份、独立密钥挂载时采用下文手动托管。服务注册失败时核对已有同名任务、登录会话和系统权限。先检查已启动的进程，勿再重复启动。
+#### Linux 系统服务
+
+以 root 安装时，聊天服务和管理服务由系统托管，以 root 身份随系统启动。安装器会在确认前说明运行身份。普通账号管理系统服务时，可在下面的命令前加 `sudo`。
+
+```bash
+systemctl status  closechat-{chat,admin}    # 查看状态
+systemctl start   closechat-{chat,admin}    # 启动
+systemctl stop    closechat-{chat,admin}    # 停止
+systemctl restart closechat-{chat,admin}    # 重启
+```
+
+只管理其中一项时，使用对应的服务名。例如，`systemctl restart closechat-admin` 只重启管理面板，`journalctl -u closechat-admin -n 50` 查看最近 50 条日志。
+
+#### Linux 用户服务
+
+普通账号安装时，安装器会在启用 linger 前说明其影响。退出 SSH 后，两项服务仍可运行。`--user` 让 `systemctl` 管理当前用户的服务。
+
+```bash
+systemctl --user status  closechat-{chat,admin}    # 查看状态
+systemctl --user start   closechat-{chat,admin}    # 启动
+systemctl --user stop    closechat-{chat,admin}    # 停止
+systemctl --user restart closechat-{chat,admin}    # 重启
+```
+
+只重启管理面板时，保留 `closechat-admin` 即可。聊天服务继续运行。
+
+```bash
+systemctl --user restart closechat-admin
+journalctl --user -u closechat-admin -n 50    # 查看最近 50 条日志
+```
+
+管理员也可以从其他账号用 `sudo` 管理。将 `alice` 换成服务所属的用户名，保留 `@.host`。这需要本机的 [systemctl](https://man7.org/linux/man-pages/man1/systemctl.1.html) 支持该写法，且该用户的 systemd 正在运行。
+
+```bash
+sudo systemctl --user --machine=alice@.host status closechat-{chat,admin}
+```
+
+#### Windows 计划任务
+
+两项任务在安装账号登录时启动。可以在「任务计划程序」中管理，也可以在 PowerShell 中执行以下命令。
+
+```powershell
+Get-ScheduledTask   -TaskName CloseChat-chat,CloseChat-admin    # 查看状态
+Start-ScheduledTask -TaskName CloseChat-chat                    # 启动聊天服务
+Start-ScheduledTask -TaskName CloseChat-admin                   # 启动管理服务
+Stop-ScheduledTask  -TaskName CloseChat-chat                    # 停止聊天服务
+Stop-ScheduledTask  -TaskName CloseChat-admin                   # 停止管理服务
+```
+
+重启时先停止对应任务，确认状态从 `Running` 变为 `Ready` 后再启动。只想查看状态时，也可运行 `Get-ScheduledTask -TaskName CloseChat-*`。
+
+#### macOS 系统服务
+
+以 root 安装时，两个 LaunchDaemon 随系统启动。以下以管理服务为例。
+
+```bash
+launchctl print system/org.closechat.admin                                      # 查看状态
+launchctl kickstart -k system/org.closechat.admin                               # 重启
+launchctl bootout system /Library/LaunchDaemons/org.closechat.admin.plist       # 停止
+launchctl bootstrap system /Library/LaunchDaemons/org.closechat.admin.plist     # 恢复
+```
+
+#### macOS 用户服务
+
+普通账号安装时，两个 LaunchAgent 在登录桌面后启动。管理聊天服务时将 `org.closechat.admin` 换成 `org.closechat.chat`。
+
+```bash
+launchctl print gui/$(id -u)/org.closechat.admin           # 查看状态
+launchctl kickstart -k gui/$(id -u)/org.closechat.admin    # 重启
+```
+
+需要暂停服务时卸载对应的 LaunchAgent。恢复时重新载入，服务会随之启动。
+
+```bash
+launchctl bootout gui/$(id -u) "$HOME/Library/LaunchAgents/org.closechat.admin.plist"      # 停止
+launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/org.closechat.admin.plist"    # 恢复
+```
+
+#### 核对服务状态
+
+启动或重启后，运行 `clct status` 核对监听地址和进程号，再用 `clct health` 确认两项服务均已就绪。服务注册失败时核对已有同名任务、登录会话和系统权限。先检查已启动的进程，勿再重复启动。需要不同系统身份或独立密钥挂载时，参照[手动部署与维护](#手动部署与维护)分别托管。
 
 手动部署可保持下文的 pnpm 命令。含 CLI 的归档在解压目录内直接运行 `./clct help` 或 `.\clct.cmd help`，全新目录依次执行 `init` 和 `setup`，再在两个终端运行 `run serve` 与 `run admin`。也可在解压目录运行 `./clct install` 或 `.\clct.cmd install` 注册当前用户命令。手动进程退出终端后可能停止，请使用自己的托管工具。
 
@@ -185,7 +261,7 @@ irm https://kanadex.github.io/closechat/v0.1.0/install.ps1 -OutFile install.ps1
 .\install.ps1 -DryRun
 ```
 
-若 Windows 限制执行脚本文件，先核对下载脚本及其构建来源，使用已批准的 PowerShell 环境。核对平台、归档、目标目录和 SHA-256 后去掉预览参数。脚本支持 x64、arm64 选择，实际支持范围以发行记录的系统、CPU 和原生模块验证为准。本机缺少合适的 Node.js 或包管理工具时，脚本下载固定版本的运行时，用发布时写入的官方 SHA-256 校验文件。安装只使用当前账户，不覆盖系统 Node。
+若 Windows 限制执行脚本文件，先核对下载脚本及其构建来源，使用已批准的 PowerShell 环境。核对平台、归档、目标目录和 SHA-256 后去掉预览参数。脚本支持 x64、arm64 选择，实际支持范围以发行记录的系统、CPU 和原生模块验证为准。本机缺少合适的 Node.js 或包管理工具时，脚本下载固定版本的运行时，用发布时写入的官方 SHA-256 校验文件，不覆盖系统 Node。
 
 | 目的 | Bash | PowerShell |
 | --- | --- | --- |
@@ -197,8 +273,8 @@ irm https://kanadex.github.io/closechat/v0.1.0/install.ps1 -OutFile install.ps1
 | 本次安装指定 npm 源 | `--registry https://registry.npmmirror.com/` | `-Registry https://registry.npmmirror.com/` |
 | 仅安装到目录 | `--portable` | `-Portable` |
 | 禁止补装系统工具、Node.js 与 pnpm | `--no-auto-install` | `-NoAutoInstall` |
-| 已备份并停服，修复同一构建 | `--repair` | `-Repair` |
-| 已备份并停服，安装新版本 | `--upgrade` | `-Upgrade` |
+| 备份后修复同一构建 | `--repair` | `-Repair` |
+| 备份后安装新版本 | `--upgrade` | `-Upgrade` |
 
 默认目录为用户主目录下的 `.closechat`。安装先核对归档、准备新版本、安装冻结依赖、实际载入原生模块，最后登记 `bin` 和 `active`。安装器实际执行两个命令核对版本。重新登录后可用 `closechat`，等价别名为 `clct`。命令查找、手动部署与诊断见[运维命令行](CLI.md)。当前终端直接使用结果中给出的完整命令路径。独立目录模式不改 PATH，使用安装目录下的 `bin/closechat setup` 打开管理面板。已下载的归档仍需要生产依赖或本机包缓存。
 
@@ -206,7 +282,7 @@ irm https://kanadex.github.io/closechat/v0.1.0/install.ps1 -OutFile install.ps1
 
 在线安装需要 Bash、curl 和 HTTPS 根证书，Windows 使用 PowerShell 和 curl.exe。Windows 解压优先使用系统 tar.exe，缺少时使用 .NET 的 ZIP 支持。
 
-如果连获取脚本的工具也没有，在 Debian 或 Ubuntu 先执行 `sudo apt-get update && sudo apt-get install bash curl ca-certificates`，也可从其他机器传入已核验的脚本。用普通部署账户运行。脚本会按本次操作检查校验工具、tar、gzip 和下载条件。Debian 与 Ubuntu 的交互安装会列出缺少的系统包，确认后才调用 sudo 补齐并复查。便携安装、预览与非交互环境不会代为安装系统包。macOS 使用系统工具，不自动安装 Homebrew。
+如果连获取脚本的工具也没有，在 Debian 或 Ubuntu 先执行 `sudo apt-get update && sudo apt-get install bash curl ca-certificates`，也可从其他机器传入已核验的脚本。已是 root 时省略 `sudo`。脚本会按本次操作检查校验工具、tar、gzip 和下载条件。Debian 与 Ubuntu 的交互安装会列出缺少的系统包，确认后调用 apt-get 补齐并复查。便携安装、预览与非交互环境不会代为安装系统包。macOS 使用系统工具，不自动安装 Homebrew。
 
 有兼容 Node.js 时优先使用锁定版本的 pnpm，其次通过 npx 取得指定版本。两者均不可用或 Node.js 不兼容时，安装器下载并校验专用运行时。禁止自动补齐时请预先准备符合要求的 Node.js 和指定版本的 pnpm。此选项仍按锁文件安装项目生产依赖，离线部署还需准备本机缓存。MySQL 与 Redis 由部署者选择本机或外部服务，安装器不会改动现有数据库。
 

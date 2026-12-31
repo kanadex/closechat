@@ -1018,21 +1018,24 @@ check('chat about identifies the build and respects local Sentry choices across 
   await page.getByText('Copyright © 2026 kanadex',{exact:true}).waitFor();
   const area=dialog.getByRole('textbox',{name:'诊断文本'});
   await page.waitForFunction(()=>document.querySelector('textarea[aria-label="诊断文本"]')?.value.includes('SentryUid: '));
-  const visible=await area.inputValue();
-  assert(visible.includes('ReactVersion: ') && !/^App/m.test(visible));
-  assert(visible.startsWith('WebVersion: '+build.display+'\nPackageVersion: '+build.version));
-  assert(visible.includes('SentrySdkEnabled: True') && visible.includes('WebSurface: chat-web'));
-  assert(!visible.includes('AdminServer.') && !visible.includes('publickey'));
   assert(await area.evaluate(el=>el.readOnly && el.wrap==='off' && el.scrollHeight>el.clientHeight));
   const buttons=await dialog.getByRole('button').evaluateAll(items=>items.map(el=>el.getBoundingClientRect().top));
   assert(buttons.length===3 && Math.max(...buttons)-Math.min(...buttons)<1,'diagnostic toolbar must stay aligned');
   await assertDiagnosticAnchor(page);
   if (process.argv.includes('--about-only')) await page.screenshot({path:'.local/diagnosis-mobile.png',scale:'css'});
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
-    writeText: async text => { window.reportText=text; },
+    writeText: async text => {
+      // The opening snapshot can finish while the popover is animating.
+      window.visibleReport=document.querySelector('textarea[aria-label="诊断文本"]')?.value;
+      window.reportText=text;
+    },
   }}));
   await button('复制诊断信息').click();
-  const report=await page.evaluate(()=>window.reportText);
+  const [report,visible]=await page.evaluate(()=>[window.reportText,window.visibleReport]);
+  assert(visible.includes('ReactVersion: ') && !/^App/m.test(visible));
+  assert(visible.startsWith('WebVersion: '+build.display+'\nPackageVersion: '+build.version));
+  assert(visible.includes('SentrySdkEnabled: True') && visible.includes('WebSurface: chat-web'));
+  assert(!visible.includes('AdminServer.') && !visible.includes('publickey'));
   strictEqual(report,visible,'clipboard and read-only report must be identical');
   const errorRequest=page.waitForRequest(req=>req.url().includes('/api/42/envelope/') &&
     req.postData()?.includes('"type":"event"'));
@@ -4877,9 +4880,28 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
   }
   const picker=page.locator('[data-reaction-picker]');
   const expand=picker.getByRole('button',{name:'展开回应'});
+  // The menu and the compact rail have separate entrance animations. Let both
+  // settle before clicking the toggle that moves with them.
+  const waitForEntrance=()=>picker.evaluate(async panel=>{
+    for (const node of [panel.closest('[data-bubble-menu]'),panel]) {
+      await Promise.allSettled(node.getAnimations().map(animation=>animation.finished));
+    }
+  });
+  async function waitForPlayback(minimum,stage) {
+    try {
+      await picker.locator('[data-motion-sticker="playing"]').nth(minimum-1).waitFor();
+    } catch (error) {
+      const state=await picker.evaluateAll(([panel])=>({
+        expanded:panel?.dataset.expanded ?? 'detached',hidden:document.hidden,
+        reads:window.readFixture.reads.length,batches:window.readFixture.batches.map(batch=>batch.length),
+        nodes:Object.fromEntries(['[data-pack-tile]','img','canvas','svg','[data-motion-sticker=playing]']
+          .map(selector=>[selector,panel?.querySelectorAll(selector).length ?? 0])),
+      }));
+      throw Error(stage+' expected '+minimum+' playing stickers '+JSON.stringify(state)+'\n'+error.message);
+    }
+  }
   await picker.getByRole('button',{name:'添加贴纸包'}).waitFor();
-  await picker.evaluate(async el=>Promise.allSettled(el.closest('[data-bubble-menu]').getAnimations().map(a=>a.finished)));
-  await picker.evaluate(async node=>{await Promise.allSettled(node.getAnimations().map(a=>a.finished));});
+  await waitForEntrance();
   const closed=await picker.boundingBox();
   await picker.evaluate(node=>{
     window.railSamples=[];
@@ -4917,12 +4939,7 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
   const mounted=await picker.locator('[data-pack-tile]').count();
   assert(mounted>7 && mounted<128,'the reaction grid mounted '+mounted+' buttons on entry');
   if (actualPack) {
-    await picker.locator('[data-motion-sticker="playing"]').nth(48).waitFor().catch(async error=>{
-      throw Error(error.message+JSON.stringify(await picker.evaluate(el=>({
-        reads:window.readFixture.reads.length,batches:window.readFixture.batches.map(batch=>batch.length),
-        nodes:['img','canvas','svg','[data-motion-sticker=playing]'].map(selector=>el.querySelectorAll(selector).length),
-      }))));
-    });
+    await waitForPlayback(49,'built pack');
     if (process.argv.includes('--reaction-preview')) await page.screenshot({path:'_bin/audit/artifacts/reaction-panel-'+width+'.png'});
   }
   const grid=picker.locator('[data-pack-grid]');
@@ -5101,8 +5118,10 @@ for (const width of [320,960]) for (const follow of [true,false]) check((follow
     },aim);
     const trigger = page.locator('[data-seq="'+seq+'"]').getByRole('button',{name:'更多消息操作'});
     await trigger.click();
+    await waitForEntrance();
     await expand.click();
-    await picker.locator('[data-motion-sticker="playing"]').nth(24).waitFor();
+    await picker.getByRole('button',{name:'收起回应'}).waitFor();
+    await waitForPlayback(25,'menu scroll aim='+aim+' seq='+seq);
     await picker.evaluate(node=>Promise.allSettled(node.getAnimations().map(a=>a.finished)));
     await trigger.evaluate(button=>{
       const scroller=button.closest('[data-message-history]');

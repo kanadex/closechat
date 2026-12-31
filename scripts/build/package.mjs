@@ -207,15 +207,18 @@ execFileSync(process.execPath,['scripts/build-env-example.mjs','--check'],{
 writeFileSync(join(releaseRoot, 'README.txt'), [
   'CloseChat ' + manifest.clctBuild.display,
   '首次安装可执行 ./clct install（Windows 使用 .\\clct.cmd install）。手动部署用 clct help 查看命令。',
+  ...(platform==='windows'?[]:['以 root 安装时，聊天和管理服务以 root 身份随系统启动。普通用户安装时，两项服务由当前用户托管。']),
   '一键安装会启动管理面板。确认同步数据库后自动启动两项服务。用 clct admin token 获取根管理员初始化令牌。',
+  '修复和升级会自动恢复原先运行的托管服务。用 clct service status 查看服务管理命令。',
   '仅手动部署新实例时运行 clct init、clct setup。先核对实例目录，已有配置与密钥请从同一恢复点保留。',
   '',
   '启动前请阅读 docs/PRIVACY.md 和 docs/TERMS.md。遥测默认开启，接收方与本机覆盖见 docs/operations/SENTRY.md。',
+  '手动部署',
   '1. 使用 Node.js >=22.18 且 <25 和 pnpm 10。在发布根运行 pnpm run env:init，填写 .env。首次运行 pnpm run secrets:init，保留 .local。',
-  '2. 首次安装和升级建议先停聊天及管理进程，运行 pnpm run deps:ensure，再用 pnpm run deps:check 核对。按需审阅 pnpm run db:plan。',
+  '2. 手动覆盖升级前先停止自行托管的进程。运行 pnpm run deps:ensure，再用 pnpm run deps:check 核对。按需审阅 pnpm run db:plan。',
   '3. 聊天使用 pnpm start 或 start.sh / start.command / start.cmd。管理端使用 pnpm run admin 或 admin.sh / admin.command / admin.cmd。',
   '4. 直接用 node 运行 packages/api-server/dist/server.js 或 admin-server.js 同样检查生产依赖，安装失败时停止启动。',
-  '5. 换平台请用对应归档。不要跨机复制 node_modules。部署、初始化和启动请用同一服务账户。',
+  '5. 换平台请用对应归档。不要跨机复制 node_modules。请核对服务对实例目录的读写权限。',
   '',
 ].join('\n'));
 

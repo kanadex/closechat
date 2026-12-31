@@ -39,6 +39,58 @@ CloseChat 是一款面向社区，插件化的自部署云聊服务，使用 Typ
 <sub>*演示账号、对话和统计数据均为示例。渲染图、演示图会话列表中的小鸟游星野等角色头像来自[《蔚蓝档案》动画官网](https://sh-anime.shochiku.co.jp/bluearchive-anime/character/takanashi-hoshino/)。</sub><br/>
 <sub>kanadex 的头像为[《魔法少女的魔女审判》中的橘雪莉](https://manosaba.com/)，yuzu 的头像为[《酒鬼女神的酒诡》中的梵·醺儿（Femme Soule）](https://drunkengoddessrefluxwiki.com/zh/femme-soule)。</sub>
 
+## 安装与部署
+
+你只需要一条命令安装 CloseChat
+
+[部署指南](docs/operations/07-UBUNTU-DEPLOYMENT.md) | [指定版本与镜像](docs/operations/07-UBUNTU-DEPLOYMENT.md#安装选项与镜像) | [手动部署](docs/operations/07-UBUNTU-DEPLOYMENT.md#手动部署与维护) | [修复与升级](docs/operations/07-UBUNTU-DEPLOYMENT.md#重复安装修复与升级)
+
+### Linux 和 macOS
+
+```bash
+curl -fsSL https://kanadex.github.io/closechat/install.sh | bash
+```
+
+**Linux 安装后的控制**　安装后会自动启用，你可以选择手动控制
+
+```bash
+systemctl start closechat-{chat,admin}    # 启动
+systemctl stop  closechat-{chat,admin}    # 停止
+```
+
+普通用户安装请看 [Linux 用户服务](docs/operations/07-UBUNTU-DEPLOYMENT.md#linux-用户服务)。macOS 使用 [launchctl](docs/operations/07-UBUNTU-DEPLOYMENT.md#macos-系统服务)。
+
+### Windows（PowerShell）
+
+```powershell
+irm https://kanadex.github.io/closechat/install.ps1 | iex
+```
+
+**Windows 服务管理**　两项服务由「任务计划程序」托管，按需执行以下命令。
+
+```powershell
+Get-ScheduledTask   -TaskName CloseChat-chat,CloseChat-admin    # 查看状态
+Start-ScheduledTask -TaskName CloseChat-chat                    # 启动聊天服务
+Start-ScheduledTask -TaskName CloseChat-admin                   # 启动管理服务
+Stop-ScheduledTask  -TaskName CloseChat-chat                    # 停止聊天服务
+Stop-ScheduledTask  -TaskName CloseChat-admin                   # 停止管理服务
+```
+
+### 首次配置
+
+按终端提示[打开管理面板](docs/operations/07-UBUNTU-DEPLOYMENT.md#打开管理面板)，输入配置密钥，跟随向导初始化数据库后，聊天服务和管理服务会自动以常规方式启动。详见[启动服务并创建根管理员](docs/operations/07-UBUNTU-DEPLOYMENT.md#启动服务并创建根管理员)。
+
+### CloseChat CLI
+
+一键安装后，你可以通过 `closechat`（简写为 `clct`）执行相关的命令，如：
+
+```bash
+clct status    # 查看服务状态和访问地址
+clct health    # 检查聊天和管理服务是否就绪
+```
+
+更多命令见[CLI手册](docs/operations/CLI.md)。
+
 ## 目录结构
 
 ```text
@@ -76,7 +128,7 @@ pnpm check:frontend           # 前端专项类型与测试
 pnpm check:browser            # 同一组夹具契约在 Chromium 与 WebKit 各跑一遍
 pnpm check:release            # pnpm check 与真实跨包集成
 
-pnpm run env:init             # 首次创建 env 或者同步新键值和注释喵(生产环境需要手动执行)
+pnpm run env:init             # 首次创建 .env 或者同步新键值和注释喵
 pnpm run env:example          # 改完 schema 后重新生成 .env.example 模板，模板入库但请不要手动编辑喵
 pnpm run check:env            # 校验模板与 schema 一致（已含在 pnpm run check）
 
@@ -105,6 +157,12 @@ pnpm run admin:reset-mfa -- <用户名> --confirm
 pnpm run docs:index	          # 重建索引
 pnpm run docs:check	          # 索引的只读检查与自动化测试
 pnpm run docs:hooks	          # 启用提交 commit 前的自动索引生成
+
+pnpm run install:dev                 # 从源码试装
+pnpm run install:download            # 测试发行包下载与校验
+pnpm run install:package --download  # 下载并试装本机构建的发行包
+pnpm cli                             # 进入最近一次试装的命令行
+pnpm run install:live --wizard       # 从空库调试首次部署向导，退出后清理临时实例
 ```
 
 CI 的 integration job 使用隔离 MySQL、Redis、MinIO 和 Chromium，执行真实浏览器业务链。集成只接受 `127.0.0.1` 上的 `closechat_test`、`closechat_keys_test`、`closechat_audit_test` 与 Redis 数据库 15；测试在连接前拒绝其他主机或库名。`test:local` 会在指定 WSL 发行版重建这些专用测试库，不读取或修改 `.env`，也不连接开发实例使用的数据库。
@@ -142,16 +200,14 @@ pnpm run sticker check stickers/builtin/smileys-people   # 校验清单、动画
 
 ## 生产包依赖管理
 
-以下两条命令可在解压后的生产根目录执行
+只提供手动补齐依赖的命令显然是不够的，一键安装会自动完成这一步喵。
 
-注意：正式发布后会支持更多的部署方式，手动补齐依赖显然是不够的，此处只是临时的方案喵
+手动部署或覆盖升级时，请在解压后的发行包根目录使用 `./clct`（Windows 下用 `.\clct.cmd`），避免调用已安装的其他版本。
 
 ```bash
-pnpm run deps:ensure          # 按锁文件安装或补齐服务端生产依赖
-pnpm run deps:check           # 只读检查安装记录和模块入口
+./clct deps ensure    # 按锁文件安装或补齐服务端生产依赖
+./clct deps check     # 只读检查安装记录和模块入口
 ```
-
-首次部署或覆盖升级时，可以在启动前运行这两条命令
 
 配置、密钥保留和升级步骤见[安装与升级](docs/operations/07-UBUNTU-DEPLOYMENT.md)。
 
