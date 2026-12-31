@@ -22,7 +22,8 @@ $bytes = '@WINDOWSSIZE@'
 $official = '@RELEASES@'
 if (!$Mirror) { $Mirror = '@MIRROR@' }
 if (!$NodeMirror) { $NodeMirror = '@NODEMIRROR@' }
-$relative = "v$version/closechat-$version-windows.zip"
+$archiveName = "closechat-$version-windows.zip"
+$relative = "v$version/$archiveName"
 $interactive = ![Console]::IsErrorRedirected -and $env:TERM -ne 'dumb'
 function Write-InstallLine([string]$Text, [int]$Color = 0) {
   if ($Color -and $interactive -and !$env:NO_COLOR -and $Host.UI.SupportsVirtualTerminal) {
@@ -166,14 +167,21 @@ function Assert-ReleaseFile([string]$File, [string]$Hash, [string]$Label) {
   }
   Write-InstallStep "${Label}校验通过。" 32
 }
-function Expand-CheckedZip([string]$File, [string]$Directory) {
-  [void][IO.Directory]::CreateDirectory($Directory)
+function Expand-CheckedZip([string]$FileName, [string]$Destination) {
+  $directory = Join-Path $work $Destination
+  [void][IO.Directory]::CreateDirectory($directory)
   if (![IO.File]::Exists("$env:SystemRoot\System32\tar.exe")) {
-    [IO.Compression.ZipFile]::ExtractToDirectory([IO.Path]::GetFullPath($File),$Directory)
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $work $FileName), $directory)
     return
   }
-  & "$env:SystemRoot\System32\tar.exe" -xf $File -C $Directory
-  if ($LASTEXITCODE -ne 0) { throw '解压失败，请检查临时目录的可用空间。' }
+  # tar.exe can replace characters outside the system code page with '?' in both path arguments.
+  Push-Location -LiteralPath $work
+  try {
+    & "$env:SystemRoot\System32\tar.exe" -xf $FileName -C $Destination
+    if ($LASTEXITCODE -ne 0) { throw "无法解压 $FileName（tar.exe 退出码 $LASTEXITCODE）。" }
+  } finally {
+    Pop-Location
+  }
 }
 $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $work = Join-Path $parent ('clct-' + [Guid]::NewGuid().ToString('N'))
@@ -192,22 +200,27 @@ try {
 @TRANSFER@
 '@, [Text.UTF8Encoding]::new($false))
     }
-    $Archive = Join-Path $work ($relative.Split('/')[-1])
+    $Archive = Join-Path $work $archiveName
     Receive-ReleaseFile $Mirror $official $relative $Archive
   } else {
     Write-InstallLine "  本地文件  $Archive"
+    if (!$DownloadOnly) {
+      $source = (Get-Item -LiteralPath $Archive).FullName
+      $Archive = Join-Path $work $archiveName
+      [IO.File]::Copy($source, $Archive)
+    }
   }
   Assert-ReleaseFile $Archive $expected 'CloseChat 发行包'
   if ($DownloadOnly) { return }
   Write-InstallStep '正在解压发行包'
   $app = Join-Path $work 'app'
-  Expand-CheckedZip $Archive $app
+  Expand-CheckedZip $archiveName 'app'
   if (!$ready) {
     $bytes = 0
     $name = "node-v$nodeVersion-win-$arch"
     Receive-ReleaseFile $NodeMirror '@NODERELEASES@' "v$nodeVersion/$name.zip" "$work\node.zip"
     Assert-ReleaseFile "$work\node.zip" $nodeHash 'Node.js'
-    Expand-CheckedZip "$work\node.zip" "$work\runtime"
+    Expand-CheckedZip 'node.zip' 'runtime'
     $env:PATH = "$work\runtime\$name;$env:PATH"
     & node.exe -e '@CHECK@'
     if ($LASTEXITCODE -ne 0) { throw '专用运行时无法启动，请核对 Windows 版本与处理器架构。' }

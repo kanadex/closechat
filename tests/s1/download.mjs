@@ -65,7 +65,9 @@ export async function verifyDownloads(archive, demo, destination, coldInstall=fa
   const published = join(root,'release');
   const filename = win?'install.ps1':'install.sh';
   const scriptPath = '/v'+version+'/'+filename;
-  const scratch = join(root,demo?'tmp':'临时文件 test');
+  // Include a character outside both Western and Simplified Chinese ANSI code pages.
+  const scratchName = win ? '临时文件 𠮷 test' : '临时文件 test';
+  const scratch = join(root, demo ? 'tmp' : scratchName);
   const prefix = join(root,'application');
   let server, origin, scenario;
   const requests = [];

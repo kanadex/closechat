@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -25,7 +25,19 @@ const archive = ['windows','linux','macos'].includes(target)
 assert.match(basename(archive), /^closechat-[\w.-]+\.(tar\.gz|zip)$/);
 const root = mkdtempSync(join(tmpdir(), 'closechat-release-'));
 const tar = process.platform === 'win32' ? join(process.env.SystemRoot,'System32/tar.exe') : 'tar';
-const extract = () => execFileSync(tar,['-xf',archive,'-C',root]);
+function extract() {
+  if (process.platform !== 'win32') {
+    execFileSync(tar, ['-xf', archive, '-C', root]);
+    return;
+  }
+  // Pass an open file and a working directory, keeping both paths out of tar.exe's ANSI arguments.
+  const input = openSync(archive, 'r');
+  try {
+    execFileSync(tar, ['-xf', '-'], {cwd: root, stdio: [input, 'pipe', 'pipe']});
+  } finally {
+    closeSync(input);
+  }
+}
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !/^(CLOSECHAT_|NODE_PATH$|NODE_OPTIONS$|VITE_)/i.test(key)));
 env.NODE_ENV = 'production';

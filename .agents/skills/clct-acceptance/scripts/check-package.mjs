@@ -16,7 +16,7 @@ const json = file => JSON.parse(read(file).toString('utf8'));
 const source = file => readFileSync(join(checkout, file));
 
 for (const file of [
-  'LICENSE', 'COPYING.LESSER', 'LICENSING.md', 'pnpm-lock.yaml', '.env.example',
+  'LICENSE', 'COPYING.LESSER', 'LICENSING.md', '.env.example',
   'plugins/dist/index.json', 'stickers/dist/index.json',
 ]) {
   assert(read(file).equals(source(file)), 'Different from checkout: ' + file);
@@ -30,6 +30,15 @@ for (const name of ['', 'packages/frontend/', 'packages/api-server/', 'packages/
   }
 }
 const manifest = json('package.json');
+const lock = 'pnpm-lock.yaml';
+if (manifest.clctPlatform === 'windows') {
+  // Only the two development importers are omitted. Check all remaining bytes, including snapshots.
+  const sourceLock = source(lock).toString('utf8').replaceAll('\r\n', '\n');
+  const expected = sourceLock.replace(/^  (?:dev\/sticker-kit|packages\/frontend):\n(?:    [^\n]*\n|\n)*/gm, '');
+  assert(read(lock).equals(Buffer.from(expected)), 'Unexpected Windows lockfile changes');
+} else {
+  assert(read(lock).equals(source(lock)), 'Different from checkout: ' + lock);
+}
 const packs = json('stickers/dist/index.json');
 for (const { sha256 } of packs) {
   assert.match(sha256, /^[a-f0-9]{64}$/);

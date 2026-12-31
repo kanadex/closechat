@@ -7,7 +7,7 @@ import { readBuild } from './revision.ts';
 import { build } from 'esbuild';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -232,15 +232,16 @@ for (const entry of readdirSync(releaseRoot,{recursive:true,withFileTypes:true})
 writeFileSync(join(releaseRoot,'release-files.json'),JSON.stringify(hashes)+'\n');
 const entries = readdirSync(releaseRoot);
 const tar = process.platform === 'win32' ? join(process.env.SystemRoot, 'System32/tar.exe') : 'tar';
+// Windows bsdtar may lose non-ASCII parent directories in its arguments.
+const archivePath = relative(releaseRoot, archive);
 if (platform === 'windows') {
-  // Windows 自带 bsdtar 可直接产出 zip（-a 按扩展名推断格式）。
-  execFileSync(tar, ['-a', '-c', '-f', archive, '-C', releaseRoot, ...entries], { stdio: 'inherit' });
+  execFileSync(tar, ['-a', '-c', '-f', archivePath, ...entries], { cwd: releaseRoot, stdio: 'inherit' });
 } else if (process.platform === 'win32') {
   // NTFS does not preserve the POSIX mode given to writeFileSync. Let
   // libarchive read the four launchers with explicit modes via mtree.
   const launchers = ['start.sh','start.command','admin.sh','admin.command','closechat','clct'];
   const input = '#mtree\n' + launchers.map(file => file + ' type=file mode=0755 contents=' + file + '\n').join('');
-  execFileSync(tar, ['-czf',archive,...entries.filter(file => !launchers.includes(file)),'@-'],
+  execFileSync(tar, ['-czf',archivePath,...entries.filter(file => !launchers.includes(file)),'@-'],
     {cwd:releaseRoot,input,stdio:['pipe','inherit','inherit']});
 } else {
   execFileSync(tar, ['-czf', archive, '-C', releaseRoot, ...entries], { stdio: 'inherit' });
