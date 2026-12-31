@@ -1,19 +1,208 @@
 <!--
 status: active
 version: 0.1.0
-stage: S0
-summary: "使用 Linux 预编译归档完成首次安装、升级和恢复。"
+stage: S1
+summary: "在终端选择监听范围，到管理面板配置入口与数据库，启动、修复或升级三平台服务。"
 -->
 
-# 07 在 Ubuntu 部署 CloseChat
+# 07 安装与升级 CloseChat
 
-> **现行**（版本 `0.1.0`，阶段 S0）
+> **现行**（版本 `0.1.0`，阶段 S1）
 >
-> 本文适用于 Linux 预编译归档。自 2026-12-20 起，运维脚本随归档交付（[`6047c9a`](https://github.com/kanadex/closechat/commit/6047c9a734059dc41496190e62ed254fb3d52da2)）。先核对解压目录中的命令和运行环境，包含 `deps:ensure` 的归档才能使用下文对应的依赖准备步骤。
+> 第一次部署，先运行对应平台的安装脚本，在终端选择监听范围和端口，再到管理面板填写服务地址和数据库。保存后回到终端建表、启动服务。
 >
-> 新装实例先确定数据库布局和服务身份。覆盖升级沿用原配置、密钥和持久化数据，不能通过修改 `CLOSECHAT_DB_LAYOUT` 迁移旧库。无法确认原库、密钥或备份时，先保留正在运行的版本。
+> 已经在使用 CloseChat？可以直接[修改配置](CONSOLE-CONFIGURATION.md)、[查看服务状态](CLI.md#日常运维)，或[修复与升级](#重复安装修复与升级)。
 
-本文使用已编译的 Linux 发布包，适用于首次安装、原地覆盖和切换版本。需要 Node.js 22.18 至 24、pnpm 10、MySQL 8、Redis 和提供 HTTPS 的反向代理。以下路径、域名与端口仅用于说明接线方式。请先确认你实际管理的服务目录、数据库、网络与备份位置。除特别注明外，命令在服务器的 Bash 中执行。
+## S1 候选版安装
+
+第一次安装，请用平时管理这台服务器的账户，在终端执行对应平台的一行命令。安装器会按需准备独立的 Node.js 和 pnpm，不会替换系统 Node.js。MySQL 8 和 Redis 可以稍后接入。
+
+**以下地址在首个稳定版发布并启用安装站点后生效。**
+
+**Linux 和 macOS**
+
+```bash
+curl -fsSL https://kanadex.github.io/closechat/install.sh | bash
+```
+
+**Windows PowerShell 5.1 或 PowerShell 7**
+
+```powershell
+irm https://kanadex.github.io/closechat/install.ps1 | iex
+```
+
+默认安装在当前用户主目录的 `.closechat` 下。这两条命令会运行站点提供的脚本。使用其他镜像时，请确认站点来源。需要先审阅、固定版本或更换安装目录时，见[安装选项与镜像](#安装选项与镜像)。系统缺少下载工具时，见[空白主机](#空白主机)。
+
+从源码仓库[本地试装](CLI.md#本地试装)时，用 `pnpm install:package --download` 代替上面的在线命令。
+
+### 安装后配置
+
+安装器会分别列出 MySQL 和 Redis 的本机监听情况，以及当前系统上的检查和安装命令。已有数据库或使用远程服务，可以直接往下走。看到端口开放，只能确定有进程在监听，账号、口令和授权要等连接时才能验证。
+
+**先选管理面板监听范围。** 输入列表中的序号或本机 IP。这决定了正式管理服务接受哪些连接，聊天服务有自己的监听设置。
+
+| 从哪里访问管理服务 | 选择 |
+| --- | --- |
+| 只在服务器上访问，或反向代理与 CloseChat 在同一台机器 | 仅本机 `127.0.0.1` |
+| 让内网另一台机器上的代理访问 | 列表中对应的内网网卡 IP |
+| 需要在所有 IPv4 网卡上接收连接 | 全部 IPv4 网卡 `0.0.0.0` |
+| 使用 IPv6 | `::`，是否同时接受 IPv4 由系统决定 |
+
+**再确认两个端口。** 先管理面板，后聊天服务。回车采用括号内的值，也可以直接输入端口号。两个端口不能相同。想稍后配置，可在选择网卡时输入 `Q`，下次用 `closechat setup` 继续。
+
+端口冲突时，先看警告中的监听地址、系统错误和进程号（PID）。如果是正在运行的 CloseChat，先用 `closechat status` 核对实例目录。
+
+- **保留原端口**　确认占用程序可以关闭后，释放端口，输入 `R` 重试。安装器重新检查两个端口，保留所选网卡。
+- **换个端口**　输入 `C` 进入端口选择，再回车接受建议值，或输入自选端口。若已设置反向代理，记得同步修改代理的上游端口。
+- **提示 `EACCES`**　系统拒绝监听。请核对当前账号的权限或改用允许监听的端口。
+
+### 怎样看监听预览
+
+终端上方的「监听预览」按所选网卡显示管理面板的候选地址。指定 IP 时使用该地址。选 `0.0.0.0` 时优先显示网卡上的公网 IPv4，其次是内网 IPv4。选 `::` 时优先显示 IPv6，缺少可用的 IPv6 网卡地址时回退到 IPv4。系统无法监听 `::` 时，按提示选 `2` 改用 IPv4。仅本机访问时直接显示本机地址。
+
+「公网 IPv4」只反映所选范围内的网卡地址。云服务器的公网 IP 可能由网关映射，系统里只看到内网地址。需要从外网访问时，到云控制台核对公网 IP、端口映射和安全组，启动服务后从外网验证 HTTPS 入口。安装器不会向第三方查询出口 IP。
+
+### 打开管理面板
+
+看到「管理面板地址」和「配置密钥」后，安装命令就会退出。此时可以关闭安装终端。**配置时打开本机地址**，例如 `http://127.0.0.1:17883/admin/`。管理面板在配置期间只监听服务器本机。正式服务启动后，用你在面板中填写的 HTTPS 地址访问。
+
+- **在这台电脑上安装**　直接用浏览器打开终端给出的地址。
+- **安装在远程服务器上**　在自己的电脑上另开终端，按安装结果中的示例建立 SSH 隧道。保持窗口打开，用浏览器访问上面的本机地址。保存后按 Ctrl+C 关闭隧道。只想[登录服务器运行命令](CLI.md#通过-ssh-管理服务器)时，直接用 SSH 登录即可。
+
+```bash
+ssh -N -L 127.0.0.1:17883:127.0.0.1:17883 operator@host.example.org
+```
+
+`operator` 换成你的 SSH 用户名，`host.example.org` 换成服务器域名或 IP。`-N` 只建立转发，连接成功后终端会保持等待。`-L` 后的第一组 `127.0.0.1:17883` 是自己电脑上的浏览器入口，第二组是服务器本机的管理面板。面板会核对请求地址，两处端口和浏览器地址都要使用安装结果中的管理端口。若自己电脑上的端口已占用，可先在服务器运行 `closechat setup --listen`，选择两台机器上都空闲的端口，再用新命令和新密钥连接。
+
+在欢迎页输入这次安装显示的**配置密钥**，选择「继续」。下图使用示例域名和空库，实际地址以你的安装结果为准。
+
+![管理面板欢迎页，输入配置密钥后点继续](images/key.png)
+
+| 遇到的情况 | 下一步 |
+| --- | --- |
+| 找不到 `closechat` 命令 | 用终端打印的完整路径，或重新登录后再试。`clct` 和 `closechat` 完全等价，见[命令路径](CLI.md#选择实例) |
+| 还没保存，密钥找不到了、已过期或服务器重启了 | 运行 `closechat setup` 重新打开面板。配置密钥有效 92 天，签发新密钥会让上一枚失效 |
+| 想改刚选的监听范围或端口 | 保存前运行 `closechat setup --listen` 重新选择 |
+| 打算改天再配 | 运行 `closechat setup --stop` 关闭本机面板并作废密钥。临时进程不会随主机重启自动恢复 |
+| 已经保存过配置 | 继续[启动服务](#启动服务并创建根管理员)。已运行的实例从[环境配置](CONSOLE-CONFIGURATION.md)修改 |
+
+### 在面板填写服务入口和数据库
+
+**服务入口和管理端**　先核对监听 IP 和端口。图中反向代理和 CloseChat 在同一台机器，所以两个服务都监听本机。接着填写浏览器访问的 HTTPS 地址。聊天主入口和管理主入口使用不同的域名或端口，只填协议、主机名和必要的端口。比如管理面板打开的是 `https://admin.example.org/admin/`，这里填 `https://admin.example.org`，省去路径和末尾的斜杠。
+
+![服务入口示例，聊天和管理分别使用两个 HTTPS 域名，监听本机的不同端口](images/setup.png)
+
+**MySQL 和 Redis**　新实例先[准备 MySQL 8 账户与空库](#1-准备-mysql-账户与空库)。填入主机、端口、限权账号、数据库口令和已创建的业务库名。Redis 使用本机默认连接时，凭据框留空即可。使用其他 Redis 服务时填写连接串，共用服务的不同实例要分开命名空间。分库和自定义 CA 见[数据库运维](05-DATABASE-OPERATIONS.md)。
+
+![首次部署的 MySQL 和 Redis 表单，填写实际业务库名后点预览配置](images/database.png)
+
+**预览配置**　核对两个入口、端口和库名。需要调整时点「返回修改」。确认后点「保存并关闭」，本次密钥随即失效。面板只对新生成、尚未编辑的模板开放这次写入。
+
+![核对配置前后的差异，口令只显示替换状态，底部可返回修改或保存并关闭](images/preview.png)
+
+数据库暂时没准备好，可以先保存入口。这样做需要稍后在服务器的 `instance/.env` 中[补齐连接信息](#4-配置并运行)，再继续建表。如果想全程用表单填写，可以等数据库准备好再点「保存并关闭」。
+
+**本地试装到这里就完成了。** 使用 `pnpm install:dev` 或 `pnpm install:package` 时，运行 `pnpm cli status` 查看试装目录。试装不会建表、注册系统服务或创建根账号。需要实际登录和聊天时，按[隔离服务联调](CLI.md#联调真实聊天与管理服务)准备测试库。
+
+### 启动服务并创建根管理员
+
+在**服务器**上用安装时的账户运行以下命令。准备好两个入口的 [HTTPS 反向代理](#6-反向代理)，把聊天请求和 WebSocket 转给聊天服务，把管理请求转给管理服务。
+
+```bash
+closechat setup --finish
+```
+
+1. 确认连接数据库后，先看建表计划。核对目标库、SQL 和摘要，完成备份后再确认执行。结构检查通过后，按提示注册并启动两项用户服务。
+2. 运行 `closechat status` 核对实际端口、入口和进程号，再运行 `closechat health`。任一服务未就绪时，健康检查会返回非零，按下表查看对应服务的状态。
+3. 打开正式管理地址，例如 `https://admin.example.org/admin/`。在服务器的交互终端运行 `closechat admin token`，查看管理服务签发的**根管理员初始化令牌**。令牌有效 60 分钟，用后失效。
+4. 按[初始化与登录图解](06-ADMIN-CONSOLE.md#初始化与登录)设置根账号、口令并绑定验证器。等下一枚动态码出现后登录。从「账号与访问」创建邀请码，或从「服务与运维」进入[环境配置](CONSOLE-CONFIGURATION.md)。
+
+**中途退出了怎么办？** 查看计划用 `closechat db plan`。备份并核对后执行 `closechat db sync --digest=<已核对摘要> --confirm`，再用 `closechat db check` 复查。MySQL DDL 可能部分生效，执行失败后先重新读取结构和计划，不要重放旧摘要。已经通过结构检查、只跳过了服务注册时，运行 `closechat service install --confirm` 即可。
+
+### 启动、停止与恢复
+
+| 平台 | 服务管理 |
+| --- | --- |
+| Linux | `systemctl --user status closechat-chat closechat-admin`，替换动作为 `start`、`stop`、`restart`。用 `journalctl --user -u closechat-admin` 查日志 |
+| macOS | `launchctl print gui/$(id -u)/org.closechat.admin`，`launchctl kickstart -k gui/$(id -u)/org.closechat.admin`。聊天标签为 `org.closechat.chat` |
+| Windows | `Get-ScheduledTask -TaskName CloseChat-*`，`Start-ScheduledTask -TaskName CloseChat-admin`，`Stop-ScheduledTask -TaskName CloseChat-admin`。聊天任务为 `CloseChat-chat` |
+
+两项服务可单独维护。默认使用安装账户的用户会话，Windows 计划任务和 macOS LaunchAgent 需用户登录。Linux 长期无人值守时请管理员核对用户服务驻留策略。要求不同系统身份、独立密钥挂载时采用下文手动托管。服务注册失败时核对已有同名任务、登录会话和系统权限。先检查已启动的进程，勿再重复启动。
+
+手动部署可保持下文的 pnpm 命令。含 CLI 的归档在解压目录内直接运行 `./clct help` 或 `.\clct.cmd help`，全新目录依次执行 `init` 和 `setup`，再在两个终端运行 `run serve` 与 `run admin`。也可在解压目录运行 `./clct install` 或 `.\clct.cmd install` 注册当前用户命令。手动进程退出终端后可能停止，请使用自己的托管工具。
+
+### 重复安装、修复与升级
+
+需要传入修复或升级参数时，先[取得相应版本的脚本](#安装选项与镜像)。同一安装目录只维护一个实例。再次运行同版脚本，若归档摘要与安装记录一致、配置和启动文件齐全，直接返回，不重新下载归档、重启进程或追加 PATH。显式传入归档仍会校验文件。旧安装缺少摘要记录时可能需要解包核对。版本相同但构建不同或摘要冲突时停止，先确认来源。
+
+启动文件缺失时，备份实例并停止两项服务，使用原版脚本执行 `bash install.sh --repair` 或 `.\install.ps1 -Repair`。自选目录须指定原路径。修复会重新准备程序、生产依赖和缺少的命令，保留配置、密钥和数据。若缺少密钥，从备份恢复。检查通过后自行启动服务并运行 `closechat health`。
+
+新版脚本默认只提示版本差异。明确升级时使用新脚本的 `--upgrade` 或 `-Upgrade`。原生升级前先备份 `instance`、外置数据、媒体与数据库，停止两项服务。新版本在独立目录准备，通过配置与结构检查才切换。需要改表时在新解压目录用 `./clct db plan --root=/实际路径/instance` 审阅，按当版说明迁移，复查后再试。切换后由平台重新启动并检查健康。若要退回，先停服、确认数据兼容，再运行 `clct rollback --confirm`。该命令只切程序。结构或数据不兼容时按第 7 节恢复匹配备份。`clct service remove --confirm` 只停用和移除托管，无权代替数据清理。
+
+## 安装选项与镜像
+
+如需传入参数，请从安装站点下载**固定版本**的脚本。先按[发行指南](RELEASING.md#分发与来源校验)核对来源和版本。以下以 v0.1.0 为例，在空目录中执行。
+
+```bash
+curl -fSLO https://kanadex.github.io/closechat/v0.1.0/install.sh
+bash install.sh --dry-run
+```
+
+```powershell
+irm https://kanadex.github.io/closechat/v0.1.0/install.ps1 -OutFile install.ps1
+.\install.ps1 -DryRun
+```
+
+若 Windows 限制执行脚本文件，先核对下载脚本及其构建来源，使用已批准的 PowerShell 环境。核对平台、归档、目标目录和 SHA-256 后去掉预览参数。脚本支持 x64、arm64 选择，实际支持范围以发行记录的系统、CPU 和原生模块验证为准。本机缺少合适的 Node.js 或包管理工具时，脚本下载固定版本的运行时，用发布时写入的官方 SHA-256 校验文件。安装只使用当前账户，不覆盖系统 Node。
+
+| 目的 | Bash | PowerShell |
+| --- | --- | --- |
+| 指定目录 | `--prefix /srv/closechat` | `-Prefix D:\Apps\CloseChat` |
+| 使用已下载的同版包 | `--archive ./closechat-0.1.0-linux.tar.gz` | `-Archive .\closechat-0.1.0-windows.zip` |
+| 只下载并核对发行包 | `--download-only` | `-DownloadOnly` |
+| 切换 Node.js 下载源 | `--node-mirror https://get.example.org/node` | `-NodeMirror https://get.example.org/node` |
+| 切换归档源 | `--mirror https://get.example.org` | `-Mirror https://get.example.org` |
+| 本次安装指定 npm 源 | `--registry https://registry.npmmirror.com/` | `-Registry https://registry.npmmirror.com/` |
+| 仅安装到目录 | `--portable` | `-Portable` |
+| 禁止补装系统工具、Node.js 与 pnpm | `--no-auto-install` | `-NoAutoInstall` |
+| 已备份并停服，修复同一构建 | `--repair` | `-Repair` |
+| 已备份并停服，安装新版本 | `--upgrade` | `-Upgrade` |
+
+默认目录为用户主目录下的 `.closechat`。安装先核对归档、准备新版本、安装冻结依赖、实际载入原生模块，最后登记 `bin` 和 `active`。安装器实际执行两个命令核对版本。重新登录后可用 `closechat`，等价别名为 `clct`。命令查找、手动部署与诊断见[运维命令行](CLI.md)。当前终端直接使用结果中给出的完整命令路径。独立目录模式不改 PATH，使用安装目录下的 `bin/closechat setup` 打开管理面板。已下载的归档仍需要生产依赖或本机包缓存。
+
+### 空白主机
+
+在线安装需要 Bash、curl 和 HTTPS 根证书，Windows 使用 PowerShell 和 curl.exe。Windows 解压优先使用系统 tar.exe，缺少时使用 .NET 的 ZIP 支持。
+
+如果连获取脚本的工具也没有，在 Debian 或 Ubuntu 先执行 `sudo apt-get update && sudo apt-get install bash curl ca-certificates`，也可从其他机器传入已核验的脚本。用普通部署账户运行。脚本会按本次操作检查校验工具、tar、gzip 和下载条件。Debian 与 Ubuntu 的交互安装会列出缺少的系统包，确认后才调用 sudo 补齐并复查。便携安装、预览与非交互环境不会代为安装系统包。macOS 使用系统工具，不自动安装 Homebrew。
+
+有兼容 Node.js 时优先使用锁定版本的 pnpm，其次通过 npx 取得指定版本。两者均不可用或 Node.js 不兼容时，安装器下载并校验专用运行时。禁止自动补齐时请预先准备符合要求的 Node.js 和指定版本的 pnpm。此选项仍按锁文件安装项目生产依赖，离线部署还需准备本机缓存。MySQL 与 Redis 由部署者选择本机或外部服务，安装器不会改动现有数据库。
+
+Windows 发行包只为 API、WebSocket 和共享包安装生产依赖。专用 Node.js 可从发布根目录的 `node_modules` 直接加载原生模块。前端已编译，安装时保留冻结锁文件检查。手动升级到这种布局时请解压到新目录，沿用原配置、密钥和数据，重新安装依赖。不要复制旧的 `node_modules`。
+
+### 下载与中断恢复
+
+| 网络环节 | 如何选择来源 |
+| --- | --- |
+| 安装脚本 | 从安装站点或可信镜像直接获取。固定版本使用站点下的 `/v0.1.0/` 目录。归档镜像参数只在脚本启动后生效 |
+| CloseChat 归档 | `--mirror` 或 `CLCT_MIRROR` 指定 HTTPS 根地址。镜像保留 `/v0.1.0/closechat-0.1.0-linux.tar.gz` 等相对路径 |
+| Node.js | `--node-mirror` 或 `CLCT_NODE_MIRROR` 指向与 `https://nodejs.org/dist` 布局相同的目录，包含版本子目录和各平台的压缩包 |
+| 生产依赖 | 归档中的 `.npmrc` 配置了 `https://registry.npmmirror.com/`。可用 `--registry` 为这次安装指定其他 HTTPS registry，不改用户或系统设置 |
+
+使用上表中的 PowerShell 同名选项可获得相同效果。命令行参数优先，其次是本次终端的环境变量，最后是安装站点随脚本提供的默认镜像。镜像传输失败时分别尝试 GitHub 和 Node.js 官方站。下载完成但摘要不符时立即停止，请重新核对标签、脚本来源和镜像内容。自建 HTTPS 源使用内部 CA 时，可在本次终端设置 `CLCT_CA_FILE` 指向 curl 可读取的 PEM 证书包，需包含备用源所需的信任链。
+
+预览不联网。只下载模式会实际传输并校验归档，随后删除下载副本，不解压或安装。已有兼容 Node.js 时，终端按请求显示来源、可用的解析结果、连接地址与端口、HTTP 响应、长度、类型和落盘路径。进度行显示已传大小、速度和预计剩余时间，完成时显示总用时。窄终端按宽度收起次要字段，重定向时只保留诊断与汇总。缺少运行时时使用系统 curl 自带进度，结束后列出节点、响应和传输统计。网络慢时可先运行 `bash install.sh --download-only` 或 `.\install.ps1 -DownloadOnly` 确认链路。
+
+下载过程中按 Ctrl+C 可以取消，重试仍用原命令。成功、传输失败或正常中断都会清理本次临时目录，手工指定的归档不会删除。断电或强制结束进程可能留下文件。确认安装进程已退出，按日志里的完整路径检查系统临时目录中的 `clct.XXXXXXXX` 或 Windows 的 `clct-<GUID>`，只清理该次目录。若已进入版本安装阶段，先查 `clct status`、实例和活动版本，再按[恢复步骤](RELEASING.md#恢复)处理。不要把实例目录、安装锁或其他下载任务当作缓存清理。
+
+## 手动部署与维护
+
+自 2026-12-20 起，运维脚本随归档交付（[`6047c9a`](https://github.com/kanadex/closechat/commit/6047c9a734059dc41496190e62ed254fb3d52da2)）。先核对解压目录中的命令和运行环境，包含 `deps:ensure` 的归档才能使用下文对应的依赖准备步骤。
+
+新装实例先确定数据库布局和服务身份。覆盖升级沿用原配置、密钥和持久化数据，不能通过修改 `CLOSECHAT_DB_LAYOUT` 迁移旧库。无法确认原库、密钥或备份时，先保留正在运行的版本。
+
+以下以 Ubuntu 为例，使用已编译的 Linux 发布包，适用于首次安装、原地覆盖和切换版本。需要 Node.js 22.18 至 24、pnpm 10、MySQL 8、Redis 和提供 HTTPS 的反向代理。以下路径、域名与端口仅用于说明接线方式。请先确认你实际管理的服务目录、数据库、网络与备份位置。除特别注明外，命令在服务器的 Bash 中执行。
 
 ## 拓扑
 

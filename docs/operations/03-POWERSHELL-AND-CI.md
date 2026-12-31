@@ -1,13 +1,13 @@
 <!--
 status: active
 version: 0.1.0
-stage: S0
+stage: S1
 summary: "配置开发环境，选择本地检查、隔离集成与归档验证命令。"
 -->
 
 # 03 PowerShell 与 CI
 
-> **现行**（版本 `0.1.0`，阶段 S0）
+> **现行**（版本 `0.1.0`，阶段 S1）
 >
 > 从源码根运行 `pnpm run check` 时，先校验文档，再构建资源并检查插件、配置、类型、离线测试和浏览器契约。CI 沿用这条入口。只复核文档可直接运行 `pnpm run docs:check`，无需为每次文字调整启动浏览器。
 >
@@ -79,6 +79,25 @@ pnpm run package              # 构建前后端后归档到 release/
 pnpm run admin:reset-mfa -- <用户名> --confirm   # 清除验证器并撤销管理会话
 ```
 
+## 在本机调试安装
+
+从仓库根运行命令，按[本地试装](CLI.md#本地试装)选择源码或实际归档。需要使用其他目录、监听或端口时，先[核对环境变量](CLI.md#核对环境变量)。前者适合调整终端流程，后者可发现打包漏项、安装脚本和原生依赖问题。命令返回后用浏览器打开临时地址，主动关闭用 `pnpm cli setup --stop`。日常调试只用测试值。
+
+```powershell
+pnpm -s run install:dev
+pnpm cli status
+pnpm -s run install:package --dry-run
+pnpm -s run install:download --all  # 已有本机归档时校验下载与回退
+pnpm install:package --download   # 下载后直接试装
+pnpm -s run test:install:package --cold  # 同版实包，含隐藏运行时后的联网初装与修复
+pnpm cli --list
+pnpm cli                         # 直接使用 clct 或 closechat，exit 退出
+```
+
+[安装后的命令调试](CLI.md#在开发机调试安装后的命令)说明如何固定试装实例。要用临时账号完整操作两端，在确认专用测试库可以重建后执行 `pnpm install:live`，见[联调真实聊天与管理服务](CLI.md#联调真实聊天与管理服务)。
+
+`pnpm run test:install` 走离线命令测试。构建管理页面并安装 Playwright Chromium 后运行 `pnpm run test:install:browser`，Windows 已安装 Edge 时可在本次会话设 `$env:CLOSECHAT_TEST_BROWSER_CHANNEL='msedge'`。制品检查用 `pnpm run test:install:package <归档路径>`。加 `--cold` 可复现平台任务中的环境补齐。仅测预检和校验失败时用 `pnpm -s run install:download --cold`。这三类检查分别接入主仓门禁、CI 集成任务和各平台打包任务。
+
 ## 开发服务器（一条命令）
 
 ```powershell
@@ -101,7 +120,7 @@ Vite 以 middleware 模式挂在对应进程里，热更新走该端口自己的
 `packages/ws-server` 或 `packages/shared` 会重启对应进程（实测约 3.4 s）。一个进程崩溃不影响另一个，
 修好源码后自动恢复；不会因为保存了半句话就把整套开发栈带走。
 
-初始化令牌在 `.local/admin-bootstrap.txt`（每次管理进程启动重新生成并覆盖，60 分钟、一次性）。
+初始化令牌在 `.local/admin-bootstrap.txt`（尚未初始化时重新签发，60 分钟、一次性）。
 
 接近生产的静态检查用 `pnpm run dev:build`（等价于 `--serve-built`）：先构建，再由同一对端口提供产物。
 `--check` 只做端口回收，`--dry-run` 只打印计划。
@@ -146,7 +165,7 @@ Invoke-WebRequest http://127.0.0.1:17883/health/live
 
 CI 在 `.github/workflows/ci.yml`。`check` 安装 Chromium 和 WebKit 后运行主仓的 `pnpm run check`，每次工作流只在这里检查一次文档。`frontend` 做双入口与后端构建并上传产物，`integration` 依赖这两个任务，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`stickers` 单独验证贴纸制作套件和各个贴纸包。
 
-`package.yml` 验证平台归档，`release.yml` 校验标签后复用 CI，重新打包并验证三个平台的归档，生成[发行草稿](RELEASING.md)。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`，前者跑 4 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务。`pull_request` 只触发 `ci.yml`，`package.yml` 另支持 `workflow_dispatch` 手动触发。
+`package.yml` 验证平台归档，`release.yml` 校验标签后复用 CI，调用同一个平台矩阵打包并验证三个平台的归档，生成[发行草稿](RELEASING.md)。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`，前者跑 4 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，再下载同一份 Linux 归档，在独立 MySQL、Redis 中执行 `pnpm -s run install:live --smoke`。拉取请求也执行 CI 和平台矩阵。`package.yml` 同时支持 `workflow_dispatch` 手动触发与 `workflow_call` 复用。
 
 本地构建：
 
@@ -236,7 +255,7 @@ pnpm run dev
 开发阶段不用单独起管理端：`pnpm run dev` 已经让 17883 同时提供管理页面、管理 API 与热更新，
 入口就是 <http://127.0.0.1:17883/admin/>，没有第二个页面地址，也不会出现只有 API 的裸端口。
 
-根账号未初始化时，管理进程会打印一次性初始化令牌并写入 `.local/admin-bootstrap.txt`（60 分钟内有效、用后即焚）。
+根账号未初始化时，管理进程在交互终端显示一次性初始化令牌并写入 `.local/admin-bootstrap.txt`（60 分钟内有效、用后即焚）。
 用它在页面完成根管理员初始化（口令 + 绑定验证器），之后邀请码、用户状态、授权与审计都在管理端操作，
 不再手写 SQL。管理端与聊天端端口、会话、页面产物完全分离。
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "version": "0.1.0",
-  "stage": "S0",
+  "stage": "S1",
   "documents": [
     {
       "path": "docs/README.md",
@@ -9,7 +9,7 @@
       "topic": "阅读指南",
       "status": "active",
       "version": "0.1.0",
-      "stage": "S0",
+      "stage": "S1",
       "summary": "按部署、开发、创作和维护任务选择阅读路径。"
     },
     {
@@ -27,8 +27,8 @@
       "topic": "架构",
       "status": "active",
       "version": "0.1.0",
-      "stage": "S0",
-      "summary": "按 S0 核对已有证据，按阶段查范围、依赖和退出判据。"
+      "stage": "S1",
+      "summary": "按 S1 核对交付范围和 S0 回归证据，按阶段查范围、依赖和退出判据。"
     },
     {
       "path": "docs/architecture/PROTOCOL.md",
@@ -536,7 +536,7 @@
       "topic": "运维",
       "status": "active",
       "version": "0.1.0",
-      "stage": "S0",
+      "stage": "S1",
       "summary": "配置开发环境，选择本地检查、隔离集成与归档验证命令。"
     },
     {
@@ -554,17 +554,17 @@
       "topic": "运维",
       "status": "active",
       "version": "0.1.0",
-      "stage": "S0",
+      "stage": "S1",
       "summary": "管理端初始化、权限、审计和故障恢复。"
     },
     {
       "path": "docs/operations/07-UBUNTU-DEPLOYMENT.md",
-      "title": "07 在 Ubuntu 部署 CloseChat",
+      "title": "07 安装与升级 CloseChat",
       "topic": "运维",
       "status": "active",
       "version": "0.1.0",
-      "stage": "S0",
-      "summary": "使用 Linux 预编译归档完成首次安装、升级和恢复。"
+      "stage": "S1",
+      "summary": "在终端选择监听范围，到管理面板配置入口与数据库，启动、修复或升级三平台服务。"
     },
     {
       "path": "docs/operations/ADMIN-CONSOLE-IMPROVEMENTS.md",
@@ -585,6 +585,15 @@
       "summary": "核对管理端的筛选、列宽、分页、选人和任务切换。"
     },
     {
+      "path": "docs/operations/CLI.md",
+      "title": "CloseChat 运维命令行",
+      "topic": "运维",
+      "status": "active",
+      "version": "0.1.0",
+      "stage": "S1",
+      "summary": "从试装进入运维终端，核对实例、服务与插件，处理首次配置和命令路径。"
+    },
+    {
       "path": "docs/operations/CONFIGURATION-SCHEMA.md",
       "title": "配置真源与模板生成",
       "topic": "运维",
@@ -595,12 +604,12 @@
     },
     {
       "path": "docs/operations/CONSOLE-CONFIGURATION.md",
-      "title": "管理端配置、文件发布与媒体热更新",
+      "title": "在管理面板修改配置",
       "topic": "运维",
       "status": "active",
       "version": "0.1.0",
-      "stage": "S0",
-      "summary": "预览配置差异，判断何时热更新、何时需要重启。"
+      "stage": "S1",
+      "summary": "在环境配置中测试、预览、发布和撤销变更，确认是否需要重启。"
     },
     {
       "path": "docs/operations/DEPLOYMENT-ACTIVITY.md",
@@ -617,7 +626,7 @@
       "topic": "运维",
       "status": "active",
       "version": "0.1.0",
-      "stage": "S0",
+      "stage": "S1",
       "summary": "核对版本、代号、发行说明、归档校验与恢复流程。"
     },
     {
@@ -644,7 +653,7 @@
       "topic": "计划",
       "status": "planned",
       "version": "0.1.0",
-      "stage": "S0",
+      "stage": "S1",
       "summary": "区分已有预编译归档和原生安装、容器部署的交付条件。"
     },
     {
@@ -653,9 +662,8 @@
       "topic": "计划",
       "status": "planned",
       "version": "0.1.0",
-      "stage": "S0",
-      "summary": "规划全局命令与安装器，区分当前仓库命令和后续入口。",
-      "targetStage": "S1"
+      "stage": "S1",
+      "summary": "记录原生分发的设计约束、多用户安装与后续验收条件。"
     },
     {
       "path": "docs/plans/PRIMARY-DEVICE.md",

@@ -1,21 +1,23 @@
 <!--
 status: active
 version: 0.1.0
-stage: S0
+stage: S1
 summary: "按部署、开发、创作和维护任务选择阅读路径。"
 -->
 
 # CloseChat 文档
 
-> **现行**（版本 `0.1.0`，阶段 S0）
+> **现行**（版本 `0.1.0`，阶段 S1）
 >
-> CloseChat（clct）目前处于工程基线阶段。[全部主仓文档](index.md)按主题收录现行契约、规划和历史记录。判断一项能力能否在手中的实例使用，先核对归档版本的[发行说明](index.md#发行说明)，再读对应专题的前提与限制。[路线图](architecture/04-ROADMAP-AND-STAGE-GATES.md)给出各阶段的退出条件。
+> CloseChat（clct）已进入 S1，正在验收首次部署、身份与设备，以及面向社区的发行流程。[全部主仓文档](index.md)按主题收录现行契约、规划和历史记录。判断一项能力能否在手中的实例使用，先核对归档版本的[发行说明](index.md#发行说明)，再读对应专题的前提与限制。[路线图](architecture/04-ROADMAP-AND-STAGE-GATES.md)给出各阶段的退出条件。
 >
 > 部署前要分清源码工作区和预编译归档。归档不包含全部开发脚本，源码中出现的命令也可能仍在规划。扩展聊天入口时，[插件开发](plugin-development/README.md)说明如何声明能力，[装载器](plugin-loader/README.md)说明宿主如何授予权限。文中的提交号可点击查看差异，也可以用 `git show` 在本地复核。
 
-部署者可以从[安装与升级](operations/07-UBUNTU-DEPLOYMENT.md)开始，按需查阅[数据库布局](operations/05-DATABASE-OPERATIONS.md)、[媒体存储](media/MEDIA-STORAGE-AND-CONFIGURATION.md)与[管理端恢复](operations/06-ADMIN-CONSOLE.md)。这些操作适用于各自管理的实例。
+第一次部署请跟随[安装与升级](operations/07-UBUNTU-DEPLOYMENT.md)中的终端提示和管理面板图解，保存配置后启动服务。已有实例可以在[环境配置](operations/CONSOLE-CONFIGURATION.md)测试、发布和撤销改动。按需查阅[数据库布局](operations/05-DATABASE-OPERATIONS.md)、[媒体存储](media/MEDIA-STORAGE-AND-CONFIGURATION.md)与[管理端恢复](operations/06-ADMIN-CONSOLE.md)。这些操作适用于各自管理的实例。
 
 参与开发请先了解[架构与信任边界](architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)和[源码运行与检查](operations/03-POWERSHELL-AND-CI.md)。扩展功能从[插件开发](plugin-development/README.md)进入，宿主实现与验证记录见[插件装载器](plugin-loader/README.md)。计划页中的命令需等对应版本发布后使用。
+
+从[本地试装](operations/CLI.md#本地试装)验证下载和初始化。安装后查阅[运维命令行](operations/CLI.md)，可按实例选择调试入口、查询命令和恢复路径。打包设计与后续范围见[打包分发与命令行](plans/PACKAGING-AND-CLI.md)。[S1 发布清单](operations/RELEASING.md#s1-发布清单)说明各平台验收依据和草稿核验步骤。S0 标识保留各篇上次复核的基线，维护时仅更新实际重新核对的专题。
 
 ## 按任务查阅
 
@@ -45,7 +47,7 @@ summary: "按部署、开发、创作和维护任务选择阅读路径。"
 
 ### 后续计划与使用条款
 
-- **计划**　[社区发布、主设备和全局命令](index.md#计划)分别列出前提与验收条件。
+- **计划**　[容器部署、主设备和多用户安装](index.md#计划)分别列出前提与验收条件。
 - **参考**　[隐私政策和软件使用协议](index.md#参考)随程序归档分发。
 
 ## 维护文档

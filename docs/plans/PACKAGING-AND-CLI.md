@@ -1,18 +1,21 @@
 <!--
 status: planned
 version: 0.1.0
-stage: S0
-targetStage: S1
-summary: "规划全局命令与安装器，区分当前仓库命令和后续入口。"
+stage: S1
+summary: "记录原生分发的设计约束、多用户安装与后续验收条件。"
 -->
 
 # 打包分发与命令行
 
-> **计划**（版本 `0.1.0`，阶段 S0，目标 S1）
+> **计划**（版本 `0.1.0`，阶段 S1）
 >
-> 全局 `closechat` 命令尚未发布。当前维护实例请使用源码工作区或预编译归档实际提供的脚本。下表按任务对照拟议命令和已有入口，交付顺序与恢复要求见[社区发布与验收](COMMUNITY-RELEASE.md)。
+> 全局 `closechat` 命令尚未发布。S1 候选实现可从工作区或含 CLI 的预编译归档验证。旧实例只使用其实际提供的脚本。已实现的命令见[运维命令行](../operations/CLI.md)，交付顺序与恢复要求见[社区发布与验收](COMMUNITY-RELEASE.md)。
 >
-> 2026-12-12 记录了命令设计（[`07a4509`](https://github.com/kanadex/closechat/commit/07a45096ddc51a39bf2768849879a6547a8ee49c)）。2026-12-20 随归档提供了运维脚本（[`6047c9a`](https://github.com/kanadex/closechat/commit/6047c9a734059dc41496190e62ed254fb3d52da2)）。安装器还要解决从任意工作目录定位正确实例、无法确定时停止写入，以及断网或版本不兼容时保留原程序与数据。
+> 2026-12-12 记录了命令设计（[`07a4509`](https://github.com/kanadex/closechat/commit/07a45096ddc51a39bf2768849879a6547a8ee49c)）。2026-12-20 随归档提供了运维脚本（[`6047c9a`](https://github.com/kanadex/closechat/commit/6047c9a734059dc41496190e62ed254fb3d52da2)）。发行验收要求从任意工作目录定位正确实例，无法确定时停止写入，断网或版本不兼容时保留原程序与数据。
+
+## 本地试装
+
+[试装命令和隔离夹具](../operations/CLI.md#本地试装)随运维命令维护。
 
 ## 1 目标与非目标
 
@@ -20,103 +23,60 @@ summary: "规划全局命令与安装器，区分当前仓库命令和后续入�
 
 保持原有业务语义。进程由 systemd、面板或容器托管。升级可以调用原安装工具，不在聊天进程中常驻更新器。
 
+[命令入口](../../packages/api-server/src/operations/cli.ts)独立编译，与服务端共用配置、路径和运维命令。现阶段没有独立的 npm 分发周期，继续使用宿主包。服务进程不导入命令分发器。[安装编排](../../packages/api-server/src/operations/installation.ts)负责首次配置和程序切换，[平台适配](../../packages/api-server/src/operations/native-services.ts)负责系统探测及服务定义。安装脚本只处理取得可信包和运行环境。
+
 ## 2 命令语法
 
-按资源分组，生命周期动词归到 `run` 下，避免命令名互相碰撞：
+完整的[命令表与参数](../operations/CLI.md#日常运维)按作用范围列出当前实现。两个命令名共用一份[分发逻辑](../../packages/api-server/src/operations/cli.ts)。试装、源码与安装版本的差异来自实例和可用制品，不按别名分流。普通进程与管理进程各自独立，构建时只允许运维入口引入 `src/operations/`。
 
-| 命令 | 作用 | 幂等 |
-| --- | --- | --- |
-| `closechat init` | 建根目录、`.env`、密钥材料，打印下一步 | 是 |
-| `closechat env init` | 只处理 `.env`：缺则按 schema 生成，有则补缺失键 | 是 |
-| `closechat env check [--local]` | 配置契约检查 | 是 |
-| `closechat secrets init` | 只补齐缺失的密钥材料，不覆盖已有 | 是 |
-| `closechat run serve` | 聊天进程 | — |
-| `closechat run admin` | 管理进程 | — |
-| `closechat db plan` | 只读结构计划与摘要 | 是 |
-| `closechat db check` | 只读结构校验 | 是 |
-| `closechat db sync --digest=<sha256>` | 按审阅过的计划执行 | 否 |
-| `closechat admin reset-mfa -- <用户名> [--reason=…] [--confirm]` | 清除验证器并撤销管理会话 | 否 |
-| `closechat doctor` | 只读检查实例、配置、依赖、端口、密钥可读性和数据库结构 | 是 |
-| `closechat update` | 识别安装来源，准备新版本和依赖，遇到需审阅的数据库变更时暂停 | 同版本跳过 |
-| `closechat version` / `closechat help` | 版本与用法 | 是 |
+安装脚本解决目标机还没有 Node.js 的问题。下载和归档校验结束后，由发行包自己的运维程序准备版本与配置。开发终端只为子进程提供命令目录，启动器固定当前实例，切换试装不修改已打开终端的目标。
 
-规则：
+### 热更新边界
 
-- 只有两级：`closechat <组> <动作>`。不设三级，也不为兼容再挂短别名——别名会让帮助、日志与文档出现第二套叫法。
-- 写操作必须显式确认参数（`--digest`、`--confirm`），缺失即失败退出，不交互提问。
-- 所有命令退出码只有 0 与 1；错误走 stderr，一行一条，不打印堆栈。
-
-`init` 与 `env init` 的分工：前者是首次安装编排（目录 + 配置 + 密钥），后者只负责配置。`secrets init` 不并入 `env`，因为密钥材料不是环境变量。
+配置策略按[热更新边界](../operations/CLI.md#热更新边界)复用管理端发布路径。程序升级需要停服检查，数据库迁移另行审阅。
 
 ## 3 根目录解析
 
-打包后模块位置不再等于部署根，因此只认一条规则：
-
-```text
-CLOSECHAT_ROOT 有值 → 用它
-已安装版本 → 按安装登记的实例目录定位，无法确定时报告错误
-仓库开发 → 模块位置上推三层（仅现有仓库布局）
-```
-
-解析集中在单一模块，`config.ts`、`local-paths.ts`、`env-reconcile`、`init-env`、`schema-cli` 全部调用它。`.env`、`.local/secrets.env`、`.local/keys/`、媒体数据根都以该根为基准。
+[实例定位顺序](../operations/CLI.md#根目录解析)适用于单账户安装。系统级安装还要明确服务账户能否读写实例、切换版本后如何保持挂载目录，以及普通账户同时安装时的命令优先级。
 
 ## 4 首次安装流程
 
-```text
-closechat init
-  ├─ 创建根目录（0700）
-  ├─ env init      → 无 .env 时按 schema 写出（0600）
-  ├─ secrets init  → 只补齐缺失项
-  └─ 打印：配置文件路径、密钥路径、下一步命令
-```
-
-`init` 不连接数据库、不执行 DDL、不启动进程。数据库仍由运维在审阅 `db plan` 后手动同步。
+[首次初始化](../operations/CLI.md#首次初始化)与[部署流程](../operations/07-UBUNTU-DEPLOYMENT.md#s1-候选版安装)分开验收。新平台需要从空目录走到管理员首次登录，重复执行同一版本时核对服务 PID、实例身份和命令路径。
 
 ## 5 与仓库脚本的映射
 
-2026-12-31，增加了 `docs:index` 和 `docs:check`（[`6731841`](https://github.com/kanadex/closechat/commit/6731841c24721bee2546adf7ec16bb9abbd6396f)）。这两个脚本依赖源码树和 Git，表中相应的全局命令仍是预留名称。
-
-| 仓库内（S0） | 安装后（S1） |
-| --- | --- |
-| `pnpm run env:init` | `closechat env init` |
-| `pnpm run env:example` | 现有归档和仓库均提供，全局 CLI 暂不另设模板生成命令 |
-| `pnpm run check:workspace` | `closechat env check` |
-| `pnpm run secrets:init` | `closechat secrets init` |
-| `pnpm run docs:index`、`pnpm run docs:check` | 预留 `closechat docs index` 与 `closechat docs check`，仅在源码工作区调用同一生成器 |
-| `pnpm run dev` / `dev:build` | 仅仓库使用 |
-| `node packages/api-server/dist/server.js` | `closechat run serve` |
-| `pnpm run db:plan`、`db:check`、`db:sync` | `closechat db plan`、`closechat db check`、`closechat db sync` |
-| 归档的 `deps:ensure` 与 `deps:check` | 安装和升级自动处理依赖，`doctor` 只读核对 |
-| `pnpm run admin:reset-mfa` | `closechat admin reset-mfa` |
-
-仓库开发继续用 pnpm 脚本：它依赖工作区与源码，安装包不带这些。两套入口指向同一批函数，不复制逻辑。
+[仓库脚本与运维命令对照](../operations/CLI.md#与仓库脚本的映射)按实际交付范围维护。新增入口应从不含源码、Git 和开发依赖的目录验证。仅在仓库运行的构建和索引操作不应成为安装前提。
 
 ## 6 打包内容
 
 - `bin` 指向编译后的 CLI 入口；进程入口仍是 `dist/server.js` 与 `dist/admin-server.js`。
 - 自带 `config-schema` 编译产物，因此 `env init` 不依赖 `.env.example`；现有归档继续携带模板。
-- `argon2`、`sharp` 是原生模块，必须由目标机的包管理器按平台编译；文档禁止跨平台拷贝 `node_modules`。
-- 预编译归档继续支持现有启动命令。全局安装、归档、容器复用同一套运维逻辑，按安装来源区分升级方式。
+- `argon2`、`sharp` 是原生模块，由目标机按平台安装并验证载入，禁止跨平台拷贝 `node_modules`。
+- 预编译归档继续支持现有启动命令。全局安装和手动解压复用运维命令。容器部署仍在规划中。
 
-## 7 测试与门禁（S1 进入条件）
+## 7 测试与门禁（S1 交付条件）
 
 - **临时根目录 + `init`**　目录 0700、`.env` 0600、含 schema 注释、密钥文件存在
 - **重复 `init`**　不覆盖任何已有值，退出码 0
-- **生产缺 `.env` 直接 `run serve`**　退出码 1，提示 `closechat env init`
+- **生产缺 `.env` 直接 `run serve`**　退出码 1，提示使用 `closechat init` 或 `pnpm run env:init`
 - **`CLOSECHAT_ROOT` 指向别处**　所有读写都发生在该目录，仓库目录不被触碰
-- **`db sync` 缺 `--digest`**　退出码 1，不执行任何语句
+- **`db sync` 缺 `--digest`**　退出码 4，不执行任何语句
 
-CI 需要一条“装包 → `init` → `run serve --check`”的黑盒任务，证明命令面在脱离仓库布局后仍成立。
+离线测试见[命令与隔离](../../tests/s1/installation.test.ts)。[浏览器夹具](../../packages/api-server/tests/installation.browser.ts)验证独立配置页的密钥、来源、预览和提交。[制品检查](../../scripts/check-package.mjs)覆盖解压、拒绝错误摘要、实际安装、两个命令、重装和覆盖升级。[安装后联调](../../tests/s1/instance.mjs)检查回环双服务、管理员初始化、验证码和会话。正式业务开通还需系统托管与管理员人工验收。
 
-## 8 未决问题
+## 8 权限与后续范围
 
-1. 根目录默认值：`/var/lib/closechat`（Linux）与 `%ProgramData%\\closechat`（Windows）是否需要平台分支，还是统一要求显式 `CLOSECHAT_ROOT`。
+CLI 依赖本机部署账户的文件权限，复用原有配置命令、结构工具和应急恢复。没有新增绕过验证的业务接口。消息转发继续使用已鉴权的消息操作及插件授权，工具不接收聊天密钥，不提供解锁、批量转发、裸 SQL、关闭审计或启用未知插件的选项。后续若开放远程业务命令，必须先由宿主提供与面板相同的鉴权、范围限制、短时授权和审计，验证失败不得降级。
+
+待决事项
+
+1. 多用户系统级安装的根目录候选为`/var/lib/closechat`（Linux）与 `%ProgramData%\\closechat`（Windows）是否需要平台分支，还是统一要求显式 `CLOSECHAT_ROOT`。
 2. `closechat doctor` 如何区分离线检查和需要连接已授权服务的检查，如何导出脱敏结果。
-3. `closechat update` 如何委托系统包管理器，如何在断网或版本不兼容时保留旧程序与实例数据。
+3. 系统包分发如何委托系统包管理器，如何在断网或版本不兼容时保留旧程序与实例数据。
 
 ## 9 判据
 
-本页只描述方向，不构成已实现声明。进入 S1 之前，仓库内命令仍以 [PowerShell 与 CI](../operations/03-POWERSHELL-AND-CI.md) 为准；任何命令面改动必须在 `STATUS.md` 写明实现了哪几条、验证到哪一步。
+本页区分候选实现和后续范围。以实际版本的 `closechat help` 核对入口。仓库内命令以 [PowerShell 与 CI](../operations/03-POWERSHELL-AND-CI.md) 为准；任何命令面改动必须在 `STATUS.md` 写明实现了哪几条、验证到哪一步。
 
 ---
 
