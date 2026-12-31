@@ -33,3 +33,19 @@ export function readBuild(root: string): BuildInfo {
   const display = [version,codename,commit.slice(0,7)].filter(Boolean).join('-') + (ref ? '(' + ref + ')' : '');
   return { version, codename, display, commit, ref, release: 'closechat@' + version + (commit ? '+' + commit.slice(0,12) : '') };
 }
+
+// The release workflow accepts only X.Y.Z and X.Y.Z-{alpha,beta,rc}.N.
+export function compareReleases(left:string,right:string) {
+  const parts=(value:string)=>{
+    if (!isReleaseVersion(value)) throw Error('Invalid CloseChat version');
+    const [core,label]=value.split('-');
+    const [stage,iteration]=label?.split('.') ?? ['stable','0'];
+    return [...core!.split('.').map(BigInt),BigInt(['alpha','beta','rc','stable'].indexOf(stage!)),BigInt(iteration!)];
+  };
+  const a=parts(left);
+  const b=parts(right);
+  for (const [i,item] of a.entries()) {
+    if (item!==b[i]) return item>b[i]! ? 1 : -1;
+  }
+  return 0;
+}

@@ -1,0 +1,899 @@
+/*
+ * Interactive installation collects public listener choices only. Credentials are
+ * entered on the temporary administration page. A version becomes active only after
+ * its own dependency gate, native imports and instance checks have succeeded.
+ */
+import { setTimeout as delay } from 'node:timers/promises';
+import { fork, spawnSync } from 'node:child_process';
+import { randomUUID, createHash, createPublicKey, verify } from 'node:crypto';
+import {
+  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
+  unlinkSync, writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { createServer, isIP } from 'node:net';
+import { createInterface } from 'node:readline/promises';
+import { compareReleases, isReleaseVersion, type BuildInfo } from '../../../../scripts/build/revision.ts';
+import { renderEnvExample } from '../config-schema.ts';
+import { debuglog, parseEnv, stripVTControlCharacters, styleText } from 'node:util';
+import { heading } from '../log.ts';
+import { originFor, hostForUrl, describeAddresses, localAdapters, readListenerConfig } from '../listener.ts';
+import { registerServices, serviceInstructions, prerequisites, localListeners, progress, setupResult, installationPage } from './native-services.ts';
+
+export { serviceInstructions };
+const windows = process.platform === 'win32';
+const platform = windows ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
+const cli = 'packages/api-server/dist/cli.js';
+const log = (message:string) => console.error(message);
+
+function stop(message:string, exit=1):never {
+  throw Object.assign(Error(message),{exit});
+}
+
+export function guide(env:NodeJS.ProcessEnv=defaults,table=localListeners()) {
+  const services=prerequisites(env,table);
+  const provider=windows?'Windows 已有服务可直接使用。以下安装命令适用于已配置 Ubuntu 的 WSL。':
+    platform==='macos'?'以下安装命令使用 Homebrew。':'以下安装命令适用于 Ubuntu，其他发行版请使用对应的软件源。';
+  const lines=['',heading('数据库与缓存',process.stderr)];
+  if (services.some(service=>service.commands.some(line=>line.includes('install ')))) lines.push(provider);
+  for (const {name,address,status,commands} of services) {
+    lines.push('',heading(name,process.stderr),'  '+address+'    '+status);
+    for (const command of commands) lines.push('  '+command);
+  }
+  lines.push('','在管理面板填写 MySQL 和 Redis 的连接信息。');
+  if (!services[0]!.detected) lines.push('建库与授权示例见 scripts/provision-databases.sql。');
+  if (!services[1]!.detected) lines.push('Redis 离线期间无法注册新账号。');
+  return lines;
+}
+
+const debugInstall = debuglog('closechat-install');
+const format = (listener:{port:number;host:string})=>hostForUrl(listener.host)+':'+listener.port;
+
+function probePort(port:number,host:string) {
+  return new Promise<NodeJS.ErrnoException | null>(done=>{
+    const socket = createServer();
+    socket.once('error',done);
+    socket.listen({port,host,exclusive:true},()=>socket.close(()=>done(null)));
+  });
+}
+
+async function available(port:number,host:string) {
+  return !await probePort(port,host);
+}
+
+type ListenerConfig = {host:string;port:number};
+
+type PortConflict = ListenerConfig & {
+  service:'admin'|'chat';
+  reason:'occupied'|'duplicate'|'unavailable';
+  error?:NodeJS.ErrnoException;
+  pid?:number;
+  suggested?:number;
+};
+
+function coversAddress(bind:string,address:string) {
+  return bind===address || bind==='::' || (bind==='0.0.0.0' && isIP(address)===4);
+}
+
+export async function suggestPorts(admin:ListenerConfig,chat:ListenerConfig,activePort?:number,
+    table?:ReturnType<typeof localListeners>,reserveListeners=false) {
+  const conflicts:PortConflict[]=[];
+  const ports={admin:admin.port,chat:chat.port};
+  for (const service of ['admin','chat'] as const) {
+    const listener=service==='admin'?admin:chat;
+    const other=service==='admin'?ports.chat:ports.admin;
+    async function check(port:number):Promise<PortConflict | undefined> {
+      if (service==='admin' && port===activePort) return;
+      const owners=table?.filter(row=>row.port===port) ?? [];
+      const hosts=new Set([listener.host]);
+      if (service==='admin') hosts.add('127.0.0.1');
+      // On Windows a wildcard bind can succeed while a specific address is already taken.
+      for (const {host} of owners) {
+        if (host && isIP(host) && coversAddress(listener.host,host)) hosts.add(host);
+      }
+      for (const host of hosts) {
+        const error=await probePort(port,host);
+        if (!error) continue;
+        if (error.code!=='EADDRINUSE') return {service,host,port,reason:'unavailable',error};
+        const owner=owners.find(row=>row.host===host) ?? owners.find(row=>
+          !row.host || row.host==='*' || coversAddress(row.host,host) || coversAddress(host,row.host));
+        return {service,host,port,reason:'occupied',error,...(owner?.pid?{pid:owner.pid}:{})};
+      }
+      // A trial reserves ports on other interfaces too, even when this bind succeeds.
+      if (reserveListeners && owners.length) {
+        const owner=owners[0]!;
+        return {service,host:owner.host??listener.host,port,reason:'occupied',...(owner.pid?{pid:owner.pid}:{})};
+      }
+      if (port===other) return {service,host:listener.host,port,reason:'duplicate'};
+    }
+
+    const issue=await check(listener.port);
+    if (!issue) continue;
+    if (issue.error) debugInstall('%s',issue.error.stack);
+    conflicts.push(issue);
+    if (issue.error && !['EADDRINUSE','EACCES'].includes(issue.error.code??'')) continue;
+    for (let offset=1;offset<=32;offset++) {
+      const port=listener.port+offset<=65535?listener.port+offset:listener.port-offset;
+      if (port===other || await check(port)) continue;
+      issue.suggested=port;
+      ports[service]=port;
+      break;
+    }
+  }
+  return {ports,conflicts};
+}
+
+export function conflictLines(conflicts:PortConflict[],columns=process.stderr.columns || 80) {
+  const red=(text:string)=>styleText('red',text,{stream:process.stderr});
+  const reasons={occupied:'占用',duplicate:'端口重复',unavailable:'无法监听'};
+  const lines=conflicts.flatMap(issue=>issue.error?[red(issue.error.message)]:[]);
+  if (lines.length) lines.push('');
+  const rows=conflicts.map(issue=>({
+    name:issue.service==='admin'?'管理面板':'聊天服务',
+    address:format(issue),
+    reason:reasons[issue.reason],
+    pid:issue.pid?'PID '+issue.pid:'',
+    suggestion:issue.suggested?'建议 '+issue.suggested:'请另选端口',
+  }));
+  const width=(key:'address'|'reason'|'pid')=>Math.max(0,...rows.map(row=>row[key].length));
+  const addressWidth=width('address');
+  const pidWidth=width('pid');
+  const reasonWidth=width('reason')*2;
+  const table=rows.map(row=>{
+    const status=red(row.reason)+' '.repeat(reasonWidth-row.reason.length*2);
+    const owner=pidWidth?'    '+row.pid.padEnd(pidWidth):'';
+    const detail=status+owner+'    '+row.suggestion;
+    const address=row.name+'    '+row.address.padEnd(addressWidth);
+    return {address,detail,full:address+'    '+detail};
+  });
+  // Measure both rows including the panel indent before choosing a layout.
+  const compact=table.some(row=>stripVTControlCharacters('  '+row.full).replace(/[^\x00-\x7f]/g,'  ').length>=columns);
+  for (const row of table) {
+    if (compact) lines.push(row.address.trimEnd(),'    '+row.detail);
+    else lines.push(row.full);
+  }
+  return lines;
+}
+
+interface SetupAddress {url:string;key:string;expires:number;pid:number}
+
+export async function stopSetup(root:string) {
+  const lease=join(root,'.local/setup.json');
+  if (!existsSync(lease)) return false;
+  if (!lstatSync(lease).isFile()) stop('请核对首次配置状态文件。');
+  const {port,pid}=JSON.parse(readFileSync(lease,'utf8'));
+  if (!Number.isSafeInteger(port) || port<1 || port>65535) stop('首次配置端口记录无效。');
+  unlinkSync(lease);
+  for (let i=0;i<30;i++) {
+    if (await available(port,'127.0.0.1')) return true;
+    await delay(100);
+  }
+  stop('首次配置已撤销，端口仍被占用。请核对进程 '+pid+'。');
+}
+
+export async function startSetup(program:string,root:string,packaged:boolean,host:string,port:number,chat:number,chatHost=defaults.CLOSECHAT_HOST!) {
+  const entry=packaged?'packages/api-server/dist/admin-server.js':'packages/api-server/src/admin/admin-server.ts';
+  const child=fork(join(program,entry),['--setup',host,String(port),String(chat),chatHost],{
+    cwd:program,env:{...process.env,CLOSECHAT_ROOT:root},execArgv:[],detached:true,
+    stdio:['ignore','ignore','ignore','ipc'],windowsHide:true,
+  });
+  try {
+    const ready=await new Promise<SetupAddress>((done,reject)=>{
+      const timeout=setTimeout(()=>reject(Error('timeout')),30000);
+      const failed=()=>{ clearTimeout(timeout); reject(Error('setup')); };
+      child.once('error',failed);
+      child.once('exit',failed);
+      child.once('message',(message:SetupAddress)=>{
+        clearTimeout(timeout);
+        done(message);
+      });
+    });
+    if (ready.pid!==child.pid || new URL(ready.url).origin!==originFor('127.0.0.1',port) ||
+        !/^[\w-]{43}$/.test(ready.key) || ready.expires<=Date.now()) throw Error();
+    const live=await fetch(new URL('/health/live',ready.url),{redirect:'error',signal:AbortSignal.timeout(3000)});
+    const health=await live.json() as {data?:{service:string;pid:number}};
+    if (!live.ok || health.data?.service!=='setup' || health.data.pid!==child.pid) throw Error();
+    const page=await fetch(ready.url,{redirect:'error',signal:AbortSignal.timeout(3000)});
+    if (!page.ok || !(await page.text()).includes('<script')) throw Error();
+    child.disconnect();
+    child.unref();
+    return ready;
+  } catch {
+    if (child.connected) child.disconnect();
+    child.kill();
+    stop('管理面板未就绪。请检查管理页面构建、实例权限及端口 '+port+'，再运行 clct setup。');
+  }
+}
+
+type Setup = {root:string;program:string;dry:boolean;json:boolean;packaged:boolean;sandbox?:boolean;listen?:boolean};
+
+function panel(title:string, lines:string[]) {
+  log('\n'+heading(title,process.stderr));
+  for (const line of lines) log('  '+line);
+}
+
+function question() {
+  let prompt:ReturnType<typeof createInterface> | undefined;
+  const cancel = new AbortController();
+  const interrupt = ()=>cancel.abort();
+  async function ask(title:string, fallback:string, valid:(answer:string)=>boolean, hint='请重新输入。') {
+    if (!prompt) {
+      // Leave line editing to the terminal. Windows consoles may reject restoring raw mode.
+      prompt = createInterface({input:process.stdin,output:process.stderr,terminal:false});
+      process.once('SIGINT',interrupt);
+      prompt.once('close',interrupt);
+    }
+    for (;;) {
+      const answer = (await prompt.question(title+(fallback?' ['+fallback+']':'')+'  ',{signal:cancel.signal})
+        .catch(error=>{ if (cancel.signal.aborted) stop('已取消。',130); throw error; })).trim() || fallback;
+      if (valid(answer)) return answer;
+      log(hint);
+    }
+  }
+  function close() {
+    process.off('SIGINT',interrupt);
+    prompt?.close();
+  }
+  return {ask,close};
+}
+
+const defaults = parseEnv(renderEnvExample());
+const manager = windows ? '任务计划程序' : platform==='macos' ? 'launchd' : 'systemd 用户服务';
+const settingsSteps = ['选择管理面板监听范围','确认管理和聊天端口','打开管理面板','填写入口、MySQL 和 Redis','审阅数据库计划','启动并检查两项服务'];
+
+function listenerDefaults() {
+  const config = {...defaults};
+  for (const key of ['CLOSECHAT_HOST','CLOSECHAT_ADMIN_HOST','CLOSECHAT_DEV_ADMIN_PORT','CLOSECHAT_DEV_HTTP_PORT',
+      'CLOSECHAT_ADMIN_PORT','CLOSECHAT_HTTP_PORT']) {
+    if (process.env[key]) config[key]=process.env[key]!;
+  }
+  return config;
+}
+
+type ListenerSelection = {
+  admin:ListenerConfig;
+  chat:ListenerConfig;
+  readPorts?:()=>ReturnType<typeof localListeners>;
+  sandbox:boolean;
+  activePort?:number | undefined;
+  chooseScope:boolean;
+};
+
+export async function selectListeners(
+    {admin,chat,sandbox,activePort,chooseScope,readPorts=()=>localListeners(false)}:ListenerSelection,
+    {ask}:Pick<ReturnType<typeof question>,'ask'>, display=panel) {
+  if (chooseScope) {
+    const {external}=describeAddresses('::',admin.port,'',localAdapters());
+    const choices=[
+      {ip:'127.0.0.1',label:'仅本机'},
+      {ip:'0.0.0.0',label:'全部 IPv4 网卡'},
+      {ip:'::',label:'IPv6 与双栈'},
+      ...external.map(item=>({ip:item.address,label:item.adapter})),
+    ];
+    const numberWidth=String(choices.length).length;
+    const rows=choices.map(({ip,label},i)=>
+      String(i+1).padStart(numberWidth)+'    '+ip.padEnd(15)+'    '+label+(ip===admin.host?'（当前设置）':''));
+    display('管理面板监听范围',[...rows,'Q'.padStart(numberWidth)+'    稍后配置']);
+    for (;;) {
+      const selected=await ask('  序号或 IP 地址','',value=>
+        /^q$/i.test(value) || !!isIP(value) || (/^[1-9]\d*$/.test(value) && Number(value)<=choices.length),
+        '  请输入列表中的序号或本机 IP，输入 Q 稍后配置。');
+      if (/^q$/i.test(selected)) return false;
+      const host=choices[Number(selected)-1]?.ip ?? selected;
+      const error=await probePort(0,host);
+      if (!error) {
+        admin.host=host;
+        break;
+      }
+      debugInstall('%s',error.stack);
+      display('无法监听',[error.message,host==='::'?'输入 2 改用全部 IPv4 网卡，或选择其他地址。':'请重新选择本机地址。']);
+    }
+  }
+
+  // Keep the requested pair intact until both prompts and the final bind check succeed.
+  const requested={admin:{...admin},chat:{...chat}};
+  let step:'confirm'|'retry'|'check'=chooseScope?'confirm':'check';
+  for (;;) {
+    const {ports,conflicts}=await suggestPorts(requested.admin,requested.chat,activePort,readPorts(),sandbox);
+    if (step==='check' && !conflicts.length) {
+      admin.port=ports.admin;
+      chat.port=ports.chat;
+      return true;
+    }
+    if (conflicts.length) {
+      const title=conflicts.some(issue=>issue.reason==='unavailable')?'监听失败':'端口冲突';
+      display(title,[...conflictLines(conflicts),'']);
+      const key=(letter:string)=>styleText('cyan','['+letter+']',{stream:process.stderr});
+      const action=await ask('  '+key('R')+' 重试原端口    '+key('C')+' 继续选择端口','',
+        answer=>/^[rc]?$/i.test(answer),'  输入 R 重试，或输入 C 继续。');
+      if (!/^c$/i.test(action)) {
+        step='retry';
+        continue;
+      }
+    }
+    const instructions=['回车采用括号内的端口，也可直接输入端口号。'];
+    if (step==='retry' && !conflicts.length)
+      instructions.unshift(styleText('green','原端口已可用。',{stream:process.stderr}));
+    display('服务端口',instructions);
+    for (const service of ['admin','chat'] as const) {
+      const isAdmin=service==='admin';
+      const missing=conflicts.some(issue=>issue.service===service && !issue.suggested);
+      const fallback=missing || (!isAdmin && ports.chat===ports.admin)?'':String(ports[service]);
+      const value=await ask(isAdmin?'  管理面板':'  聊天服务',fallback,answer=>
+        /^q$/i.test(answer) ||
+          (/^[1-9]\d{0,4}$/.test(answer) && Number(answer)<=65535 && (isAdmin || Number(answer)!==ports.admin)),
+        isAdmin?'  请输入 1 至 65535 之间的端口号。':'  请输入 1 至 65535 之间的端口号，避开管理端口。');
+      if (/^q$/i.test(value)) return false;
+      ports[service]=Number(value);
+    }
+    requested.admin.port=ports.admin;
+    requested.chat.port=ports.chat;
+    step='check';
+  }
+}
+
+export async function configure({root,program,dry,json,packaged,sandbox,listen}:Setup) {
+  const config=listenerDefaults();
+  const saved=join(root,'.local/setup-ports.json');
+  if (sandbox && existsSync(saved)) {
+    const prior=JSON.parse(readFileSync(saved,'utf8'));
+    if (prior.host) Object.assign(config,{CLOSECHAT_DEV_ADMIN_PORT:String(prior.admin),CLOSECHAT_DEV_HTTP_PORT:String(prior.chat),
+      CLOSECHAT_ADMIN_HOST:prior.host??config.CLOSECHAT_ADMIN_HOST,CLOSECHAT_HOST:prior.chatHost??config.CLOSECHAT_HOST});
+  }
+  const admin = readListenerConfig('admin',!!sandbox,config);
+  const chat = readListenerConfig('chat',!!sandbox,config);
+  const summary = ()=>['管理服务    '+format(admin),'聊天服务    '+format(chat)];
+  if (dry) {
+    const plan = {root,admin,chat,steps:settingsSteps};
+    console.log(json ? JSON.stringify(plan) : ['CloseChat  安装后配置预览','实例目录    '+root,...summary(),'',
+      ...settingsSteps.map((step,i)=>(i+1)+'  '+step),'','仅预览。未写入文件、监听端口或连接数据库。'].join('\n'));
+    return;
+  }
+  const file = join(root,'.env');
+  if (!existsSync(file) || readFileSync(file,'utf8')!==renderEnvExample())
+    stop('首次配置仅用于 clct init 生成的原始配置。已有实例请在管理端编辑，缺少文件请先运行 clct init。');
+  if (!existsSync(join(program,'packages/frontend/dist-admin/admin.html')))
+    stop('缺少管理页面。源码调试请先运行 pnpm --filter @closechat/frontend run build:admin。');
+  const lease=join(root,'.local/setup.json');
+  const prior=existsSync(lease) ? readFileSync(lease,'utf8') : undefined;
+  progress('正在检查本机的 MySQL 和 Redis 端口');
+  log(guide(defaults).join('\n'));
+  const prompt = question();
+  try {
+    const active=prior ? JSON.parse(prior) : undefined;
+    if (active) {
+      admin.host=active.host ?? admin.host;
+      admin.port=active.port;
+      chat.host=active.chatHost ?? chat.host;
+      chat.port=active.chat ?? chat.port;
+    }
+    const confirmed=await selectListeners({
+      admin,chat,sandbox:!!sandbox,activePort:active?.port,chooseScope:!active || !!listen,
+    },prompt);
+    if (!confirmed) {
+      log('稍后运行 '+(sandbox?'pnpm cli':'clct')+' setup 继续配置。');
+      return;
+    }
+    if ((existsSync(lease) ? readFileSync(lease,'utf8') : undefined)!==prior)
+      stop('管理面板状态已变化，请运行 clct status 核对。');
+    if (prior) await stopSetup(root);
+  } finally { prompt.close(); }
+
+  if (sandbox) writeFileSync(saved,JSON.stringify({admin:admin.port,chat:chat.port,host:admin.host,chatHost:chat.host}),{mode:0o600});
+  progress('正在启动管理面板    '+format({host:'127.0.0.1',port:admin.port}));
+  const ready=await startSetup(program,root,packaged,admin.host,admin.port,chat.port,chat.host);
+  const renewed = !!prior;
+  const launcherPath = join(dirname(root),'bin',windows?'clct.cmd':'clct');
+  const bin = !sandbox && existsSync(launcherPath) ? launcherPath : undefined;
+  const result = setupResult(ready.url,admin,chat,!!sandbox,{...ready,renewed,bin});
+  const {columns,rows,isTTY} = process.stderr;
+  const page = installationPage(columns,rows,!renewed && !!isTTY && process.env.TERM!=='dumb');
+  log(page+result);
+}
+
+export async function finishSetup(program:string,root:string,packaged:boolean) {
+  const file=join(root,'.env');
+  if (!existsSync(file) || parseEnv(readFileSync(file,'utf8')).NODE_ENV!=='production')
+    stop('请在管理面板保存生产入口后再运行 clct setup --finish。');
+  const env = parseEnv(readFileSync(file,'utf8'));
+  panel('配置已保存',['管理入口    '+env.CLOSECHAT_ADMIN_URL+env.CLOSECHAT_ADMIN_PATH+'/',
+    '聊天入口    '+env.CLOSECHAT_PUBLIC_URL+'/', '服务尚未启动。首次建表须审阅计划。']);
+  if (!env.CLOSECHAT_DB_MYSQL_DATABASE || !env.CLOSECHAT_DB_MYSQL_PASSWORD) {
+    log('请先在 '+file+' 补齐数据库连接。使用 clct guide 查看安装命令，然后运行 clct db plan。');
+    return;
+  }
+  const child = (args:string[])=>spawnSync(process.execPath,[join(program,packaged?cli:'packages/api-server/src/operations/cli.ts'),...args],
+    {cwd:program,env:{...process.env,CLOSECHAT_ROOT:root},stdio:'inherit',windowsHide:true}).status===0;
+  const confirm = async (label:string)=>{
+    const input = question();
+    try { return /^y$/i.test(await input.ask(label,'n',value=>/^[yn]$/i.test(value))); }
+    finally { input.close(); }
+  };
+  if (!await confirm('连接数据库并查看结构计划？y/n') || !child(['db','plan'])) {
+    log('数据库就绪后运行 clct db plan 继续。');
+    return;
+  }
+  const {digest,plans} = JSON.parse(readFileSync(join(root,'.local/db-plan.json'),'utf8'));
+  if (plans.some((plan:{blockers:string[]})=>plan.blockers.length)) stop('请核对 .local/db-plan.json 中的结构冲突。');
+  if (plans.some((plan:{actions:unknown[]})=>plan.actions.length)) {
+    if (!await confirm('已备份并审阅以上 SQL，执行这些新增操作？MySQL DDL 可能部分生效。y/n')) {
+      log('保留计划。确认后运行 clct db sync --digest='+digest+' --confirm');
+      return;
+    }
+    if (!child(['db','sync','--digest='+digest,'--confirm'])) stop('请复查数据库现状，重新生成并审阅计划。');
+  }
+  if (!child(['db','check'])) stop('数据库复查未通过，请核对结构和连接。');
+  if (!packaged || !existsSync(join(program,'.clct-native'))) {
+    log('请在两个终端分别运行 clct run serve 和 clct run admin。');
+    return;
+  }
+  if (await confirm('通过'+manager+'注册并启动聊天和管理服务？y/n')) {
+    if (!child(['service','install','--confirm'])) stop('请运行 clct service status 核对两项服务。');
+  } else log('稍后运行 clct service install --confirm 注册并启动。');
+}
+
+const sandboxParent = (program:string)=>join(program,'.local','install-tests');
+
+export function debugRoot(program:string,selected?:string) {
+  const parent = sandboxParent(program);
+  const path = join(parent,'current');
+  if (!selected && !existsSync(path)) stop('请先运行 pnpm install:dev 创建调试实例。');
+  const name = selected ?? readFileSync(path,'utf8').trim();
+  if (!/^instance-[a-zA-Z0-9]{6}$/.test(name)) stop('调试实例登记无效。');
+  const root = join(parent,name);
+  if (!existsSync(root) || !lstatSync(root).isDirectory()) stop('请核对调试实例目录。');
+  return existsSync(join(root,'active')) ? join(root,'instance') : root;
+}
+
+export async function selectDebugInstance(program:string,root:string) {
+  const parent = sandboxParent(program);
+  if (dirname(root)!==parent || !/^instance-[a-zA-Z0-9]{6}$/.test(basename(root)) || !lstatSync(root).isDirectory())
+    stop('调试实例必须位于当前工作区内。');
+  if (existsSync(join(parent,'current'))) await stopSetup(debugRoot(program));
+  const stage = join(parent,randomUUID());
+  writeFileSync(stage,basename(root)+'\n',{flag:'wx',mode:0o600});
+  renameSync(stage,join(parent,'current'));
+}
+
+function systemInfo(program:string) {
+  const manifest = JSON.parse(readFileSync(join(program,'package.json'),'utf8'));
+  const runtime = 'Node.js '+process.versions.node+'    '+manifest.packageManager;
+  return {platform,arch:process.arch,runtime,manager};
+}
+
+export async function rehearse(program:string,build:BuildInfo,dry:boolean,json:boolean,init:(root:string)=>Promise<void>,listen=false) {
+  const parent = sandboxParent(program);
+  const system = systemInfo(program);
+  const proposed=listenerDefaults();
+  const admin=readListenerConfig('admin',true,proposed);
+  const chat=readListenerConfig('chat',true,proposed);
+  const portHint='端口占用时输入 R 重试，或输入 C 继续选择端口。';
+  const steps = ['管理页面    '+(existsSync(join(program,'packages/frontend/dist-admin/admin.html'))?'可用':'首次运行时构建'),
+    '配置文件    <实例>/.env','密钥目录    <实例>/.local/keys','管理监听    '+format(admin),'聊天监听    '+format(chat),
+    '首次入口    '+originFor('127.0.0.1',admin.port)+defaults.CLOSECHAT_ADMIN_PATH+'/',
+    portHint,
+    '本机服务    不启动聊天和正式管理服务','归档安装    pnpm run install:package'];
+  const summary = [
+    '版本        '+build.version+'  '+build.codename,
+    '系统        '+system.platform+'  '+system.arch,'运行环境    '+system.runtime,
+    '试装目录    '+parent,'本次试装使用独立配置，保留现有服务和数据库。',
+  ];
+  if (dry) {
+    console.log(json?JSON.stringify({system,parent,steps,admin,chat,version:build.version}):
+      [heading('CloseChat 安装预览'),...summary.map(line=>'  '+line),'',heading('安装前检查'),
+        ...steps.slice(0,3).map(line=>'  '+line),'  '+portHint,
+        setupResult(originFor('127.0.0.1',admin.port)+defaults.CLOSECHAT_ADMIN_PATH+'/',admin,chat,true),
+        '','运行 pnpm -s run install:dev 开始试装。测试归档请运行 pnpm -s run install:package。'].join('\n'));
+    return;
+  }
+  panel('CloseChat 试装环境',summary);
+  progress('检查管理页面和原生模块');
+  const page = join(program,'packages/frontend/dist-admin/admin.html');
+  if (!existsSync(page)) {
+    const command = process.platform==='win32'?'cmd.exe':'pnpm';
+    const args = process.platform==='win32'?['/d','/c','pnpm --filter @closechat/frontend run build:admin']:
+      ['--filter','@closechat/frontend','run','build:admin'];
+    if (spawnSync(command,args,{cwd:program,stdio:'inherit',windowsHide:true}).status!==0 || !existsSync(page))
+      stop('构建管理页面失败。请先安装工作区依赖。');
+  }
+  checkNativeModules(process.execPath,program);
+  progress('管理页面、argon2 和 sharp 均可用','ok');
+  progress('创建独立实例并生成配置与密钥');
+  mkdirSync(parent,{recursive:true,mode:0o700});
+  const root = mkdtempSync(join(parent,'instance-'));
+  await init(root);
+  progress('核验配置文件和密钥权限');
+  verifyFiles(root);
+  await selectDebugInstance(program,root);
+  progress('调试实例已创建  '+root,'ok');
+  await configure({root,program,dry,json,packaged:false,sandbox:true,listen});
+}
+
+function verifyFiles(root:string) {
+  for (const file of ['.env','.local/secrets.env','.local/keys/server-rsa.pem']) {
+    const stat = lstatSync(join(root,file));
+    if (!stat.isFile() || !stat.size || stat.nlink!==1) stop('实例文件异常，请核对 '+join(root,file));
+  }
+}
+
+function checkNativeModules(node:string,target:string) {
+  const result=spawnSync(node,['--input-type=module','-e',"await import('argon2'); await import('sharp');"],
+    {cwd:join(target,'packages/api-server'),windowsHide:true,timeout:30000});
+  if (result.status!==0) stop('无法载入 argon2 或 sharp。请在目标平台按锁文件安装依赖。');
+}
+
+function launcher() {
+  if (windows) return [
+    '@echo off','setlocal DisableDelayedExpansion','set "base=%~dp0.."',
+    'set /p "slot="<"%base%\\active" || exit /b 1',
+    'set "CLOSECHAT_ROOT=%base%\\instance"',
+    '"%base%\\versions\\%slot%\\runtime\\node.exe" "%base%\\versions\\%slot%\\packages\\api-server\\dist\\cli.js" %*',
+    'exit /b %errorlevel%','',
+  ].join('\r\n');
+  return [
+    '#!/bin/sh','set -eu','base=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)',
+    'slot=$(cat "$base/active")','export CLOSECHAT_ROOT="$base/instance"',
+    'exec "$base/versions/$slot/runtime/node" "$base/versions/$slot/'+cli+'" "$@"','',
+  ].join('\n');
+}
+
+function setActive(base:string,slot:string) {
+  const path=join(base,'active');
+  const stage=path+'.'+randomUUID();
+  writeFileSync(stage,slot+'\n',{mode:0o600,flag:'wx'});
+  renameSync(stage,path);
+}
+
+function activeSlot(base:string) {
+  const slot = readFileSync(join(base,'active'),'utf8').trim();
+  if (!/^[a-zA-Z0-9-]+$/.test(slot)) stop('安装登记无效，请核对 active 文件。');
+  return slot;
+}
+
+const aliases = ['closechat','clct'] as const;
+const executable = (name:string)=>name+(windows?'.cmd':'');
+
+export function commandPaths(base:string) {
+  const bin=join(base,'bin');
+  const dirs=(process.env.PATH??'').split(delimiter).filter(dir=>isAbsolute(dir));
+  return aliases.map(name=>{
+    const file=join(bin,executable(name));
+    const names=windows ? ['.com','.exe','.bat','.cmd','.ps1'].map(ext=>name+ext) : [name];
+    const found=dirs.flatMap(dir=>names.map(item=>join(dir,item))).find(existsSync);
+    const same=windows ? found?.toLowerCase()===file.toLowerCase() : found===file;
+    let intact=false;
+    try { intact=lstatSync(file).isFile() && readFileSync(file,'utf8')===launcher(); } catch { /* Unavailable launcher. */ }
+    return {name,file,found:found??null,intact,same};
+  });
+}
+
+function verifyCommands(base:string,build:BuildInfo) {
+  for (const entry of commandPaths(base)) {
+    if (!entry.intact) stop('请核对安装命令  '+entry.file);
+    const result=spawnSync(windows?'cmd.exe':entry.file,
+      windows?['/d','/c',executable(entry.name)+' --version --json']:['--version','--json'],
+      {cwd:join(base,'bin'),windowsHide:true,encoding:'utf8',timeout:30000});
+    if (result.status!==0 || JSON.parse(result.stdout).display!==build.display)
+      stop('命令验证失败，请检查安装目录和运行环境  '+entry.file);
+  }
+}
+
+export function profilePath(content:string,bin:string,remove:boolean) {
+  const value="export PATH='"+bin.replaceAll("'","'\\''")+"'"+':"$PATH"';
+  const block='# CloseChat PATH\n'+value+'\n# End CloseChat PATH\n';
+  if (remove) return content.replace(block,'');
+  if (content.split(/\r?\n/).includes(value)) return content;
+  return content+(content && !content.endsWith('\n')?'\n':'')+block;
+}
+
+export function registerPath(base:string,remove=false) {
+  const bin=join(base,'bin');
+  const marker=join(base,'path-registration.json');
+  const previous=existsSync(marker)?JSON.parse(readFileSync(marker,'utf8')):undefined;
+  if (remove && !previous) return '没有由安装器添加的 PATH 记录。';
+  if (windows) {
+    const result=spawnSync(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+      ['-NoProfile','-NonInteractive','-Command',[
+        "$ErrorActionPreference='Stop'",
+        "$path=[Environment]::GetEnvironmentVariable('Path','User')",
+        "$items=@($path -split ';')",
+        remove ?
+          "$list=[Collections.Generic.List[string]]::new([string[]]$items); if ($list.Remove($env:CLCT_BIN)) { [Environment]::SetEnvironmentVariable('Path',($list -join ';'),'User') }" :
+          "if ($items -notcontains $env:CLCT_BIN) { [Environment]::SetEnvironmentVariable('Path',($env:CLCT_BIN+';'+$path),'User'); 'added' }",
+      ].join(';')],{encoding:'utf8',windowsHide:true,env:{...process.env,CLCT_BIN:bin}});
+    if (result.status!==0) stop('无法更新当前用户 PATH。命令位于 '+bin);
+    if (!remove && result.stdout.trim()==='added') writeFileSync(marker,'{}\n',{mode:0o600});
+  } else {
+    const profiles=['.zprofile','.bash_profile','.bash_login','.profile'];
+    const name=previous?.profile ?? (process.env.SHELL?.endsWith('/zsh')?'.zprofile':
+      profiles.slice(1).find(file=>existsSync(join(homedir(),file)))??'.profile');
+    if (!profiles.includes(name)) stop('请核对终端登录文件。');
+    const profile=join(homedir(),name);
+    if (existsSync(profile) && !lstatSync(profile).isFile()) stop('登录文件不是普通文件，命令位于 '+bin);
+    const content=existsSync(profile)?readFileSync(profile,'utf8'):'';
+    const changed=profilePath(content,bin,remove);
+    if (content!==changed) {
+      if (remove) writeFileSync(profile,changed);
+      else {
+        appendFileSync(profile,changed.slice(content.length),{mode:0o600});
+        writeFileSync(marker,JSON.stringify({profile:name})+'\n',{mode:0o600});
+      }
+    } else if (remove && content.includes(bin)) stop('登录文件中的 PATH 已改动，请先核对 '+profile);
+  }
+  if (remove) unlinkSync(marker);
+  return remove?'已移除当前用户的命令路径，重新登录后生效。':'重新登录后可使用 closechat 和 clct。命令目录  '+bin;
+}
+
+
+// A channel only reports available versions. An installer carries its own
+// pinned archive digest and never executes a URL supplied by the channel.
+export function releaseNotice(data:string,current:string,publicKey?:string) {
+  const {manifest,signature}=JSON.parse(data);
+  if (publicKey!==undefined) {
+    const key=createPublicKey(publicKey);
+    if (key.asymmetricKeyType!=='ed25519' || typeof signature!=='string' ||
+        !verify(null,Buffer.from(JSON.stringify(manifest)),key,Buffer.from(signature,'base64')))
+      stop('版本清单验签失败，请核对发布公钥和镜像。');
+  }
+  if (manifest?.channel!=='stable' || typeof manifest.version!=='string' || !isReleaseVersion(manifest.version) ||
+      manifest.version.includes('-')) stop('更新源没有提供有效的稳定版清单。');
+  const artifact=manifest.artifacts?.[platform];
+  const latest=manifest.version;
+  const file='closechat-'+latest+'-'+platform+(windows?'.zip':'.tar.gz');
+  if (artifact?.file!==file || !Number.isSafeInteger(artifact.bytes) || artifact.bytes<1 ||
+      typeof artifact.sha256!=='string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) stop('请检查更新源上的平台归档信息。');
+  const order=compareReleases(latest,current);
+  return {current,latest,platform,file,bytes:artifact.bytes as number,sha256:artifact.sha256 as string,
+    verified:publicKey!==undefined,state:order>0?'newer':order===0?'current':'ahead'};
+}
+
+export async function checkRelease(program:string,current:string,mirror?:string,key?:string) {
+  const record=join(program,'.clct-mirror');
+  const source=mirror ?? process.env.CLCT_MIRROR ?? (existsSync(record)?readFileSync(record,'utf8').trim():'');
+  if (!source) stop('尚未指定更新源。请用 version --check --mirror <HTTPS 镜像根地址>。',4);
+  if (!/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?(\/[a-zA-Z0-9._~/-]*)?$/.test(source) || !URL.canParse(source))
+    stop('请使用不含凭据和查询参数的 HTTPS 镜像根地址。',4);
+  const url=source.replace(/\/+$/,'')+'/channel/stable.json';
+  const pinned=key ?? process.env.CLCT_CHANNEL_PUBLIC_KEY;
+  let pem:string|undefined;
+  if (pinned!==undefined) {
+    try { pem=readFileSync(pinned,'utf8'); }
+    catch { stop('无法读取指定的发布公钥文件。',4); }
+  }
+  let text='';
+  try {
+    const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(8000)});
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      stop('更新源返回 HTTP '+response.status+'，当前版本 '+current+'。');
+    }
+    const chunks:Buffer[]=[];
+    let size=0;
+    const reader=response.body.getReader();
+    for (;;) {
+      const chunk=await reader.read();
+      if (chunk.done) break;
+      size+=chunk.value.byteLength;
+      if (size>65536) {
+        await reader.cancel();
+        stop('版本清单超过 64 KiB。');
+      }
+      chunks.push(Buffer.from(chunk.value));
+    }
+    text=Buffer.concat(chunks).toString('utf8');
+  } catch (error) {
+    if ((error as {exit?:number}).exit) throw error;
+    stop('无法访问更新源，请检查 HTTPS 地址和网络。当前版本 '+current+'。');
+  }
+  try { return {...releaseNotice(text,current,pem),source:url}; }
+  catch (error) {
+    if ((error as {exit?:number}).exit) throw error;
+    stop('无法验证版本清单，请核对格式及发布公钥。');
+  }
+}
+
+interface Install extends Omit<Setup,'root'> {
+  prefix:string|undefined;
+  upgrade:boolean;
+  repair:boolean;
+  portable:boolean;
+  build:BuildInfo;
+}
+
+export async function install({program,prefix,packaged,upgrade,repair,portable,dry,json,build}:Install) {
+  const base = resolve(prefix || join(homedir(),'.closechat'));
+  if (portable && !prefix) stop('独立安装请使用 --prefix 指定独立目录。',4);
+  if (prefix && !isAbsolute(prefix) || /[\r\n%]/.test(base)) stop('请为 --prefix 指定绝对路径。',4);
+  const root = join(base,'instance');
+  const current = existsSync(join(base,'active'));
+  if (base===dirname(base) || (windows && /[;!]/.test(base)) || !windows && base.includes(':'))
+    stop('请选择独立安装目录，避免 PATH 分隔符和磁盘根目录。',4);
+  const system = systemInfo(program);
+  if (upgrade && repair) stop('请单独选择 --upgrade 或 --repair。',4);
+  const oldSlot=current ? activeSlot(base) : undefined;
+  const oldProgram=oldSlot ? join(base,'versions',oldSlot) : undefined;
+  const oldBuild=oldProgram ? JSON.parse(readFileSync(join(oldProgram,'package.json'),'utf8')).clctBuild as BuildInfo : undefined;
+  const archiveDigest=process.env.CLCT_ARCHIVE_SHA256;
+  if (archiveDigest && !/^[a-f0-9]{64}$/.test(archiveDigest)) stop('无效的安装包摘要。',4);
+  const mirror=process.env.CLCT_MIRROR;
+  if (mirror && (!/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?(\/[a-zA-Z0-9._~/-]*)?$/.test(mirror) || !URL.canParse(mirror)))
+    stop('请使用不含凭据和查询参数的 HTTPS 镜像根地址。',4);
+  if (current && (!oldBuild || !isReleaseVersion(oldBuild.version))) stop('无法识别已安装版本，请核对安装目录。');
+  const order=oldBuild ? compareReleases(build.version,oldBuild.version) : 0;
+  const same=!!oldBuild && oldBuild.display===build.display && oldBuild.commit===build.commit;
+  const action=repair?'repair':!current?'install':same?'unchanged':order>0?'upgrade':order<0?'older':'different';
+  const plan = {...system,version:build.display,base,root,upgrade,repair,portable,action,installed:oldBuild?.display};
+  const lines = ['CloseChat  '+build.display,platform+'  '+process.arch,system.runtime,'程序目录  '+base,'实例目录  '+root,
+    ...(oldBuild?['原版本    '+oldBuild.display]:[]),
+    portable?'仅在安装目录创建命令':'命令目录  '+join(base,'bin')];
+  if (dry) { console.log(json?JSON.stringify(plan):[...lines,'操作      '+action].join('\n')); return; }
+  if (!packaged || JSON.parse(readFileSync(join(program,'package.json'),'utf8')).clctPlatform!==platform)
+    stop('请在对应平台解压的发布包中运行安装命令。');
+  if (!portable && process.getuid?.()===0) stop('请使用普通服务账户安装。系统服务不应长期以 root 运行。');
+  if (existsSync(join(base,'install.lock'))) stop('安装目录已锁定，请核对上一次安装是否结束。');
+  if (current) {
+    verifyFiles(root);
+    if (order<0) stop('已安装更高版本 '+oldBuild!.version+'。需要恢复旧程序时请核对备份后使用 rollback。');
+    if (repair && !same) stop('修复仅接受当前构建的发行包，请核对版本和提交。');
+    if (!order && !same) stop('版本号相同但构建来源不同，请核对发布记录。');
+    const digestFile=join(oldProgram!,'.clct-archive-sha256');
+    if (same && archiveDigest && existsSync(digestFile) && readFileSync(digestFile,'utf8').trim()!==archiveDigest)
+      stop('同一构建的归档摘要不同，请核对发布来源。');
+    if (same && !repair) {
+      verifyCommands(base,build);
+      console.log(json?JSON.stringify(plan):'已安装 '+build.display+'，服务和配置保持不变。需要修复时请用同一安装脚本的修复选项。');
+      return;
+    }
+    if (!repair && !upgrade)
+      stop('当前 '+oldBuild!.version+'，目标 '+build.version+'。备份并停服后用安装脚本的 --upgrade 或 -Upgrade 继续。');
+    await stopped(root);
+  } else if (upgrade || repair || existsSync(root) || existsSync(join(base,'bin')) || existsSync(join(base,'versions'))) {
+    stop('安装目录与操作不匹配。请核对原实例或选择空目录。');
+  }
+  if (upgrade && (!process.stdin.isTTY || !process.stderr.isTTY || json)) stop('升级需要在终端确认原实例已停服。',2);
+  if (!portable || upgrade) {
+    log(lines.join('\n'));
+    const input=question();
+    try {
+      const prompt=repair?'已备份并停止两项服务，重新安装当前程序？y/n':upgrade?'已备份并停止两项服务，继续升级？y/n':'继续安装并登记当前用户 PATH？y/n';
+      const answer=await input.ask(prompt,current?'n':'y',answer=>/^[yn]$/i.test(answer));
+      if (!/^[yY]$/.test(answer.trim() || (current?'n':'y'))) stop('已取消。',130);
+    } finally { input.close(); }
+  }
+  mkdirSync(base,{recursive:true,mode:0o700});
+  const lock = join(base,'install.lock');
+  writeFileSync(lock,String(process.pid),{mode:0o600,flag:'wx'});
+  try {
+    if (existsSync(join(base,'active'))!==current || current && activeSlot(base)!==oldSlot) stop('安装状态已变化，请重新核对实例。');
+    progress('准备独立版本目录');
+    const slot = randomUUID();
+    const target = join(base,'versions',slot);
+    mkdirSync(target,{recursive:true,mode:0o700});
+    const instance=current ? root : join(base,'instance-'+slot);
+    const index = JSON.parse(readFileSync(join(program,'release-files.json'),'utf8')) as Record<string,string>;
+    for (const [entry,expected] of Object.entries(index)) {
+      const parts = entry.split('/');
+      if (parts.some(part=>!part || /[\\:]/.test(part) || ['.','..','.local','.env','node_modules'].includes(part)))
+        stop('发布清单无效。');
+      const source=join(program,...parts);
+      const dest=join(target,...parts);
+      if (!lstatSync(source).isFile() || createHash('sha256').update(readFileSync(source)).digest('hex')!==expected)
+        stop('文件与发布清单不一致，请重新下载归档  '+entry);
+      mkdirSync(dirname(dest),{recursive:true,mode:0o700});
+      copyFileSync(source,dest);
+    }
+    copyFileSync(join(program,'release-files.json'),join(target,'release-files.json'));
+    // cmd.exe searches the working directory before PATH. Keep the service runtime
+    // out of pnpm's working directory, including on subsequent repairs.
+    const runtime = join(target,'runtime');
+    const node = join(runtime,windows?'node.exe':'node');
+    const run = (files:string[]) => {
+      const result=spawnSync(existsSync(node)?node:process.execPath,files,{cwd:target,env:{...process.env,CLOSECHAT_ROOT:instance},
+        encoding:'utf8',windowsHide:true,timeout:300000});
+      if (result.status!==0) {
+        const reason=files[0]===cli?'核对实例配置、权限及数据库结构':'检查网络和依赖源，或指定 --registry';
+        stop('准备失败，未切换版本。'+reason+'。候选目录  '+target);
+      }
+    };
+    progress('发行文件校验通过，共 '+Object.keys(index).length+' 个文件','ok');
+    progress('按锁文件安装生产依赖');
+    run(['packages/api-server/dist/release-runtime.mjs']);
+    run(['packages/api-server/dist/release-runtime.mjs','--check']);
+    progress('依赖检查通过，核验运行环境和配置','ok');
+    mkdirSync(runtime,{mode:0o700});
+    copyFileSync(process.execPath,node);
+    for (const path of [join(dirname(process.execPath),'LICENSE'),join(dirname(process.execPath),'../LICENSE')]) {
+      if (existsSync(path) && readFileSync(path,'utf8').includes('Node.js')) {
+        copyFileSync(path,join(runtime,'LICENSE'));
+        break;
+      }
+    }
+    checkNativeModules(node,target);
+    writeFileSync(join(target,'.clct-native'),build.display+'\n',{mode:0o600});
+    if (archiveDigest) writeFileSync(join(target,'.clct-archive-sha256'),archiveDigest+'\n',{mode:0o600});
+    const oldMirror=oldProgram && join(oldProgram,'.clct-mirror');
+    if (mirror) writeFileSync(join(target,'.clct-mirror'),mirror+'\n',{mode:0o600});
+    else if (oldMirror && existsSync(oldMirror)) copyFileSync(oldMirror,join(target,'.clct-mirror'));
+    if (!current) run([cli,'init']);
+    else if (upgrade) {
+      run([cli,'config','validate']);
+      run([cli,'db','check']);
+    }
+    verifyFiles(instance);
+    progress('配置与密钥检查通过，登记版本和命令','ok');
+    const bin=join(base,current?'bin':'bin-'+slot);
+    mkdirSync(bin,{recursive:true,mode:0o700});
+    for (const name of aliases) {
+      const file=join(bin,executable(name));
+      if (!existsSync(file)) writeFileSync(file,launcher(),{mode:0o755,flag:'wx'});
+      else if (readFileSync(file,'utf8')!==launcher()) stop('命令文件有本地改动，请先核对 '+file);
+    }
+    if (current) {
+      await stopped(root);
+      if (activeSlot(base)!==oldSlot) stop('安装状态已变化，请重新核对实例。');
+      if (upgrade) writeFileSync(join(base,'previous'),oldSlot+'\n',{mode:0o600});
+    } else {
+      renameSync(instance,root);
+      try { renameSync(bin,join(base,'bin')); }
+      catch (error) { renameSync(root,instance); throw error; }
+    }
+    setActive(base,slot);
+    try { verifyCommands(base,build); }
+    catch (error) {
+      if (oldSlot) setActive(base,oldSlot);
+      throw error;
+    }
+    if (!portable && (!current || repair && existsSync(join(base,'path-registration.json')))) log(registerPath(base));
+    if (json) console.log(JSON.stringify(plan));
+    else panel('CloseChat  程序已安装',['版本        '+build.display,'程序目录    '+target,'实例目录    '+root,
+      '命令        '+join(base,'bin',windows?'clct.cmd':'clct'),'服务管理    '+manager+'（未变更）']);
+    if (!current && !portable) {
+      const result=spawnSync(node,[cli,'setup'],{cwd:target,stdio:'inherit',env:{...process.env,CLOSECHAT_ROOT:root},windowsHide:true});
+      if (result.status!==0) stop('程序已安装。可用 clct setup 继续。',result.signal==='SIGINT'?130:1);
+    }
+    else if (!json) log(current?'请按原方式启动服务，运行 closechat health 复查。':'运行 bin 目录下的 clct setup 继续配置。');
+  } finally { unlinkSync(lock); }
+}
+
+async function stopped(root:string) {
+  const table=windows?localListeners():[];
+  if (!table) stop('无法读取 Windows 监听表，请核对系统网络工具后再试。');
+  const env=parseEnv(readFileSync(join(root,'.env'),'utf8'));
+  for (const role of ['chat','admin'] as const) {
+    const {host,port}=readListenerConfig(role,env.NODE_ENV==='development',env);
+    if (table.some(row=>row.port===port) || !await available(port,host)) stop('无法确认服务已停止。请先检查 '+hostForUrl(host)+':'+port);
+  }
+}
+
+export function requireNative(program:string,root:string) {
+  const base=dirname(root);
+  if (!existsSync(join(program,'.clct-native')) || !existsSync(join(base,'active')) ||
+      root!==join(base,'instance') || program!==join(base,'versions',activeSlot(base)))
+    stop('仅管理由 clct install 注册的实例。手动部署请使用 clct run。');
+  return base;
+}
+
+export async function manage(command:string,program:string,root:string) {
+  const base=requireNative(program,root);
+  if (command==='rollback') {
+    const previous=readFileSync(join(base,'previous'),'utf8').trim();
+    if (existsSync(join(base,'install.lock'))) stop('安装尚未结束。');
+    if (!/^[\w-]+$/.test(previous) || !existsSync(join(base,'versions',previous,cli))) stop('没有可恢复的旧程序。');
+    await stopped(root);
+    const lock=join(base,'install.lock');
+    writeFileSync(lock,String(process.pid),{mode:0o600,flag:'wx'});
+    try {
+      const target=join(base,'versions',previous);
+      const node=join(target,'runtime',windows?'node.exe':'node');
+      for (const args of [['deps','check'],['config','validate'],['db','check']]) {
+        const result=spawnSync(node,[join(target,cli),...args],{cwd:target,env:{...process.env,CLOSECHAT_ROOT:root},timeout:120000});
+        if (result.status!==0) stop('旧版本检查失败。请核对依赖、配置和数据库兼容性。');
+      }
+      setActive(base,previous);
+    } finally { unlinkSync(lock); }
+    log('已切回旧程序，数据库和配置未回退。请确认兼容性后启动。');
+    return false;
+  }
+  return registerServices(base,command==='service remove');
+}

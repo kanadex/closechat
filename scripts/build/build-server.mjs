@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // Only the runtime package's own dependencies stay external: they are installed on the
-// target machine and resolved from packages/api-server/node_modules. Dependencies of the
+// target machine and resolved from the deployed workspace. Dependencies of the
 // inlined workspace packages (for example ws and zod) are bundled here, because the
 // deployment manifest lists them nowhere.
 const bundled = new Set(['@closechat/shared', '@closechat/ws-server', '@closechat/frontend']);
@@ -21,6 +21,7 @@ const external = Object.keys(JSON.parse(readFileSync(join(root, 'packages', 'api
   .filter(name => !bundled.has(name));
 
 const entries = {
+  cli: 'packages/api-server/src/operations/cli.ts',
   server: 'packages/api-server/src/server.ts',
   'plugin-worker': 'packages/api-server/src/plugins/command-worker.ts',
   'admin-server': 'packages/api-server/src/admin/admin-server.ts',
@@ -47,7 +48,7 @@ const { metafile, outputFiles } = await build({
   target: 'node22',
   sourcemap: true,
   logLevel: 'info',
-  external,
+  external: external.filter(name=>name !== 'ipaddr.js'),
   // The bundles run from dist inside their own package, so import.meta.url resolves the
   // workspace root exactly as it does from src.
   // Bundled CommonJS dependencies still call require() for built-ins such as events.
@@ -73,6 +74,8 @@ for (const [output, metadata] of Object.entries(metafile.outputs)) {
     runtimeImports.set(mode + ':' + item.path, [mode, item.path]);
   }
   const inputs = Object.keys(metadata.inputs);
+  const operations = inputs.some(file => file.startsWith('packages/api-server/src/operations/'));
+  if (operations !== (metadata.entryPoint === entries.cli)) throw Error('unexpected operations dependency: ' + output);
   const chatPlugins = inputs.includes('packages/api-server/src/plugins/host.ts');
   if (chatPlugins !== (metadata.entryPoint === entries.server)) throw new Error('unexpected chat plugin host dependency: ' + output);
   if (inputs.some(input => input.startsWith('plugins/'))) throw new Error('plugin source in host: ' + output);
