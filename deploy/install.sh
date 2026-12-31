@@ -152,11 +152,13 @@ manager=''
 pinned='@PNPM@'
 if command -v node >/dev/null && node -e '@CHECK@' >/dev/null 2>&1; then
   supported=1
-  if ((!download_only)) && command -v pnpm >/dev/null && [[ "$(COREPACK_ENABLE_NETWORK=0 pnpm --version 2>/dev/null || true)" == "${pinned#pnpm@}" ]]; then
+fi
+if ((supported && !download_only)); then
+  if command -v pnpm >/dev/null && [[ "$(COREPACK_ENABLE_NETWORK=0 pnpm --version 2>/dev/null || true)" == "${pinned#pnpm@}" ]]; then
     manager="$pinned"
     ready=1
   elif ((!no_auto)) && command -v npx >/dev/null; then
-    manager="$pinned（必要时通过 npx 获取）"
+    manager="${pinned}（必要时通过 npx 获取）"
     ready=1
   fi
 fi

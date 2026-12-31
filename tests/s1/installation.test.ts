@@ -360,11 +360,29 @@ test('the installation host serves the checked release bytes and the stable entr
       assert.ok(entry.includes(base+'/v'+manifest.version+'/install.ps1'));
       assert.ok(entry.includes(checksum(source)));
     }
+    if (ext==='sh') {
+      // Older shells can treat the first byte of adjacent UTF-8 text as part of the variable name.
+      const ambiguous=script.match(/\$[a-zA-Z_][a-zA-Z_0-9]*[^\x00-\x7f]/u);
+      assert.equal(ambiguous?.[0],undefined,'Brace shell variables immediately before non-ASCII text');
+    }
     if (ext==='sh' && process.platform!=='win32') {
-      const pipe=(input:string)=>spawnSync('bash',['-s','--','--dry-run'],{input,env:{...env,HOME:cwd,CLCT_MIRROR:''},encoding:'utf8'});
+      const pipe=(input:string,...options:string[])=>spawnSync('bash',['-s','--','--dry-run',...options],{
+        input,env:{...env,HOME:cwd,CLCT_MIRROR:''},encoding:'utf8',
+      });
       const result=pipe(script);
       assert.equal(result.status,0,result.stderr);
       assert.ok(result.stderr.includes(base+'/v'+manifest.version+'/'));
+      const npx=pipe('pnpm() { return 1; }\nnpx() { return 1; }\n'+script);
+      assert.equal(npx.status,0,npx.stderr);
+      assert.ok(npx.stderr.includes(manifest.packageManager+'（必要时通过 npx 获取）'),npx.stderr);
+      const download=pipe([
+        'command() {',
+        '  case "$*" in "-v pnpm"|"-v npx") echo "Unexpected probe: $*" >&2; exit 1 ;; esac',
+        '  builtin command "$@"',
+        '}',
+        script,
+      ].join('\n'),'--download-only');
+      assert.equal(download.status,0,download.stderr);
       const partial=pipe(script.slice(0,script.indexOf('preflight()')));
       assert.notEqual(partial.status,0);
       assert.ok(!partial.stderr.includes(base));
