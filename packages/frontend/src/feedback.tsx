@@ -42,6 +42,34 @@ export function useAppToast(): ToastValue {
   return value;
 }
 
+export function useCopyText() {
+  const toast = useAppToast();
+  return async (value:string,label:string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // A LAN HTTP page may have no Clipboard API. Keep the caller's keyboard focus.
+      const previous = document.activeElement;
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      try {
+        area.select();
+        if (!document.execCommand('copy')) throw new Error();
+      } catch {
+        toast.notify('error','复制失败','浏览器未授予剪贴板权限，请选中文本后手动复制。');
+        return;
+      } finally {
+        area.remove();
+        if (previous instanceof HTMLElement) previous.focus({preventScroll:true});
+      }
+    }
+    toast.success('已复制'+label);
+  };
+}
+
 export function BlockingErrorDialog({ open, title, message, actionLabel = '知道了', onClose, onAction }: {
   open: boolean; title: string; message: string; actionLabel?: string; onClose: () => void; onAction?: () => void;
 }) {

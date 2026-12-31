@@ -131,10 +131,21 @@ export const adminApi = {
   pluginLogs: () => call<{ready:boolean;events:import('@closechat/shared/plugins').PluginLog[]}>(ADMIN_EP.pluginLogs,{cache:'no-store'}),
   changePlugin: (change: import('@closechat/shared/plugins').Change, reviewed_digest?:string) =>
     post<import('@closechat/shared/plugins').Registry>(ADMIN_EP.plugins,{change,reviewed_digest}),
-  bootstrapState: () => call<{ initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number; setup?:boolean }>(ADMIN_EP.bootstrapState),
+  bootstrapState: (signal?:AbortSignal) =>
+    call<{ initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number; setup?:boolean }>(
+      ADMIN_EP.bootstrapState,signal?{signal,cache:'no-store'}:{}),
   setupFields: (key:string) => post<import('@closechat/shared/admin').InstallationFields>(ADMIN_EP.setup,{key}),
   setupPreview: (key:string,draft:ConfigDraft) => post<ConfigPlan>(ADMIN_EP.setup,{key,draft}),
-  setupApply: (key:string,draft:ConfigDraft,target:string) => post<{saved:boolean}>(ADMIN_EP.setup,{key,draft,target}),
+  setupTest: (key:string,draft:ConfigDraft) => post<ConfigTest>(ADMIN_EP.setup,{key,draft,action:'test'}),
+  setupDocument: (key:string,draft:ConfigDraft) =>
+    post<{document:string}>(ADMIN_EP.setup,{key,draft,action:'document'}),
+  setupEdit: (key:string,draft:ConfigDraft,text:string) =>
+    post<{changes:ConfigDraft['changes']}>(ADMIN_EP.setup,{key,draft,action:'document',text}),
+  setupPlan: (key:string,draft:ConfigDraft,target:string) =>
+    post<import('@closechat/shared/admin').InstallationPlan>(ADMIN_EP.setup,{key,draft,target,action:'plan'}),
+  setupApply: (key:string,draft:ConfigDraft,target:string,digest?:string,startServices=false) =>
+    post<{saved:boolean}>(ADMIN_EP.setup,{key,draft,target,...(digest && {action:'sync',digest,confirm:true,startServices})}),
+  setupSkip: (key:string) => post<{saved:false}>(ADMIN_EP.setup,{key,action:'skip',confirm:true}),
   bootstrap: (input: { token: string; username: string; password: string; mfa_secret: string; mfa_code: string }) =>
     post<{ account_id: string; username: string; otpauth: string }>(ADMIN_EP.bootstrapRedeem, input),
   login: (input: { username: string; password: string; totp?: string }) =>

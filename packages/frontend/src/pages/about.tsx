@@ -16,7 +16,7 @@ import avatarXfy from '../assets/developers/xfy2412.jpg';
 import avatarDddd from '../assets/developers/ddddqe2.png';
 import avatarKanadex from '../assets/developers/kanadex.jpg';
 import { PageHeader, SettingsGroup, SettingRow, SettingsBody, useSettingsStyles } from '../ui.tsx';
-import { useAppToast } from '../feedback.tsx';
+import { useCopyText } from '../feedback.tsx';
 
 const useStyles = makeStyles({
   page: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: tokens.colorNeutralBackground1 },
@@ -259,27 +259,7 @@ function Logo3D() {
 
 export function AboutPage({admin,socket}:{admin?:AdminReports;socket?:SocketSnapshot}) {
   const styles = useStyles();
-  const toast = useAppToast();
-  const copy = (value:string,label:string) => {
-    void (async () => {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-        await navigator.clipboard.writeText(value);
-        toast.success('已复制'+label);
-      } catch {
-        const area = document.createElement('textarea');
-        area.value = value;
-        area.style.position = 'fixed';
-        area.style.opacity = '0';
-        document.body.appendChild(area);
-        area.select();
-        const copied = document.execCommand('copy');
-        area.remove();
-        if (copied) toast.success('已复制'+label);
-        else toast.error('复制失败', '浏览器未授予剪贴板权限');
-      }
-    })();
-  };
+  const copy = useCopyText();
   const group = useSettingsStyles();
   const copyAction = (value:string, label:string) =>
     <Tooltip relationship="label" content={'复制'+label}>

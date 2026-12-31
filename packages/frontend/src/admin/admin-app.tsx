@@ -20,7 +20,9 @@ import { DatabaseRegular, InfoRegular, ShieldLockRegular, BoardRegular, DataTren
 import { PageTransition, RouteProgress } from '../motion.tsx';
 import { AdminError, adminApi } from './admin-api.ts';
 import { generateSecret, totpFailureMessage } from './totp.ts';
+import { secureCryptoAvailable } from '../platform-crypto.ts';
 import { ServerClock, TotpSetup } from './totp-setup.tsx';
+import { CopyBlock, EnrollmentCommands } from './setup-guide.tsx';
 import { PageHeader, SettingsBody, AuthLayout, ThemeToggle, CredentialInput, FormError } from '../ui.tsx';
 import { PluginDatabasePage, DatabasePage, useDatabasePlan } from './plugin-storage.tsx';
 import { useActionToken } from './reauth.tsx';
@@ -49,6 +51,8 @@ const NAV_ITEMS: AdminNavItem[] = [
 type Phase = 'loading' | 'setup' | 'bootstrap' | 'login' | 'console';
 
 interface BootstrapState { initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number }
+
+const enrollmentHelp='请从管理面板的 HTTPS 入口绑定验证器。尚未配置域名时，可在服务器本机打开回环地址，或通过 SSH 转发管理端口。';
 
 export function AdminApp() {
   const [phase, setPhase] = useState<Phase>('loading');
@@ -114,6 +118,9 @@ export function AdminApp() {
     }
     if (phase === 'setup') return <InstallationPage/>;
     if (phase === 'bootstrap') {
+      if (!secureCryptoAvailable()) return <AuthLayout title="绑定验证器需要安全连接" subtitle={enrollmentHelp}>
+        <EnrollmentCommands/>
+      </AuthLayout>;
       return <BootstrapPage state={state} onDone={() => { setPhase('login'); setProblem(''); }} />;
     }
     if (phase === 'login' || !actor) {
@@ -167,7 +174,7 @@ function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const next: Record<string, string> = {};
-    if (form.token.trim().length < 20) next.token = '请粘贴启动日志或 .local/admin-bootstrap.txt 中的令牌';
+    if (form.token.trim().length < 20) next.token = '请粘贴管理服务启动后签发的一次性令牌';
     if (!normalizeUsername(form.username)) next.username = `用户名需 ${usernameRules.min}–${usernameRules.max} 位，字母和数字之间可用单个连字符分隔`;
     const issues = adminPasswordIssues(form.password);
     if (issues.includes('password_too_short')) next.password = '口令至少 16 位';
@@ -201,12 +208,18 @@ function BootstrapPage({ state, onDone }: { state: BootstrapState | null; onDone
 
   return (
     <AuthLayout
-      title="初始化管理端"
-      subtitle={state?.bootstrapAvailable ? '请准备好初始化令牌和验证器。' : '尚未生成初始化令牌，请查看管理进程启动日志或 .local/admin-bootstrap.txt'}
+      title="创建根管理员"
+      subtitle={state?.bootstrapAvailable
+        ? '用安装账号在服务器上获取初始化令牌。'
+        : '当前没有有效令牌。请在服务器上检查服务状态。尚未创建根管理员时，重启管理服务可重新签发令牌。'}
       footer={<Button appearance="secondary" onClick={() => void window.location.reload()}>重新检查状态</Button>}
     >
       <form onSubmit={submit} noValidate>
-        <Field label="一次性初始化令牌" required validationState={errors.token ? 'error' : 'none'} validationMessage={errors.token ?? null}>
+        {state?.bootstrapAvailable
+          ? <CopyBlock label="获取令牌命令" value="clct admin token"/>
+          : <CopyBlock label="状态查询命令" value="clct status"/>}
+        <Field label="一次性初始化令牌" required validationState={errors.token ? 'error' : 'none'} validationMessage={errors.token ?? null}
+          hint="签发后 60 分钟内有效。配置密钥已失效。">
           <CredentialInput value={form.token} autoComplete="off" onChange={change('token')} />
         </Field>
         <Field label="根管理员用户名" required validationState={errors.username ? 'error' : 'none'} validationMessage={errors.username ?? null}>
@@ -254,7 +267,9 @@ function AdminLoginPage({ onSignedIn, initialProblem, serverTimeMs }: {
     } catch (error) {
       if (error instanceof AdminError && error.code === 'mfa_enrollment_required') {
         const data = error.data as { ticket?: string; server_time?: number } | null;
-        if (data?.ticket) {
+        if (!secureCryptoAvailable()) {
+          toast.notify('error','绑定验证器需要安全连接',enrollmentHelp);
+        } else if (data?.ticket) {
           setEnrollment({ ticket: data.ticket, serverTime: typeof data.server_time === 'number' ? data.server_time : Date.now() });
           setSecret(generateSecret());
         } else {
