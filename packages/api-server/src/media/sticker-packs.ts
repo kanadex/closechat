@@ -5,7 +5,7 @@ import { hkdfSync } from 'node:crypto';
 import { join } from 'node:path';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { MAX_STICKER_PACKS, type StickerLibrary, type StickerDirectory, type ImageAttachment } from '@closechat/shared/protocol';
-import { workspaceRoot } from '../config.ts';
+import { repositoryRoot } from '../local-paths.ts';
 import { loadPacks, readPackIndex, hash, packId } from './sticker-archive.ts';
 import { UploadError, fingerprint, sealVariant, openVariant, keyFor, type Descriptor, type Variant } from './images.ts';
 import type { MediaStorage } from './storage.ts';
@@ -61,7 +61,7 @@ export class StickerPacks {
   private readonly key: Buffer;
   ready = true;
 
-  constructor(pool: Pool, storage: MediaStorage, key: Buffer, directory = join(workspaceRoot, 'stickers/dist')) {
+  constructor(pool: Pool, storage: MediaStorage, key: Buffer, directory = join(repositoryRoot, 'stickers/dist')) {
     this.directory = directory;
     this.pool = pool;
     this.storage = storage;

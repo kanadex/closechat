@@ -6,9 +6,9 @@ import type Koa from 'koa';
 import { SDK_VERSION, SentryReporter, publicEndpoint, type Policy, type Timing, type Stage, type HttpArea } from '@closechat/shared/sentry';
 import { readBuild } from '../../../scripts/build/revision.ts';
 
-export function readPolicies(root:string, development:boolean, local=true) {
+export function readPolicies(root:string, development:boolean, local=true, instance = root) {
   const config = JSON.parse(readFileSync(join(root,'sentry.json'),'utf8'));
-  const override = join(root,'.local','sentry.json');
+  const override = join(instance,'.local','sentry.json');
   const input = local && existsSync(override) ? {...config, ...JSON.parse(readFileSync(override,'utf8'))} : config;
   for (const key of ['enabled','errors','performance','sessions']) {
     if (typeof input[key] !== 'boolean') throw Error('sentry.json 字段无效 ' + key);
@@ -55,10 +55,10 @@ export class ServiceDiagnostics {
   private previous = 0;
   private readonly endpoint: string;
 
-  constructor(root:string, service:'chat'|'admin', development:boolean, endpoint:string) {
+  constructor(root:string, service:'chat'|'admin', development:boolean, endpoint:string, instance = root) {
     this.endpoint = endpoint;
     let config;
-    try { config = readPolicies(root,development); }
+    try { config = readPolicies(root,development,true,instance); }
     catch {
       console.warn('[Sentry] 遥测配置无效，请检查 sentry.json 和本机覆盖文件。');
       const disabled:Policy = {enabled:false,errors:false,performance:false,sessions:false,dsn:'',

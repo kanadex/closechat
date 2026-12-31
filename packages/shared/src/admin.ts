@@ -12,6 +12,7 @@ export const ADMIN_ACTION_TOKEN_HEADER = 'x-closechat-action-token';
 
 export const ADMIN_EP = {
   bootstrapState: ADMIN_API_BASE + '/bootstrap/state',
+  setup: ADMIN_API_BASE + '/bootstrap/setup',
   bootstrapRedeem: ADMIN_API_BASE + '/bootstrap/redeem',
   login: ADMIN_API_BASE + '/login',
   logout: ADMIN_API_BASE + '/logout',
@@ -449,6 +450,13 @@ export interface ConfigDraft {
   replacements?: Record<string,string>;
   document?: string;
   fill: boolean;
+}
+
+export interface InstallationFields {
+  sandbox: boolean;
+  revision: string;
+  fields: ConfigField[];
+  proposed: Record<string,string>;
 }
 export interface ConfigTrial { bytes:number; requests:number }
 export interface ConfigTest {

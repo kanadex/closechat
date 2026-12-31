@@ -31,7 +31,9 @@ test('classifies adapters by what another device can reach', () => {
 
 test('a wildcard IPv4 bind offers the LAN address and names the host-only ones', () => {
   const report = describeAddresses('0.0.0.0', 17880, '/', adapters);
-  assert.deepEqual(report.external, [{ url: 'http://192.168.1.25:17880/', adapter: 'WLAN 4' }]);
+  assert.deepEqual(report.external, [{
+    url: 'http://192.168.1.25:17880/', adapter: 'WLAN 4', address: '192.168.1.25', family: 'IPv4', global: false,
+  }]);
   assert.deepEqual(report.loopback.map(entry => entry.url), ['http://127.0.0.1:17880/']);
   assert.deepEqual(report.localOnly.map(entry => entry.address), ['172.28.64.1', '28.0.0.1']);
 });
@@ -64,12 +66,28 @@ test('a host-only bind is never reported as reachable from another device', () =
 
 test('the printed address is the one another device can open', () => {
   assert.equal(primaryUrl('0.0.0.0', 17880, '/', adapters), 'http://192.168.1.25:17880/');
-  assert.equal(primaryUrl('::', 17880, '/', adapters), 'http://192.168.1.25:17880/');
+  assert.equal(primaryUrl('::', 17880, '/', adapters), 'http://[2409:8a1a:3bcc:73f0::1]:17880/');
   assert.equal(primaryUrl('127.0.0.1', 17883, '/admin/', adapters), 'http://127.0.0.1:17883/admin/');
   const noLan = adapters.filter(adapter => classifyAdapter(adapter) !== 'lan');
   assert.equal(primaryUrl('0.0.0.0', 17880, '/', noLan), 'http://127.0.0.1:17880/');
   // 通配绑定必然在回环上应答，即使一块网卡都看不见。
   assert.equal(primaryUrl('0.0.0.0', 17880, '/', []), 'http://127.0.0.1:17880/');
+});
+
+test('wildcards prefer the selected family, ignore virtual or link-local IPs and fall back without changing the bind', () => {
+  const v4 = (address: string): Adapter => ({ name: 'eth0', address, family: 'IPv4', internal: false });
+  const v6 = (address: string): Adapter => ({ name: 'eth1', address, family: 'IPv6', internal: false });
+  const local = [v4('10.1.2.3'), v4('100.64.0.1'), v4('192.0.2.1'), v6('fe90::4')];
+  const ip4 = v4('45.1.2.3');
+  const ip6 = v6('2400::3');
+  const both = [...local, ip4, v6('fd01::5'), ip6];
+  assert.ok(describeAddresses('::', 8080, '/', local).external.every(item => !item.global && item.family === 'IPv4'));
+  assert.equal(primaryUrl('::', 8080, '/', both), 'http://[2400::3]:8080/');
+  assert.equal(primaryUrl('0.0.0.0', 8080, '/', both), 'http://45.1.2.3:8080/');
+  assert.equal(primaryUrl('10.1.2.3', 8080, '/', both), 'http://10.1.2.3:8080/');
+  assert.equal(primaryUrl('::', 8080, '/', local), 'http://10.1.2.3:8080/');
+  assert.equal(primaryUrl('::', 8080, '/', []), 'http://127.0.0.1:8080/');
+  assert.equal(primaryUrl('::1', 8080, '/', []), 'http://[::1]:8080/');
 });
 
 test('bind addresses must be literals and IPv6 is bracketed in a URL', () => {

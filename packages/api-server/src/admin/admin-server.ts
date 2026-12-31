@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
-import { bootstrapFile, secretsFile } from '../local-paths.ts';
+import { bootstrapFile, repositoryRoot } from '../local-paths.ts';
 import { createServer } from 'node:http';
 import { mysqlPool, resolveDatabaseTargets } from '../database.ts';
 import { EnvironmentCommand } from '../env-command.ts';
@@ -27,17 +27,77 @@ import { createAdmissionRedis, AdmissionLimiter } from '../rate-limit.ts';
 import { AdminStore } from './admin-store.ts';
 import { AuditStore } from './audit-store.ts';
 import { AdminService, serviceChecks } from './admin-service.ts';
-import { createAdminApp } from './admin-app.ts';
+import { createAdminApp, createInstallationApp } from './admin-app.ts';
+import { unlinkSync, watchFile, unwatchFile } from 'node:fs';
+import { parseEnv } from 'node:util';
+import { renderEnvExample } from '../config-schema.ts';
 import { readOriginList } from '../listener.ts';
 import { startDevPage } from '../dev-page.ts';
 import type { DevPage } from '../dev-page.ts';
-import { log } from '../log.ts';
-import { hostForUrl, readListenerConfig, readRequiredEnv } from '../listener.ts';
+import { entryLines, heading, log } from '../log.ts';
+import { originFor, readListenerConfig, readRequiredEnv } from '../listener.ts';
 
 import { ServiceDiagnostics } from '../sentry.ts';
 import { ADMIN_EP as endpoints } from '@closechat/shared/admin';
 
 let diagnostics: ServiceDiagnostics | undefined;
+
+async function setup() {
+  if (!process.send || !process.connected) throw Error('请在本机交互终端运行 clct setup');
+  const [, , ,host,port,chat,chatHost] = process.argv;
+  const defaults = parseEnv(renderEnvExample());
+  const proposed = {CLOSECHAT_HOST:chatHost??defaults.CLOSECHAT_HOST!,CLOSECHAT_ADMIN_HOST:host!,CLOSECHAT_ADMIN_PORT:port!,CLOSECHAT_HTTP_PORT:chat!};
+  const config = {...defaults,...proposed};
+  const admin = readListenerConfig('admin',false,config);
+  if (admin.port===readListenerConfig('chat',false,config).port) throw Error('两个端口不能相同');
+  const origin = originFor('127.0.0.1',admin.port);
+  const webRoot = join(repositoryRoot,'packages/frontend/dist-admin');
+  if (!existsSync(join(webRoot,'admin.html'))) throw Error('缺少管理页面，请核对发布包或运行 pnpm --filter @closechat/frontend run build:admin');
+  const key = randomBytes(32).toString('base64url');
+  const day = 24 * 60 * 60 * 1000;
+  const expires = Date.now() + 92 * day;
+  const adminPath = defaults.CLOSECHAT_ADMIN_PATH!;
+  const lease = join(workspaceRoot,'.local/setup.json');
+  const identity = JSON.stringify({pid:process.pid,port:admin.port,host:admin.host,chat:Number(chat),chatHost:proposed.CLOSECHAT_HOST,expires});
+  const registered = ()=>{
+    try { return readFileSync(lease,'utf8')===identity; } catch { return false; }
+  };
+  const app = createInstallationApp({root:workspaceRoot,webRoot,adminPath,origin,key,expires,proposed,
+    sandbox:existsSync(join(workspaceRoot,'.local/setup-ports.json')),
+    active:registered,saved:()=>close()});
+  const server = createServer({requestTimeout:30000,headersTimeout:15000},app.callback());
+  await once(server.listen(admin.port,'127.0.0.1'),'listening');
+  try {
+    mkdirSync(dirname(lease),{recursive:true,mode:0o700});
+    writeFileSync(lease,identity,{flag:'wx',mode:0o600});
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+  // A single timer for 92 days exceeds Node's signed 32-bit delay.
+  let timer:NodeJS.Timeout;
+  let closing=false;
+  function scheduleExpiry() {
+    const remaining=expires-Date.now();
+    if (remaining<=0) close();
+    else timer=setTimeout(scheduleExpiry,Math.min(day,remaining));
+  }
+  scheduleExpiry();
+  function close() {
+    if (closing) return;
+    closing=true;
+    clearTimeout(timer);
+    unwatchFile(lease);
+    if (registered()) unlinkSync(lease);
+    server.close();
+    server.closeAllConnections();
+  }
+  watchFile(lease,{interval:750},()=>{ if (!registered()) close(); });
+  process.once('SIGTERM',close);
+  process.once('SIGINT',close);
+  process.send!({pid:process.pid,url:origin+adminPath+'/',key,expires},(error:Error|null)=>{ if (error) close(); });
+
+}
 
 async function main(): Promise<void> {
   const inherited = {...process.env};
@@ -45,7 +105,7 @@ async function main(): Promise<void> {
   // The console may be bound to any interface; keeping it off the public internet is a
   // deployment decision (separate port, firewall, TLS proxy), not a hard rule in code.
   const development = process.env.NODE_ENV === 'development';
-  const monitor = diagnostics = new ServiceDiagnostics(workspaceRoot,'admin',development,endpoints.telemetry);
+  const monitor = diagnostics = new ServiceDiagnostics(repositoryRoot,'admin',development,endpoints.telemetry,workspaceRoot);
   process.on('uncaughtExceptionMonitor',error => monitor.reporter.fault('unhandled',error,true));
   const { host, port: listenPort } = readListenerConfig('admin', development);
 
@@ -57,7 +117,7 @@ async function main(): Promise<void> {
   // dev:build keeps the development settings but serves the built tree.
   const serveBuilt = !development || process.env.CLOSECHAT_DEV_SERVE_BUILT === '1';
   const webRoot = serveBuilt
-    ? (process.env.CLOSECHAT_ADMIN_WEB_ROOT?.trim() || join(workspaceRoot, 'packages', 'frontend', 'dist-admin'))
+    ? (process.env.CLOSECHAT_ADMIN_WEB_ROOT?.trim() || join(repositoryRoot, 'packages', 'frontend', 'dist-admin'))
     : undefined;
 
   const targets = resolveDatabaseTargets(process.env, false, ['business', 'audit']);
@@ -147,6 +207,7 @@ async function main(): Promise<void> {
   await plugins.note('host', (plugins.ready ? '管理目录已载入，修订号 ' : '管理目录等待结构升级，修订号 ') + (await plugins.read()).revision);
   await store.ensureRootRow();
   const state = await store.readRootState();
+  let initialToken:string | undefined;
   if (!state.initialized) {
     const token = randomBytes(32).toString('base64url');
     const expiresAt = Date.now() + 60 * 60 * 1000;
@@ -157,7 +218,7 @@ async function main(): Promise<void> {
       writeFileSync(file, 'CloseChat 管理端初始化令牌（一次性，60 分钟内有效）\n' + token + '\n过期时间：' + new Date(expiresAt).toISOString() + '\n', { mode: 0o600 });
       chmodSync(file, 0o600);
       log('admin', '已生成一次性初始化令牌', { expires: new Date(expiresAt).toISOString(), file });
-      console.log('  bootstrap-token: ' + token);
+      if (process.stderr.isTTY) initialToken=token;
     }
   }
 
@@ -195,23 +256,26 @@ async function main(): Promise<void> {
   if(redis.status==='ready')await bus.start(()=>void events.notify());
   if (!serveBuilt) {
     devPage.current = await startDevPage({
-      workspaceRoot,
-      frontendRoot: join(workspaceRoot, 'packages', 'frontend'),
+      workspaceRoot:repositoryRoot,
+      frontendRoot: join(repositoryRoot, 'packages', 'frontend'),
       entry: 'admin.html',
       mount: adminPath,
-      configFile: join(workspaceRoot, 'packages', 'frontend', 'vite.admin.config.ts'),
+      configFile: join(repositoryRoot, 'packages', 'frontend', 'vite.admin.config.ts'),
       server,
       port: listenPort,
     });
   }
   await once(server.listen(listenPort, host), 'listening');
   monitor.ready();
-  log('boot', '管理 ↑', {
-    address: hostForUrl(host) + ':' + listenPort, pid: process.pid, path: adminPath,
-    page: serveBuilt ? 'built' : 'dev',
-    ...(development || !adminOrigins ? {} : { public: adminOrigins[0] }),
-  });
-
+  log('boot','管理服务已启动',{pid:process.pid,page:serveBuilt?'built':'dev'});
+  if (!development || !process.argv.includes('--dev-group')) {
+    console.log(entryLines({name:'admin',host,port:listenPort,path:adminPath+'/',state:'已就绪',
+      ...(adminOrigins ? {publicOrigin:adminOrigins[0]!} : {})}).join('\n'));
+  }
+  if (initialToken) {
+    console.error('\n'+heading('根管理员初始化令牌',process.stderr)+'\n  '+initialToken+'\n  60 分钟内有效，注册后失效。');
+    initialToken=undefined;
+  }
 
   const drainTimer = setInterval(() => { void service.drainAudit(); }, 5000);
   const sweepTimer = setInterval(() => {
@@ -240,7 +304,7 @@ async function main(): Promise<void> {
   process.once('SIGTERM', signal);
 }
 
-main().catch(async (error) => {
+(process.argv[2]==='--setup' ? setup() : main()).catch(async (error) => {
   await diagnostics?.failed(error);
   log('error', '管理端启动失败', { reason: error instanceof Error ? error.message : 'unknown error' });
   process.exitCode = error instanceof SchemaReviewRequired ? SchemaReviewRequired.exitCode : 1;

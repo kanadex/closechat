@@ -6,6 +6,7 @@ import { statSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildSync } from 'esbuild';
 import { EnvironmentError, runtimeValues } from '../packages/api-server/src/env-command.ts';
 import { validateIngressPaths } from '../packages/shared/src/endpoints.ts';
 
@@ -126,6 +127,41 @@ export function validateEnvironment(env: Record<string, string>, local = false):
   return errors;
 }
 
+const browserEntries = {
+  chat: 'packages/frontend/src/main.tsx',
+  admin: 'packages/frontend/src/admin/main.tsx',
+};
+
+export function browserBoundaryErrors(entry: keyof typeof browserEntries, paths: string[]): string[] {
+  const forbidden = entry === 'chat'
+    ? /^packages\/frontend\/src\/admin\//
+    : /^packages\/frontend\/src\/(?:main\.tsx|app\.tsx|socket\.ts|session-owner\.ts)$/;
+  const server = /^(?:packages\/|@closechat\/)(?:api-server|ws-server)(?:\/|$)/;
+  return [...new Set(paths)].filter(path => forbidden.test(path) || server.test(path))
+    .map(path => `${entry} browser entry imports ${path}`);
+}
+
+// Inspect runtime dependencies, including lazy imports, without writing to Vite's output directories.
+function checkBrowserEntries(): string[] {
+  const { metafile } = buildSync({
+    absWorkingDir: root,
+    entryPoints: browserEntries,
+    outdir: '_bin/check-only',
+    bundle: true,
+    write: false,
+    metafile: true,
+    platform: 'browser',
+    format: 'esm',
+    packages: 'external',
+    external: ['*.css', '*.svg', '*.png', '*.webp', '*.ico', '*.jpg'],
+  });
+  return (Object.keys(browserEntries) as (keyof typeof browserEntries)[]).flatMap(entry => {
+    const output = Object.values(metafile.outputs).find(file => file.entryPoint === browserEntries[entry]);
+    if (!output) throw new Error('Missing browser entry: ' + entry);
+    return browserBoundaryErrors(entry, [...Object.keys(output.inputs), ...output.imports.map(item => item.path)]);
+  });
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   if (args.length && (args.length !== 1 || args[0] !== '--local')) throw new Error('Unknown workspace check arguments');
@@ -143,6 +179,7 @@ function main(): void {
   for (const line of ['.env', '.env.*', '!.env.example']) if (!ignore.has(line)) throw new Error('Missing ignore rule: ' + line);
   const env = parseEnv(readFileSync(fromRoot(local ? '.env' : '.env.example'), 'utf8'));
   const errors = validateEnvironment(env, local);
+  if (!local) errors.push(...checkBrowserEntries());
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(local ? 'CloseChat local development configuration is valid (no network checks).' : 'CloseChat workspace baseline is valid.');
 }

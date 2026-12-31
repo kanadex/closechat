@@ -1,8 +1,7 @@
 /*
  * Turns CLOSECHAT_HOST and a port into a listening socket, the origin the client is served
- * from, and a list of addresses another device can really open. An adapter that exists only
- * inside this machine answers here and times out everywhere else, so it is reported as
- * local-only and never offered as a LAN address.
+ * from, and candidate addresses for other devices. Adapter enumeration cannot
+ * establish whether a firewall, reverse proxy or NAT forwards a connection.
  */
 import ipaddr from 'ipaddr.js';
 import { isIP } from 'node:net';
@@ -19,6 +18,7 @@ export type Reachability = 'lan' | 'loopback' | 'link-local' | 'virtual';
 
 /** Adapter names Windows and Linux give to host-only or NAT interfaces. */
 const virtualAdapterName = /vEthernet|VMware|VirtualBox|Hyper-V|Loopback|Tailscale|ZeroTier|Docker|WSL|Bluetooth|Npcap|Hamachi|Radmin|^meta$|^tap-|^tun/i;
+const globalIpv6 = ipaddr.IPv6.parseCIDR('2000::/3');
 
 export function readRequiredEnv(name: string, env: NodeJS.ProcessEnv = process.env): string {
   const value = env[name]?.trim();
@@ -89,9 +89,9 @@ export function readOriginList(env: NodeJS.ProcessEnv, canonicalKey: string, lis
 }
 
 export function classifyAdapter(adapter: Adapter): Reachability {
-  const address = adapter.address.toLowerCase();
-  if (adapter.internal || address === '::1' || address.startsWith('127.')) return 'loopback';
-  if (adapter.family === 'IPv6' ? /^fe80/.test(address) : address.startsWith('169.254.')) return 'link-local';
+  const range = ipaddr.process(adapter.address).range();
+  if (adapter.internal || range === 'loopback') return 'loopback';
+  if (range === 'linkLocal') return 'link-local';
   return virtualAdapterName.test(adapter.name) ? 'virtual' : 'lan';
 }
 
@@ -116,8 +116,8 @@ export interface AddressEntry {
 }
 
 export interface AddressReport {
-  /** Openable from another device on the network. */
-  external: AddressEntry[];
+  /** A global address alone does not prove inbound reachability. */
+  external: Array<AddressEntry & { address: string; family: Adapter['family']; global: boolean }>;
   /** Answers only on this machine. */
   loopback: AddressEntry[];
   /** Bound to this machine alone: another device times out on these. */
@@ -127,13 +127,19 @@ export interface AddressReport {
 export function describeAddresses(host: string, port: number, path: string, adapters: Adapter[]): AddressReport {
   const url = (address: string) => 'http://' + hostForUrl(address) + ':' + port + path;
   const report: AddressReport = { external: [], loopback: [], localOnly: [] };
+  function addExternal(address: string, adapter: string) {
+    const ip = ipaddr.parse(address);
+    const family = ip.kind() === 'ipv6' ? 'IPv6' : 'IPv4';
+    const global = ip.range() === 'unicast' && (family === 'IPv4' || ip.match(globalIpv6));
+    report.external.push({ address, adapter, family, global, url: url(address) });
+  }
   if (!isWildcard(host)) {
     // A single bound address is the only one the socket answers on, loopback included.
     const entry = adapters.find(adapter => adapter.address === host);
-    const reach = entry ? classifyAdapter(entry) : 'lan';
-    if (reach === 'virtual') report.localOnly.push({ address: host, adapter: entry?.name ?? 'socket' });
+    const reach = classifyAdapter(entry ?? { name: 'socket', address: host, family: isIP(host) === 6 ? 'IPv6' : 'IPv4', internal: false });
+    if (reach === 'virtual' || reach === 'link-local') report.localOnly.push({ address: host, adapter: entry?.name ?? 'socket' });
     else if (reach === 'loopback') report.loopback.push({ url: url(host), adapter: entry?.name ?? 'loopback' });
-    else report.external.push({ url: url(host), adapter: entry?.name ?? 'socket' });
+    else addExternal(host, entry?.name ?? 'socket');
     return report;
   }
   // 0.0.0.0 has no IPv6 socket, so IPv6 addresses would be printed as reachable lies.
@@ -143,24 +149,27 @@ export function describeAddresses(host: string, port: number, path: string, adap
     const reach = classifyAdapter(adapter);
     if (reach === 'link-local' || reach === 'loopback') continue;
     if (adapter.family === 'IPv6' && !servesIpv6) continue;
+    if (reach === 'virtual') {
+      report.localOnly.push({ address: adapter.address, adapter: adapter.name });
+      continue;
+    }
     if (seen.has(adapter.address)) continue;
     seen.add(adapter.address);
-    if (reach === 'virtual') report.localOnly.push({ address: adapter.address, adapter: adapter.name });
-    else report.external.push({ url: url(adapter.address), adapter: adapter.name });
+    addExternal(adapter.address, adapter.name);
   }
-  report.external.sort((a, b) => Number(a.url.includes('[')) - Number(b.url.includes('[')));
+  report.external.sort((a, b) => Number(a.family === 'IPv6') - Number(b.family === 'IPv6') ||
+    Number(b.global) - Number(a.global));
   report.loopback.push({ url: url(servesIpv6 ? '::1' : '127.0.0.1'), adapter: 'loopback' });
   if (servesIpv6) report.loopback.push({ url: url('127.0.0.1'), adapter: 'loopback' });
   return report;
 }
 
-/**
- * The one address worth printing: the first reachable LAN address, or loopback when the
- * listener is local. Other adapters stay unprinted; the report is where they live.
- */
+/** Prefer the selected family, then fall back to IPv4 on a dual-stack listener. */
 export function primaryUrl(host: string, port: number, path: string, adapters: Adapter[]): string {
   const report = describeAddresses(host, port, path, adapters);
-  return report.external[0]?.url ?? report.loopback[0]?.url ?? '';
+  const preferred = host === '::' ? 'IPv6' : 'IPv4';
+  return report.external.find(item => item.family === preferred)?.url ?? report.external[0]?.url ??
+    report.loopback.find(item => item.url.includes('127.0.0.1'))?.url ?? report.loopback[0]?.url ?? '';
 }
 
 export function canonicalIp(value:string){

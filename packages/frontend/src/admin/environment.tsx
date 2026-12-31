@@ -5,15 +5,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button, Checkbox, DrawerHeader, DrawerHeaderTitle, DrawerBody, DrawerFooter, OverlayDrawer, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Input,
-  Spinner, Switch, Text, Textarea, Tooltip, makeStyles, tokens,
+  Field, Spinner, Switch, Text, Textarea, Tooltip, makeStyles, tokens,
 } from '@fluentui/react-components';
 import { ArrowClockwiseRegular, CodeRegular, DismissRegular, BeakerRegular, SaveRegular, HistoryRegular, SearchRegular } from '@fluentui/react-icons';
 import {
   can, controlIssue, type AdminActor, type ConfigDraft, type ConfigField, type ConfigPlan,
-  type ConfigDocument, type ConfigTest, type ConfigSnapshot, type ConfigVersion,
+  type ConfigDocument, type ConfigTest, type ConfigSnapshot, type ConfigVersion, type InstallationFields,
 } from '@closechat/shared/admin';
 import { PageTransition } from '../motion.tsx';
-import { ErrorState, EmptyState, FormError, PageHeader, SettingRow, SettingsBody, SettingsGroup } from '../ui.tsx';
+import { AuthLayout, CredentialInput, ErrorState, EmptyState, FormError, PageHeader, SettingRow, SettingsBody, SettingsGroup, ThemeToggle } from '../ui.tsx';
 import { AppDisclosure, AppDialog, ChoiceMenu, pendingAccentStyle, useDialogContent } from '../surface-motion.tsx';
 import { useAppToast } from '../feedback.tsx';
 import { formatDateTime } from '../format.ts';
@@ -137,6 +137,90 @@ function FileChanges({lines}:{lines:ConfigPlan['diff']}) {
       {item.kind==='add'?'+ ':'− '}{String(item.line).padStart(4)}　{item.text}
     </div>)}
   </pre>;
+}
+
+export function InstallationPage() {
+  const styles = useStyles();
+  const toast = useAppToast();
+  const [key,setKey] = useState('');
+  const [form,setForm] = useState<InstallationFields>();
+  const [draft,setDraft] = useState<ConfigDraft>();
+  const [preview,setPreview] = useState<ConfigPlan>();
+  const [errors,setErrors] = useState<Record<string,string>>({});
+  const [busy,setBusy] = useState(false);
+  const [saved,setSaved] = useState(false);
+
+  async function submit() {
+    if (busy) return;
+    setBusy(true);
+    setErrors({});
+    try {
+      if (!draft) {
+        const fields = await adminApi.setupFields(key);
+        setForm(fields);
+        setDraft({revision:fields.revision,changes:fields.proposed,fill:false});
+      } else if (!preview) {
+        setPreview(await adminApi.setupPreview(key,draft));
+      } else {
+        await adminApi.setupApply(key,draft,preview.target);
+        setKey('');
+        setDraft(undefined);
+        setSaved(true);
+      }
+    } catch (error) {
+      if (error instanceof AdminError) setErrors(error.fields);
+      if (!(error instanceof AdminError) || !Object.keys(error.fields).length)
+        toast.error('首次配置未完成',error instanceof AdminError ? error.message : '请返回安装终端核对状态。');
+      else toast.error('请核对标出的配置项','修改后重新预览。');
+      setPreview(undefined);
+    } finally { setBusy(false); }
+  }
+  if (saved) return <AuthLayout title="配置已保存" subtitle={form?.sandbox?'试装完成，可以关闭此窗口。':'接下来，请在服务器上运行 clct setup --finish。'}>
+    <Text>{form?.sandbox?'测试配置保存在试装目录中。运行 pnpm cli status 查看实例。':
+      '启动管理服务后，使用终端显示的初始化令牌创建根管理员并绑定验证器。'}</Text>
+  </AuthLayout>;
+  if (!form || !draft) return <AuthLayout title="欢迎使用 CloseChat" subtitle="请输入安装时显示的配置密钥，开始设置你的服务器。">
+    <form onSubmit={event=>{event.preventDefault();void submit();}}>
+      <Field label="配置密钥" required>
+        <CredentialInput value={key} autoComplete="off" onChange={(_,data)=>setKey(data.value.trim())}/>
+      </Field>
+      <Button type="submit" appearance="primary" disabled={!key || busy}>{busy?'正在验证':'继续'}</Button>
+    </form>
+  </AuthLayout>;
+  function update(field:ConfigField,value:string) {
+    if (!draft) return;
+    const slot = field.policy==='secret'?'replacements':'changes';
+    const values = {...draft[slot]};
+    if (value===field.value || (slot==='replacements' && !value)) delete values[field.key];
+    else values[field.key] = value;
+    setDraft({...draft,[slot]:values});
+    setErrors(previous=>({...previous,[field.key]:''}));
+  }
+  return <div className={styles.frame}>
+    <PageHeader title="首次部署" actions={<ThemeToggle/>}/>
+    <SettingsBody>
+      {preview ? <SettingsGroup title="确认保存">
+        <Text>{form.sandbox?'配置将保存到试装目录。保存后本页关闭，不会连接数据库。':
+          '保存后，本页和配置密钥将失效。你可以在终端查看建表计划。'}</Text>
+        <Changes data={preview}/>
+      </SettingsGroup> : <div className={styles.stack}>
+        <Text>分别填写聊天和管理面板的 HTTPS 地址。请使用两个不同的域名或端口，省略路径。</Text>
+        <Text>可先保存入口，稍后在服务器补齐数据库连接。Redis 留空则沿用本机默认连接。</Text>
+        {[...new Set(form.fields.map(category))].map(group=><SettingsGroup title={group} key={group} rows>
+          {form.fields.filter(field=>category(field)===group).map(field=>
+            <FieldRow key={field.key} field={field} error={errors[field.key]} write={!busy}
+              value={draft.replacements?.[field.key]??draft.changes[field.key]??field.value??''}
+              update={value=>update(field,value)}/>)}
+        </SettingsGroup>)}
+      </div>}
+      <div className={styles.line}>
+        {preview && <Button disabled={busy} onClick={()=>setPreview(undefined)}>返回修改</Button>}
+        <Button appearance="primary" disabled={busy} onClick={()=>void submit()}>
+          {busy?'正在处理':preview?'保存并关闭':'预览配置'}
+        </Button>
+      </div>
+    </SettingsBody>
+  </div>;
 }
 
 export function EnvironmentPage({actor, session}: {actor:AdminActor; session:ConfigSession}) {

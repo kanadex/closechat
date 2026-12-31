@@ -4,15 +4,15 @@
  * empty placeholder in .env never shadows a real value from secrets.env.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { instanceRoot } from './local-paths.ts';
 import { parseEnv } from 'node:util';
 import { ensureEnvFile, reconcileEnvFile } from './env-reconcile.ts';
 import { log } from './log.ts';
 
 // A packaged install cannot infer its root from the module location; CLOSECHAT_ROOT is the
 // only override, so every reader of .env, keys and data resolves the same directory.
-export const workspaceRoot = process.env.CLOSECHAT_ROOT?.trim() || resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+export const workspaceRoot = instanceRoot;
 
 export function resolveEnvironment(root = workspaceRoot, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...inherited };

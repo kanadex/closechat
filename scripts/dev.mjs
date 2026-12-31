@@ -10,7 +10,8 @@ import { watch, existsSync, readdirSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostForUrl, localAdapters, primaryUrl, readListenerConfig, readRequiredEnv } from '../packages/api-server/src/listener.ts';
+import { hostForUrl, readListenerConfig, readRequiredEnv } from '../packages/api-server/src/listener.ts';
+import { entryLines, heading } from '../packages/api-server/src/log.ts';
 import { resolveEnvironment } from '../packages/api-server/src/config.ts';
 import { SchemaReviewRequired } from '../packages/api-server/src/schema-reconcile.ts';
 
@@ -122,7 +123,7 @@ function startService(entry) {
   let snapshot = sourceSnapshot(entry.dirs);
   const launch = () => {
     startedAt = Date.now();
-    child = spawn(process.execPath, [entry.script], {
+    child = spawn(process.execPath, ready ? [entry.script] : [entry.script,'--dev-group'], {
       cwd: root,
       env: {
         ...process.env, NODE_ENV: 'development', CLOSECHAT_ADMIN_PATH: adminPath,
@@ -243,20 +244,13 @@ function build() {
   }
 }
 
-/**
- * 地址只在这里打印：端口检查与正式启动都给同一行，避免"打印的地址"和"真正监听的地址"各自演化。
- */
 function printPlan(started) {
-  for (const entry of services) {
-    const url = primaryUrl(entry.host, entry.port, entry.path, localAdapters()) || '没有可访问地址';
-    if (entry.name === 'chat' && ['127.0.0.1','0.0.0.0','::','::1'].includes(entry.host)) {
-      console.log('[dev] 聊天 http://localhost:' + entry.port + '/');
-      console.log('[dev] 聊天 IP ' + url);
-    } else {
-      console.log('[dev] ' + (entry.name === 'chat' ? '聊天' : '管理') + ' ' + url);
-    }
-  }
-  console.log('[dev] ' + (started ? '就绪' : dryRun ? '启动预览' : '端口检查通过') + ' · 令牌 .local/admin-bootstrap.txt');
+  const state = started ? '已就绪' : dryRun ? '启动预览' : '端口检查通过';
+  console.log([
+    ...services.flatMap(entry=>entryLines({...entry,state})),
+    '',heading('根管理员初始化'), '  令牌    .local/admin-bootstrap.txt    仅首次注册使用',
+    ...(started ? ['','按 Ctrl+C 停止聊天与管理服务。'] : []),
+  ].join('\n'));
 }
 
 async function main() {

@@ -137,6 +137,7 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
     if (command === 'check') {
       for (const plan of plans) output('[db:check] role=' + plan.role + ' client=' + plan.client + ' target=' + plan.name + ' add=' + plan.actions.length + ' blockers=' + plan.blockers.length);
       if (plans.some(plan => plan.blockers.length)) throw new Error('结构存在不安全差异，已停止；请审查 blocker。');
+      if (args.includes('--require-ready') && plans.some(plan=>plan.actions.length)) throw Error('仍有待应用结构，请先审阅 db plan。');
       return;
     }
     if (command === 'plan') {
@@ -174,10 +175,11 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
 }
 
 async function main(): Promise<void> {
-  const envPath = resolve('.env');
+  const { instanceRoot } = await import('./local-paths.ts');
+  const envPath = resolve(instanceRoot, '.env');
   const { parseEnv } = await import('node:util');
   const env = { ...(existsSync(envPath) ? parseEnv(await readFile(envPath, 'utf8')) : {}), ...process.env };
-  await runSchemaCommand(process.argv.slice(2), process.cwd(), env);
+  await runSchemaCommand(process.argv.slice(2), instanceRoot, env);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) void main().catch(error => {

@@ -7,18 +7,24 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
-export const localDirectory = resolve(repositoryRoot, '.local');
+export const repositoryRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
+export function resolveInstanceRoot(value = process.env.CLOSECHAT_ROOT, fallback = repositoryRoot) {
+  if (!value?.trim()) return fallback;
+  if (!isAbsolute(value.trim())) throw Error('CLOSECHAT_ROOT 需要绝对路径');
+  return resolve(value.trim());
+}
+export const instanceRoot = resolveInstanceRoot();
+export const localDirectory = resolve(instanceRoot, '.local');
 export const secretsFile = resolve(localDirectory, 'secrets.env');
 export const bootstrapFile = resolve(localDirectory, 'admin-bootstrap.txt');
 export const preinstalledDirectory = resolve(repositoryRoot, 'plugins', 'dist');
 export const pluginStoreDirectory = resolve(localDirectory, 'plugins');
 
-export function mediaDataRoot(value?: string, root = repositoryRoot): string {
+export function mediaDataRoot(value?: string, root = instanceRoot): string {
   return resolve(root, value?.trim() || '.local/data');
 }
 
-export function defaultSigningKey(root = repositoryRoot): string {
+export function defaultSigningKey(root = instanceRoot): string {
   return resolve(root, '.local', 'keys', 'server-rsa.pem');
 }
 
@@ -27,7 +33,7 @@ export function defaultSigningKey(root = repositoryRoot): string {
  * absolute Windows path, for example) must not brick a Linux deployment: a missing candidate
  * falls back to this installation's own key, and a total absence explains how to create it.
  */
-export function signingKeyFile(value: string | undefined, root = repositoryRoot): string {
+export function signingKeyFile(value: string | undefined, root = instanceRoot): string {
   const local = defaultSigningKey(root);
   const configured = value?.trim();
   if (!configured) return requireExisting(local);

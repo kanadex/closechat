@@ -131,7 +131,10 @@ export const adminApi = {
   pluginLogs: () => call<{ready:boolean;events:import('@closechat/shared/plugins').PluginLog[]}>(ADMIN_EP.pluginLogs,{cache:'no-store'}),
   changePlugin: (change: import('@closechat/shared/plugins').Change, reviewed_digest?:string) =>
     post<import('@closechat/shared/plugins').Registry>(ADMIN_EP.plugins,{change,reviewed_digest}),
-  bootstrapState: () => call<{ initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number }>(ADMIN_EP.bootstrapState),
+  bootstrapState: () => call<{ initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number; setup?:boolean }>(ADMIN_EP.bootstrapState),
+  setupFields: (key:string) => post<import('@closechat/shared/admin').InstallationFields>(ADMIN_EP.setup,{key}),
+  setupPreview: (key:string,draft:ConfigDraft) => post<ConfigPlan>(ADMIN_EP.setup,{key,draft}),
+  setupApply: (key:string,draft:ConfigDraft,target:string) => post<{saved:boolean}>(ADMIN_EP.setup,{key,draft,target}),
   bootstrap: (input: { token: string; username: string; password: string; mfa_secret: string; mfa_code: string }) =>
     post<{ account_id: string; username: string; otpauth: string }>(ADMIN_EP.bootstrapRedeem, input),
   login: (input: { username: string; password: string; totp?: string }) =>

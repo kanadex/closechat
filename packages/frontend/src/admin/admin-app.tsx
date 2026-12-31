@@ -13,7 +13,7 @@ import { PluginCenter, LogPanel } from '../plugins/center.tsx';
 import { appReady, reactMounted } from '../telemetry.ts';
 import { AboutPage } from '../pages/about.tsx';
 import { TelemetrySettings } from '../telemetry-settings.tsx';
-import { EnvironmentPage, type ConfigSession } from './environment.tsx';
+import { EnvironmentPage, InstallationPage, type ConfigSession } from './environment.tsx';
 import { ActivityPage } from './activity.tsx';
 import { OverviewPage } from './overview.tsx';
 import { DatabaseRegular, InfoRegular, ShieldLockRegular, BoardRegular, DataTrendingRegular, SettingsRegular, PuzzlePieceRegular, TextBulletListSquareRegular, PeopleRegular, TicketDiagonalRegular, ShieldCheckmarkRegular, DocumentSearchRegular } from '@fluentui/react-icons';
@@ -46,7 +46,7 @@ const NAV_ITEMS: AdminNavItem[] = [
   { key: 'logs', label:'日志', title:'运行日志', icon:<TextBulletListSquareRegular /> },
 ];
 
-type Phase = 'loading' | 'bootstrap' | 'login' | 'console';
+type Phase = 'loading' | 'setup' | 'bootstrap' | 'login' | 'console';
 
 interface BootstrapState { initialized: boolean; bootstrapAvailable: boolean; rootPresent: boolean; time: number }
 
@@ -88,7 +88,7 @@ export function AdminApp() {
     try {
       const info = await adminApi.bootstrapState();
       setState(info);
-      setPhase(info.initialized ? 'login' : 'bootstrap');
+      setPhase(info.setup ? 'setup' : info.initialized ? 'login' : 'bootstrap');
     } catch (error) {
       setState({ initialized: true, bootstrapAvailable: false, rootPresent: true, time: Date.now() });
       setPhase('login');
@@ -112,6 +112,7 @@ export function AdminApp() {
         <Spinner size="small" /><Text>正在连接管理服务</Text>
       </div>;
     }
+    if (phase === 'setup') return <InstallationPage/>;
     if (phase === 'bootstrap') {
       return <BootstrapPage state={state} onDone={() => { setPhase('login'); setProblem(''); }} />;
     }

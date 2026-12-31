@@ -6,7 +6,12 @@
 import { isPluginPage } from '@closechat/shared/endpoints';
 import Koa from 'koa';
 import { bodyParser } from '@koa/bodyparser';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { EnvironmentCommand, EnvironmentError } from '../env-command.ts';
+import { renderEnvExample } from '../config-schema.ts';
+import type { ConfigDraft } from '@closechat/shared/admin';
 import send from 'koa-send';
 import { adminRoles, auditOutcomes, directoryOrders, directoryRoles, grantStates, invitationStates, recordOrders, userStatuses } from '@closechat/shared/admin';
 import { ADMIN_ACTION_TOKEN_HEADER, ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, ADMIN_SESSION_COOKIE } from '@closechat/shared/admin';
@@ -33,6 +38,7 @@ interface RouteContext {
 }
 
 type Handler = (input: RouteContext) => Promise<void>;
+type Route = { method: string; pattern: RegExp; keys: string[]; handler: Handler; session: boolean };
 
 function option<const T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
   if (value === undefined) return undefined;
@@ -71,8 +77,8 @@ function compile(pattern: string): RegExp {
 }
 
 export function createAdminApp(dependencies: AdminAppDependencies): Koa {
-  const { service, adminPath, webRoot, adminOrigins, devPage, isProduction } = dependencies;
-  const routes: Array<{ method: string; pattern: RegExp; keys: string[]; handler: Handler; session: boolean }> = [];
+  const { service, adminPath, isProduction } = dependencies;
+  const routes: Route[] = [];
   const route = (method: string, path: string, handler: Handler, session = true) => {
     const keys = [...path.matchAll(/:([A-Za-z]+)/g)].map(match => match[1]!);
     routes.push({ method, pattern: compile(path), keys, handler, session });
@@ -287,6 +293,69 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     return null;
   }));
 
+  return administrationHttp(dependencies,routes);
+}
+
+// This process never constructs a business service, reads prior credentials or issues a session.
+export function createInstallationApp(options:{
+  root:string; webRoot:string; adminPath:string; origin:string; key:string; expires:number;
+  proposed:Record<string,string>; sandbox?:boolean; saved:()=>void; active?:()=>boolean;
+}) {
+  const {root,webRoot,adminPath,origin,proposed} = options;
+  const command = new EnvironmentCommand(root,{});
+  const original = renderEnvExample();
+  const pristine = () => readFileSync(join(root,'.env'),'utf8')===original;
+  if (!pristine()) throw Error('首次配置仅适用于未编辑的新实例');
+  const {revision,fields} = command.snapshot(true);
+  const visible = fields.filter(field=>['CLOSECHAT_PUBLIC_URL','CLOSECHAT_ADMIN_URL','CLOSECHAT_HOST',
+    'CLOSECHAT_HTTP_PORT','CLOSECHAT_ADMIN_HOST','CLOSECHAT_ADMIN_PORT','CLOSECHAT_DB_MYSQL_HOST',
+    'CLOSECHAT_DB_MYSQL_PORT','CLOSECHAT_DB_MYSQL_USER','CLOSECHAT_DB_MYSQL_DATABASE',
+    'CLOSECHAT_DB_MYSQL_PASSWORD','CLOSECHAT_DB_MYSQL_TLS','CLOSECHAT_REDIS_URL','CLOSECHAT_REDIS_PREFIX'].includes(field.key));
+  let used = false;
+  let preview = '';
+  const setup:Handler = async ({ctx,body}) => {
+    if (ctx.get('origin')!==origin || typeof body.key!=='string' || !/^[\w-]{43}$/.test(body.key) ||
+        !timingSafeEqual(Buffer.from(body.key),Buffer.from(options.key)))
+      throw new AdminError('setup_denied',403,'请核对安装终端中的配置密钥');
+    if (used || Date.now()>=options.expires || options.active?.()===false || !pristine())
+      throw new AdminError('setup_expired',409,'本次配置已结束，请返回安装终端核对状态');
+    if (!Object.hasOwn(body,'draft')) {
+      ctx.body = {code:0,data:{revision,fields:visible,proposed,sandbox:!!options.sandbox}};
+      return;
+    }
+    const input = body.draft as ConfigDraft;
+    if (!input || input.revision!==revision || input.document!==undefined || input.fill!==false ||
+      !input.changes || typeof input.changes!=='object' ||
+      [...Object.keys(input.changes),...Object.keys(input.replacements??{})].some(key=>!visible.some(field=>field.key===key)))
+      throw new AdminError('setup_invalid',400,'请只修改首次配置中的字段');
+    const draft = {...input,changes:{...input.changes,NODE_ENV:'production'}};
+    try {
+      if (!Object.hasOwn(body,'target')) {
+        const plan = command.preview(draft,true);
+        preview = plan.target;
+        ctx.body = {code:0,data:plan};
+        return;
+      }
+      if (!preview || body.target!==preview) throw new EnvironmentError('configuration_stale');
+      command.apply(draft,preview,'cli',true);
+      used = true;
+      ctx.body = {code:0,data:{saved:true}};
+      ctx.res.once('finish',options.saved);
+    } catch (error) {
+      if (!(error instanceof EnvironmentError)) throw error;
+      throw new AdminError(error.message,400,'请核对配置并重新预览',error.fields);
+    }
+  };
+  return administrationHttp({adminPath,webRoot,adminOrigins:[origin],isProduction:true},[
+    {method:'GET',pattern:compile(ADMIN_EP.bootstrapState),keys:[],session:false,handler:async ({ctx})=>{
+      ctx.body = {code:0,data:{setup:true,time:Date.now()}};
+    }},
+    {method:'POST',pattern:compile(ADMIN_EP.setup),keys:[],session:false,handler:setup},
+  ]);
+}
+
+function administrationHttp(dependencies:Omit<AdminAppDependencies,'service'> & {service?:AdminService},routes:Route[]) {
+  const {service,adminPath,webRoot,adminOrigins,devPage,isProduction} = dependencies;
   const app = new Koa();
   app.proxy = false;
   if (dependencies.diagnostics) app.use(dependencies.diagnostics.middleware);
@@ -296,6 +365,10 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
     ctx.set('cache-control', 'no-store');
     ctx.set('x-content-type-options', 'nosniff');
     ctx.set('referrer-policy', 'no-referrer');
+    if (!service) {
+      ctx.set('content-security-policy',"default-src 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'");
+      if ('http://'+ctx.host!==adminOrigins?.[0]) { ctx.status=403; return; }
+    }
     try {
       await next();
     } catch (error) {
@@ -327,7 +400,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
 
   app.use(async (ctx) => {
     if (ctx.method === 'GET' && ctx.path === '/health/live') {
-      ctx.body = { code: 0, message: 'ok', data: { status: 'live', service: 'admin', pid: process.pid } };
+      ctx.body = { code: 0, message: 'ok', data: { status: 'live', service: service?'admin':'setup', pid: process.pid } };
       return;
     }
     if (ctx.path.startsWith(ADMIN_EP.bootstrapState.split('/bootstrap')[0]!)) {
@@ -368,6 +441,7 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
       match.keys.forEach((key, index) => { params[key] = decodeURIComponent(values[index + 1] ?? ''); });
       let session: AdminSessionRecord | null = null;
       if (match.session) {
+        if (!service) throw new AdminError('admin_session_required',401,'管理服务尚未启动');
         const token = cookieValue(ctx.get('cookie'), ADMIN_SESSION_COOKIE);
         session = await service.readSession(token);
         if (!session) {

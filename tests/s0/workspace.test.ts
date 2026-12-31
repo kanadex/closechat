@@ -5,11 +5,21 @@ import { parseEnv } from 'node:util';
 import { mkdtempSync, writeFileSync, readFileSync as read } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateEnvironment } from '../../scripts/check-workspace.ts';
+import { browserBoundaryErrors, validateEnvironment } from '../../scripts/check-workspace.ts';
 import { reconcileEnvFile } from '../../packages/api-server/src/env-reconcile.ts';
 import { envSections } from '../../packages/api-server/src/config-schema.ts';
 
 const fixture = () => parseEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
+
+test('browser entries share UI and contracts but exclude the other client and server runtimes', () => {
+  const shared = ['packages/shared/src/admin.ts', 'packages/frontend/src/login-device-list.tsx'];
+  const chat = 'packages/frontend/src/session-owner.ts';
+  const admin = 'packages/frontend/src/admin/admin-api.ts';
+  assert.deepEqual(browserBoundaryErrors('chat', [...shared, chat]), []);
+  assert.deepEqual(browserBoundaryErrors('admin', [...shared, admin]), []);
+  assert.equal(browserBoundaryErrors('admin', [chat, '@closechat/api-server']).length, 2);
+  assert.equal(browserBoundaryErrors('chat', [admin, 'packages/ws-server/src/server.ts']).length, 2);
+});
 
 test('example satisfies the development configuration contract', () => {
   assert.deepEqual(validateEnvironment(fixture()), []);

@@ -36,9 +36,10 @@ import { createCredentialVerifier } from './registration.ts';
 import { startDevPage } from './dev-page.ts';
 import type { DevPage } from './dev-page.ts';
 import { workspaceRoot } from './config.ts';
-import { log } from './log.ts';
+import { repositoryRoot } from './local-paths.ts';
+import { entryLines, log } from './log.ts';
 import { join } from 'node:path';
-import { originFor, hostForUrl, readListenerConfig, readOriginList, readRequiredEnv } from './listener.ts';
+import { originFor, readListenerConfig, readOriginList, readRequiredEnv } from './listener.ts';
 
 import { ServiceDiagnostics } from './sentry.ts';
 import { EP as endpoints } from '@closechat/shared/endpoints';
@@ -51,7 +52,7 @@ async function main(): Promise<void> {
   // Any interface may be bound: a self-hosted install often listens on 0.0.0.0 behind its own
   // proxy. What is not optional is TLS in front of it, which the public URL rule enforces.
   const development = process.env.NODE_ENV === 'development';
-  const monitor = diagnostics = new ServiceDiagnostics(workspaceRoot,'chat',development,endpoints.telemetry);
+  const monitor = diagnostics = new ServiceDiagnostics(repositoryRoot,'chat',development,endpoints.telemetry,workspaceRoot);
   process.on('uncaughtExceptionMonitor',error => monitor.reporter.fault('unhandled',error,true));
   const { host, port: listenPort } = readListenerConfig('chat', development);
   // dev:build keeps the development settings but serves the built tree, for a production-like check.
@@ -207,7 +208,7 @@ async function main(): Promise<void> {
     loginProxies:trustedLoginProxies,
     wsPath, adminPath, secureCookies: !development,
     // The client is part of this workspace; a packaged install can still point elsewhere.
-    ...(serveBuilt ? { webRoot: process.env.CLOSECHAT_WEB_ROOT?.trim() || join(workspaceRoot, 'packages', 'frontend', 'dist') } : {}),
+    ...(serveBuilt ? { webRoot: process.env.CLOSECHAT_WEB_ROOT?.trim() || join(repositoryRoot, 'packages', 'frontend', 'dist') } : {}),
     devPage: () => devPage.current,
   }, origins, gateway.handleUpgrade);
 
@@ -359,10 +360,10 @@ async function main(): Promise<void> {
     // Starting the dependency scanner earlier races shutdown on a rejected schema.
     if (!serveBuilt) {
       const page = await startDevPage({
-        workspaceRoot,
-        frontendRoot: join(workspaceRoot, 'packages', 'frontend'),
+        workspaceRoot:repositoryRoot,
+        frontendRoot: join(repositoryRoot, 'packages', 'frontend'),
         entry: 'index.html',
-        configFile: join(workspaceRoot, 'packages', 'frontend', 'vite.config.ts'),
+        configFile: join(repositoryRoot, 'packages', 'frontend', 'vite.config.ts'),
         server: ingress,
         port: listenPort,
       });
@@ -377,12 +378,13 @@ async function main(): Promise<void> {
     monitor.ready();
     worker.wake();
     reporter.start(() => log('warn', '聊天运行指标暂时无法上报'));
-    log('boot', '聊天 ↑', {
-      address: hostForUrl(host) + ':' + listenPort, pid: process.pid,
-      page: serveBuilt ? 'built' : 'dev', api: API_BASE_PATH, ws: wsPath, origins: origins.join(','),
-      fingerprint: handshake.fingerprintHex(),
-      ...(development ? {} : { public: origins[0] }),
-    });
+    log('boot','聊天服务已启动',{pid:process.pid,page:serveBuilt?'built':'dev'});
+    log('boot','聊天接口',{api:API_BASE_PATH,ws:wsPath,origins:origins.join(',')});
+    log('boot','握手公钥指纹',{fingerprint:handshake.fingerprintHex()});
+    if (!development || !process.argv.includes('--dev-group')) {
+      console.log(entryLines({name:'chat',host,port:listenPort,path:'/',state:'已就绪',
+        ...(development ? {} : {publicOrigin:origins[0]!})}).join('\n'));
+    }
 
   } catch (error) {
     await stop();
