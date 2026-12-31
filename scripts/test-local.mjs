@@ -5,7 +5,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { connect } from 'node:net';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,7 +86,7 @@ async function provisionWsl() {
   if (tools.length < 3) {
     throw new Error('WSL 缺少 MySQL 或 Redis 客户端：在 ' + distro + ' 内执行 sudo apt-get install -y mysql-server redis-server');
   }
-  step('WSL 夹具 · 发行版=' + distro);
+  step('WSL 夹具  发行版=' + distro);
   wsl(distro, 'service mysql start >/dev/null 2>&1 || sudo -n mysqld_safe --user=mysql >/tmp/mysqld.log 2>&1 & '
     + 'command -v redis-server >/dev/null && (redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes --port 6379); true');
   // A cold MySQL can create its local socket after the service command returns.
@@ -95,7 +95,7 @@ async function provisionWsl() {
   if (!alive.includes('alive')) throw new Error('WSL 内 MySQL 未启动：' + alive);
   await waitForPort(3306, 'MySQL');
   await waitForPort(6379, 'Redis');
-  step('重建隔离数据库 ' + databases.join(' · '));
+  step('重建隔离数据库 ' + databases.join('、'));
   wsl(distro, 'mysql -uroot', { input: fixtureSql, stdio: ['pipe', 'ignore', 'inherit'] });
 }
 
@@ -134,25 +134,57 @@ export function ensureClient(workspace, build) {
   writeFileSync(stamp, before + ':' + fingerprint(workspace, output));
 }
 
-async function main() {
+export function fixtureTargets(environment) {
   const urls = Object.keys(fixtureEnv).filter(key => key.endsWith('_URL'));
-  const supplied = urls.filter(key => process.env[key]);
+  const supplied = urls.filter(key => environment[key]);
   if (supplied.length && supplied.length !== urls.length) {
     throw new Error('隔离夹具需要同时提供三个 MySQL URL 和一个 Redis URL，已提供 ' + supplied.join(', '));
   }
   for (const key of supplied) {
-    const actual = new URL(process.env[key]);
+    let actual;
+    try { actual = new URL(environment[key]); }
+    catch { throw Error(key + ' 不是有效的夹具地址'); }
     const expected = new URL(fixtureEnv[key]);
-    if (actual.hostname !== '127.0.0.1' || actual.protocol !== expected.protocol || actual.pathname !== expected.pathname
-      || actual.search || actual.hash) throw new Error(key + ' 必须指向指定的回环测试库');
+    if (actual.hostname !== '127.0.0.1' || !/^(?:mysql|redis):\/\/(?:[^@/?#]*@)?127\.0\.0\.1(?::[1-9]\d{0,4})?\/\w+$/.test(environment[key]) || actual.protocol !== expected.protocol || actual.pathname !== expected.pathname
+      || actual.search || actual.hash || actual.protocol==='mysql:' && (!actual.username || !actual.password)
+      || actual.protocol==='redis:' && (actual.username || actual.password || !actual.port)) throw new Error(key + ' 必须指向指定的回环测试库');
   }
-  if (!supplied.length && flag('--no-wsl')) throw new Error('未设置 CLOSECHAT_TEST_*，且指定了 --no-wsl');
+  return supplied.length ? Object.fromEntries(urls.map(key=>[key,environment[key]])) : undefined;
+}
+
+async function main() {
+  const supplied = fixtureTargets(process.env);
+  if (flag('--installed') && flag('--dry-run')) return runTests(supplied);
+  const lock = join(root, '.local', 'test-fixtures.lock');
+  mkdirSync(dirname(lock), {recursive:true, mode:0o700});
+  try { writeFileSync(lock, String(process.pid), {flag:'wx', mode:0o600}); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw Error('测试夹具已被占用。请核对 .local/test-fixtures.lock 记录的进程，确认已退出再清理该文件。');
+  }
+  const release = () => {
+    if (existsSync(lock) && readFileSync(lock, 'utf8') === String(process.pid)) unlinkSync(lock);
+  };
+  process.once('exit', release);
+  try { return await runTests(supplied); }
+  finally {
+    release();
+    process.off('exit', release);
+  }
+}
+
+async function runTests(supplied) {
+  if (flag('--installed')) {
+    const {runInstalled}=await import('../tests/s1/instance.mjs');
+    return runInstalled({urls:supplied,defaults:fixtureTargets(fixtureEnv),provisionWsl,args:args.filter(value=>value!=='--installed' && value!=='--')});
+  }
+  if (!supplied && flag('--no-wsl')) throw new Error('未设置 CLOSECHAT_TEST_*，且指定了 --no-wsl');
   if (!flag('--skip-offline')) {
     step('发布门禁 · pnpm run check');
     // A fixed command lets Windows resolve pnpm.cmd. No CLI arguments go to the shell.
     run('pnpm run check', [], {shell:true,env:{...process.env,CLOSECHAT_BROWSER_REQUIRE_WEBKIT:'1'}});
   }
-  if (!supplied.length) {
+  if (!supplied) {
     await provisionWsl();
     for (const [key, value] of Object.entries(fixtureEnv)) if (!process.env[key]) process.env[key] = value;
   } else step('使用已提供的 CLOSECHAT_TEST_* 配置');

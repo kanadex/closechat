@@ -28,44 +28,15 @@ jobs:
 
   archive:
     needs: preflight
-    name: archive (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: linux
-          - os: windows-latest
-            platform: windows
-          - os: macOS-latest
-            platform: macos
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.24.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run package -- --platform ${{ matrix.platform }}
-      - name: 独立解压验证运维命令、首次启动和覆盖升级
-        run: node scripts/check-package.mjs ${{ matrix.platform }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: closechat-${{ matrix.platform }}
-          path: |
-            release/*.tar.gz
-            release/*.zip
-          if-no-files-found: error
+    uses: ./.github/workflows/package.yml
 
   publish:
     name: publish
     needs: [archive, verify]
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -74,20 +45,31 @@ jobs:
           path: dist
           pattern: closechat-@(linux|windows|macos)
           merge-multiple: true
-      - name: 三个平台齐全并生成摘要
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: 生成安装站点，核对发行包与站点副本
+        env:
+          CLCT_CHANNEL_SIGNING_KEY: ${{ secrets.CLCT_CHANNEL_SIGNING_KEY }}
+          CLCT_INSTALL_BASE: ${{ vars.CLCT_INSTALL_BASE }}
+          CLCT_NODE_MIRROR: ${{ vars.CLCT_NODE_MIRROR }}
         run: |
-          set -e
-          ls -l dist
-          version="$(node -p 'require("./package.json").version')"
-          for platform in linux macos windows; do
-            if [ "$platform" = "windows" ]; then
-              test -f "dist/closechat-$version-$platform.zip" || { echo "缺少 $platform 归档"; exit 1; }
-            else
-              test -f "dist/closechat-$version-$platform.tar.gz" || { echo "缺少 $platform 归档"; exit 1; }
-            fi
-          done
-          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
-          cat dist/SHA256SUMS
+          node scripts/build/installers.mjs --site dist site
+          (cd dist && sha256sum -c SHA256SUMS)
+          (cd "site/$GITHUB_REF_NAME" && sha256sum -c SHA256SUMS)
+          bash -n "site/$GITHUB_REF_NAME/install.sh"
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/*
+            site/install.*
+            site/${{ github.ref_name }}/install.*
+            site/${{ github.ref_name }}/*.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: install-site-${{ github.ref_name }}
+          path: site/
+          if-no-files-found: error
       - name: 生成待审核的发行草稿
         env:
           GH_TOKEN: ${{ github.token }}

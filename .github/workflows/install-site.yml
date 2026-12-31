@@ -1,0 +1,64 @@
+name: install-site
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: closechat-install-site
+
+jobs:
+  verify:
+    if: github.event_name == 'workflow_dispatch' || (vars.CLCT_INSTALL_PAGES == 'true' && !github.event.release.prerelease)
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: 从最新正式版对应的发行任务取得安装站点
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=$(gh release view --repo "$repo" --json tagName --jq .tagName)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "${EVENT_TAG:-$tag}" == "$tag" ]]
+          sha=$(gh api "repos/$repo/commits/$tag" --jq .sha)
+          candidates=$(gh api "repos/$repo/actions/artifacts?name=install-site-$tag" |
+            jq -r --arg sha "$sha" '.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha) | .workflow_run.id')
+          id=''
+          for run in $candidates; do
+            if gh api "repos/$repo/actions/runs/$run" |
+              jq -e '.path == ".github/workflows/release.yml" and .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")' >/dev/null; then
+              id=$run
+              break
+            fi
+          done
+          [[ -n "$id" ]] || { echo "::error::Missing verified installation site for $tag"; exit 1; }
+          gh run download "$id" --repo "$repo" --name "install-site-$tag" --dir site
+          gh release download "$tag" --repo "$repo" --pattern SHA256SUMS
+          (cd "site/$tag" && sha256sum -c SHA256SUMS && sha256sum -c ../../SHA256SUMS)
+          cmp "site/$tag/install.sh" site/install.sh
+          grep -Fq "$(sha256sum "site/$tag/install.ps1" | cut -c1-64)" site/install.ps1
+          cmp "site/$tag/stable.json" site/channel/stable.json
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

@@ -6,6 +6,8 @@ on:
   push:
     branches: ['**']
   workflow_dispatch:
+  workflow_call:
+  pull_request:
 
 permissions:
   contents: read
@@ -34,9 +36,13 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: 检查安装站点、管道入口和平台脚本
+        run: node --test --test-timeout=60000 --test-name-pattern="installation host|Windows web entry" tests/s1/installation.test.ts
       - run: pnpm run package -- --platform ${{ matrix.platform }}
       - name: 独立解压验证运维命令、首次启动和覆盖升级
-        run: node scripts/check-package.mjs ${{ matrix.platform }}
+        env:
+          npm_config_registry: https://registry.npmjs.org/
+        run: node scripts/check-package.mjs ${{ matrix.platform }} --cold
       - name: 归档存在
         shell: bash
         run: |
@@ -62,6 +68,7 @@ jobs:
           test -f unpacked/packages/api-server/dist/server.js
           test -f unpacked/packages/api-server/dist/admin-server.js
           test -f unpacked/start.sh
+          node --check unpacked/packages/api-server/dist/cli.js
           test -s unpacked/plugins/dist/index.json
           python3 - <<'PY'
           import json, pathlib, zipfile
@@ -81,3 +88,56 @@ jobs:
             release/*.tar.gz
             release/*.zip
           if-no-files-found: error
+
+  installed:
+    name: Installed chat and admin
+    needs: archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: closechat_test
+          MYSQL_USER: fixture
+          MYSQL_PASSWORD: installed-ci
+          MYSQL_ROOT_PASSWORD: root-ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=5s --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: closechat-linux
+          path: release
+      - name: 初始化本任务独立的测试库
+        run: |
+          docker exec -i "${{ job.services.mysql.id }}" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+          CREATE DATABASE closechat_keys_test;
+          CREATE DATABASE closechat_audit_test;
+          GRANT ALL ON closechat_keys_test.* TO 'fixture'@'%';
+          GRANT ALL ON closechat_audit_test.* TO 'fixture'@'%';
+          SQL
+      - name: 下载脚本与归档，安装后验证双服务、根账号和二次验证
+        env:
+          CLOSECHAT_TEST_DATABASE_URL: mysql://fixture:installed-ci@127.0.0.1:3306/closechat_test
+          CLOSECHAT_TEST_KEY_DATABASE_URL: mysql://fixture:installed-ci@127.0.0.1:3306/closechat_keys_test
+          CLOSECHAT_TEST_AUDIT_DATABASE_URL: mysql://fixture:installed-ci@127.0.0.1:3306/closechat_audit_test
+          CLOSECHAT_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: pnpm -s run install:live --smoke

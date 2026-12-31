@@ -5,11 +5,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { EnvironmentCommand, EnvironmentError } from '../packages/api-server/src/env-command.ts';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { instanceRoot as root } from '../packages/api-server/src/local-paths.ts';
 import { renderEnvExample } from '../packages/api-server/src/config-schema.ts';
 import { reconcileEnvFile } from '../packages/api-server/src/env-reconcile.ts';
 
-const root = process.env.CLOSECHAT_ROOT?.trim() || resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const envPath = resolve(root, '.env');
 const args = process.argv.slice(2).filter(arg => arg !== '--');
 if (args.length) {

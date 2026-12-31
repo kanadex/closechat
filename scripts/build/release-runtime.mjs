@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -30,13 +30,15 @@ function fingerprint() {
 }
 
 function missingEntry() {
-  // Do not let packages hoisted outside the deployment mask a missing pnpm link.
+  // Never let the checkout or an ancestor's node_modules satisfy an incomplete install.
+  const modules = process.platform === 'win32' ? join(root, 'node_modules') : resolve(dist, '../node_modules');
   for (const [mode, specifier] of JSON.parse(readFileSync(join(dist, 'runtime-imports.json'), 'utf8'))) {
     const name = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
     try {
-      if (!statSync(join(dist, '../node_modules', name, 'package.json')).isFile()) return specifier;
+      if (!statSync(join(modules, name, 'package.json')).isFile()) return specifier;
       const entry = mode === 'require' ? require.resolve(specifier) : fileURLToPath(import.meta.resolve(specifier));
-      if (!statSync(entry).isFile()) return specifier;
+      const path = relative(root, entry);
+      if (isAbsolute(path) || path.startsWith('..') || !statSync(entry).isFile()) return specifier;
     } catch { return specifier; }
   }
 }
@@ -66,7 +68,9 @@ function install() {
   // The browser applications are prebuilt. Do not install React and all icon
   // packages on a production machine to run the API.
   const args = ['--filter', '@closechat/api-server...', 'install', '--prod', '--frozen-lockfile'];
-  const result = version.status === 0 && /^10\./.test(version.stdout.trim())
+  // pnpm -s on a parent script also silences nested lockfile errors.
+  if (process.env.npm_config_reporter === 'silent') args.push('--reporter=default');
+  const result = version.status === 0 && version.stdout.trim() === pinned.slice(5)
     ? run('pnpm', args, ['ignore','inherit','inherit'])
     : run('npx', ['-y', pinned, ...args], ['ignore','inherit','inherit']);
   if (result.error || result.status !== 0) throw Error('生产依赖安装失败，已停止启动。' +
@@ -92,7 +96,7 @@ export async function ensureDependencies({checkOnly = false} = {}) {
         const current = fingerprint();
         const change = pending(current);
         if (!change) return;
-        console.log('[deps] ' + change + '，按锁文件安装生产依赖');
+        console.log('[deps:install] ' + change + '，按锁文件安装生产依赖');
         if (existsSync(state)) unlinkSync(state);
         install();
         const missing = missingEntry();
@@ -109,10 +113,10 @@ export async function ensureDependencies({checkOnly = false} = {}) {
   }
 }
 
-// Keep Node as the service process so MCS and systemd retain the same PID and signals.
+// Keep Node as the service process so service managers retain the same PID and signals.
 export async function launch(entry) {
   process.chdir(root);
-  await ensureDependencies();
+  await ensureDependencies({checkOnly: existsSync(join(root,'.clct-native'))});
   process.argv[1] = fileURLToPath(entry);
   await import(entry.href);
 }

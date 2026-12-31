@@ -2,6 +2,7 @@
  * --skip-build reuses the frontend and server bundles; configuration CLIs
  * are always bundled from the same schema as the shipped template.
  */
+import { createHash } from 'node:crypto';
 import { readBuild } from './revision.ts';
 import { build } from 'esbuild';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -30,7 +31,7 @@ const releaseRoot = join(output, name);
 const archiveBase = join(output, name);
 const archive = archiveBase + (platform === 'windows' ? '.zip' : '.tar.gz');
 
-if (!flag('--skip-build')) {
+if (!flag('--skip-build') && !flag('--reuse-frontend')) {
   const result = spawnSync(process.execPath, [join(root, 'scripts', 'build', 'build-frontend.mjs')], { cwd: root, stdio: 'inherit' });
   if (result.status !== 0) throw new Error('前端构建失败');
 } else if (!existsSync(join(root, 'packages', 'frontend', 'dist', 'index.html'))
@@ -58,6 +59,8 @@ if (!flag('--skip-build')) {
 }
 
 const deployScripts = {
+  clct: 'node packages/api-server/dist/cli.js',
+  closechat: 'node packages/api-server/dist/cli.js',
   'env:init': sourceManifest.scripts['env:init'],
   'env:example': sourceManifest.scripts['env:example'],
   'check:env': sourceManifest.scripts['check:env'],
@@ -76,7 +79,7 @@ for (const key of Object.keys(sourceManifest.scripts)) {
     throw Error('发布包缺少运维命令 ' + key);
   }
 }
-const manifest = {...sourceManifest, clctBuild:readBuild(root), scripts:deployScripts};
+const manifest = {...sourceManifest, clctBuild:readBuild(root), clctPlatform:platform, scripts:deployScripts};
 writeFileSync(join(releaseRoot, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 // Manifests keep their original dependency fields: pnpm --frozen-lockfile compares them
 // with the lockfile, so only scripts may be rewritten. Workspace packages ship as
@@ -128,7 +131,16 @@ for (const entry of ['server','admin-server','schema-cli','reset-mfa-cli']) {
     "await launch(new URL('./" + entry + ".runtime.js', import.meta.url));\n");
 }
 await build({
-  absWorkingDir:root, entryPoints:['scripts/init-env.mjs','scripts/build-env-example.mjs'],
+  absWorkingDir:root, entryPoints:['scripts/init-env.mjs','scripts/init-secrets.mjs'],
+  outdir:runtime, outExtension:{'.js':'.mjs'},
+  platform:'node', target:'node22', format:'esm', bundle:true,
+});
+mkdirSync(join(releaseRoot,'scripts'),{recursive:true});
+for (const name of ['init-env','init-secrets']) {
+  writeFileSync(join(releaseRoot,'scripts',name+'.mjs'), "import '../packages/api-server/dist/"+name+".mjs';\n");
+}
+await build({
+  absWorkingDir:root, entryPoints:['scripts/build-env-example.mjs'],
   outdir:join(releaseRoot,'scripts'), outExtension:{'.js':'.mjs'},
   platform:'node', target:'node22', format:'esm', bundle:true,
 });
@@ -136,11 +148,39 @@ copy('packages/frontend/index.html', 'packages/frontend/index.html');
 copy('packages/frontend/admin.html', 'packages/frontend/admin.html');
 copy('packages/frontend/dist', 'packages/frontend/dist');
 copy('packages/frontend/dist-admin', 'packages/frontend/dist-admin');
-for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md', 'sentry.json', 'docs/PRIVACY.md', 'docs/TERMS.md', 'docs/operations/SENTRY.md', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.env.example', 'scripts/init-secrets.mjs', 'scripts/provision-databases.sql']) {
+for (const file of ['LICENSE', 'COPYING.LESSER', 'LICENSING.md', 'sentry.json', 'docs/PRIVACY.md', 'docs/TERMS.md', 'docs/operations/SENTRY.md', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.env.example', 'scripts/provision-databases.sql']) {
   mkdirSync(dirname(join(releaseRoot, file)), { recursive: true });
   copy(file, file);
 }
 
+if (platform === 'windows') {
+  // A private Windows runtime may create junctions that Node cannot resolve.
+  // Hoisting considers every importer, including tools that aren't shipped.
+  const serverPackages = ['packages/api-server', 'packages/shared', 'packages/ws-server'];
+  const selected = new Set(['.', ...serverPackages]);
+  const lock = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8').replaceAll('\r\n', '\n');
+  const begin = lock.indexOf('\nimporters:\n');
+  const end = lock.indexOf('\npackages:\n', begin);
+  if (begin < 0 || end < 0 || !lock.startsWith("lockfileVersion: '9.0'"))
+    throw Error('请核对部署锁文件的格式。');
+  const importers = lock.slice(begin + 1, end).split(/\n(?=  \S)/);
+  const header = importers.shift();
+  const retained = importers.filter(block => selected.delete(block.slice(2, block.indexOf(':'))));
+  if (header.trimEnd() !== 'importers:' || selected.size) throw Error('部署锁文件缺少服务端工作区。');
+  writeFileSync(join(releaseRoot, 'pnpm-lock.yaml'),
+    lock.slice(0, begin + 1) + [header, ...retained].join('\n') + lock.slice(end));
+  const workspace = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8').replaceAll('\r\n', '\n');
+  if (!workspace.startsWith('packages:\n  - ')) throw Error('请核对部署工作区的格式。');
+  writeFileSync(join(releaseRoot, 'pnpm-workspace.yaml'),
+    workspace.replace(/^packages:\n(?:  - .+\n)+/, 'packages:\n' + serverPackages.map(dir => '  - ' + dir + '\n').join('')));
+  const npmrc = readFileSync(join(root, '.npmrc'), 'utf8').trimEnd();
+  writeFileSync(join(releaseRoot, '.npmrc'), npmrc + '\nnode-linker=hoisted\nsymlink=false\n');
+}
+
+for (const name of ['clct','closechat']) {
+  writeFileSync(join(releaseRoot,name), '#!/bin/sh\nexec node "$(dirname "$0")/packages/api-server/dist/cli.js" "$@"\n',{mode:0o755});
+  writeFileSync(join(releaseRoot,name+'.cmd'), '@echo off\r\nnode "%~dp0packages\\api-server\\dist\\cli.js" %*\r\nexit /b %errorlevel%\r\n');
+}
 // All launchers enter the same dependency gate, including direct Node invocations.
 for (const [command,entry] of [['start','server'],['admin','admin-server']]) {
   const script = 'packages/api-server/dist/' + entry + '.js';
@@ -162,6 +202,8 @@ execFileSync(process.execPath,['scripts/build-env-example.mjs','--check'],{
 
 writeFileSync(join(releaseRoot, 'README.txt'), [
   'CloseChat ' + manifest.clctBuild.display,
+  '首次安装可执行 ./clct install（Windows 使用 .\\clct.cmd install）。手动部署用 clct help 查看命令。',
+  '新实例运行 clct init、clct setup。先核对实例目录，已有配置与密钥请从同一恢复点保留。',
   '',
   '启动前请阅读 docs/PRIVACY.md 和 docs/TERMS.md。遥测默认开启，接收方与本机覆盖见 docs/operations/SENTRY.md。',
   '1. 使用 Node.js >=22.18 且 <25 和 pnpm 10。在发布根运行 pnpm run env:init，填写 .env。首次运行 pnpm run secrets:init，保留 .local。',
@@ -181,6 +223,13 @@ console.log('[package] 归档 ' + archive);
 rmSync(archive, { force: true });
 // 归档根就是部署根：解压即得到 start.sh、packages/ 等，不再多套一层以版本命名的目录，
 // 也不用 ./ 前缀，任何解压工具展开都得到同样的相对路径。
+const hashes = {};
+for (const entry of readdirSync(releaseRoot,{recursive:true,withFileTypes:true})) {
+  if (!entry.isFile()) continue;
+  const path=join(entry.parentPath,entry.name);
+  hashes[path.slice(releaseRoot.length+1).replaceAll('\\','/')] = createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+writeFileSync(join(releaseRoot,'release-files.json'),JSON.stringify(hashes)+'\n');
 const entries = readdirSync(releaseRoot);
 const tar = process.platform === 'win32' ? join(process.env.SystemRoot, 'System32/tar.exe') : 'tar';
 if (platform === 'windows') {
@@ -189,7 +238,7 @@ if (platform === 'windows') {
 } else if (process.platform === 'win32') {
   // NTFS does not preserve the POSIX mode given to writeFileSync. Let
   // libarchive read the four launchers with explicit modes via mtree.
-  const launchers = ['start.sh','start.command','admin.sh','admin.command'];
+  const launchers = ['start.sh','start.command','admin.sh','admin.command','closechat','clct'];
   const input = '#mtree\n' + launchers.map(file => file + ' type=file mode=0755 contents=' + file + '\n').join('');
   execFileSync(tar, ['-czf',archive,...entries.filter(file => !launchers.includes(file)),'@-'],
     {cwd:releaseRoot,input,stdio:['pipe','inherit','inherit']});
