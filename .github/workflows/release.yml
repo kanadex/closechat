@@ -81,7 +81,10 @@ jobs:
             exit 1
           fi
           codename="$(node -p 'require("./package.json").codename')"
-          flags=(--draft --verify-tag --notes-file "docs/changelogs/$tag.md")
+          # The changelog's first line is its standalone heading. GitHub renders the title separately.
+          notes="$RUNNER_TEMP/release-notes.md"
+          tail -n +2 "docs/changelogs/$tag.md" > "$notes"
+          flags=(--draft --verify-tag --notes-file "$notes")
           if [[ "$tag" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$tag" "${flags[@]}" --title "CloseChat $tag ($codename)" \
+          gh release create "$tag" "${flags[@]}" --title "$codename ${tag#v}" \
             dist/*.tar.gz dist/*.zip dist/SHA256SUMS
