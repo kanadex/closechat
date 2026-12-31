@@ -81,6 +81,8 @@ pnpm run admin:reset-mfa -- <用户名> --confirm   # 清除验证器并撤销�
 
 ## 在本机调试安装
 
+要从下载开始，在临时单库中建表、创建根管理员并登录，请在仓库根目录运行 `pnpm -s run install:live --wizard`。输入 `exit` 或按 Ctrl+C 结束。工具要求和操作步骤见[从空库演练首次部署](CLI.md#从空库演练首次部署)。
+
 从仓库根运行命令，按[本地试装](CLI.md#本地试装)选择源码或实际归档。需要使用其他目录、监听或端口时，先[核对环境变量](CLI.md#核对环境变量)。前者适合调整终端流程，后者可发现打包漏项、安装脚本和原生依赖问题。命令返回后用浏览器打开临时地址，主动关闭用 `pnpm cli setup --stop`。日常调试只用测试值。
 
 ```powershell
@@ -120,7 +122,7 @@ Vite 以 middleware 模式挂在对应进程里，热更新走该端口自己的
 `packages/ws-server` 或 `packages/shared` 会重启对应进程（实测约 3.4 s）。一个进程崩溃不影响另一个，
 修好源码后自动恢复；不会因为保存了半句话就把整套开发栈带走。
 
-初始化令牌在 `.local/admin-bootstrap.txt`（尚未初始化时重新签发，60 分钟、一次性）。
+管理服务首次启动时在交互终端显示一次性初始化令牌。需要再次查看时，在源码工作区根目录运行 `node packages/api-server/src/operations/cli.ts admin token`。令牌有效期 60 分钟。
 
 接近生产的静态检查用 `pnpm run dev:build`（等价于 `--serve-built`）：先构建，再由同一对端口提供产物。
 `--check` 只做端口回收，`--dry-run` 只打印计划。
@@ -165,7 +167,9 @@ Invoke-WebRequest http://127.0.0.1:17883/health/live
 
 CI 在 `.github/workflows/ci.yml`。`check` 安装 Chromium 和 WebKit 后运行主仓的 `pnpm run check`，每次工作流只在这里检查一次文档。`frontend` 做双入口与后端构建并上传产物，`integration` 依赖这两个任务，使用隔离 MySQL、Redis、MinIO 与 Chromium 跑真实浏览器业务链。`stickers` 单独验证贴纸制作套件和各个贴纸包。
 
-`package.yml` 验证平台归档，`release.yml` 校验标签后复用 CI，调用同一个平台矩阵打包并验证三个平台的归档，生成[发行草稿](RELEASING.md)。任意分支的 push 同时触发 `ci.yml` 与 `package.yml`，前者跑 4 个检查任务，后者跑 Linux、Windows、macOS 3 个平台归档任务，再下载同一份 Linux 归档，在独立 MySQL、Redis 中执行 `pnpm -s run install:live --smoke`。拉取请求也执行 CI 和平台矩阵。`package.yml` 同时支持 `workflow_dispatch` 手动触发与 `workflow_call` 复用。
+任意分支的 push 和拉取请求都会触发 `ci.yml` 与 [`package.yml`](../../.github/workflows/package.yml)。前者跑 4 个检查任务，后者并行构建和验收 Linux、Windows、macOS 归档。Linux 归档通过并上传后，`Installed chat and admin` 下载同一份归档，在独立 MySQL、Redis 中执行 `pnpm -s run install:live --smoke`。Windows 和 macOS 排队或失败都不影响这项联调。若联调显示 `Skipped`，先查看 `archive (linux)` 的结果。
+
+`package.yml` 同时支持 `workflow_dispatch` 手动触发与 `workflow_call` 复用。`release.yml` 校验标签后复用两条工作流，CI、三平台归档和安装联调全部通过后才会生成[发行草稿](RELEASING.md)。
 
 本地构建：
 

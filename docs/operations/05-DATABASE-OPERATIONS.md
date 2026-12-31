@@ -54,6 +54,8 @@ pnpm run secrets:init
 
 ## 结构检查、计划、同步
 
+新安装的单库实例，先在[部署向导](07-UBUNTU-DEPLOYMENT.md#在向导中同步数据库)中检查三组表。向导与终端共用结构计划、摘要复核和执行后的复查。建库和授权需要提前完成。若运行账号只有读写权限，用下方命令和单独的结构维护账号执行计划。
+
 ```powershell
 pnpm run db:check     # 只读：列出缺表/缺列/缺索引/阻断项
 pnpm run db:plan      # 生成待执行 SQL 与摘要，写入 .local/db-plan.json

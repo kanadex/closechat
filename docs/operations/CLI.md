@@ -18,7 +18,7 @@ summary: "从试装进入运维终端，核对实例、服务与插件，处理�
 | 当前进度 | 操作 |
 | --- | --- |
 | 终端已显示地址和配置密钥 | [打开管理面板](07-UBUNTU-DEPLOYMENT.md#打开管理面板)，核对入口，填写 MySQL 和 Redis |
-| 正式实例刚保存配置 | 在服务器上运行 `closechat setup --finish`，[查看建表计划并启动服务](07-UBUNTU-DEPLOYMENT.md#启动服务并创建根管理员) |
+| 正式实例刚保存配置 | 向导同步后自动启动服务，用 `clct admin token` [创建根管理员](07-UBUNTU-DEPLOYMENT.md#启动服务并创建根管理员)。只保存配置时用 `closechat setup --finish` 继续 |
 | 两项服务已启动 | 用 `closechat status` 查地址，`closechat health` 查就绪状态。日常设置在[环境配置](CONSOLE-CONFIGURATION.md)中修改 |
 | 从源码仓库试装 | 运行 `pnpm cli` 进入[试装终端](#在开发机调试安装后的命令)，用 `clct status` 查看本次实例 |
 
@@ -56,7 +56,7 @@ pnpm install:package --download  # 从本机 HTTPS 取得脚本、归档，再�
 
 先输入序号或本机 IP，选择管理面板的监听范围，输入 `Q` 可稍后继续。若端口冲突，输入 `R` 重试原端口，或输入 `C` 继续选择端口。依次确认管理端口和聊天端口，回车接受括号中的值，或直接输入端口号。
 
-管理面板就绪后终端自动返回。在浏览器打开本机地址，输入本次密钥，用测试值完成配置。[监听预览](07-UBUNTU-DEPLOYMENT.md#怎样看监听预览)显示所选网卡的地址。想重新选择监听地址，应在保存前执行 `pnpm cli setup --listen`。更多下载与归档选项见[本地试装](#本地试装)。
+管理面板就绪后终端自动返回。用浏览器打开[管理面板地址](07-UBUNTU-DEPLOYMENT.md#怎样看管理面板地址)，输入本次密钥，用测试值完成配置。保存前可执行 `pnpm cli setup --listen` 重新选择监听地址。更多下载与归档选项见[本地试装](#本地试装)。
 
 运行一次 `pnpm cli` 后，在同一窗口依次试用以下命令。可以自由替换两个命令名。
 
@@ -92,16 +92,35 @@ pnpm cli config show                 # 脱敏配置与各字段的来源
 - `pnpm cli` 固定试装目录，不继承正式实例的根目录、连接串和密钥。新试装允许覆盖 `CLOSECHAT_HOST`、`CLOSECHAT_ADMIN_HOST`、`CLOSECHAT_DEV_HTTP_PORT`、`CLOSECHAT_DEV_ADMIN_PORT`。已有试装优先沿用上次确认的监听。
 - 正式安装的两个启动器按安装位置选定实例，配置文件在 `instance` 下。正式监听使用 `CLOSECHAT_HTTP_PORT` 和 `CLOSECHAT_ADMIN_PORT`。长期配置请保存到目标实例或服务管理器的环境中。交互终端的临时变量不会自动成为后台服务配置。
 
+### 从空库演练首次部署
+
+在仓库根目录打开交互终端。先按工作区要求安装依赖。Windows 还需要 WSL，默认发行版内有 `mysql` 系统用户、MySQL 8 和 Redis。Linux 与 macOS 在本机运行这些工具，需要能找到 `bash`、`mysqld`、`mysqladmin`、`redis-server` 和 `redis-cli`。无需启动常驻数据库。
+
+```powershell
+pnpm -s run install:live --wizard
+```
+
+1. 自动检查本机归档与源码，需要时重建。安装器从本机 HTTPS 站点下载并校验归档，安装到临时目录。要复测指定归档，将路径追加到命令末尾。加 `--dry-run` 只查看流程和前提。
+2. 仅本机访问选 `1`。用同一局域网的其他设备测试时，选择对应网卡 IP 或 `2`（全部 IPv4 网卡）。遇到端口冲突，按 `R` 重试，按 `C` 继续，分别确认管理和聊天端口。看到 CloseChat 字标后，打开「管理面板地址」，输入配置密钥。**临时 MySQL 和 Redis 已就绪**。向导已填好本次的单库连接和 Redis 连接。先在本机试用时，两个对外入口都可留空。用局域网 HTTP 地址填写凭据时，页面会提示传输风险。创建根管理员和绑定验证器请用本机地址或 SSH 转发。需要调整其他选项时，切换分类或搜索字段。
+3. 在「环境配置」右下角点箭头预览配置，核对地址、端口和库名。点「检查数据库」，按表名或字段搜索，展开「待执行语句」查看 SQL。确认「同步并保存」后，两项服务按保存的监听设置启动。等终端显示**根管理员初始化令牌**，点「继续创建根管理员」，绑定验证器。等下一枚动态码出现后登录，核对仪表盘和「服务与运维」中的「数据库同步」。
+4. 服务启动后，在 `CloseChat >` 提示符下试用 `closechat status`、`closechat health` 和 `closechat db check`。等待面板配置或使用命令行时，按一次 Ctrl+C 或输入 `exit`。等临时服务退出、数据目录和实例清理完毕即可重跑。每次从空库开始，本机只缓存本平台的试装归档和摘要。
+
+向导使用新建的 MySQL 和 Redis 进程。可修改表单中的账号、凭据和命名空间，连接目标须保留本次分配的回环地址、端口、`closechat_test` 和 Redis 15。退出试装会销毁这些数据。使用其他数据库时，请单独部署实例。
+
+**试装占用的空间**　`--wizard` 的程序和实例位于系统临时目录 `clct-live-*`。WSL 和 Linux 上，内存及共享内存空间充足时，数据库使用 `/dev/shm/closechat-wizard.*`，否则与 macOS 一样使用 `/tmp/closechat-wizard.*`。退出时先停服务，再确认数据库目录和临时实例已删除。若终端被强制关闭，可用 `du -sh /tmp/closechat-wizard.* /dev/shm/closechat-wizard.*` 核对残留，目录不存在时可以忽略提示。不要按通配符删除，其他终端可能正在运行试装。
+
+需要自动走完建表、双服务启动、根账号创建和动态码登录时，运行 `pnpm -s run install:live --wizard --smoke`。这个模式拒绝外部测试库连接和 `--reset-fixtures`。已有测试连接的终端请另开干净的会话。缺少运行工具或临时端口不可用时，先检查对应的 WSL 发行版或本机工具，再重试。
+
 ### 联调真实聊天与管理服务
 
 已有本机同版归档时，在仓库根执行 `pnpm install:live --dry-run` 确认目标，再执行 `pnpm install:live`。Windows 使用已有的 [WSL 夹具](03-POWERSHELL-AND-CI.md)。确认后会重建 `closechat_test`、`closechat_keys_test`、`closechat_audit_test`，清除其中原有的测试数据。Redis 使用库 15 和本次独立前缀。也可按 CI 文档同时提供四个测试 URL，指向回环地址上的专用空库，此时不调用 WSL。
 
-1. 安装脚本从本机 HTTPS 站点下载归档，在临时目录安装。测试使用回环监听和打包好的页面，自动避开占用的端口。测试按三库计划核对目标与摘要后准备结构，分别启动聊天和管理进程。
+1. 安装脚本从本机 HTTPS 站点下载归档，在临时目录安装。选择监听范围与端口，在管理面板核对三库计划并确认同步。只有自动验收模式会自行选择可用的回环端口并提交计划。
 2. 打开终端列出的管理面板，用根初始化令牌创建测试账号并绑定验证器。登录时等验证器生成下一枚验证码。聊天账号在聊天入口另行注册。
 3. 终端已指向这份安装的 `bin`。用 `closechat health` 核对两个 PID，用 `closechat db check` 检查结构，用 `closechat deps check` 检查生产依赖。还可以用 `closechat config set CLOSECHAT_MEDIA_MULTIPART 0` 预览热更新。
 4. 输入 `exit` 结束联调，两个临时进程停止，试装目录清理。测试库保留到下次重建，临时密钥不保留。不要对这个临时目录注册系统服务或写入用户 PATH。
 
-`install:live` 独占同一工作区的测试夹具，不能与 `test:local` 或插件矩阵同时运行。意外中断时，先核对 `.local/test-fixtures.lock` 中的进程和临时服务已退出，再清理遗留锁。这个模式直接注入隔离连接，管理面板的配置流程另由归档试装和浏览器用例覆盖。
+同一工作区的 `install:live`、`test:local` 和插件矩阵共用一把锁。若提示占用，等提示中的进程退出再试。重跑会自动回收已退出进程的锁。若无法识别 `.local/test-fixtures.lock`，先核对启动进程和临时服务，勿删除运行中任务的锁。CI 的 `--smoke` 会核对计划并提交，再检查两个服务和管理员登录。
 
 ## 本地试装
 
@@ -137,9 +156,9 @@ pnpm cli config show                 # 脱敏配置与各字段的来源
 
 **改了 CLI 文案，怎么检查效果？** 运行 `pnpm install:dev` 直接执行当前 TypeScript。已经打开的终端不会重绘，已安装的实例仍使用安装时的代码。浏览器开发服务器的热更新只作用于开发页面。
 
-`pnpm install:package` 默认从 `release/` 与 `release/verify-*/` 选择本机同版的最新归档。它会比较构建输入与归档的修改时间。只改运维 CLI 时重新构建服务端并打包，前端产物齐全时复用。改动前端、共享代码或依赖清单后完整构建。复制文件保留了旧时间戳，或需要从头验证时使用 `pnpm install:package --build`。显式指定归档路径始终使用该文件。
+`pnpm install:package` 和 `pnpm install:live --wizard` 按文件内容检查前端、共享代码、依赖清单、服务端和打包脚本。源码变化后重新执行即可。只改运维 CLI 时可复用已核对的前端产物。自动打包使用 `.local/trial-build/<平台>/`，校验后替换缓存并回收解包目录。显式指定归档路径时始终使用该文件。要从头构建请用 `pnpm install:package --build`。
 
-两种试装命令均在 `.local/install-tests/` 新建独立目录。切换实例会关闭上一次的临时页，保留文件。安装不改用户 PATH，不注册任务，不执行数据库同步。仅用测试值，关闭终端前记下实例路径。
+`pnpm install:dev` 和 `pnpm install:package` 在 `.local/install-tests/` 新建独立目录。切换实例会关闭上一次的临时页，保留文件。安装不改用户 PATH，不注册任务，不执行数据库同步。仅用测试值，关闭终端前记下实例路径。 这两种试装保留实例，便于用 `pnpm cli` 继续调试。只想反复从空库开始时用 `pnpm install:live --wizard`。手动执行 `--isolated` 打包会另外保留 `release/verify-*` 验包目录。
 
 试装从新实例的配置模板读取 `CLOSECHAT_DEV_ADMIN_PORT`、`CLOSECHAT_DEV_HTTP_PORT`，默认分别为 17883 和 17880。可在本次终端设置同名环境变量，见[核对环境变量](#核对环境变量)。正式安装读取 `CLOSECHAT_ADMIN_PORT` 和 `CLOSECHAT_HTTP_PORT`。试装不会从工作区复制数据库连接、口令或密钥。
 
@@ -166,9 +185,9 @@ pnpm cli config show                 # 脱敏配置与各字段的来源
 | `closechat db sync --digest=<sha256> --confirm` | 按审阅过的计划执行 | 否 |
 | `closechat admin reset-mfa -- <用户名> [--reason=…] [--confirm]` | 默认预演，确认后清除验证器并撤销管理会话 | 否 |
 | `closechat doctor` | 离线检查实例、配置、磁盘、密钥、生产依赖及本机监听。数据库结构另用 db check | 是 |
-| `closechat install --repair` | 在同一构建的可信解压目录执行，停服后修复程序、依赖与缺失的启动器 | 显式修复 |
+| `closechat install --repair` | 在同一构建的可信解压目录执行，修复程序、依赖与缺失的启动器，恢复原先运行的托管服务 | 显式修复 |
 | `closechat version --check [--mirror <地址>] [--key <公钥路径>]` | 从指定镜像查询稳定版，可要求验签 | 是 |
-| `closechat install --upgrade` | 从新解压包准备程序和依赖，需先备份并停服，结构未就绪时暂停 | 显式升级 |
+| `closechat install --upgrade` | 先备份。新版本在独立目录检查依赖和结构，通过后才暂停托管服务并切换 | 显式升级 |
 | `closechat version` / `closechat help` | 版本与用法 | 是 |
 | `closechat install [--prefix <绝对路径>] [--portable]` | 安装解压的当前平台制品。独立模式需明确目录 | 同版本复用 |
 | `closechat setup [--listen]`、`closechat guide` | 首次配置及依赖指引。`setup --stop` 关闭临时页，`setup --finish` 在正式实例保存后引导结构审阅与服务注册 | 保存一次 |
@@ -203,8 +222,8 @@ closechat version --check --mirror https://get.example.org --key /etc/closechat/
 
 ## 配置、身份与恢复
 
-- 未保存首次配置时，`closechat setup` 在本机打开管理面板并签发配置密钥。有效期 92 天，重新签发、主动关闭或保存后失效。过期无需重装。主机重启后重新运行该命令即可。
-- 正式实例保存后运行 `closechat setup --finish`。审阅结构计划，备份并确认，再选择是否注册服务。根初始化令牌由正式管理进程单独签发，未初始化时可在交互终端运行 `closechat admin token`。详见[管理员首次登录](06-ADMIN-CONSOLE.md)。
+- 未保存首次配置时，`closechat setup` 按所选监听范围打开管理面板并签发配置密钥。有效期 92 天，重新签发、主动关闭或保存后失效。过期无需重装。主机重启后重新运行该命令即可。
+- 一键安装在面板同步并保存后自动注册两项服务。若只保存了配置，运行 `closechat setup --finish`，审阅结构计划，备份并确认，再选择是否注册服务。根初始化令牌由正式管理进程单独签发，未初始化时可在交互终端运行 `closechat admin token`。详见[管理员首次登录](06-ADMIN-CONSOLE.md)。
 - 两个命令都找不到时，先重新登录终端，再从安装目录调用 `./bin/closechat path status` 或 `.\bin\closechat.cmd path status`。这会列出两个命令的预期位置与当前 PATH 中找到的文件。Windows 还可以用 `Get-Command clct,closechat -All` 排查同名函数。使用绝对路径可以避免操作其他实例。
 - 用户路径由安装器登记。Windows 使用当前用户 PATH，macOS 的 zsh 使用 `.zprofile`，Bash 使用登录配置文件。登记失败或需撤销时，用安装目录的命令执行 `path add --confirm` 或 `path remove --confirm`。移除路径不会停服，不会删除实例。服务按绝对路径启动。
 - `service status` 显示平台命令和健康响应。启停、重启和开机策略见[原生服务](07-UBUNTU-DEPLOYMENT.md)。`rollback` 只切换程序，结构与数据不兼容时按[恢复流程](RELEASING.md#恢复)处理。
