@@ -6,6 +6,7 @@
 import ipaddr from 'ipaddr.js';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
+import { localBrowserOrigin } from '@closechat/shared/endpoints';
 
 export interface Adapter {
   name: string;
@@ -57,9 +58,14 @@ export function isWildcard(host: string): boolean {
 export function hostForUrl(host: string): string {
   return host.includes(':') ? '[' + host + ']' : host;
 }
-/** Served origin. Production takes its own from CLOSECHAT_PUBLIC_URL. */
+/** Concrete HTTP listener, independent of the externally advertised origin. */
 export function originFor(host: string, port: number): string {
   return new URL('http://' + hostForUrl(host) + ':' + port).origin;
+}
+
+/** A wildcard is a bind address. Use a concrete endpoint for local probes. */
+export function listenerOrigin(host:string,port:number) {
+  return originFor(isWildcard(host)?host==='::'?'::1':'127.0.0.1':host,port);
 }
 /**
  * Canonical origin plus an optional comma-separated allowlist. Every entry must be a
@@ -68,8 +74,13 @@ export function originFor(host: string, port: number): string {
  */
 export function readOriginList(env: NodeJS.ProcessEnv, canonicalKey: string, listKey: string): string[] {
   const canonical = (env[canonicalKey] ?? '').trim();
-  if (!canonical) throw new Error('缺少环境变量 ' + canonicalKey);
   const raw = (env[listKey] ?? '').trim();
+  if (!canonical) {
+    if (raw && raw.toLowerCase()!=='self') throw new Error('配置额外来源时请填写 ' + canonicalKey);
+    const role=canonicalKey==='CLOSECHAT_ADMIN_URL'?'admin':'chat';
+    const {host,port}=readListenerConfig(role,false,env);
+    return [localBrowserOrigin(host,port)];
+  }
   // 'self' is the shipped default: it means exactly the canonical origin, with no extra entry.
   const extra = raw && raw.toLowerCase() !== 'self'
     ? raw.split(',').map(value => value.trim()).filter(Boolean)
@@ -81,7 +92,7 @@ export function readOriginList(env: NodeJS.ProcessEnv, canonicalKey: string, lis
     if (!['http:', 'https:'].includes(url.protocol) || value !== url.origin) {
       throw new Error(listKey + ' 只接受规范 origin，不能带路径、查询或凭据: ' + value);
     }
-    if (url.protocol !== 'https:' && env.NODE_ENV === 'production') {
+    if (url.protocol !== 'https:' && env.NODE_ENV !== 'development') {
       throw new Error('生产环境的 ' + listKey + ' 必须是 HTTPS: ' + value);
     }
   }

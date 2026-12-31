@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
-import { mkdtempSync, writeFileSync, readFileSync as read } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync as read } from 'node:fs';
+import { temporaryDirectory } from './temporary-directory.ts';
 import { join } from 'node:path';
 import { browserBoundaryErrors, validateEnvironment } from '../../scripts/check-workspace.ts';
 import { reconcileEnvFile } from '../../packages/api-server/src/env-reconcile.ts';
@@ -90,8 +90,8 @@ test('rejects invalid database names and populated example secrets', () => {
   assert.equal(validateEnvironment(env).length, 4);
 });
 
-test('environment reconcile appends missing keys with their schema comments', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'closechat-env-'));
+test('environment reconcile appends missing keys with their schema comments', t => {
+  const dir = temporaryDirectory(t, 'env');
   // 本地只保留一个键，并把另一个键注释掉；注释掉的键算“已出现”。
   writeFileSync(join(dir, '.env'), 'NODE_ENV=production\n# CLOSECHAT_REDIS_PREFIX=closechat:\n');
   const result = reconcileEnvFile(dir);

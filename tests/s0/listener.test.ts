@@ -20,6 +20,16 @@ const adapters: Adapter[] = [
   { name: 'Meta', address: '28.0.0.1', family: 'IPv4', internal: false },
 ];
 
+test('empty public URLs trust only a concrete local browser origin on each configured port',()=>{
+  const env={NODE_ENV:'production',CLOSECHAT_HOST:'0.0.0.0',CLOSECHAT_HTTP_PORT:'31000',
+    CLOSECHAT_ADMIN_HOST:'::',CLOSECHAT_ADMIN_PORT:'31001',CLOSECHAT_ADMIN_ORIGINS:'self'};
+  const admin=(host:string)=>readOriginList({...env,CLOSECHAT_ADMIN_HOST:host},'CLOSECHAT_ADMIN_URL','CLOSECHAT_ADMIN_ORIGINS');
+  assert.deepEqual(readOriginList(env,'CLOSECHAT_PUBLIC_URL','CLOSECHAT_PUBLIC_ORIGINS'),['http://127.0.0.1:31000']);
+  assert.deepEqual(admin('::'),['http://[::1]:31001']);
+  assert.deepEqual(admin('192.0.2.8'),['http://127.0.0.1:31001']);
+  assert.throws(()=>readOriginList({...env,CLOSECHAT_ADMIN_URL:'http://admin.example.org'},'CLOSECHAT_ADMIN_URL','CLOSECHAT_ADMIN_ORIGINS'));
+});
+
 test('classifies adapters by what another device can reach', () => {
   assert.equal(classifyAdapter(adapters[0]!), 'virtual');
   assert.equal(classifyAdapter(adapters[1]!), 'lan');

@@ -9,6 +9,13 @@ export function heading(label:string,stream:NodeJS.WriteStream=process.stdout) {
   return styleText('yellow',label+'：',{stream});
 }
 
+export function localDeadline(timestamp:number) {
+  return new Date(timestamp).toLocaleString('zh-CN',{
+    year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',
+    hourCycle:'h23',timeZoneName:'longOffset',
+  });
+}
+
 type ServiceEntry = {
   name:'admin'|'chat';
   host:string;
@@ -27,7 +34,7 @@ export function entryLines(entry:ServiceEntry,stream:NodeJS.WriteStream=process.
     const cells=label.replace(/[^\x00-\x7f]/g,'  ').length;
     lines.push('  '+label+' '.repeat(12-cells)+value);
   };
-  if (entry.setupUrl) row('本机配置',entry.setupUrl);
+  if (entry.setupUrl) row('配置',entry.setupUrl);
   if (publicOrigin) row('访问',publicOrigin+path);
   else {
     const {external,loopback,localOnly} = describeAddresses(host,port,path,adapters);
@@ -52,7 +59,7 @@ export function entryLines(entry:ServiceEntry,stream:NodeJS.WriteStream=process.
     if (!external.length && !loopback.length && localOnly.length)
       row('本机','http://'+hostForUrl(host)+':'+port+path);
   }
-  row(entry.setupUrl?'监听预览':'监听',hostForUrl(host)+':'+port);
+  row('监听',hostForUrl(host)+':'+port);
   if (state) row('状态',state);
   return lines;
 }

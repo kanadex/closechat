@@ -8,10 +8,10 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { DatabaseSync as SqliteDatabase } from 'node:sqlite';
-import { databaseSchema } from './schema.ts';
+import { databaseSchema, type TableDefinition } from './schema.ts';
 import { mysqlPool, resolveDatabaseTargets } from './database.ts';
 import type { DatabaseClient, DatabaseTarget } from './database.ts';
-import { collect, executeSchemaActions, planDigest, planSchema, readMySqlSchema, type Row, type SchemaAction, type SchemaPlan, type Snapshot } from './schema-reconcile.ts';
+import { collect, describeTables, executeSchemaActions, planDigest, planSchema, readMySqlSchema, type Row, type SchemaAction, type SchemaPlan, type Snapshot } from './schema-reconcile.ts';
 import { type Installation } from '../../plugin-loader/registry.ts';
 import { pluginStorageBlueprint } from './plugins/schema.ts';
 import { PluginPackageStore, loadInstalled, loadDistribution } from './plugins/store.ts';
@@ -98,7 +98,7 @@ async function makeDriver(target: DatabaseTarget, writing: boolean): Promise<Dri
   };
 }
 
-async function planWithPlugins(target: DatabaseTarget, driver: Driver, snapshot: Snapshot): Promise<SchemaPlan> {
+async function planWithPlugins(target: DatabaseTarget, driver: Driver, snapshot: Snapshot): Promise<SchemaPlan & {plugins?:readonly TableDefinition[]}> {
   const base = planSchema(target.client, databaseSchema[target.role], snapshot);
   if (target.role !== 'business' || target.client !== 'mysql' || !driver.query) return base;
   try {
@@ -112,8 +112,9 @@ async function planWithPlugins(target: DatabaseTarget, driver: Driver, snapshot:
     for (const item of items) {
       if (!item.preinstalled && !bundles.some(b => b.id === item.bundle.id)) bundles.push(loadInstalled(item,packages));
     }
-    const pluginPlan = planSchema('mysql', pluginStorageBlueprint(bundles).tables, snapshot);
-    return { actions: [...base.actions, ...pluginPlan.actions], blockers: [...base.blockers, ...pluginPlan.blockers] };
+    const plugins = pluginStorageBlueprint(bundles).tables;
+    const pluginPlan = planSchema('mysql', plugins, snapshot);
+    return { plugins, actions: [...base.actions, ...pluginPlan.actions], blockers: [...base.blockers, ...pluginPlan.blockers] };
   } catch (error) {
     return { actions: base.actions, blockers: [...base.blockers, 'plugin storage declarations: ' + (error instanceof Error ? error.message : 'invalid')] };
   }
@@ -125,12 +126,15 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
   const targets = resolveDatabaseTargets(env, true);
   const plans: Array<{ role: string; client: string; name: string; actions: SchemaAction[]; blockers: string[] }> = [];
   const drivers: Driver[] = [];
+  const tables:Record<string,ReturnType<typeof describeTables>>|undefined =
+    command==='plan' && args.includes('--inspect') ? {} : undefined;
   try {
     for (const target of targets) {
       const driver = await makeDriver(target, command === 'sync');
       drivers.push(driver);
       const snapshot = await driver.snapshot();
       const plan = await planWithPlugins(target, driver, snapshot);
+      if (tables) tables[target.role]=describeTables([...databaseSchema[target.role],...plan.plugins??[]],snapshot);
       plans.push({ role: target.role, client: target.client, name: 'name' in target ? JSON.stringify([target.host, target.port, target.name]) : target.file, actions: plan.actions, blockers: plan.blockers });
     }
     const digest = planDigest(plans);
@@ -143,7 +147,7 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
     if (command === 'plan') {
       const file = resolve(cwd, '.local/db-plan.json');
       await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, JSON.stringify({ createdAt: new Date().toISOString(), digest, plans }, null, 2), { mode: 0o600 });
+      await writeFile(file, JSON.stringify({ createdAt: new Date().toISOString(), digest, plans, tables }, null, 2), { mode: 0o600 });
       output('[db:plan] sha256=' + digest + ' path=' + file);
       for (const plan of plans) {
         for (const action of plan.actions) output('[' + plan.role + '] ' + action.table + ' ' + action.sql);

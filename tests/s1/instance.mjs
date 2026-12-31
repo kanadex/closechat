@@ -14,10 +14,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs, parseEnv } from 'node:util';
 import { ADMIN_EP, ADMIN_REQUEST_HEADER } from '../../packages/shared/src/admin.ts';
 import { generateTotpSecret, totpCode, totpStep, totpStepSeconds } from '../../packages/api-server/src/admin/mfa.ts';
-import { conflictLines, suggestPorts } from '../../packages/api-server/src/operations/installation.ts';
-import { localListeners } from '../../packages/api-server/src/operations/native-services.ts';
-import { localArchive, openCliShell } from '../../scripts/build/installers.mjs';
-import { verifyDownloads } from './download.mjs';
+import { conflictLines, promptListeners, suggestPorts } from '../../packages/api-server/src/operations/installation.ts';
+import { localListeners, progress } from '../../packages/api-server/src/operations/native-services.ts';
+import { listenerOrigin, readListenerConfig } from '../../packages/api-server/src/listener.ts';
+import { EnvironmentError } from '../../packages/api-server/src/env-command.ts';
+import { localArchive, openCliShell, trialArchive, trialBuild } from '../../scripts/build/installers.mjs';
+import { buildTrial, verifyDownloads } from './download.mjs';
+import { checkWizard, runWizard, temporaryDatabases } from './wizard.mjs';
 
 const host = '127.0.0.1';
 const roles = {
@@ -26,7 +29,32 @@ const roles = {
   audit: ['AUDIT_DB', 'CLOSECHAT_TEST_AUDIT_DATABASE_URL'],
 };
 
-async function prepare(prefix, urls) {
+function verifyTargets({digest,plans},urls,single) {
+  const pending = new Set(Object.keys(roles));
+  for (const plan of plans) {
+    if (!pending.delete(plan.role) || plan.client !== 'mysql' || plan.blockers.length) throw Error('测试库计划异常');
+    const db = new URL(urls[roles[single?'business':plan.role][1]]);
+    if (plan.name !== JSON.stringify([host, Number(db.port || 3306), db.pathname.slice(1)])) throw Error('计划目标超出测试范围');
+  }
+  if (pending.size || !/^[a-f0-9]{64}$/.test(digest)) throw Error('测试库计划不完整');
+}
+
+// Validate the candidate before opening a connection, and recheck the file
+// that the two installed launchers will actually read.
+export function validateTrial(values,initial) {
+  const fields={};
+  for (const key of ['CLOSECHAT_DB_LAYOUT','CLOSECHAT_DB_MYSQL_HOST','CLOSECHAT_DB_MYSQL_PORT',
+    'CLOSECHAT_DB_MYSQL_DATABASE','CLOSECHAT_REDIS_URL']) {
+    if (values[key]!==initial[key]) fields[key]='请使用本次试装分配的数据库地址和库名';
+  }
+  const directory=values.CLOSECHAT_DATA_ROOT;
+  if (directory && (/^(?:[\\/]|[a-z]:)/i.test(directory) || directory.split(/[\\/]/).includes('..')))
+    fields.CLOSECHAT_DATA_ROOT='试装请使用实例内的相对路径';
+  if (values.CLOSECHAT_S3_BUCKET) fields.CLOSECHAT_S3_BUCKET='试装仅使用临时存储';
+  if (Object.keys(fields).length) throw new EnvironmentError('configuration_invalid',fields);
+}
+
+export async function prepare(prefix, urls, wizard) {
   const slot = readFileSync(join(prefix, 'active'), 'utf8').trim();
   if (!/^[a-f0-9-]{36}$/.test(slot)) throw Error('试装缺少活动版本');
   const program = join(prefix, 'versions', slot);
@@ -34,19 +62,26 @@ async function prepare(prefix, urls) {
   const file = join(root, '.env');
   const example = readFileSync(file, 'utf8');
   const initial = parseEnv(example);
-  const listeners = localListeners() ?? [];
-  const {ports,conflicts} = await suggestPorts(
-    {host, port: Number(initial.CLOSECHAT_DEV_ADMIN_PORT)},
-    {host, port: Number(initial.CLOSECHAT_DEV_HTTP_PORT)}, undefined, listeners, true);
-  for (const line of conflictLines(conflicts)) console.error(line);
-  if (conflicts.some(issue => !issue.suggested)) throw Error('没有可用的试装端口');
+  const admin = {...readListenerConfig('admin',true,initial),host};
+  const chat = {...readListenerConfig('chat',true,initial),host};
+  if (!wizard.drive) {
+    if (!await promptListeners({admin,chat,sandbox:true,chooseScope:true})) return;
+    wizard.signal.throwIfAborted();
+    progress('正在启动管理面板    '+listenerOrigin(admin.host,admin.port));
+  } else {
+    const {ports,conflicts} = await suggestPorts(admin,chat,undefined,localListeners()??[],true);
+    for (const line of conflictLines(conflicts)) console.error(line);
+    if (conflicts.some(issue => !issue.suggested)) throw Error('没有可用的试装端口');
+    admin.port=ports.admin;
+    chat.port=ports.chat;
+  }
+  const adminOrigin=listenerOrigin(admin.host,admin.port);
+  const single=wizard.single ?? true;
   const overrides = {
-    NODE_ENV: 'development', CLOSECHAT_HOST: host, CLOSECHAT_ADMIN_HOST: host,
-    CLOSECHAT_DEV_HTTP_PORT: String(ports.chat), CLOSECHAT_DEV_ADMIN_PORT: String(ports.admin),
-    CLOSECHAT_DB_LAYOUT: 'separate', CLOSECHAT_REDIS_URL: urls.CLOSECHAT_TEST_REDIS_URL,
-    CLOSECHAT_REDIS_PREFIX: 'clct-test-' + randomUUID() + ':',
+    CLOSECHAT_DB_LAYOUT: single?'single':'separate', CLOSECHAT_REDIS_URL: urls.CLOSECHAT_TEST_REDIS_URL,
+    CLOSECHAT_REDIS_PREFIX: 'closechat:test:' + randomUUID() + ':',
   };
-  for (const [key, url] of Object.values(roles)) {
+  for (const [key, url] of single?[roles.business]:Object.values(roles)) {
     const db = new URL(urls[url]);
     const fields = {HOST: db.hostname, PORT: db.port || '3306', USER: decodeURIComponent(db.username),
       PASSWORD: decodeURIComponent(db.password), DATABASE: db.pathname.slice(1)};
@@ -60,12 +95,19 @@ async function prepare(prefix, urls) {
   const text = lines.join('\n') + '\n';
   const config = parseEnv(text);
   if (Object.keys(overrides).some(key => overrides[key] !== config[key])) throw Error('未能隔离试装配置');
+  const node = join(program, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
   writeFileSync(file, text, {mode: 0o600});
+  if (!await runWizard({root,program,node,initial:text,adminPath:initial.CLOSECHAT_ADMIN_PATH,admin,chat,adminOrigin,
+    validate:values=>validateTrial(values,config),verify:plan=>verifyTargets(plan,urls,single),...wizard})) return;
+  const saved=parseEnv(readFileSync(file,'utf8'));
+  validateTrial(saved,config);
+  const installedAdmin=readListenerConfig('admin',false,saved);
+  const installedChat=readListenerConfig('chat',false,saved);
   writeFileSync(join(root, '.local/sentry.json'), '{"enabled":false}', {mode: 0o600});
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(?:CLCT_|CLOSECHAT_|VITE_|NODE_ENV$|NODE_OPTIONS$|NODE_PATH$)/i.test(key)));
-  Object.assign(env, {NODE_ENV: 'development', CLOSECHAT_ROOT: root, CLOSECHAT_DEV_SERVE_BUILT: '1'});
-  const node = join(program, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
+  Object.assign(env, {NODE_ENV: 'development', CLOSECHAT_ROOT: root, CLOSECHAT_DEV_SERVE_BUILT: '1',
+    CLOSECHAT_DEV_HTTP_PORT:String(installedChat.port), CLOSECHAT_DEV_ADMIN_PORT:String(installedAdmin.port)});
   const dist = join(program, 'packages/api-server/dist');
   const options = {cwd: program, env, windowsHide: true};
   const run = (script, ...args) => {
@@ -79,21 +121,15 @@ async function prepare(prefix, urls) {
   const cli = (...args) => JSON.parse(run('cli.js', ...args, '--json'));
   cli('db', 'plan');
   const {digest, plans} = JSON.parse(readFileSync(join(root, '.local/db-plan.json'), 'utf8'));
-  const pending = new Set(Object.keys(roles));
-  for (const plan of plans) {
-    if (!pending.delete(plan.role) || plan.client !== 'mysql' || plan.blockers.length) throw Error('测试库计划异常');
-    const db = new URL(urls[roles[plan.role][1]]);
-    if (plan.name !== JSON.stringify([host, Number(db.port || 3306), db.pathname.slice(1)])) throw Error('计划目标超出测试范围');
-  }
-  if (pending.size || !/^[a-f0-9]{64}$/.test(digest)) throw Error('测试库计划不完整');
-  if (plans.some(plan => plan.actions.length)) run('schema-cli.js', 'sync', '--digest=' + digest);
+  verifyTargets({digest,plans},urls,single);
+  if (plans.some(plan => plan.actions.length)) throw Error('向导保存后仍有未应用的结构变更');
   cli('db', 'check');
   console.error('测试库结构检查通过，正在启动聊天和管理服务。');
-  return {node, options, cli, root, entry: join(dist, 'cli.js'), chat: 'http://' + host + ':' + ports.chat,
-    admin: 'http://' + host + ':' + ports.admin, path: initial.CLOSECHAT_ADMIN_PATH + '/'};
+  return {node, options, cli, root, entry: join(dist, 'cli.js'), chat: listenerOrigin(installedChat.host,installedChat.port),
+    admin: listenerOrigin(installedAdmin.host,installedAdmin.port), path: saved.CLOSECHAT_ADMIN_PATH + '/'};
 }
 
-async function start(app, service, children, signal) {
+export async function start(app, service, children, signal) {
   const child = spawn(app.node, [app.entry, 'run', service === 'chat' ? 'serve' : 'admin'],
     {...app.options, stdio: ['ignore', 'pipe', 'pipe']});
   children.push(child);
@@ -140,7 +176,8 @@ async function bootstrap(app, smoke, signal) {
   if (!/^[\w-]{43}$/.test(token)) throw Error('未生成根管理员初始化令牌');
   if (!smoke) {
     console.error('\n管理面板：\n  ' + app.admin + app.path + '\n\n根管理员初始化令牌：\n  ' + token +
-      '\n\n聊天入口：\n  ' + app.chat + '/\n\n请在管理面板创建测试账号。输入 exit 停止两项服务并清理试装目录。');
+      '\n  60 分钟内有效。再次查看请运行 clct admin token。\n\n聊天入口：\n  ' + app.chat +
+      '/\n\n请在管理面板创建测试账号。输入 exit 或按 Ctrl+C 停止两项服务并清理试装目录。');
     return;
   }
   const username = 'testroot' + randomBytes(3).toString('hex');
@@ -162,24 +199,34 @@ async function bootstrap(app, smoke, signal) {
   console.log('[release] MySQL, Redis, chat, admin, root enrollment, MFA login and session verified');
 }
 
-async function shutdown(child) {
+export async function shutdown(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode) return;
   const closed = once(child, 'close');
   const timeout = setTimeout(() => child.kill('SIGKILL'), 5000);
   try { child.kill(); await closed; } finally { clearTimeout(timeout); }
 }
 
-export async function runInstalled({urls, defaults, provisionWsl, args}) {
+export async function runInstalled({urls, shared, args}) {
   const {values, positionals} = parseArgs({args, allowPositionals:true, options:{
-    smoke:{type:'boolean'}, 'reset-fixtures':{type:'boolean'}, 'dry-run':{type:'boolean'},
+    smoke:{type:'boolean'}, wizard:{type:'boolean'}, 'reset-fixtures':{type:'boolean'}, 'dry-run':{type:'boolean'},
   }});
   if (positionals.length > 1 || (values['reset-fixtures'] && (urls || !values.smoke))) throw Error('请核对测试参数。');
-  const archive = positionals[0] ? resolve(positionals[0]) : localArchive();
+  if (values.wizard && (urls || values['reset-fixtures'])) throw Error('--wizard 只使用新建的临时数据库，请移除测试库连接和 --reset-fixtures。');
+  let archive = positionals[0] ? resolve(positionals[0]) : values.wizard ? trialArchive() : localArchive();
+  if (values.wizard && values['dry-run']) {
+    console.error('隔离试装    HTTPS 下载 → 监听范围与端口 → 面板建表 → 启动双服务 → 退出清理\n'+
+      '运行环境    '+(process.platform==='win32'?'WSL  ':'')+'MySQL 8、Redis 和各自的命令行工具');
+    return;
+  }
+  if (values.wizard) {
+    if (!values.smoke && (!process.stdin.isTTY || !process.stderr.isTTY)) throw Error('请在终端运行交互测试。');
+    archive=buildTrial(archive,positionals.length?'reuse':trialBuild(archive));
+  }
   if (!archive) throw Error('缺少本机发行包，请先运行 pnpm run package。');
-  console.error('CloseChat 实例测试\n  ' + archive + '\n  MySQL  closechat_test / closechat_keys_test / closechat_audit_test\n  Redis  15');
+  if (!values.wizard) console.error('CloseChat 实例测试\n  ' + archive + '\n  MySQL  closechat_test / closechat_keys_test / closechat_audit_test\n  Redis  15');
   if (values['dry-run']) return;
   if (!values.smoke && (!process.stdin.isTTY || !process.stderr.isTTY)) throw Error('请在终端运行交互测试。');
-  if (!urls) {
+  if (!urls && !values.wizard) {
     if (process.platform !== 'win32') throw Error('请提供四个 CLOSECHAT_TEST_* 连接。');
     if (values.smoke) {
       if (!values['reset-fixtures'] || !process.env.CLOSECHAT_TEST_WSL_DISTRO) throw Error('请指定 WSL 测试发行版并确认 --reset-fixtures。');
@@ -195,26 +242,61 @@ export async function runInstalled({urls, defaults, provisionWsl, args}) {
   const base = mkdtempSync(join(tmpdir(), 'clct-live-'));
   const prefix = join(base, 'app');
   const controller = new AbortController();
-  const cancel = () => controller.abort();
+  let databases;
+  const cancel = () => {
+    if (!controller.signal.aborted) {
+      controller.abort();
+    }
+  };
   process.on('SIGINT', cancel);
   process.on('SIGTERM', cancel);
   try {
     await verifyDownloads(archive, 'normal', prefix);
     controller.signal.throwIfAborted();
-    if (!urls) await provisionWsl();
-    const app = await prepare(prefix, urls ?? defaults);
+    let targets=urls;
+    if (values.wizard) {
+      progress('正在准备独立的 MySQL 和 Redis');
+      databases=await temporaryDatabases(controller);
+      targets=databases.urls;
+    } else if (!urls) {
+      await shared.provisionWsl();
+      targets=shared.defaults;
+    }
+    const app = await prepare(prefix, targets, {
+      single:!!values.wizard,signal:controller.signal, cancel, drive:values.smoke ? context=>checkWizard(context,values.wizard) : undefined,
+    });
+    if (!app) {
+      if (values.smoke) throw Error('向导未完成同步');
+      return;
+    }
+    if (values.smoke && parseEnv(readFileSync(join(app.root,'.env'),'utf8')).CLOSECHAT_MEDIA_MULTIPART!=='0')
+      throw Error('向导中的媒体策略未保存');
     for (const service of ['chat', 'admin']) await start(app, service, children, controller.signal);
     const health = app.cli('health');
     if (health.services.length !== 2 || health.services.some((s, i) => !s.live || s.pid !== children[i].pid)) throw Error('服务身份不匹配');
     await bootstrap(app, values.smoke, controller.signal);
     if (!values.smoke) {
       for (const child of children) child.once('exit', cancel);
-      await openCliShell({root:app.root, bin:join(prefix, 'bin'), env:app.options.env, signal:controller.signal});
+      await openCliShell({root:app.root, bin:join(prefix, 'bin'), env:app.options.env, signal:controller.signal, cancel});
     }
+  } catch (error) {
+    if (values.smoke || !(error.exit===130 || error.name==='AbortError')) throw error;
   } finally {
-    process.off('SIGINT', cancel);
-    process.off('SIGTERM', cancel);
-    await Promise.all(children.map(shutdown));
-    rmSync(base,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+    if (!values.smoke) {
+      console.error();
+      progress('正在停止试装，等待临时服务退出');
+    }
+    try {
+      for (const child of children) child.off('exit',cancel);
+      await Promise.all(children.map(shutdown));
+    } finally {
+      try {
+        await databases?.stop();
+      } finally {
+        process.off('SIGINT', cancel);
+        process.off('SIGTERM', cancel);
+        rmSync(base,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+      }
+    }
   }
 }

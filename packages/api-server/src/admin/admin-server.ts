@@ -19,6 +19,8 @@ import { bootstrapFile, repositoryRoot } from '../local-paths.ts';
 import { createServer } from 'node:http';
 import { mysqlPool, resolveDatabaseTargets } from '../database.ts';
 import { EnvironmentCommand } from '../env-command.ts';
+import { installationDatabase } from './setup-database.ts';
+import { fork } from 'node:child_process';
 import { loadEnvironment, workspaceRoot } from '../config.ts';
 import { databaseSchema } from '../schema.ts';
 import { PluginRegistry, catalogBus } from '../plugins/loader.ts';
@@ -35,7 +37,7 @@ import { readOriginList } from '../listener.ts';
 import { startDevPage } from '../dev-page.ts';
 import type { DevPage } from '../dev-page.ts';
 import { entryLines, heading, log } from '../log.ts';
-import { originFor, readListenerConfig, readRequiredEnv } from '../listener.ts';
+import { listenerOrigin, readListenerConfig, readRequiredEnv } from '../listener.ts';
 
 import { ServiceDiagnostics } from '../sentry.ts';
 import { ADMIN_EP as endpoints } from '@closechat/shared/admin';
@@ -50,7 +52,7 @@ async function setup() {
   const config = {...defaults,...proposed};
   const admin = readListenerConfig('admin',false,config);
   if (admin.port===readListenerConfig('chat',false,config).port) throw Error('两个端口不能相同');
-  const origin = originFor('127.0.0.1',admin.port);
+  const origin = listenerOrigin(admin.host,admin.port);
   const webRoot = join(repositoryRoot,'packages/frontend/dist-admin');
   if (!existsSync(join(webRoot,'admin.html'))) throw Error('缺少管理页面，请核对发布包或运行 pnpm --filter @closechat/frontend run build:admin');
   const key = randomBytes(32).toString('base64url');
@@ -62,11 +64,14 @@ async function setup() {
   const registered = ()=>{
     try { return readFileSync(lease,'utf8')===identity; } catch { return false; }
   };
-  const app = createInstallationApp({root:workspaceRoot,webRoot,adminPath,origin,key,expires,proposed,
-    sandbox:existsSync(join(workspaceRoot,'.local/setup-ports.json')),
-    active:registered,saved:()=>close()});
+  const sandbox=existsSync(join(workspaceRoot,'.local/setup-ports.json'));
+  const mode=process.argv[7];
+  const startup=!sandbox && (mode==='managed' || mode==='portable')?mode:'manual';
+  const app = createInstallationApp({root:workspaceRoot,webRoot,adminPath,key,expires,proposed,sandbox,startup,
+    ...(!sandbox && {database:installationDatabase(repositoryRoot,workspaceRoot,process.argv[1]!.endsWith('.js'))}),
+    active:registered,saved:ready=>close(ready && startup==='managed')});
   const server = createServer({requestTimeout:30000,headersTimeout:15000},app.callback());
-  await once(server.listen(admin.port,'127.0.0.1'),'listening');
+  await once(server.listen(admin.port,admin.host),'listening');
   try {
     mkdirSync(dirname(lease),{recursive:true,mode:0o700});
     writeFileSync(lease,identity,{flag:'wx',mode:0o600});
@@ -83,19 +88,33 @@ async function setup() {
     else timer=setTimeout(scheduleExpiry,Math.min(day,remaining));
   }
   scheduleExpiry();
-  function close() {
+  function close(start=false) {
     if (closing) return;
     closing=true;
     clearTimeout(timer);
     unwatchFile(lease);
-    if (registered()) unlinkSync(lease);
-    server.close();
+    const owned=registered();
+    if (owned && !start) unlinkSync(lease);
+    server.close(()=>{
+      if (!owned || !start || !registered()) return;
+      // The installed CLI consumes this process's lease before taking over the port.
+      const child=fork(join(repositoryRoot,'packages/api-server/dist/cli.js'),['--setup-complete'],{
+        cwd:repositoryRoot,env:{...process.env,CLOSECHAT_ROOT:workspaceRoot},execArgv:[],
+        stdio:['ignore','ignore','ignore','ipc'],windowsHide:true,
+      });
+      const done=(code:number|null)=>{
+        if (registered()) unlinkSync(lease);
+        if (code!==0) process.exitCode=1;
+      };
+      child.once('error',()=>done(1));
+      child.once('exit',done);
+    });
     server.closeAllConnections();
   }
   watchFile(lease,{interval:750},()=>{ if (!registered()) close(); });
-  process.once('SIGTERM',close);
-  process.once('SIGINT',close);
-  process.send!({pid:process.pid,url:origin+adminPath+'/',key,expires},(error:Error|null)=>{ if (error) close(); });
+  process.once('SIGTERM',()=>close());
+  process.once('SIGINT',()=>close());
+  process.send!({pid:process.pid,url:origin+adminPath+'/',key,expires,managed:startup==='managed'},(error:Error|null)=>{ if (error) close(); });
 
 }
 
@@ -113,7 +132,6 @@ async function main(): Promise<void> {
   const adminOrigins = development
     ? undefined
     : readOriginList(process.env, 'CLOSECHAT_ADMIN_URL', 'CLOSECHAT_ADMIN_ORIGINS');
-  if (adminOrigins && !adminOrigins[0]!.startsWith('https://')) throw new Error('Production admin URL requires HTTPS');
   // dev:build keeps the development settings but serves the built tree.
   const serveBuilt = !development || process.env.CLOSECHAT_DEV_SERVE_BUILT === '1';
   const webRoot = serveBuilt

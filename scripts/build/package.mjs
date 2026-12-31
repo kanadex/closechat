@@ -26,7 +26,11 @@ const version = sourceManifest.version;
 const name = 'closechat-' + version + '-' + platform;
 const releases = join(root,'release');
 mkdirSync(releases,{recursive:true});
-const output = flag('--isolated') ? mkdtempSync(join(releases, 'verify-')) : releases;
+const trial = option('--trial-dir','');
+if (trial && !/^build-[a-zA-Z0-9]{6}$/.test(trial)) throw Error('试装目录无效');
+const output = trial ? join(root,'.local','trial-build',platform,trial)
+  : flag('--isolated') ? mkdtempSync(join(releases, 'verify-')) : releases;
+if (trial && readdirSync(output).length) throw Error('试装构建需要空目录');
 const releaseRoot = join(output, name);
 const archiveBase = join(output, name);
 const archive = archiveBase + (platform === 'windows' ? '.zip' : '.tar.gz');
@@ -203,7 +207,8 @@ execFileSync(process.execPath,['scripts/build-env-example.mjs','--check'],{
 writeFileSync(join(releaseRoot, 'README.txt'), [
   'CloseChat ' + manifest.clctBuild.display,
   '首次安装可执行 ./clct install（Windows 使用 .\\clct.cmd install）。手动部署用 clct help 查看命令。',
-  '新实例运行 clct init、clct setup。先核对实例目录，已有配置与密钥请从同一恢复点保留。',
+  '一键安装会启动管理面板。确认同步数据库后自动启动两项服务。用 clct admin token 获取根管理员初始化令牌。',
+  '仅手动部署新实例时运行 clct init、clct setup。先核对实例目录，已有配置与密钥请从同一恢复点保留。',
   '',
   '启动前请阅读 docs/PRIVACY.md 和 docs/TERMS.md。遥测默认开启，接收方与本机覆盖见 docs/operations/SENTRY.md。',
   '1. 使用 Node.js >=22.18 且 <25 和 pnpm 10。在发布根运行 pnpm run env:init，填写 .env。首次运行 pnpm run secrets:init，保留 .local。',

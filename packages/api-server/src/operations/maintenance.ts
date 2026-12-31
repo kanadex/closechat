@@ -1,0 +1,96 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
+export type ServiceRole = 'chat' | 'admin';
+export type ManagedService = {
+  role:ServiceRole;
+  stop:()=>void;
+  start:()=>void;
+  healthy:()=>Promise<boolean>;
+};
+
+type Maintenance = {
+  services:ManagedService[];
+  stopped:()=>Promise<void>;
+  activate:()=>void;
+  verify:()=>void;
+  restore:()=>void;
+  report:(message:string)=>void;
+  signal:AbortSignal;
+  timeout?:number;
+};
+
+const names = {chat:'聊天服务',admin:'管理服务'};
+
+// Only jobs that were running when the operator confirmed the update participate.
+// Program rollback never rewrites the instance or attempts to undo DDL.
+export async function switchProgram({
+  services, stopped, activate, verify, restore, report, signal, timeout=30000,
+}:Maintenance) {
+  const paused:ManagedService[]=[];
+  const started:ManagedService[]=[];
+  let switched=false;
+  const message=(error:unknown)=>error instanceof Error?error.message:String(error);
+  async function idle() {
+    const until=Date.now()+(paused.length?timeout:0);
+    for (;;) {
+      try { await stopped(); return; }
+      catch (error) {
+        if (Date.now()>=until) throw error;
+        await delay(300);
+      }
+    }
+  }
+  async function resume(job:ManagedService,recovering=false) {
+    report('正在启动'+names[job.role]);
+    job.start();
+    const until=Date.now()+timeout;
+    do {
+      if (!recovering) signal.throwIfAborted();
+      if (await job.healthy()) {
+        report(names[job.role]+'已就绪');
+        return;
+      }
+      if (Date.now()>=until) throw Error(names[job.role]+'未通过健康检查');
+      await delay(500);
+    } while (true);
+  }
+  try {
+    for (const job of [...services].reverse()) {
+      signal.throwIfAborted();
+      report('正在停止'+names[job.role]);
+      paused.unshift(job);
+      job.stop();
+    }
+    await idle();
+    signal.throwIfAborted();
+    activate();
+    switched=true;
+    verify();
+    for (const job of paused) {
+      signal.throwIfAborted();
+      started.push(job);
+      await resume(job);
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    const reason=message(error);
+    if (switched) {
+      report('切换失败，正在恢复原版本');
+      try {
+        for (const job of started.reverse()) job.stop();
+        await idle();
+        restore();
+      } catch (recovery) {
+        throw Error(reason+'。未能安全恢复原版本，运行 clct status 核对当前版本和服务。'+message(recovery));
+      }
+    }
+    const failures:string[]=[];
+    for (const job of paused) {
+      try { await resume(job,true); }
+      catch (failure) { failures.push(message(failure)); }
+    }
+    if (failures.length) throw Error(reason+'。原版本仍在使用，请运行 clct service status 核对。'+failures.join('。'));
+    if (!switched && !paused.length) throw error;
+    throw Error(reason+'。'+(switched?'已恢复原版本。':'未切换版本。')+(paused.length?'原服务已就绪。':''));
+  }
+}

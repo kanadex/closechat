@@ -4,25 +4,20 @@
  * Never forward an unrecognised option to an operator command.
  */
 import { createInterface } from 'node:readline';
-import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
-  appendFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, unlinkSync, writeFileSync,
+  createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
-import { userInfo } from 'node:os';
 import { parseEnv, parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
 import { readBuild } from '../../../../scripts/build/revision.ts';
 import { repositoryRoot as program, resolveInstanceRoot, defaultSigningKey } from '../local-paths.ts';
 import { EnvironmentCommand, EnvironmentError } from '../env-command.ts';
-import { hostForUrl, readListenerConfig, isWildcard, originFor } from '../listener.ts';
-import { ADMIN_EP } from '@closechat/shared/admin';
-import { entryLines, heading } from '../log.ts';
+import { entryLines, heading, localDeadline } from '../log.ts';
 import { prerequisites } from './native-services.ts';
-import { resolveEnvironment } from '../config.ts';
-import { checkRelease, commandPaths, registerPath, requireNative, debugRoot, rehearse, configure, finishSetup, stopSetup, guide, install, manage, serviceInstructions } from './installation.ts';
+import { checkRelease, commandPaths, registerPath, requireNative, debugRoot, rehearse, configure, finishSetup, stopSetup, guide, install, serviceInstructions, installationStartup } from './installation.ts';
+import { change, changeService, fail, probe, script, settings } from './instance.ts';
 
 const commands = {
   'version': '显示版本，--check 查询指定镜像的稳定版',
@@ -95,10 +90,6 @@ const dist = join(program,'packages/api-server/dist');
 const interactive = !!(process.stdin.isTTY && process.stderr.isTTY && !json);
 const build = readBuild(program);
 
-function fail(message:string, code = 4):never {
-  throw Object.assign(new Error(message), { exit:code });
-}
-
 function output(data:unknown, lines:string[]) {
   console.log(json ? JSON.stringify(data) : lines.join('\n'));
 }
@@ -128,48 +119,6 @@ function confirmed() {
   terminal();
 }
 
-function script(file:string, options:string[], root:string, timeout = 120000) {
-  const result = spawnSync(process.execPath,[file === '--test' ? file : join(program,file),...options],{
-    cwd:program, encoding:'utf8', env:{...process.env,CLOSECHAT_ROOT:root},
-    timeout, windowsHide:true, maxBuffer:16*1024*1024,
-  });
-  if (result.error || result.status !== 0) {
-    const message = result.stdout + result.stderr;
-    const field = message.match(/\bCLOSECHAT_[A-Z0-9_]+\b/)?.[0];
-    const hint = /EACCES|EPERM/.test(message) ? '检查目录权限' :
-      /ECONNREFUSED|ETIMEDOUT/.test(message) ? '检查数据库监听与端口' :
-      /ACCESS_DENIED/.test(message) ? '检查数据库账号和授权' :
-      /待应用/.test(message) ? '请先运行 clct db plan 审阅待应用结构' :
-      /digest|摘要/.test(message) ? '重新执行 clct db plan，审阅最新摘要' :
-      field ? '核对 ' + field : '检查实例配置与依赖。运行 clct doctor 查看详情';
-    fail('执行失败，' + hint + '。',1);
-  }
-  if (options[0]==='plan' && result.stderr.includes('[blocker]'))
-    fail('结构存在冲突。请检查实例 .local/db-plan.json 的 blockers 后重新生成计划。',1);
-  return result.stdout.trim();
-}
-
-function localAudit(root:string, command:string, result:string, request:string) {
-  const directory = join(root,'.local');
-  mkdirSync(directory,{recursive:true,mode:0o700});
-  const file = join(directory,'operations.jsonl');
-  if (existsSync(file) && !lstatSync(file).isFile()) fail('运维记录路径异常。');
-  appendFileSync(file, JSON.stringify({
-    at:new Date().toISOString(), actor:userInfo().username, tool:'closechat', command, result, request, version:build.version,
-  }) + '\n',{mode:0o600,flush:true});
-}
-
-async function change<T>(root:string, command:string, run:()=>T | Promise<T>) {
-  const id = randomUUID();
-  localAudit(root,command,'started',id);
-  let value:T;
-  try { value = await run(); }
-  catch (error) { localAudit(root,command,'failed',id); throw error; }
-  try { localAudit(root,command,'completed',id); }
-  catch { fail('操作已执行，结果记录失败。请核对实际状态，避免重复执行。',1); }
-  return value;
-}
-
 function initialize(root:string, command:Command) {
   mkdirSync(root,{recursive:true,mode:0o700});
   const lock = join(root,'.local','.init.lock');
@@ -181,57 +130,11 @@ function initialize(root:string, command:Command) {
   } finally { unlinkSync(lock); }
 }
 
-function settings(root:string):NodeJS.ProcessEnv {
-  const sandbox = existsSync(join(root,'.local/setup-ports.json'));
-  const env = resolveEnvironment(root,sandbox?{}:process.env);
-  const active=join(root,'.local/setup.json');
-  if (existsSync(active)) {
-    const {port,chat,host,chatHost}=JSON.parse(readFileSync(active,'utf8'));
-    return {...env,NODE_ENV:'development',CLOSECHAT_DEV_ADMIN_PORT:String(port),CLOSECHAT_DEV_HTTP_PORT:String(chat),
-      CLOSECHAT_HOST:chatHost??env.CLOSECHAT_HOST,CLOSECHAT_ADMIN_HOST:host??env.CLOSECHAT_ADMIN_HOST};
-  }
-  if (sandbox && env.NODE_ENV==='development') {
-    const {admin,chat,host,chatHost} = JSON.parse(readFileSync(join(root,'.local/setup-ports.json'),'utf8'));
-    Object.assign(env,{CLOSECHAT_DEV_ADMIN_PORT:String(admin),CLOSECHAT_DEV_HTTP_PORT:String(chat),
-      CLOSECHAT_HOST:chatHost??env.CLOSECHAT_HOST,CLOSECHAT_ADMIN_HOST:host??env.CLOSECHAT_ADMIN_HOST});
-  }
-  return env;
-}
-
-async function probe(root:string, service:'chat'|'admin') {
-  const env = settings(root);
-  const development = env.NODE_ENV === 'development';
-  const { host,port } = readListenerConfig(service,development,env);
-  const initializing = existsSync(join(root,'.local/setup.json'));
-  const isolated = existsSync(join(root,'.local/setup-ports.json'));
-  const address = originFor(initializing ? '127.0.0.1' : isWildcard(host) ? host === '::' ? '::1' : '127.0.0.1' : host,port);
-  const url = development ? address : env[service === 'admin' ? 'CLOSECHAT_ADMIN_URL' : 'CLOSECHAT_PUBLIC_URL'];
-  let entry = '';
-  try {
-    if (url && new URL(url).origin === url && (development || url.startsWith('https://')))
-      entry = url + (service === 'admin' ? env.CLOSECHAT_ADMIN_PATH : '') + '/';
-  } catch { /* Invalid origins are reported by config validate. */ }
-  const get = async (path:string) => {
-    const response = await fetch(address + path,{redirect:'error',signal:AbortSignal.timeout(2500)});
-    if (response.status !== 200) return;
-    const body = await response.json() as {code:unknown;data?:Record<string,unknown>};
-    return body.code === 0 ? body.data : undefined;
-  };
-  const data = initializing && service==='chat' || isolated && !initializing ? undefined : await get('/health/live').catch(()=>undefined);
-  const configuring = service==='admin' && data?.status==='live' && data.service==='setup';
-  const live = data?.status === 'live' && data.service === service && Number.isSafeInteger(data.pid);
-  const bootstrap = live && service === 'admin' ? await get(ADMIN_EP.bootstrapState).catch(()=>undefined) : undefined;
-  const path = (service==='admin' ? env.CLOSECHAT_ADMIN_PATH : '')+'/';
-  return {service,configuring,listen:hostForUrl(host)+':'+port,host,port,path,
-    entry,live,pid:live ? data.pid : null,
-    bootstrapAvailable:bootstrap?.bootstrapAvailable === true};
-}
-
 async function status(root:string, showToken = false) {
   const services = await Promise.all([probe(root,'chat'),probe(root,'admin')]);
   const lines = ['实例  ' + root];
   for (const item of services) {
-    const state=item.live?'已就绪    PID '+item.pid:item.configuring?'正在配置，仅本机可访问':'未就绪';
+    const state=item.live?'已就绪    PID '+item.pid:item.configuring?'正在配置':'未就绪';
     lines.push(...entryLines({name:item.service,host:item.host,port:item.port,path:item.path,state,
       ...(item.configuring ? {setupUrl:item.entry} : {}),
       ...(item.entry.startsWith('https://') ? {publicOrigin:new URL(item.entry).origin} : {})}));
@@ -244,9 +147,11 @@ async function status(root:string, showToken = false) {
     if (!stat.isFile() || stat.nlink !== 1 || (process.platform !== 'win32' && (stat.mode & 0o077)))
       fail('请核对初始化令牌文件的所有者与读取权限。',3);
     const [,token,expiry] = readFileSync(file,'utf8').split(/\r?\n/);
-    if (!token || !/^[\w-]{43}$/.test(token) || !(Date.parse(expiry?.split('：')[1] ?? '') > Date.now()))
+    const expiresAt = Date.parse(expiry?.split('：')[1] ?? '');
+    if (!token || !/^[\w-]{43}$/.test(token) || !(expiresAt > Date.now()))
       fail('令牌无效。未初始化时重启管理服务可重新签发。');
-    console.error('\n'+heading('根管理员初始化令牌',process.stderr)+'\n  '+token+'\n  '+expiry+'\n  在管理面板设置根账号、强口令和验证器。');
+    console.error('\n'+heading('根管理员初始化令牌',process.stderr)+'\n  '+token+
+      '\n  有效期至 '+localDeadline(expiresAt)+'，创建账号后失效。\n  在管理面板设置根账号、强口令和验证器。');
   } else if (showToken) fail('管理端未就绪、已完成初始化或令牌已过期。',1);
   return services.every(item=>item.live);
 }
@@ -311,7 +216,7 @@ function help(debug:boolean) {
     const usage:Record<string,string[]>={
       version:['--check    只读检查稳定版','--mirror <HTTPS 根地址>    指定更新源','--key <公钥文件>    要求版本清单通过 Ed25519 验签'],
       install:['--prefix <绝对路径>    指定安装位置','--portable             独立安装，不修改 PATH 或注册服务',
-        '--upgrade              停服后升级到新版本','--repair               停服后重装同一构建，保留实例','--dry-run              只预览'],
+        '--upgrade              升级并恢复原先运行的托管服务','--repair               修复当前版本，保留实例和启停状态','--dry-run              只预览'],
       setup:['--listen   调整地址和端口','--stop     结束配置并撤销密钥','--dry-run  只读预览',
         ...(debug?[]:['--finish   保存后审阅计划并引导启动'])],
       'config set':['<键> <值> [--confirm]    只接受可热更新项'],
@@ -382,6 +287,16 @@ async function plugins(detail:boolean) {
 }
 
 async function main() {
+  if (packaged && process.send && process.connected && raw.length===1 && raw[0]==='--setup-complete') {
+    const root=resolveInstanceRoot();
+    const lease=join(root,'.local/setup.json');
+    if (installationStartup(program,root)!=='managed' ||
+        JSON.parse(readFileSync(lease,'utf8')).pid!==process.ppid) fail('配置会话已变更。',3);
+    unlinkSync(lease);
+    const services=await changeService(root,'service install');
+    if (!services?.every(service=>service.live)) fail('服务尚未就绪。请运行 clct status。',1);
+    return;
+  }
   parseCommand();
   const debug = flag('--sandbox');
   const explicit = take('--root');
@@ -474,7 +389,7 @@ async function main() {
     const portable = flag('--portable');
     end();
     if (!dry && !portable) terminal();
-    return install({program,build,prefix,upgrade,repair,portable,dry,packaged,json});
+    return install({program,build,prefix,upgrade,repair,portable,dry,packaged,json,probe});
   }
   if (command === 'setup') {
     end();
@@ -532,22 +447,10 @@ async function main() {
     if (!report.valid) process.exitCode = 4;
     return;
   }
-  if (command.startsWith('service ') || command === 'rollback') {
+  if (command==='service install' || command==='service remove' || command==='rollback') {
     confirmed(); end();
-    requireNative(program,root);
-    if (command==='service install') {
-      if (settings(root).NODE_ENV!=='production') fail('请先在 clct setup 完成生产配置。');
-      script('packages/api-server/dist/schema-cli.js',['check','--require-ready'],root);
-    }
-    const started = await change(root,command,()=>manage(command,program,root));
-    if (started) {
-      const deadline = Date.now()+30000;
-      let services;
-      do {
-        services = await Promise.all([probe(root,'chat'),probe(root,'admin')]);
-        if (services.every(item=>item.live)) break;
-        await delay(500);
-      } while (Date.now()<deadline);
+    const services=await changeService(root,command);
+    if (services) {
       if (!await status(root,services[1]!.bootstrapAvailable))
         fail('服务未全部就绪。请核对数据库计划和服务日志，已就绪的入口仍可使用。',1);
     }

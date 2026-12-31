@@ -7,6 +7,13 @@ export const API_NAMESPACE = '/api';
 export const DEFAULT_WS_PATH = '/ws';
 export const DEFAULT_ADMIN_PATH = '/admin';
 
+/** Local browser origin, also used at the client end of an SSH port forward.
+ * A wildcard or a request Host must never become a trusted origin. */
+export function localBrowserOrigin(host:string, port:number) {
+  const loopback=host.includes(':')?'[::1]':'127.0.0.1';
+  return new URL('http://'+loopback+':'+port).origin;
+}
+
 // Only mounted document routes may contain a dotted plugin ID. Vite source files can have the same basename.
 export function isPluginPage(path: string, mount = ''): boolean {
   if (!mount && /^\/messages\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/plugins\/[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+\/?$/.test(path)) return true;

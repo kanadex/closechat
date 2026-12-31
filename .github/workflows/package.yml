@@ -19,14 +19,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            platform: linux
           - os: windows-latest
             platform: windows
           - os: macOS-latest
             platform: macos
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &archive-steps
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
@@ -89,9 +87,18 @@ jobs:
             release/*.zip
           if-no-files-found: error
 
+  # 联调只使用 Linux 包，其他平台排队时也能开始。三平台共用相同的构建与验收步骤。
+  archive-linux:
+    name: archive (${{ matrix.platform }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        platform: [linux]
+    steps: *archive-steps
+
   installed:
     name: Installed chat and admin
-    needs: archive
+    needs: archive-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:

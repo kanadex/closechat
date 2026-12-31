@@ -7,9 +7,9 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const args = process.argv.slice(2).filter(value => value !== '--');
@@ -69,9 +69,12 @@ async function refusedBoot(file) {
 
 async function verifyInstaller() {
   const working = mkdtempSync(join(tmpdir(),'clct-bundle-'));
-  const prefix = join(working,'CloseChat Test');
   const windows = process.platform==='win32';
   try {
+    // Exercise the POSIX launcher's physical working directory even on runners without a linked TMPDIR.
+    const parent=windows?working:join(working,'linked');
+    if (!windows) symlinkSync(mkdtempSync(join(working,'storage-')),parent,'dir');
+    const prefix=join(parent,'CloseChat Test');
     const sums=installers(working,archive);
     assert.equal(sums.length,2);
     const preview=bootstrap(working,archive,prefix,{env,dry:true});
@@ -104,12 +107,13 @@ async function verifyInstaller() {
       console.log('[release] fresh installation without Node.js or pnpm on PATH verified');
     }
     const keys=readFileSync(join(root,'.local/secrets.env'));
-    const binary = (name,command,expected=0) => {
+    const bin=join(prefix,'bin');
+    const binary = (name,command,expected=0,search=bin) => {
       const file=join(prefix,'bin',name);
       const result=spawnSync(windows?'cmd.exe':file,
         windows?['/d','/c',name+'.cmd '+command+' --json']:[...command.split(' '),'--json'],
-        {env:{...env,PATH:join(prefix,'bin')+(windows?';':':')+(env.PATH??env.Path)},cwd:working,encoding:'utf8',timeout:30000});
-      assert.equal(result.status,expected,result.stderr);
+        {env:{...env,PATH:search+delimiter+(env.PATH??env.Path)},cwd:working,encoding:'utf8',timeout:30000});
+      assert.equal(result.status,expected,name+' '+command+'\n'+result.stderr);
       assert.ok(!result.stdout.includes(keys.toString().split('\n')[1]));
       return JSON.parse(result.stdout);
     };
@@ -120,6 +124,11 @@ async function verifyInstaller() {
     assert.ok(trial.setup && trial['deps check'] && !trial['service install'] && !trial['config set']);
     const paths=binary('closechat','path status');
     assert.ok(paths.length===2 && paths.every(entry=>entry.same && entry.intact));
+    const other=mkdtempSync(join(working,'other-'));
+    const shadow=join(other,windows?'clct.cmd':'clct');
+    writeFileSync(shadow,'',{mode:0o755});
+    const conflict=binary('closechat','path status',1,other+delimiter+bin);
+    assert.deepEqual(conflict.filter(entry=>!entry.same).map(entry=>entry.found),[shadow]);
     assert.equal(binary('clct','version').version,version);
     const plugins=binary('closechat','plugin list');
     for (const item of plugins.items) {
@@ -141,7 +150,7 @@ async function verifyInstaller() {
       assert.equal(refused.stdout,'');
       assert.equal(JSON.parse(refused.stderr).code,2);
     }
-    assert.equal(binary('closechat','init --dry-run').root,root);
+    assert.equal(binary('closechat','init --dry-run').root,windows?root:realpathSync(root));
     assert.ok(binary('clct','deps check').ok);
     assert.ok(binary('closechat','config show').filter(field=>field.policy==='secret').every(field=>field.value===null));
     if (!windows) {
@@ -159,15 +168,17 @@ try:
     while time.monotonic() < end:
         if select.select([master], [], [], 1)[0]:
             transcript += os.read(master, 8192)
-            if not selected and re.search(rb'(?m)^ +Q +[^\n]+\n +[^\n]+  $',transcript):
+            # readline redraws the prompt with cursor and line-clearing sequences.
+            screen = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', transcript)
+            if not selected and re.search(rb'(?m)^ +Q +[^\n]+\n +[^\n]+  \Z',screen):
                 os.write(master, b'1\n')
                 selected = True
-            elif selected and len(re.findall(rb'\[\d{1,5}\]  ',transcript)) > confirmed:
+            elif selected and len(re.findall(rb'\[\d{1,5}\]  ',screen)) > confirmed:
                 os.write(master, b'\n')
                 confirmed += 1
             if b'setup --stop' in transcript:
                 break
-    assert selected and confirmed == 2
+    assert selected and confirmed == 2, (selected, confirmed)
     assert len(set(re.findall(rb'http://127\.0\.0\.1:(\d+)/',transcript))) == 2
     assert b'MySQL' in transcript and b'Redis' in transcript
     if os.environ.get('TERM') != 'dumb':

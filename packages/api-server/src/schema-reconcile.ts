@@ -132,6 +132,17 @@ export function reactionsReady(snapshot: Snapshot) {
   return !plan.actions.length && !plan.blockers.length;
 }
 
+export function describeTables(definitions:readonly TableDefinition[], snapshot:Snapshot) {
+  return definitions.map(table => {
+    const live = snapshot.get(table.name);
+    const columns = Object.entries(table.columns).map(([name,definition]) => {
+      const found = live?.columns.get(name);
+      return { name,definition,actual:found?.type ?? null,required:found?.required ?? null };
+    });
+    return { name:table.name,exists:!!live,columns,constraints:table.constraints };
+  });
+}
+
 export function communityPlan(snapshot: Snapshot) {
   // Before an initial installation the self-contained extensions can already
   // be provisioned. Foreign keys require both business tables to be visible.
@@ -161,14 +172,7 @@ Promise<import('@closechat/shared/admin').CommunityPlan> {
     const inspect = async () => {
       const snapshot = await readMySqlSchema(db,name);
       const {definitions,plan} = communityPlan(snapshot);
-      const tables = definitions.map(table => {
-        const live = snapshot.get(table.name);
-        const columns = Object.entries(table.columns).map(([name,definition]) => {
-          const found = live?.columns.get(name);
-          return { name,definition,actual:found?.type ?? null,required:found?.required ?? null };
-        });
-        return { name:table.name,exists:!!live,columns,constraints:table.constraints };
-      });
+      const tables = describeTables(definitions,snapshot);
       const digest = planDigest({ role:'business', name, tables:definitions, plan });
       const target = [digest.slice(0,8),digest.slice(8,12),digest.slice(12,16),digest.slice(16,20),digest.slice(20,32)].join('-');
       return { ...plan, digest, target, applied:0, tables, checkedAt:Date.now() };

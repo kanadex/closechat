@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
+import { temporaryDirectory } from './temporary-directory.ts';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -12,7 +12,6 @@ import { AdmissionLimiter } from '../../packages/api-server/src/rate-limit.ts';
 import { bootstrapEnvironment } from '../../packages/api-server/src/config.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const temp = () => mkdtempSync(join(tmpdir(), 'closechat-envcli-'));
 const run = (script, env, args = []) => execFileSync(process.execPath, [join(root, 'scripts', script), ...args],
   { env: { ...process.env, ...env }, encoding: 'utf8', stdio: 'pipe' });
 
@@ -21,16 +20,16 @@ test('the shipped template is exactly what the schema renders', () => {
   assert.equal(run('build-env-example.mjs', {}, ['--check']).includes('一致'), true);
 });
 
-test('env:init creates a full .env in an empty root', () => {
-  const dir = temp();
+test('env:init creates a full .env in an empty root', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   run('init-env.mjs', { CLOSECHAT_ROOT: dir });
   const text = readFileSync(join(dir, '.env'), 'utf8');
   assert.equal(text, renderEnvExample());
   assert.equal(parseEnv(text).CLOSECHAT_PUBLIC_ORIGINS, 'self');
 });
 
-test('env:init restores a missing key together with its schema comments', () => {
-  const dir = temp();
+test('env:init restores a missing key together with its schema comments', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   const schema = renderEnvExample();
   // 删掉一个带注释的键（连同它的注释行），模拟“旧版本 .env 不认识新键”。
   const victim = envSections.flatMap(section => section.entries).find(entry => entry.comments.length > 0)!.key;
@@ -51,23 +50,23 @@ test('env:init restores a missing key together with its schema comments', () => 
   assert.ok(after.startsWith(before.split('\n')[0]!), 'existing first line is untouched');
 });
 
-test('env:init is idempotent', () => {
-  const dir = temp();
+test('env:init is idempotent', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   run('init-env.mjs', { CLOSECHAT_ROOT: dir });
   const first = readFileSync(join(dir, '.env'), 'utf8');
   run('init-env.mjs', { CLOSECHAT_ROOT: dir });
   assert.equal(readFileSync(join(dir, '.env'), 'utf8'), first);
 });
 
-test('production without .env refuses to boot and names the command', () => {
-  const dir = temp();
+test('production without .env refuses to boot and names the command', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   assert.throws(() => bootstrapEnvironment(dir, { NODE_ENV: 'production' } as NodeJS.ProcessEnv),
     /pnpm run env:init/);
   assert.equal(existsSync(join(dir, '.env')), false, 'no file is invented on the server');
 });
 
-test('the chat process exits 1 on production without .env, naming the command', () => {
-  const dir = temp();
+test('the chat process exits 1 on production without .env, naming the command', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   const result = spawnSync(process.execPath, [join(root, 'packages/api-server/src/server.ts')], {
     cwd: root, encoding: 'utf8',
     env: { ...process.env, CLOSECHAT_ROOT: dir, NODE_ENV: 'production' },
@@ -83,14 +82,14 @@ const boot = (dir, env) => spawnSync(process.execPath, ['--input-type=module', '
   "import { bootstrapEnvironment } from './packages/api-server/src/config.ts'; bootstrapEnvironment();"],
   { cwd: root, encoding: 'utf8', env: { ...process.env, CLOSECHAT_ROOT: dir, ...env }, timeout: 60_000 });
 
-test('a development boot says it created .env', () => {
-  const dir = temp();
+test('a development boot says it created .env', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   const result = boot(dir, { NODE_ENV: 'development' });
   assert.match(String(result.stdout) + String(result.stderr), /按开发默认值创建/);
 });
 
-test('a boot that fills missing keys reports the names it added', () => {
-  const dir = temp();
+test('a boot that fills missing keys reports the names it added', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   const entry = envSections.flatMap(section => section.entries).find(item => item.comments.length > 0 && item.key !== 'NODE_ENV')!;
   const kept = renderEnvExample().split('\n').filter(line => !line.includes(entry.key + '=')).join('\n');
   writeFileSync(join(dir, '.env'), kept + '\n', 'utf8');
@@ -100,8 +99,8 @@ test('a boot that fills missing keys reports the names it added', () => {
   assert.ok(output.includes(entry.key), 'the operator learns which key was appended');
 });
 
-test('env:init distinguishes created, appended and unchanged', () => {
-  const dir = temp();
+test('env:init distinguishes created, appended and unchanged', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   assert.match(run('init-env.mjs', { CLOSECHAT_ROOT: dir }), /已创建/);
   const entry = envSections.flatMap(section => section.entries).find(item => item.comments.length > 0 && item.key !== 'NODE_ENV')!;
   const kept = renderEnvExample().split('\n').filter(line => !line.includes(entry.key + '=')).join('\n');
@@ -110,8 +109,8 @@ test('env:init distinguishes created, appended and unchanged', () => {
   assert.match(run('init-env.mjs', { CLOSECHAT_ROOT: dir }), /未做改动/);
 });
 
-test('a commented key is reported instead of being silently counted as configured', () => {
-  const dir = temp();
+test('a commented key is reported instead of being silently counted as configured', t => {
+  const dir = temporaryDirectory(t, 'envcli');
   const entry = envSections.flatMap(section => section.entries).find(item => item.key === 'CLOSECHAT_PUBLIC_ORIGINS')!;
   const kept = renderEnvExample().split('\n').map(line => line === entry.key + '=' + entry.value ? '# ' + line : line).join('\n');
   writeFileSync(join(dir, '.env'), kept, 'utf8');
@@ -121,9 +120,8 @@ test('a commented key is reported instead of being silently counted as configure
   assert.equal(readFileSync(join(dir, '.env'), 'utf8'), kept, 'the comment is left untouched');
 });
 
-function isolated(t, text = renderEnvExample()) {
-  const dir = temp();
-  t.after(() => rmSync(dir,{recursive:true,force:true}));
+function isolated(t:TestContext, text = renderEnvExample()) {
+  const dir = temporaryDirectory(t, 'envcli');
   const file = join(dir,'.env');
   writeFileSync(file,text);
   return {dir,file,command:new EnvironmentCommand(dir,{})};
@@ -292,7 +290,9 @@ test('deployment validation rejects conflicting services, untrusted destinations
     {changes:{CLOSECHAT_DB_MYSQL_HOST:'other.example.org'}},{changes:{CLOSECHAT_REDIS_PREFIX:'other:'}},
     {changes:{CLOSECHAT_LOGIN_PROXY_IPS:'127.0.0.1',CLOSECHAT_LOGIN_XFF_PROXIES:'127.0.0.1'}},
     {changes:{CLOSECHAT_S3_ENDPOINT:'https://user:private-value@example.org'}},
-    {changes:{CLOSECHAT_S3_BUCKET:'new-bucket'}},{changes:{NODE_ENV:'production'}},
+    {changes:{CLOSECHAT_S3_BUCKET:'new-bucket'}},
+    {changes:{NODE_ENV:'production',CLOSECHAT_ADMIN_URL:'http://admin.example.org'}},
+    {changes:{NODE_ENV:'production',CLOSECHAT_PUBLIC_ORIGINS:'https://chat.example.org'}},
     {replacements:{CLOSECHAT_DB_MYSQL_PASSWORD:'private-value\nEXTRA=value'}},
     {replacements:{CLOSECHAT_REDIS_URL:'https://private-value.example.org'}},
   ];
@@ -303,6 +303,13 @@ test('deployment validation rejects conflicting services, untrusted destinations
     assert.doesNotMatch(JSON.stringify(report),/private-value/);
     assert.throws(()=>command.preview(draft,true),/configuration_invalid/);
   }
+  const local = {...base,changes:{NODE_ENV:'production'}};
+  assert.ok(command.test(local,true).valid);
+  assert.ok(command.preview(local,true).target);
+  const redis = command.snapshot(true).fields.find(field=>field.key==='CLOSECHAT_REDIS_URL')!;
+  assert.ok(redis.defaultConnection);
+  assert.equal(redis.fallback,null);
+  assert.equal(redis.value,null);
   for (const patch of [{changes:{CLOSECHAT_DB_MYSQL_PASSWORD:'secret'}},{replacements:{NODE_ENV:'development'}},
     {changes:{NODE_OPTIONS:'x'}},{changes:{CLOSECHAT_ADMIN_SECRET:'x'}}])
     assert.throws(()=>command.test({...base,...patch},true),/configuration_invalid/);

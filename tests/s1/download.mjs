@@ -7,14 +7,14 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { getCACertificates } from 'node:tls';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { archiveName, bootstrap, checksum, hostPlatform, installers, invocation, localArchive, node as runtimeVersion, nodeDistribution, trialBuild, trialEnvironment } from '../../scripts/build/installers.mjs';
+import { archiveName, bootstrap, checksum, hostPlatform, installers, invocation, localArchive, node as runtimeVersion, nodeDistribution, trialArchive, trialBuild, trialInputs, trialEnvironment } from '../../scripts/build/installers.mjs';
 
 const win = process.platform === 'win32';
 const {version,packageManager,engines} = JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8'));
@@ -163,6 +163,12 @@ export async function verifyDownloads(archive, demo, destination, coldInstall=fa
         const options=install?{Portable:true,Prefix:destination}:
           {DownloadOnly:scenario!=='preview',Prefix:prefix,Mirror:source,DryRun:scenario==='preview'};
         let childEnv=env;
+        if (scenario==='fallback' && !demo) {
+          // Exercise both download attempts through a linked temp directory on every runner.
+          const linked=join(root,'linked '+scratchName);
+          symlinkSync(scratch,linked,win?'junction':'dir');
+          childEnv={...env,TEMP:linked,TMP:linked,TMPDIR:linked};
+        }
         if (install && coldInstall) {
           childEnv=withoutRuntime(root,env);
           options.NodeMirror=nodeDistribution;
@@ -170,6 +176,7 @@ export async function verifyDownloads(archive, demo, destination, coldInstall=fa
           writeFileSync(bundle,[readFileSync(env.CLCT_CA_FILE,'utf8'),...getCACertificates('default')].join('\n'));
           childEnv.CLCT_CA_FILE=bundle;
         }
+        if (install) childEnv={...childEnv,CLCT_SETUP_HANDOFF:'1'};
         script=invocation(root,options,childEnv);
       }
       const show=demo && scenario!=='cold';
@@ -203,6 +210,13 @@ export async function verifyDownloads(archive, demo, destination, coldInstall=fa
         const slot=readFileSync(join(destination,'active'),'utf8').trim();
         assert.ok(!existsSync(join(destination,'versions',slot,'.clct-mirror')));
         assert.ok(existsSync(join(destination,'instance','.env')));
+        if (!demo) {
+          assert.ok(output.includes(packageManager));
+          assert.match(output,/--filter @closechat\/api-server\.\.\. install --prod --frozen-lockfile/);
+          assert.match(output,/Progress: .*reused \d+.*downloaded \d+.*added \d+/);
+          for (const name of ['argon2','sharp','mysql2','ioredis']) assert.ok(output.includes(name),name);
+          assert.doesNotMatch(output,/\bclct(?:\.cmd)? setup\b/);
+        }
       }
       if (!demo) {
         assert.doesNotMatch(output,/\x1b\[|\r(?!\n)/);
@@ -233,6 +247,33 @@ export async function verifyDownloads(archive, demo, destination, coldInstall=fa
   if (demo && !destination) console.error(stopped.signal.aborted?'已取消下载，临时文件已清理。':'下载测试完成，临时文件已清理。');
 }
 
+export function buildTrial(archive,plan) {
+  if (plan!=='reuse') {
+    archive=trialArchive();
+    const parent=dirname(archive);
+    mkdirSync(parent,{recursive:true});
+    const stage=mkdtempSync(join(parent,'build-'));
+    try {
+      const before=trialInputs();
+      const flags=plan==='server'?['--reuse-frontend']:plan==='repack'?['--skip-build']:[];
+      const args=['scripts/build/package.mjs','--trial-dir',basename(stage),'--platform',hostPlatform,...flags];
+      const result=spawnSync(process.execPath,args,{stdio:'inherit'});
+      if (result.status!==0) throw Error('未生成调试归档');
+      const after=trialInputs();
+      if (['frontend','server','packaging'].some(key=>before[key]!==after[key]))
+        throw Error('构建期间源码已变化，请保存后重新试装。');
+      const built=join(stage,basename(archive));
+      writeFileSync(built+'.json',JSON.stringify({...after,archive:checksum(built)}));
+      renameSync(built,archive);
+      renameSync(built+'.json',archive+'.json');
+    } finally {
+      rmSync(stage,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+    }
+  }
+  if (!archive || basename(archive)!==archiveName(hostPlatform)) throw Error('请提供本机平台对应的 '+archiveName(hostPlatform));
+  return archive;
+}
+
 async function installTrial() {
   const {values,positionals}=parseArgs({
     args:process.argv.slice(3).filter(arg=>arg!=='--'),allowPositionals:true,
@@ -240,7 +281,7 @@ async function installTrial() {
   });
   if (positionals.length>1 || values.build && positionals.length) throw Error('请指定一个归档路径，或使用 --build');
   const parent=resolve('.local','install-tests');
-  let archive=positionals[0]?resolve(positionals[0]):localArchive();
+  let archive=positionals[0]?resolve(positionals[0]):trialArchive();
   const plan=positionals.length?'reuse':values.build?'full':trialBuild(archive);
   const action={
     full:'构建前端和服务端并打包',server:'更新服务端并打包，复用前端构建',
@@ -258,14 +299,8 @@ async function installTrial() {
   if (verify!==undefined && (!verify || !values.download || values.build || !positionals.length || existsSync(verify)))
     throw Error('归档验收需要指定归档、--download 和未使用的目标目录。');
   if (!verify && (!process.stdin.isTTY || !process.stderr.isTTY)) throw Error('请在终端执行安装调试');
-  if (plan!=='reuse') {
-    console.error('[CloseChat] '+action);
-    const flags=plan==='server'?['--reuse-frontend']:plan==='repack'?['--skip-build']:[];
-    const result=spawnSync(process.execPath,['scripts/build/package.mjs','--isolated','--platform',hostPlatform,...flags],{stdio:'inherit'});
-    if (result.status!==0) throw Error('未生成调试归档');
-    archive=localArchive();
-  }
-  if (!archive || basename(archive)!==archiveName(hostPlatform)) throw Error('请提供本机平台对应的 '+archiveName(hostPlatform));
+  if (plan!=='reuse') console.error('[CloseChat] '+action);
+  archive=buildTrial(archive,plan);
   if (!verify) {
     console.error('[CloseChat] 试装归档    '+archive);
     mkdirSync(parent,{recursive:true,mode:0o700});
@@ -279,7 +314,7 @@ async function installTrial() {
       if (verify) return;
     } else {
       installers(base,archive);
-      const result=bootstrap(base,archive,base,{env,stdio:'inherit'});
+      const result=bootstrap(base,archive,base,{env:{...env,CLCT_SETUP_HANDOFF:'1'},stdio:'inherit'});
       if (result.status!==0) throw Error('安装未完成，保留此前的调试实例。请核对归档和依赖源。');
     }
   } catch (error) {
@@ -288,8 +323,8 @@ async function installTrial() {
   }
   const {selectDebugInstance}=await import('../../packages/api-server/src/operations/installation.ts');
   await selectDebugInstance(resolve('.'),base);
-  console.error('检查已安装版本    pnpm cli version\n继续首次配置      pnpm cli setup');
   const setup=spawnSync(process.execPath,['packages/api-server/src/operations/cli.ts','--sandbox','setup'],{env,stdio:'inherit'});
+  if (setup.status!==0) console.error('试装已保留，运行 pnpm cli setup 继续。');
   process.exitCode=setup.status??1;
 }
 

@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { basename, delimiter, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import { isReleaseVersion } from './revision.ts';
 
@@ -197,28 +198,52 @@ export function localArchive() {
     .sort((a,b)=>statSync(b).mtimeMs-statSync(a).mtimeMs)[0];
 }
 
-// An explicitly named archive is a test input, even when the checkout has changed.
-export function trialBuild(archive, cwd=process.cwd()) {
-  if (!archive) return 'full';
-  const built=statSync(archive).mtimeMs;
-  const newer=patterns=>globSync(patterns,{cwd,withFileTypes:true})
-    .some(item=>statSync(join(item.parentPath,item.name)).mtimeMs>built);
-  if (newer([
+export function trialArchive(cwd=process.cwd()) {
+  return join(cwd,'.local','trial-build',hostPlatform,name(hostPlatform));
+}
+
+export function trialInputs(cwd=process.cwd()) {
+  const digest=patterns=>{
+    const hash=createHash('sha256');
+    for (const path of globSync(patterns,{cwd}).sort()) {
+      const file=join(cwd,path);
+      if (!statSync(file).isFile()) continue;
+      const data=readFileSync(file);
+      hash.update(JSON.stringify([path,data.length])).update(data);
+    }
+    return hash.digest('hex');
+  };
+  const frontend=digest([
     'package.json','pnpm-lock.yaml','pnpm-workspace.yaml','.npmrc','packages/*/package.json',
-    'packages/{frontend,shared}/src/**/*','packages/frontend/*.{html,ts}','packages/*/tsconfig.json',
+    'packages/{frontend,shared}/src/**/*','packages/plugin-loader/*.ts','packages/frontend/*.{html,ts}','packages/*/tsconfig.json',
     'scripts/build/{build-frontend.mjs,revision.ts}',
-  ])) return 'full';
-  const server=newer([
-    'packages/{api-server,ws-server}/src/**/*','packages/plugin-loader/*.ts',
+  ]);
+  const server=digest([
+    'packages/{api-server,ws-server}/src/**/*',
     'plugins/{builtin,examples,sdk}/**/*','stickers/builtin/**/*','scripts/build/{build-server,plugins,stickers}.mjs',
   ]);
-  const repack=newer([
+  const packaging=digest([
     'scripts/build/{package,release-runtime}.mjs','scripts/provision-databases.sql','.env.example',
     'LICENSE','COPYING.LESSER','LICENSING.md','sentry.json','docs/{PRIVACY,TERMS,operations/SENTRY}.md',
   ]);
-  if (!server && !repack) return 'reuse';
-  if (!['dist/index.html','dist-admin/admin.html'].every(path=>existsSync(join(cwd,'packages/frontend',path)))) return 'full';
-  return server || !existsSync(join(cwd,'packages/api-server/dist/cli.js')) ? 'server' : 'repack';
+  const clientFiles=digest(['packages/frontend/{dist,dist-admin}/**/*']);
+  const serverFiles=digest(['packages/api-server/dist/**/*','plugins/dist/**/*']);
+  return {frontend,server,packaging,clientFiles,serverFiles};
+}
+
+// Automatic trials use only the archive whose source and build outputs we recorded.
+// A release or an explicitly named archive is never replaced by this cache.
+export function trialBuild(archive,cwd=process.cwd(),current=trialInputs(cwd)) {
+  if (!archive || !existsSync(archive)) return 'full';
+  let previous;
+  try { previous=JSON.parse(readFileSync(archive+'.json','utf8')); }
+  catch { return 'full'; }
+  if (previous?.archive!==checksum(archive) || previous.frontend!==current.frontend) return 'full';
+  const server=previous.server!==current.server;
+  if (!server && previous.packaging===current.packaging) return 'reuse';
+  if (previous.clientFiles!==current.clientFiles ||
+      !['dist/index.html','dist-admin/admin.html'].every(path=>existsSync(join(cwd,'packages/frontend',path)))) return 'full';
+  return server || previous.serverFiles!==current.serverFiles || !existsSync(join(cwd,'packages/api-server/dist/cli.js')) ? 'server' : 'repack';
 }
 
 export function bootstrap(directory,archive,prefix,{env=process.env,stdio='pipe',dry=false,repair=false,noAutoInstall=false}={}) {
@@ -230,24 +255,49 @@ export function bootstrap(directory,archive,prefix,{env=process.env,stdio='pipe'
 
 // The login shell's PATH is untouched. Both names resolve inside this child
 // shell only. Keep the instance selected at entry even if another trial starts.
-export async function openCliShell({bin,root,env=process.env,signal}) {
+export async function openCliShell({bin,root,env=process.env,signal,cancel}) {
   if (!process.stdin.isTTY || !process.stderr.isTTY) throw Error('请在终端中进入命令行。');
   const shell=windows ? windowsShell() :
     process.platform==='darwin'?'/bin/zsh':'/bin/bash';
-  const options=windows?['-NoLogo','-NoProfile']:shell.endsWith('zsh')?['-f','-i']:['--noprofile','--norc','-i'];
+  const options=windows?['-NoLogo','-NoProfile']:shell.endsWith('zsh')?['-f']:['--noprofile','--norc'];
   const childEnv=Object.fromEntries(Object.entries(env).filter(([name])=>name.toLowerCase()!=='path'));
   Object.assign(childEnv,{PATH:bin+delimiter+(env.PATH??env.Path),CLOSECHAT_ROOT:root});
   console.error('\nCloseChat 命令行\n  实例    '+root+'\n  命令    clct help    closechat status    exit\n');
-  const child=spawn(shell,options,{env:childEnv,stdio:'inherit',windowsHide:true});
+  const launch=args=>spawn(shell,[...options,...args],{env:childEnv,stdio:'inherit',windowsHide:true});
+  if (signal) {
+    // The fixture owns the foreground prompt. An interactive PowerShell consumes
+    // Ctrl+C as "clear input", so give the shell only the command being run.
+    const prompt=createInterface({input:process.stdin,output:process.stderr});
+    prompt.on('SIGINT',cancel);
+    prompt.once('close',cancel);
+    try {
+      while (!signal.aborted) {
+        const line=(await prompt.question('CloseChat > ',{signal})).trim();
+        if (!line) continue;
+        if (/^exit$/i.test(line)) return;
+        prompt.pause();
+        const child=launch([windows?'-Command':'-c',line]);
+        const stop=()=>child.kill();
+        signal.addEventListener('abort',stop,{once:true});
+        try { await once(child,'close'); }
+        finally {
+          signal.removeEventListener('abort',stop);
+          prompt.resume();
+        }
+      }
+    } finally {
+      prompt.off('close',cancel);
+      prompt.close();
+    }
+    return;
+  }
+  const child=launch(windows?[]:['-i']);
   const interrupt=()=>{};
-  const stop=()=>child.kill();
   process.on('SIGINT',interrupt);
-  signal?.addEventListener('abort',stop,{once:true});
   try {
     const [code]=await once(child,'close');
-    if (!signal?.aborted && code) process.exitCode=code;
+    if (code) process.exitCode=code;
   } finally {
-    signal?.removeEventListener('abort',stop);
     process.off('SIGINT',interrupt);
   }
 }

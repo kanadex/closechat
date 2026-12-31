@@ -6,10 +6,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { styleText } from 'node:util';
-import { entryLines, heading } from '../log.ts';
+import { entryLines, heading, localDeadline } from '../log.ts';
 import { localAdapters, primaryUrl } from '../listener.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { ManagedService, ServiceRole } from './maintenance.ts';
 
 type LocalService = 'MySQL'|'Redis';
 export type Listener = {host?:string; port:number; process:string; pid?:number};
@@ -143,43 +144,52 @@ export function installationPage(columns:number, rows:number, interactive:boolea
 }
 
 export function setupResult(url:string, admin:ListenerConfig, chat:ListenerConfig, sandbox:boolean,
-    session?:{key:string;expires:number;renewed?:boolean;bin?:string|undefined},adapters=localAdapters()) {
+    session?:{key:string;expires:number;renewed?:boolean;bin?:string|undefined;live?:boolean;managed?:boolean},adapters=localAdapters()) {
   const stream=session?process.stderr:process.stdout;
   const title=(value:string)=>heading(value,stream);
-  const cmd=sandbox?'pnpm cli':'clct';
+  const live=session?.live;
+  const cmd=sandbox && !live?'pnpm cli':'clct';
   const command=(action:string,description:string)=>{
     const name=styleText('yellow',action,{stream});
     return '  '+cmd+' '+name+' '.repeat(17-action.length)+description;
   };
-  const path=new URL(url).pathname;
+  const {pathname:path,hostname}=new URL(url);
   const preferred=primaryUrl(admin.host,admin.port,path,adapters);
   const lines=['',title('管理面板地址')];
   if (preferred && preferred!==url) {
-    lines.push('  监听预览    '+preferred,'  本机配置    '+url);
+    lines.push('  '+preferred,'  本机    '+url);
   } else lines.push('  '+url);
   if (session) {
-    const time=new Date(session.expires).toLocaleString('zh-CN',{hour12:false,dateStyle:'long',timeStyle:'medium'});
-    lines.push('  在浏览器中打开本机地址，输入下方密钥。','',title('配置密钥'),'  '+session.key,
+    const time=localDeadline(session.expires);
+    lines.push('  在浏览器中打开，输入下方密钥。','',title('配置密钥'),'  '+session.key,
       '  有效期至 '+time+'，保存配置后失效。');
   } else {
     lines.push('  预览地址，尚未启动。','',title('配置密钥'),'  管理面板启动后显示。');
   }
-  if (session && !sandbox) lines.push('',title('从自己的电脑打开面板'),
+  if (session && !sandbox && (hostname==='127.0.0.1' || hostname==='[::1]')) lines.push('',title('从自己的电脑打开面板'),
     '  在自己的电脑上运行，替换 SSH 用户名和服务器地址。',
-    '  ssh -N -L 127.0.0.1:'+admin.port+':127.0.0.1:'+admin.port+' operator@host.example.org',
+    '  ssh -N -L '+hostname+':'+admin.port+':'+hostname+':'+admin.port+' operator@host.example.org',
     '  保持连接，在浏览器打开 '+url+'，保存后按 Ctrl+C 断开。');
+  const pending=live || session?.managed?'同步后启动':sandbox?'试装预览':undefined;
   lines.push(
-    ...entryLines({name:'admin',...admin,path,state:sandbox?'试装预览':'正式服务尚未启动'},stream,adapters),
-    ...entryLines({name:'chat',...chat,path:'/',state:sandbox?'试装预览':'等待数据库配置'},stream,adapters),
-    '',title('服务状态'),
-    '  '+(session?'管理面板已在本机启动，可以关闭终端。':'管理面板尚未启动。'),
-    '  '+(sandbox?'试装只保存测试配置，保存后面板自动关闭。':'保存配置后，运行 clct setup --finish 启动服务。'),
-    '',title(sandbox?'试装管理命令':'CloseChat 管理命令'),
-    command('status','查看服务状态'),command('doctor','检查运行环境'),
-    command('setup','重新获取配置密钥，无需重装'),command('setup --listen','设置监听范围和端口'),
+    ...entryLines({name:'admin',...admin,path,state:session?'正在配置':'尚未启动'},stream,adapters),
+    ...entryLines({name:'chat',...chat,path:'/',state:pending??'等待数据库配置'},stream,adapters),
+    '',title('服务状态'));
+  if (live) lines.push('  在面板核对计划并同步数据库，两项服务会自动启动。',
+    '  根管理员初始化令牌会显示在这里。退出终端将清理本次实例和数据。');
+  else lines.push('  '+(session?'管理面板已启动，可以关闭终端。':'管理面板尚未启动。'),
+    '  '+(sandbox?'试装只保存测试配置，保存后面板自动关闭。':session?.managed
+      ? '确认同步并保存后，自动注册并启动聊天和管理服务。运行 clct admin token 获取根管理员初始化令牌。'
+      : '请在面板核对数据库并保存，按页面提示启动服务。'));
+  lines.push('',title(live?'服务启动后可用的命令':sandbox?'试装管理命令':'CloseChat 管理命令'),
+    command('status','查看服务状态'),command('doctor','检查运行环境'));
+  if (live) lines.push(command('health','检查聊天和管理服务'));
+  else lines.push(command('setup','重新获取配置密钥，无需重装'),command('setup --listen','设置监听范围和端口'),
     command('setup --stop','结束配置并撤销密钥'));
-  if (sandbox) lines.push('  运行 pnpm cli 进入试装命令行，可直接使用 clct 或 closechat。');
-  else lines.push(command('setup --finish','查看建表计划并启动服务'),'  也可以使用完整命令名 closechat。');
+  if (!sandbox) lines.push(command('setup --finish','仅保存配置后，继续检查数据库并启动服务'));
+  if (!sandbox || live) lines.push(command('admin token','管理服务启动后，查看根管理员初始化令牌'),
+    '  也可以使用完整命令名 closechat。');
+  else lines.push('  运行 pnpm cli 进入试装命令行，可直接使用 clct 或 closechat。');
   if (session?.bin) lines.push('  当前终端可直接调用 '+session.bin);
   if (session && !sandbox) lines.push('','请为聊天和管理面板分别配置 HTTPS 地址。');
   if (session) lines.push('',styleText('green',session.renewed?'配置密钥已更新。':'安装完成，祝你使用愉快！',{stream}));
@@ -230,20 +240,57 @@ export function definition(base:string,role:Role,os=process.platform) {
     ].join('\n')};
 }
 
+// A detached child can still belong to the SSH session's cgroup. Run the
+// interactive setup in a user scope so the panel can outlive that session.
+export function setupScope(node:string,entry:string,listen:boolean) {
+  return ['--user','--scope','--quiet','--collect',node,entry,'setup',...(listen?['--listen']:[])];
+}
+
+export function prepareUserManager() {
+  const uid=String(process.getuid!());
+  const check=(command:string,args:string[])=>spawnSync(command,args,{encoding:'utf8',timeout:10000});
+  if (check('systemctl',['--user','show','--property=Version']).status!==0 ||
+      check('systemd-run',['--version']).status!==0)
+    failed('无法连接 systemd 用户服务。请用安装账号直接登录启用了 systemd 的主机。');
+  const persistent=()=>{
+    const result=check('loginctl',['show-user',uid,'--property=Linger','--value']);
+    return result.status===0 && result.stdout.trim()==='yes';
+  };
+  if (persistent()) return;
+  const enable=spawnSync('loginctl',['enable-linger',uid],{stdio:'inherit'});
+  if (enable.status!==0 || !persistent())
+    failed('当前账号不能在退出登录后保留用户服务。请由管理员为安装账号启用 loginctl enable-linger。');
+}
+
 function run(command:string,args:string[],env:NodeJS.ProcessEnv=process.env) {
   const result=spawnSync(command,args,{env,encoding:'utf8',windowsHide:true,timeout:90000});
   if (result.status!==0) failed('服务管理器执行失败  '+command+'\n'+serviceInstructions()+
     '\n请核对当前用户的登录会话与服务权限。可以用 clct run serve 和 clct run admin 分别在前台启动。');
+  return result.stdout.trim();
 }
 
-function windowsTasks(base:string,remove:boolean) {
-  const script = [
+const taskCommand=[
+  "  $target = if ($role -eq 'chat') { 'serve' } else { 'admin' }",
+  "  $arg = '/d /s /c \"\"' + $env:CLCT_INSTALL + '\\bin\\clct.cmd\" run ' + $target + '\"'",
+  "  $shell = Join-Path $PSHOME 'powershell.exe'",
+  "  $hidden = '-NoProfile -NonInteractive -WindowStyle Hidden -Command \"& .\\bin\\clct.cmd run ' + $target + '; exit $LASTEXITCODE\"'",
+  '  $owned = { param($job)',
+  '    $action = $job.Actions[0]',
+  '    $legacy = $action.Execute -eq $env:ComSpec -and $action.Arguments -eq $arg',
+  '    $current = $action.Execute -eq $shell -and $action.Arguments -eq $hidden -and $action.WorkingDirectory -eq $env:CLCT_INSTALL',
+  '    $job.Description -eq "CloseChat $env:CLCT_INSTALL" -and $job.Actions.Count -eq 1 -and ($legacy -or $current)',
+  '  }',
+];
+
+export function taskRegistration(remove:boolean) {
+  return [
     "$ErrorActionPreference = 'Stop'",
     '$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name',
     '$marker = "CloseChat $env:CLCT_INSTALL"',
     "foreach ($role in 'chat','admin') {",
     '  $old = Get-ScheduledTask -TaskPath "\\" -TaskName "CloseChat-$role" -ErrorAction SilentlyContinue',
-    "  if ($old -and $old.Description -ne $marker) { throw 'Task name in use' }",
+    ...taskCommand,
+    "  if ($old -and !(& $owned $old)) { throw 'Task name in use' }",
     '}',
     "foreach ($role in 'chat','admin') {",
     '  $name = "CloseChat-$role"',
@@ -252,9 +299,8 @@ function windowsTasks(base:string,remove:boolean) {
     '    Unregister-ScheduledTask -TaskName $name -TaskPath "\\" -Confirm:$false',
     '  }',
     ...(remove ? [] : [
-      "  $target = if ($role -eq 'chat') { 'serve' } else { 'admin' }",
-      "  $arg = '/d /s /c \"\"' + $env:CLCT_INSTALL + '\\bin\\clct.cmd\" run ' + $target + '\"'",
-      "  $action = New-ScheduledTaskAction -Execute $env:ComSpec -Argument $arg -WorkingDirectory $env:CLCT_INSTALL",
+      ...taskCommand,
+      "  $action = New-ScheduledTaskAction -Execute $shell -Argument $hidden -WorkingDirectory $env:CLCT_INSTALL",
       '  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user',
       '  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited',
       '  $settings = New-ScheduledTaskSettingsSet -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries',
@@ -262,7 +308,85 @@ function windowsTasks(base:string,remove:boolean) {
       '  Start-ScheduledTask -TaskName $name',
     ]),'}',
   ].join('\n');
-  run('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{...process.env,CLCT_INSTALL:base});
+}
+
+function windowsTasks(base:string,remove:boolean) {
+  run('powershell.exe',['-NoProfile','-NonInteractive','-Command',taskRegistration(remove)],{...process.env,CLCT_INSTALL:base});
+}
+
+// A port or a familiar job name alone is never authority to stop a process.
+function taskOperation(base:string,role:Role,action:'inspect'|'start'|'stop') {
+  const script=[
+    "$ErrorActionPreference = 'Stop'",
+    '$role = $env:CLCT_ROLE',
+    ...taskCommand,
+    '$job = Get-ScheduledTask -TaskPath "\\" -TaskName "CloseChat-$role" -ErrorAction SilentlyContinue',
+    action==='inspect'?'if (!$job) { return }':"if (!$job) { throw 'Missing task' }",
+    'if (!(& $owned $job)) { throw "Task mismatch" }',
+    action==='inspect' ? 'if ($job.State -eq "Running") { "running" } elseif ($job.State -eq "Queued") { throw "Busy" }' :
+      action==='start' ? 'if ($job.State -ne "Running") { $job | Start-ScheduledTask }' :
+      'if ($job.State -eq "Running") { $job | Stop-ScheduledTask }',
+  ].join('\n');
+  return run('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],
+    {...process.env,CLCT_INSTALL:base,CLCT_ROLE:role})==='running';
+}
+
+export function runningServices(base:string,probe:(role:ServiceRole)=>Promise<{live:boolean;pid:unknown}>) {
+  const running:ManagedService[]=[];
+  for (const role of roles) {
+    if (process.platform==='win32') {
+      if (taskOperation(base,role,'inspect')) running.push({
+        role,stop:()=>taskOperation(base,role,'stop'),start:()=>taskOperation(base,role,'start'),
+        healthy:async()=>(await probe(role)).live && taskOperation(base,role,'inspect'),
+      });
+      continue;
+    }
+    const job=definition(base,role);
+    if (!existsSync(job.file)) continue;
+    const mismatch=()=>failed('服务定义与安装目录不符，未操作 '+job.name+'。请核对 '+job.file);
+    const owned=()=>{
+      if (readFileSync(job.file,'utf8')!==job.body) mismatch();
+    };
+    if (process.platform==='darwin') {
+      const domain='gui/'+process.getuid!();
+      const state=()=>{
+        owned();
+        const result=spawnSync('launchctl',['print',domain+'/'+job.name],{encoding:'utf8',timeout:10000});
+        if (result.error) throw result.error;
+        if (result.status!==0) return;
+        const path=result.stdout.match(/^\s*path = (.+)$/m)?.[1];
+        if (path!==job.file) mismatch();
+        return Number(result.stdout.match(/^\s*pid = (\d+)/m)?.[1]??0);
+      };
+      if (state()) running.push({
+        role,stop:()=>{ if (state()!==undefined) run('launchctl',['bootout',domain,job.file]); },
+        start:()=>{ if (state()===undefined) run('launchctl',['bootstrap',domain,job.file]); },
+        healthy:async()=>{
+          const {live,pid}=await probe(role);
+          return live && pid===state();
+        },
+      });
+    } else {
+      const state=()=>{
+        owned();
+        const raw=run('systemctl',['--user','show',job.name,'--property=FragmentPath,ActiveState,MainPID,NeedDaemonReload,DropInPaths']);
+        const fields=Object.fromEntries(raw.split('\n').map(line=>[line.split('=')[0],line.slice(line.indexOf('=')+1)]));
+        if (fields.FragmentPath!==job.file || fields.DropInPaths || fields.NeedDaemonReload==='yes') mismatch();
+        if (fields.ActiveState==='inactive' || fields.ActiveState==='failed') return 0;
+        if (fields.ActiveState!=='active' || !(Number(fields.MainPID)>0)) failed(job.name+' 状态变化中，请稍后重试。');
+        return Number(fields.MainPID);
+      };
+      if (state()) running.push({
+        role,stop:()=>{ if (state()) run('systemctl',['--user','stop',job.name]); },
+        start:()=>{ if (!state()) run('systemctl',['--user','start',job.name]); },
+        healthy:async()=>{
+          const {live,pid}=await probe(role);
+          return live && pid===state();
+        },
+      });
+    }
+  }
+  return running;
 }
 
 export function registerServices(base:string,remove:boolean) {

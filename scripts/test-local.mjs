@@ -5,7 +5,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { connect } from 'node:net';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -152,31 +152,87 @@ export function fixtureTargets(environment) {
   return supplied.length ? Object.fromEntries(urls.map(key=>[key,environment[key]])) : undefined;
 }
 
+// Publish the PID and the lock together. Reclaim only a dead owner's marker,
+// never a replacement lock acquired by another terminal during cleanup.
+export function acquireFixtureLock(lock) {
+  mkdirSync(dirname(lock), {recursive:true, mode:0o700});
+  const staging=mkdtempSync(lock+'-');
+  const marker=String(process.pid);
+  function remove(folder,owner) {
+    try {
+      unlinkSync(join(folder,owner));
+      rmdirSync(folder);
+    } catch (error) {
+      if (!['ENOENT','ENOTEMPTY','EEXIST'].includes(error.code)) throw error;
+    }
+  }
+  try {
+    writeFileSync(join(staging,marker),'',{mode:0o600});
+    for (;;) {
+      // Windows can replace a regular file with a directory. Inspect legacy
+      // records before attempting the directory rename.
+      if (!lstatSync(lock,{throwIfNoEntry:false})) {
+        try {
+          renameSync(staging,lock);
+          break;
+        } catch (error) {
+          if (!['ENOTEMPTY','EEXIST','ENOTDIR','EPERM','EACCES'].includes(error.code)) throw error;
+          if (!existsSync(lock)) throw error;
+        }
+      }
+      try {
+        const info=lstatSync(lock);
+        // Older launchers used a plain file containing the PID.
+        const owner=info.isFile()?readFileSync(lock,'utf8').trim():info.isDirectory()?readdirSync(lock).join(','):'';
+        if (!/^[1-9]\d{0,9}$/.test(owner) || Number(owner)>2147483647)
+          throw Error('无法识别测试夹具锁，请核对 '+lock);
+        try { process.kill(Number(owner),0); }
+        catch (error) {
+          if (error.code==='EPERM' || error.code==='EACCES')
+            throw Error('无权检查测试进程（PID '+owner+'），已保留夹具锁。请在原终端结束试装。');
+          if (error.code!=='ESRCH') throw error;
+          if (info.isDirectory()) remove(lock,owner);
+          else unlinkSync(lock);
+          continue;
+        }
+        throw Error('测试夹具正在使用中（PID '+owner+'），请等待该进程退出。');
+      } catch (error) {
+        if (error.code!=='ENOENT') throw error;
+      }
+    }
+  } catch (error) {
+    remove(staging,marker);
+    throw error;
+  }
+  let released=false;
+  return () => {
+    if (!released) remove(lock,marker);
+    released=true;
+  };
+}
+
 async function main() {
   const supplied = fixtureTargets(process.env);
   if (flag('--installed') && flag('--dry-run')) return runTests(supplied);
-  const lock = join(root, '.local', 'test-fixtures.lock');
-  mkdirSync(dirname(lock), {recursive:true, mode:0o700});
-  try { writeFileSync(lock, String(process.pid), {flag:'wx', mode:0o600}); }
-  catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    throw Error('测试夹具已被占用。请核对 .local/test-fixtures.lock 记录的进程，确认已退出再清理该文件。');
-  }
-  const release = () => {
-    if (existsSync(lock) && readFileSync(lock, 'utf8') === String(process.pid)) unlinkSync(lock);
-  };
+  const release=acquireFixtureLock(join(root,'.local','test-fixtures.lock'));
   process.once('exit', release);
-  try { return await runTests(supplied); }
+  try { await runTests(supplied); }
   finally {
     release();
     process.off('exit', release);
+  }
+  if (flag('--installed') && flag('--wizard') && !flag('--smoke')) {
+    const {progress}=await import('../packages/api-server/src/operations/native-services.ts');
+    progress('试装结束，临时实例已清理。','ok');
   }
 }
 
 async function runTests(supplied) {
   if (flag('--installed')) {
     const {runInstalled}=await import('../tests/s1/instance.mjs');
-    return runInstalled({urls:supplied,defaults:fixtureTargets(fixtureEnv),provisionWsl,args:args.filter(value=>value!=='--installed' && value!=='--')});
+    const shared=flag('--wizard') ? undefined : {defaults:fixtureTargets(fixtureEnv),provisionWsl};
+    return runInstalled({urls:supplied,shared,
+      args:args.filter(value=>value!=='--installed' && value!=='--')});
   }
   if (!supplied && flag('--no-wsl')) throw new Error('未设置 CLOSECHAT_TEST_*，且指定了 --no-wsl');
   if (!flag('--skip-offline')) {

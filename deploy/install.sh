@@ -80,7 +80,7 @@ if ((!dry && !download_only && !repair)) && [[ -z "$archive" && -f "$prefix/acti
   receipt="$current/.clct-archive-sha256"
   if [[ -f "$receipt" && "$(<"$receipt")" == "$expected" ]]; then
     [[ -f "$prefix/instance/.env" && -s "$prefix/instance/.local/secrets.env" && -s "$prefix/instance/.local/keys/server-rsa.pem" ]] || die '缺少实例配置或密钥，请从备份恢复。'
-    [[ -x "$prefix/bin/clct" && -x "$prefix/bin/closechat" && -x "$current/runtime/node" && -s "$current/packages/api-server/dist/cli.js" ]] || die '启动文件缺失，请停服后用 --repair 修复。'
+    [[ -x "$prefix/bin/clct" && -x "$prefix/bin/closechat" && -x "$current/runtime/node" && -s "$current/packages/api-server/dist/cli.js" ]] || die '启动文件缺失，请用原版脚本的 --repair 修复。'
     success "已安装 CloseChat $version  $prefix"
     printf '  当前归档已安装，保留配置和服务状态。查看实例请运行 closechat status。\n' >&2
     exit 0
@@ -132,6 +132,11 @@ preflight() {
     if ((!dry)); then exit 2; fi
   fi
   if ((!download_only)); then
+    if ((${#missing[@]} == 0)); then
+      local tools="tar  gzip  SHA-256"
+      if ((need_network)); then tools="$tools  curl"; fi
+      success "基础工具已就绪  $os $arch    $tools"
+    fi
     if ((ready)); then
       printf '  运行环境  Node.js %s    %s\n' "$(node --version)" "$manager" >&2
     elif ((no_auto)); then
@@ -151,7 +156,7 @@ if command -v node >/dev/null && node -e '@CHECK@' >/dev/null 2>&1; then
     manager="$pinned"
     ready=1
   elif ((!no_auto)) && command -v npx >/dev/null; then
-    manager="npx  $pinned"
+    manager="$pinned（必要时通过 npx 获取）"
     ready=1
   fi
 fi
@@ -221,7 +226,8 @@ CLCT_TRANSFER
 else
   printf '  本地文件  %s\n' "$archive" >&2
 fi
-[[ -f "$archive" && "$(hash "$archive")" == "$expected" ]] || die '发行包校验失败，已停止安装。SHA-256 mismatch'
+[[ -f "$archive" ]] || die "未找到发行包  $archive"
+[[ "$(hash "$archive")" == "$expected" ]] || die '发行包校验失败，已停止安装。SHA-256 mismatch'
 success 'CloseChat 发行包校验通过。'
 if ((download_only)); then exit 0; fi
 command -v tar >/dev/null || die '请先安装 tar。'
@@ -234,6 +240,7 @@ if ((!ready)); then
   download "$node_mirror" '@NODERELEASES@' "v$node_version/$name" "$work/$name"
   [[ "$(hash "$work/$name")" == "$node_hash" ]] || die 'Node.js 校验失败，已停止安装。SHA-256 mismatch'
   success 'Node.js 校验通过。'
+  step "$title" "解压并检查 Node.js $node_version 和 npx"
   tar -xzf "$work/$name" -C "$work"
   export PATH="$work/${name%.tar.gz}/bin:$PATH"
   node -e '@CHECK@' && npx --version >/dev/null || die '专用运行时无法启动，请核对操作系统、CPU 架构和运行库。'

@@ -10,20 +10,46 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, ut
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { parseEnv, promisify, stripVTControlCharacters } from 'node:util';
-import { definition, listeners, prerequisite, serviceInstructions, setupResult, installationPage } from '../../packages/api-server/src/operations/native-services.ts';
+import { definition, listeners, prerequisite, serviceInstructions, setupResult, installationPage, setupScope, taskRegistration } from '../../packages/api-server/src/operations/native-services.ts';
 import { repositoryRoot } from '../../packages/api-server/src/local-paths.ts';
 import { renderEnvExample } from '../../packages/api-server/src/config-schema.ts';
-import { entryLines } from '../../packages/api-server/src/log.ts';
+import { entryLines, localDeadline } from '../../packages/api-server/src/log.ts';
 import { compareReleases } from '../../scripts/build/revision.ts';
-import { checkRelease, conflictLines, releaseNotice, profilePath, debugRoot, selectDebugInstance, selectListeners, suggestPorts } from '../../packages/api-server/src/operations/installation.ts';
+import { checkRelease, conflictLines, releaseNotice, profilePath, debugRoot, selectDebugInstance, selectListeners, promptListeners, suggestPorts, installationStartup } from '../../packages/api-server/src/operations/installation.ts';
+import { validateTrial } from './instance.mjs';
 import { progressLine } from '../../deploy/transfer.mjs';
-import { fixtureTargets } from '../../scripts/test-local.mjs';
-import { archiveName, checksum, installationSite, installers, trialBuild, trialEnvironment } from '../../scripts/build/installers.mjs';
+import { acquireFixtureLock, fixtureTargets } from '../../scripts/test-local.mjs';
+import { archiveName, checksum, installationSite, installers, trialBuild, trialInputs, trialEnvironment } from '../../scripts/build/installers.mjs';
 
 const cli=join(repositoryRoot,'packages/api-server/src/operations/cli.ts');
 const manifest=JSON.parse(readFileSync(join(repositoryRoot,'package.json'),'utf8'));
+test('a dead launcher releases the next trial, concurrent launchers and unknown locks stay protected',t=>{
+  const root=mkdtempSync(join(tmpdir(),'clct-lock-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const file=join(root,'test-fixtures.lock');
+  const dead=spawnSync(process.execPath,['-e','']);
+  assert.equal(dead.status,0);
+  writeFileSync(file,String(dead.pid));
+  const release=acquireFixtureLock(file);
+  assert.throws(()=>acquireFixtureLock(file),new RegExp('PID '+process.pid));
+  release();
+  assert.ok(!existsSync(file));
+  mkdirSync(file);
+  writeFileSync(join(file,String(dead.pid)),'');
+  const finish=acquireFixtureLock(file);
+  release();
+  assert.ok(existsSync(join(file,String(process.pid))));
+  finish();
+  for (const owner of [String(process.pid),'unknown']) {
+    writeFileSync(file,owner);
+    assert.throws(()=>acquireFixtureLock(file));
+    assert.equal(readFileSync(file,'utf8'),owner);
+  }
+});
+
 function fixture(t:TestContext) {
   const cwd=mkdtempSync(join(tmpdir(),'clct-test-'));
   t.after(()=>rmSync(cwd,{recursive:true,force:true,maxRetries:3}));
@@ -52,11 +78,14 @@ test('automatic package trials refresh changed CLI code without rebuilding uncha
   assert.equal(trialBuild(undefined,cwd),'full');
   writeFileSync(archive,'test');
   utimesSync(archive,100,100);
-  touch('tests/s1/installation.test.ts');
-  assert.equal(trialBuild(archive,cwd),'reuse');
+  assert.equal(trialBuild(archive,cwd),'full');
   touch('packages/frontend/dist/index.html');
   touch('packages/frontend/dist-admin/admin.html');
   touch('packages/api-server/dist/cli.js');
+  const stamp=()=>writeFileSync(archive+'.json',JSON.stringify({...trialInputs(cwd),archive:checksum(archive)}));
+  stamp();
+  touch('tests/s1/installation.test.ts');
+  assert.equal(trialBuild(archive,cwd),'reuse');
   touch('scripts/build/release-runtime.mjs');
   assert.equal(trialBuild(archive,cwd),'repack');
   touch('packages/api-server/src/operations/native-services.ts');
@@ -64,7 +93,14 @@ test('automatic package trials refresh changed CLI code without rebuilding uncha
   touch('packages/frontend/src/admin/environment.tsx');
   assert.equal(trialBuild(archive,cwd),'full');
   utimesSync(archive,Date.now()/1000+60,Date.now()/1000+60);
+  assert.equal(trialBuild(archive,cwd),'full');
+  stamp();
   assert.equal(trialBuild(archive,cwd),'reuse');
+  writeFileSync(join(cwd,'packages/frontend/src/admin/environment.tsx'),'changed');
+  assert.equal(trialBuild(archive,cwd),'full');
+  stamp();
+  writeFileSync(archive,'different');
+  assert.equal(trialBuild(archive,cwd),'full');
 });
 
 test('trial commands keep listener preferences without inheriting another instance',()=>{
@@ -211,7 +247,53 @@ test('health validates both roles independently and never treats the setup panel
   assert.match(result.services[1].entry,/\/admin\/$/);
 });
 
+test('only an active managed installation may register user services after setup',t=>{
+  const base=mkdtempSync(join(tmpdir(),'clct-slot-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const program=join(base,'versions','one'),root=join(base,'instance');
+  mkdirSync(program,{recursive:true});
+  writeFileSync(join(base,'active'),'one\n');
+  assert.equal(installationStartup(program,root),'manual');
+  const marker=join(program,'.clct-native');
+  for (const mode of ['','portable','managed']) {
+    writeFileSync(marker,'0.1.0\n'+mode+'\n');
+    assert.equal(installationStartup(program,root),mode==='managed'?'managed':'portable');
+  }
+  writeFileSync(join(base,'active'),'two\n');
+  assert.throws(()=>installationStartup(program,root));
+});
+
+test('task scheduler registration prepares two hidden user jobs without invoking the scheduler',{skip:process.platform!=='win32'},()=>{
+  // No task cmdlet is loaded. Exercise the generated script with in-memory substitutes.
+  const script=[
+    "$ErrorActionPreference = 'Stop'",
+    "$env:CLCT_INSTALL = 'C:\\Fixture application'",
+    "function Get-ScheduledTask { return $null }",
+    "function Stop-ScheduledTask { throw 'unexpected stop' }",
+    "function Unregister-ScheduledTask { throw 'unexpected removal' }",
+    "function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) [pscustomobject]@{Execute=$Execute;Arguments=$Argument;WorkingDirectory=$WorkingDirectory} }",
+    "function New-ScheduledTaskTrigger { }",
+    "function New-ScheduledTaskPrincipal { }",
+    "function New-ScheduledTaskSettingsSet { }",
+    "function Register-ScheduledTask { param($TaskName,$Action,$Description) if (!(& $owned ([pscustomobject]@{Description=$Description;Actions=@($Action)}))) { throw 'identity' }; $jobs[$TaskName]=$Action }",
+    "function Start-ScheduledTask { param($TaskName) $jobs[$TaskName].Arguments }",
+    '$jobs = @{}',
+    taskRegistration(false),
+  ].join('\n');
+  const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true});
+  assert.equal(result.status,0,result.stderr);
+  const actions=result.stdout.trim().split(/\r?\n/);
+  assert.equal(actions.length,2);
+  for (const [i,role] of ['serve','admin'].entries()) {
+    assert.match(actions[i]!,/-WindowStyle Hidden/);
+    assert.ok(actions[i]!.includes('clct.cmd run '+role));
+  }
+});
+
 test('platform instructions and services use separate roles, recovery policy and no embedded credentials',()=>{
+  const scope=setupScope('/path to/node','/path to/cli.js',true);
+  assert.ok(scope.includes('--scope') && scope.includes('--user'));
+  assert.deepEqual(scope.slice(-4),['/path to/node','/path to/cli.js','setup','--listen']);
   const linux=definition('/home/Application Data','admin','linux').body;
   assert.match(linux,/After=closechat-chat\.service/);
   assert.doesNotMatch(linux,/Requires=|PASSWORD|SECRET/);
@@ -464,6 +546,42 @@ test('both diagnostics precede aligned process rows, with compact output for nar
   for (const line of colored.slice(3)) assert.match(line,/\x1b\[31m[^\x1b]+\x1b\[39m/);
 });
 
+test('the terminal echoes listener input before Enter and handles editing and cancellation',async t=>{
+  for (const cancel of [false,true]) {
+    const input=new PassThrough();
+    const output=Object.assign(new PassThrough(),{isTTY:true,columns:100});
+    t.after(()=>{input.destroy();output.destroy();});
+    let screen='';
+    output.on('data',chunk=>{screen+=chunk;});
+    const result=promptListeners({
+      admin:{host:'127.0.0.1',port:17883},chat:{host:'127.0.0.1',port:17880},
+      sandbox:true,chooseScope:true,readPorts:()=>[],
+    },{input,output});
+    input.write('2');
+    assert.ok(stripVTControlCharacters(screen).endsWith('2'));
+    input.write('\x7fQ');
+    assert.ok(stripVTControlCharacters(screen).endsWith('Q'));
+    if (cancel) {
+      input.write('\x03');
+      await assert.rejects(result,{exit:130});
+    } else {
+      input.write('\r');
+      assert.equal(await result,false);
+      assert.match(screen,/Q\r?\n$/);
+    }
+  }
+});
+
+test('a wizard draft cannot redirect its isolated database, cache or storage',()=>{
+  const initial={CLOSECHAT_DB_LAYOUT:'single',CLOSECHAT_DB_MYSQL_HOST:'127.0.0.1',
+    CLOSECHAT_DB_MYSQL_PORT:'46123',CLOSECHAT_DB_MYSQL_DATABASE:'closechat_test',
+    CLOSECHAT_REDIS_URL:'redis://127.0.0.1:46124/15'};
+  validateTrial({...initial,CLOSECHAT_DB_MYSQL_USER:'fixture',CLOSECHAT_MEDIA_MULTIPART:'0'},initial);
+  for (const key of Object.keys(initial)) assert.throws(()=>validateTrial({...initial,[key]:'changed'},initial));
+  assert.throws(()=>validateTrial({...initial,CLOSECHAT_DATA_ROOT:'../outside'},initial));
+  assert.throws(()=>validateTrial({...initial,CLOSECHAT_S3_BUCKET:'example'},initial));
+});
+
 test('listener scope must be selected before port conflicts, retries and cancellation stay in their step',async t=>{
   const server=createServer();
   await once(server.listen(0,'127.0.0.1'),'listening');
@@ -661,6 +779,17 @@ test('installation page preserves scrollback, letterforms and the project taglin
   }
 });
 
+test('terminal deadlines show the local calendar date, time and UTC offset of the same instant',()=>{
+  const instant = new Date('2026-12-31T20:47:12.103Z');
+  const deadline = localDeadline(instant.getTime());
+  const offset = -instant.getTimezoneOffset();
+  const two = (n:number)=>String(n).padStart(2,'0');
+  const zone = offset ? 'GMT'+(offset<0?'-':'+')+two(Math.floor(Math.abs(offset)/60))+':'+two(Math.abs(offset)%60) : 'GMT';
+  assert.ok(deadline.includes(instant.getFullYear()+'年'+(instant.getMonth()+1)+'月'+instant.getDate()+'日'));
+  assert.ok(deadline.includes(instant.toTimeString().slice(0,8)));
+  assert.ok(deadline.includes(zone));
+});
+
 test('installation output keeps standalone headings, usable addresses and expiry recovery in both modes',()=>{
   const url='http://127.0.0.1:18183/admin/';
   const admin={host:'127.0.0.1',port:18183};
@@ -680,7 +809,7 @@ test('installation output keeps standalone headings, usable addresses and expiry
       const index=lines.indexOf('  '+value);
       assert.ok(index>0 && lines[index-1]!.endsWith('：'));
     }
-    const expiry=new Date(session.expires).toLocaleString('zh-CN',{hour12:false,dateStyle:'long',timeStyle:'medium'});
+    const expiry=localDeadline(session.expires);
     assert.ok(lines[lines.indexOf('  '+session.key)+1]!.includes(expiry));
     assert.equal(view.split(session.key).length,2);
     assert.ok(view.includes('http://127.0.0.1:18180/'));
@@ -688,10 +817,18 @@ test('installation output keeps standalone headings, usable addresses and expiry
       assert.ok(lines.some(line=>line.startsWith('  '+(sandbox?'pnpm cli':'clct')+' '+action+'  ')));
     }
     assert.equal(view.includes('clct setup --finish'),!sandbox);
+    assert.equal(view.includes('clct admin token'),!sandbox);
     assert.equal(view.includes('ssh -N -L 127.0.0.1:18183:127.0.0.1:18183'),!sandbox);
     const reopened=stripVTControlCharacters(setupResult(url,admin,chat,sandbox,{...session,renewed:true}));
     const footer=lines.at(-1)!.trim();
     assert.ok(footer && !reopened.includes(footer) && reopened.includes(session.key));
+    if (sandbox) {
+      const live=stripVTControlCharacters(setupResult(url,admin,chat,sandbox,{...session,live:true}));
+      assert.equal(live.split(session.key).length,2);
+      assert.ok(live.includes(url) && live.includes(expiry) && live.endsWith(footer));
+      for (const action of ['status','doctor','health','admin token']) assert.ok(live.includes('clct '+action+' '));
+      assert.doesNotMatch(live,/pnpm cli|clct setup|ssh -N/);
+    }
     const preview=stripVTControlCharacters(setupResult(url,admin,chat,sandbox));
     for (const value of [session.key,expiry,footer]) assert.ok(!preview.includes(value));
   }

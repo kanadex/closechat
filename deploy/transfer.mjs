@@ -4,9 +4,8 @@
  * The installer can still bootstrap Node.js with curl's own transfer meter.
  */
 import { spawn } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { pathToFileURL } from 'node:url';
 
 const MiB = 1024 * 1024;
 const units = n => (n / MiB).toFixed(2);
@@ -138,4 +137,7 @@ async function transfer() {
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) await transfer();
+// Node 23 and early 24 lack import.meta.main. TMPDIR may pass through a symlink.
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
+  await transfer();
+}

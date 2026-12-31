@@ -209,7 +209,9 @@ function verify(env:Record<string,string>, changed:string[], existing:Record<str
         const origins = readOriginList(env, key,list);
         if (origins.some(origin=>seen.has(origin))) issue(list,'管理和聊天入口不能使用相同来源');
         origins.forEach(origin=>seen.add(origin));
-      } catch { issue(key,'请核对 HTTPS 主入口和允许来源，不含路径或凭据'); }
+      } catch {
+        issue(key,env[key]?.trim()?'请核对 HTTPS 主入口和允许来源，不含路径或凭据':'配置额外来源时，请先填写 HTTPS 主入口');
+      }
     }
     try { loginProxies(env.CLOSECHAT_LOGIN_PROXY_IPS,env.CLOSECHAT_LOGIN_CLOUDFLARE_PROXIES,env.CLOSECHAT_LOGIN_XFF_PROXIES); }
     catch { issue('CLOSECHAT_LOGIN_PROXY_IPS','请核对代理 IP、网段和三类代理之间的重叠'); }
@@ -311,6 +313,8 @@ export class EnvironmentCommand {
         module: fieldModule(entry),
         value: display(entry, this.external[key] ?? values[key] ?? entry.value, full),
         fallback: display(entry, entry.value, full),
+        ...(full && key==='CLOSECHAT_REDIS_URL' && (this.external[key] ?? values[key] ?? entry.value)===entry.value
+          ? {defaultConnection:true as const} : {}),
         line: known.has(key) ? known.get(key)!.index+1 : null,
         editable: !!control(entry) && (full || !!entry.runtime) && state !== 'commented'
           && !(source === 'external' && (entry.runtime || entry.secret)),
@@ -456,6 +460,13 @@ export class EnvironmentCommand {
   test(input:unknown, full=false): ConfigTest { return this.stage(input,full,true).report; }
 
   preview(input: unknown, full=false): ConfigPlan { return this.stage(input,full).plan; }
+
+  // Only the local installer consumes the validated candidate. Never serialize its credentials.
+  installationValues(input:unknown, target:string) {
+    const {plan,content} = this.stage(input,true);
+    if (plan.target!==target) throw new EnvironmentError('configuration_stale');
+    return assignments(content).values;
+  }
 
   apply(input: unknown, target: string, author: string, full=false): ConfigVersion {
     const { current, content, plan } = this.stage(input,full);

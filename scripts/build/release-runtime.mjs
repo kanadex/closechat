@@ -1,9 +1,9 @@
 // Installed beside the entry points. This module must work before node_modules exists.
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -58,26 +58,30 @@ function install() {
   const pinned = JSON.parse(read('package.json')).packageManager;
   if (!/^pnpm@10\.\d+\.\d+$/.test(pinned)) throw Error('发布包缺少固定的 pnpm 10 版本');
   const windows = process.platform === 'win32';
-  const run = (cmd, args, stdio) => {
+  const run = (cmd, args, stdio, env = process.env) => {
     // Only constant arguments and the validated version reach cmd.exe.
     const program = windows ? 'cmd.exe' : cmd;
     const argv = windows ? ['/d','/s','/c',[cmd, ...args].join(' ')] : args;
-    return spawnSync(program, argv, {cwd:root, stdio, windowsHide:true, encoding:'utf8'});
+    return spawnSync(program, argv, {cwd:root, stdio, env, windowsHide:true, encoding:'utf8'});
   };
-  const version = run('pnpm', ['--version'], 'pipe');
+  const version = run('pnpm', ['--version'], 'pipe', {...process.env, COREPACK_ENABLE_NETWORK:'0'});
+  const local = version.status === 0 && version.stdout.trim() === pinned.slice(5);
   // The browser applications are prebuilt. Do not install React and all icon
   // packages on a production machine to run the API.
   const args = ['--filter', '@closechat/api-server...', 'install', '--prod', '--frozen-lockfile'];
-  // pnpm -s on a parent script also silences nested lockfile errors.
-  if (process.env.npm_config_reporter === 'silent') args.push('--reporter=default');
-  const result = version.status === 0 && version.stdout.trim() === pinned.slice(5)
-    ? run('pnpm', args, ['ignore','inherit','inherit'])
-    : run('npx', ['-y', pinned, ...args], ['ignore','inherit','inherit']);
+  // A silent parent script must not suppress the installer's own progress or warnings.
+  const interactive = process.stderr.isTTY && process.env.TERM !== 'dumb';
+  const command = local ? 'pnpm' : 'npx';
+  const commandArgs = local ? args : ['-y', pinned, ...args];
+  console.error('  ' + (local ? pinned : 'npx  ' + pinned) + '    Node.js ' + process.version);
+  console.error('  ' + [command, ...commandArgs].join(' '));
+  const reporter = interactive ? 'default' : 'append-only';
+  const result = run(command, [...commandArgs, '--reporter=' + reporter, '--loglevel=info'], ['ignore',2,2]);
   if (result.error || result.status !== 0) throw Error('生产依赖安装失败，已停止启动。' +
     (result.error?.message ?? '退出码 ' + (result.status ?? result.signal)));
 }
 
-export async function ensureDependencies({checkOnly = false} = {}) {
+export async function ensureDependencies({checkOnly = false, installing = false} = {}) {
   const deadline = Date.now() + 5 * 60_000;
   for (;;) {
     if (!existsSync(lock)) {
@@ -96,7 +100,7 @@ export async function ensureDependencies({checkOnly = false} = {}) {
         const current = fingerprint();
         const change = pending(current);
         if (!change) return;
-        console.log('[deps:install] ' + change + '，按锁文件安装生产依赖');
+        if (!installing) console.error('[deps:install] ' + change + '，按锁文件安装生产依赖');
         if (existsSync(state)) unlinkSync(state);
         install();
         const missing = missingEntry();
@@ -120,10 +124,11 @@ export async function launch(entry) {
   process.argv[1] = fileURLToPath(entry);
   await import(entry.href);
 }
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
   try {
-    await ensureDependencies({checkOnly:process.argv.includes('--check')});
-    console.log('[deps] 生产依赖已就绪');
+    const installing=process.argv.includes('--install');
+    await ensureDependencies({checkOnly:process.argv.includes('--check'),installing});
+    if (!installing) console.log('[deps] 生产依赖已就绪');
   } catch (error) {
     console.error('[deps] ' + error.message);
     process.exitCode = 1;

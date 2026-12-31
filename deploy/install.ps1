@@ -64,7 +64,7 @@ if (!$DryRun -and !$DownloadOnly -and !$Repair -and !$Archive -and [IO.File]::Ex
       if (![IO.File]::Exists((Join-Path $Prefix "instance\$file"))) { throw '缺少实例配置或密钥，请从备份恢复。' }
     }
     foreach ($file in 'bin\clct.cmd','bin\closechat.cmd',"versions\$slot\runtime\node.exe","versions\$slot\packages\api-server\dist\cli.js") {
-      if (![IO.File]::Exists((Join-Path $Prefix $file))) { throw '启动文件缺失，请停服后用 -Repair 修复。' }
+      if (![IO.File]::Exists((Join-Path $Prefix $file))) { throw '启动文件缺失，请用原版脚本的 -Repair 修复。' }
     }
     Write-InstallStep "已安装 CloseChat $version  $Prefix" 32
     Write-InstallLine '  当前归档已安装，保留配置和服务状态。查看实例请运行 closechat status。'
@@ -73,11 +73,14 @@ if (!$DryRun -and !$DownloadOnly -and !$Repair -and !$Archive -and [IO.File]::Ex
 }
 function Test-InstallHost {
   $missing = @()
-  if ((!$Archive -or (!$DownloadOnly -and !$ready -and !$NoAutoInstall)) -and !(Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+  $networkRequired = !$Archive -or (!$DownloadOnly -and !$ready -and !$NoAutoInstall)
+  $extractor = 'tar.exe'
+  if ($networkRequired -and !(Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
     $missing += 'curl.exe'
     Write-InstallLine '  请检查 Windows 系统组件或将 curl.exe 所在目录加入当前会话。可先运行 Get-Command curl.exe。'
   }
   if (!$DownloadOnly -and ![IO.File]::Exists("$env:SystemRoot\System32\tar.exe")) {
+    $extractor = '.NET ZIP'
     try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop }
     catch { $missing += 'tar.exe 或 .NET ZIP 组件' }
   }
@@ -86,6 +89,11 @@ function Test-InstallHost {
     if (!$DryRun) { throw '请补齐以上系统工具后重试。' }
   }
   if (!$DownloadOnly) {
+    if (!$missing.Count) {
+      $tools = @('SHA-256', $extractor)
+      if ($networkRequired) { $tools += 'curl.exe' }
+      Write-InstallStep ("基础工具已就绪  Windows $arch    " + ($tools -join '  ')) 32
+    }
     if ($ready) {
       Write-InstallLine ("  运行环境  Node.js " + (& node.exe --version) + "    $manager")
     } elseif ($NoAutoInstall) {
@@ -115,7 +123,7 @@ if ($supported -and !$DownloadOnly) {
   }
   if (!$ready -and !$NoAutoInstall -and (Get-Command npx.cmd -CommandType Application -ErrorAction SilentlyContinue)) {
     $ready = $true
-    $manager = 'npx  @PNPM@'
+    $manager = '@PNPM@（必要时通过 npx 获取）'
   }
 }
 if ($DryRun) {
@@ -220,6 +228,7 @@ try {
     $name = "node-v$nodeVersion-win-$arch"
     Receive-ReleaseFile $NodeMirror '@NODERELEASES@' "v$nodeVersion/$name.zip" "$work\node.zip"
     Assert-ReleaseFile "$work\node.zip" $nodeHash 'Node.js'
+    Write-InstallStep "解压并检查 Node.js $nodeVersion 和 npx"
     Expand-CheckedZip 'node.zip' 'runtime'
     $env:PATH = "$work\runtime\$name;$env:PATH"
     & node.exe -e '@CHECK@'

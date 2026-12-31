@@ -417,6 +417,8 @@ export interface ConfigField {
   source: 'file' | 'default' | 'external';
   value: string | null;
   fallback: string | null;
+  /** Only set for the shipped Redis connection. Never serialize its URL. */
+  defaultConnection?: true;
   module: string;
   line: number | null;
   editable: boolean;
@@ -454,9 +456,22 @@ export interface ConfigDraft {
 
 export interface InstallationFields {
   sandbox: boolean;
+  startup?: 'managed' | 'portable' | 'manual';
+  rehearsal?: boolean;
   revision: string;
   fields: ConfigField[];
   proposed: Record<string,string>;
+}
+export interface InstallationPlan {
+  digest: string;
+  checkedAt:number;
+  tables:Partial<Record<'business'|'keys'|'audit',CommunityPlan['tables']>>;
+  plans: {
+    role: 'business' | 'keys' | 'audit';
+    name: string;
+    actions: {table:string; sql:string}[];
+    blockers: string[];
+  }[];
 }
 export interface ConfigTrial { bytes:number; requests:number }
 export interface ConfigTest {

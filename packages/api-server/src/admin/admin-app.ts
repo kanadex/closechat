@@ -10,8 +10,11 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EnvironmentCommand, EnvironmentError } from '../env-command.ts';
+import { EnvironmentDocument } from '../env-document.ts';
 import { renderEnvExample } from '../config-schema.ts';
-import type { ConfigDraft } from '@closechat/shared/admin';
+import { canonicalIp, originFor } from '../listener.ts';
+import type { ConfigDraft, InstallationFields, InstallationPlan } from '@closechat/shared/admin';
+import type { installationDatabase } from './setup-database.ts';
 import send from 'koa-send';
 import { adminRoles, auditOutcomes, directoryOrders, directoryRoles, grantStates, invitationStates, recordOrders, userStatuses } from '@closechat/shared/admin';
 import { ADMIN_ACTION_TOKEN_HEADER, ADMIN_API_BASE, ADMIN_EP, ADMIN_REQUEST_HEADER, ADMIN_SESSION_COOKIE } from '@closechat/shared/admin';
@@ -298,55 +301,133 @@ export function createAdminApp(dependencies: AdminAppDependencies): Koa {
 
 // This process never constructs a business service, reads prior credentials or issues a session.
 export function createInstallationApp(options:{
-  root:string; webRoot:string; adminPath:string; origin:string; key:string; expires:number;
-  proposed:Record<string,string>; sandbox?:boolean; saved:()=>void; active?:()=>boolean;
+  root:string; webRoot:string; adminPath:string; key:string; expires:number;
+  proposed:Record<string,string>; sandbox?:boolean; saved:(ready:boolean)=>void; active?:()=>boolean;
+  startup?: InstallationFields['startup'];
+  database?:ReturnType<typeof installationDatabase>;
+  rehearsal?:{initial:string; validate:(values:NodeJS.ProcessEnv)=>void};
 }) {
-  const {root,webRoot,adminPath,origin,proposed} = options;
+  const {root,webRoot,adminPath,proposed} = options;
   const command = new EnvironmentCommand(root,{});
-  const original = renderEnvExample();
+  const original = options.rehearsal?.initial ?? renderEnvExample();
   const pristine = () => readFileSync(join(root,'.env'),'utf8')===original;
   if (!pristine()) throw Error('首次配置仅适用于未编辑的新实例');
   const {revision,fields} = command.snapshot(true);
-  const visible = fields.filter(field=>['CLOSECHAT_PUBLIC_URL','CLOSECHAT_ADMIN_URL','CLOSECHAT_HOST',
-    'CLOSECHAT_HTTP_PORT','CLOSECHAT_ADMIN_HOST','CLOSECHAT_ADMIN_PORT','CLOSECHAT_DB_MYSQL_HOST',
-    'CLOSECHAT_DB_MYSQL_PORT','CLOSECHAT_DB_MYSQL_USER','CLOSECHAT_DB_MYSQL_DATABASE',
-    'CLOSECHAT_DB_MYSQL_PASSWORD','CLOSECHAT_DB_MYSQL_TLS','CLOSECHAT_REDIS_URL','CLOSECHAT_REDIS_PREFIX'].includes(field.key));
+  // Only the schema's form controls are available here. The runtime mode and
+  // development overrides belong to the launcher, never to the setup request.
+  const visible = fields.filter(field=>field.editable && field.key!=='NODE_ENV' && !field.key.startsWith('CLOSECHAT_DEV_'));
+  const editor = new EnvironmentDocument(original,visible,false);
   let used = false;
   let preview = '';
+  let reviewed:InstallationPlan | undefined;
+  let busy = false;
+  const active=()=>!used && Date.now()<options.expires && options.active?.()!==false && pristine();
+  const completed=(response:import('node:http').ServerResponse,ready:boolean)=>{
+    used=true;
+    // Once committed, release the listener even if the browser disconnects before finish.
+    const finish=()=>{
+      response.off('finish',finish).off('close',finish);
+      options.saved(ready);
+    };
+    if (response.destroyed) finish();
+    else response.once('finish',finish).once('close',finish);
+  };
   const setup:Handler = async ({ctx,body}) => {
-    if (ctx.get('origin')!==origin || typeof body.key!=='string' || !/^[\w-]{43}$/.test(body.key) ||
+    if (ctx.get('origin')!=='http://'+ctx.host || typeof body.key!=='string' || !/^[\w-]{43}$/.test(body.key) ||
         !timingSafeEqual(Buffer.from(body.key),Buffer.from(options.key)))
       throw new AdminError('setup_denied',403,'请核对安装终端中的配置密钥');
-    if (used || Date.now()>=options.expires || options.active?.()===false || !pristine())
-      throw new AdminError('setup_expired',409,'本次配置已结束，请返回安装终端核对状态');
+    if (busy) throw new AdminError('setup_busy',409,'正在检查或同步数据库，请稍后再试');
+    if (!active())
+      throw new AdminError('setup_expired',409,'本次配置已结束，请运行 clct status 核对状态');
+    if (body.action==='skip' && body.confirm===true) {
+      ctx.body={code:0,data:{saved:false}};
+      completed(ctx.res,false);
+      return;
+    }
     if (!Object.hasOwn(body,'draft')) {
-      ctx.body = {code:0,data:{revision,fields:visible,proposed,sandbox:!!options.sandbox}};
+      ctx.body = {code:0,data:{revision,fields:visible,proposed,sandbox:!!options.sandbox,startup:options.startup,
+        rehearsal:!!options.rehearsal}};
       return;
     }
     const input = body.draft as ConfigDraft;
     if (!input || input.revision!==revision || input.document!==undefined || input.fill!==false ||
-      !input.changes || typeof input.changes!=='object' ||
+      !input.changes || typeof input.changes!=='object' || Array.isArray(input.changes) ||
       [...Object.keys(input.changes),...Object.keys(input.replacements??{})].some(key=>!visible.some(field=>field.key===key)))
       throw new AdminError('setup_invalid',400,'请只修改首次配置中的字段');
     const draft = {...input,changes:{...input.changes,NODE_ENV:'production'}};
     try {
       if (!Object.hasOwn(body,'target')) {
+        if (body.action==='test') {
+          ctx.body={code:0,data:command.test(draft,true)};
+          return;
+        }
+        if (body.action==='document') {
+          // The setup editor can only round-trip public form fields. The
+          // installer never accepts a file or protected lines for publication.
+          command.test(draft,true);
+          if (body.text===undefined) {
+            ctx.body={code:0,data:{document:editor.render(editor.text,input.changes)}};
+          } else {
+            if (typeof body.text!=='string') throw new EnvironmentError('configuration_format');
+            const {values}=editor.restore(body.text);
+            const changes=Object.fromEntries(visible
+              .filter(field=>field.policy!=='secret' && field.value!==null && values[field.key]!==field.value)
+              .map(field=>[field.key,values[field.key]]));
+            ctx.body={code:0,data:{changes}};
+          }
+          return;
+        }
+        if (body.action!==undefined) throw new AdminError('setup_invalid',400,'请先预览配置');
         const plan = command.preview(draft,true);
+        options.rehearsal?.validate(command.installationValues(draft,plan.target));
         preview = plan.target;
+        reviewed=undefined;
         ctx.body = {code:0,data:plan};
         return;
       }
       if (!preview || body.target!==preview) throw new EnvironmentError('configuration_stale');
+      const values=command.installationValues(draft,preview);
+      options.rehearsal?.validate(values);
+      if (body.action!==undefined) {
+        const database=options.database;
+        if (!database || options.sandbox || (body.action!=='plan' && body.action!=='sync'))
+          throw new AdminError('setup_invalid',400,'当前配置不支持数据库同步');
+        busy=true;
+        try {
+          if (body.action==='plan') {
+            reviewed=undefined;
+            const result=await database.plan(values);
+            if (!active()) throw new EnvironmentError('configuration_stale');
+            reviewed=result;
+            ctx.body={code:0,data:result};
+            return;
+          }
+          if (!reviewed || !/^[0-9a-f]{64}$/.test(reviewed.digest) || body.digest!==reviewed.digest ||
+              body.confirm!==true || (body.startServices===true)!==(options.startup==='managed') ||
+              reviewed.plans.some(item=>item.blockers.length))
+            throw new AdminError('setup_stale',409,'请重新检查并确认数据库同步计划');
+          const plan=reviewed;
+          reviewed=undefined;
+          if (plan.plans.some(item=>item.actions.length)) await database.apply(values,plan.digest);
+          else if ((await database.plan(values)).digest!==plan.digest)
+            throw new AdminError('setup_stale',409,'数据库结构已变更，请重新检查');
+          if (!active()) throw new EnvironmentError('configuration_stale');
+        } catch (error) {
+          if (error instanceof AdminError || error instanceof EnvironmentError) throw error;
+          throw new AdminError('setup_database',409,body.action==='plan'
+            ? '无法读取数据库结构。请核对库名、连接和账号权限。'
+            : '同步未完成。已执行的变更会保留，请重新检查数据库。');
+        } finally { busy=false; }
+      }
       command.apply(draft,preview,'cli',true);
-      used = true;
       ctx.body = {code:0,data:{saved:true}};
-      ctx.res.once('finish',options.saved);
+      completed(ctx.res,body.action==='sync');
     } catch (error) {
       if (!(error instanceof EnvironmentError)) throw error;
       throw new AdminError(error.message,400,'请核对配置并重新预览',error.fields);
     }
   };
-  return administrationHttp({adminPath,webRoot,adminOrigins:[origin],isProduction:true},[
+  return administrationHttp({adminPath,webRoot,isProduction:true},[
     {method:'GET',pattern:compile(ADMIN_EP.bootstrapState),keys:[],session:false,handler:async ({ctx})=>{
       ctx.body = {code:0,data:{setup:true,time:Date.now()}};
     }},
@@ -367,7 +448,11 @@ function administrationHttp(dependencies:Omit<AdminAppDependencies,'service'> & 
     ctx.set('referrer-policy', 'no-referrer');
     if (!service) {
       ctx.set('content-security-policy',"default-src 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'");
-      if ('http://'+ctx.host!==adminOrigins?.[0]) { ctx.status=403; return; }
+      // Each accepted socket knows exactly which local IP the browser reached.
+      // A wildcard listener must not make arbitrary Host headers trustworthy.
+      const {localAddress,localPort}=ctx.req.socket;
+      const ip=canonicalIp(localAddress??'');
+      if (!ip || !localPort || 'http://'+ctx.host!==originFor(ip,localPort)) { ctx.status=403; return; }
     }
     try {
       await next();
@@ -416,7 +501,7 @@ function administrationHttp(dependencies:Omit<AdminAppDependencies,'service'> & 
         // development page, where the bind address is not what the browser used.
         const allowed = new Set([...(adminOrigins ?? []),
           ...(devPage ? [host ? 'http://' + host : '', host ? 'https://' + host : ''] : [])].filter(Boolean) as string[]);
-        if (origin && !allowed.has(origin)) {
+        if (origin && (service?!allowed.has(origin):origin!=='http://'+host)) {
           ctx.status = 403;
           ctx.body = { code: 'origin_rejected', message: '来源不被接受', data: null, request_id: ctx.state.requestId };
           return;

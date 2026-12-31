@@ -63,7 +63,6 @@ async function main(): Promise<void> {
   const origins = development
     ? [originFor(host, listenPort)]
     : readOriginList(process.env, 'CLOSECHAT_PUBLIC_URL', 'CLOSECHAT_PUBLIC_ORIGINS');
-  if (!development && !origins[0]!.startsWith('https://')) throw new Error('Production public URL requires HTTPS');
 
   const targets = resolveDatabaseTargets(process.env, false, ['business', 'keys']);
   if (targets.some(target => target.client !== 'mysql')) throw new Error('聊天运行时需要 MySQL 仓储');
