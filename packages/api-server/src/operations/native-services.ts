@@ -364,7 +364,9 @@ export function runningServices(base:string,probe:(role:ServiceRole)=>Promise<{l
   for (const role of roles) {
     if (manager.os==='win32') {
       if (taskOperation(base,role,'inspect')) running.push({
-        role,stop:()=>taskOperation(base,role,'stop'),start:()=>taskOperation(base,role,'start'),
+        role,
+        stop:()=>{ taskOperation(base,role,'stop'); },
+        start:()=>{ taskOperation(base,role,'start'); },
         healthy:async()=>(await probe(role)).live && taskOperation(base,role,'inspect'),
       });
       continue;

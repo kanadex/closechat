@@ -13,8 +13,8 @@ export function maintenanceAction({current,order,same,portable,repair,upgrade}:{
 export type ServiceRole = 'chat' | 'admin';
 export type ManagedService = {
   role:ServiceRole;
-  stop:()=>void;
-  start:()=>void;
+  stop:()=>void | Promise<void>;
+  start:()=>void | Promise<void>;
   healthy:()=>Promise<boolean>;
 };
 
@@ -52,7 +52,7 @@ export async function switchProgram({
   }
   async function resume(job:ManagedService,recovering=false) {
     report('正在启动'+names[job.role]);
-    job.start();
+    await job.start();
     const until=Date.now()+timeout;
     do {
       if (!recovering) signal.throwIfAborted();
@@ -69,7 +69,7 @@ export async function switchProgram({
       signal.throwIfAborted();
       report('正在停止'+names[job.role]);
       paused.unshift(job);
-      job.stop();
+      await job.stop();
     }
     await idle();
     signal.throwIfAborted();
@@ -87,7 +87,7 @@ export async function switchProgram({
     if (switched) {
       report('切换失败，正在恢复原版本');
       try {
-        for (const job of started.reverse()) job.stop();
+        for (const job of started.reverse()) await job.stop();
         await idle();
         restore();
       } catch (recovery) {

@@ -22,7 +22,7 @@ import { heading } from '../log.ts';
 import { listenerOrigin, hostForUrl, describeAddresses, localAdapters, readListenerConfig, readOriginList } from '../listener.ts';
 import { registerServices, runningServices, serviceInstructions, prerequisites, localListeners, progress, setupResult, installationPage,
   prepareSystemd, serviceManager, setupScope } from './native-services.ts';
-import { maintenanceAction, switchProgram, type ServiceRole } from './maintenance.ts';
+import { maintenanceAction, switchProgram, type ManagedService, type ServiceRole } from './maintenance.ts';
 import { recoverArchive } from './repair.ts';
 import { aliases, commandPaths, executable, installHome, launcher, writeCommandPath } from './native-commands.ts';
 
@@ -743,6 +743,8 @@ export async function update(program:string,root:string,build:BuildInfo) {
 }
 
 interface Install extends Omit<Setup,'root'> {
+  // The live trial owns real child processes without registering jobs on the host.
+  supervisor?:{name:string;services:ManagedService[]};
   probe:(root:string,service:ServiceRole)=>Promise<{live:boolean;pid:unknown}>;
   prefix:string|undefined;
   upgrade:boolean;
@@ -751,7 +753,7 @@ interface Install extends Omit<Setup,'root'> {
   build:BuildInfo;
 }
 
-export async function install({program,prefix,packaged,upgrade,repair,portable,dry,json,build,probe}:Install) {
+export async function install({program,prefix,packaged,upgrade,repair,portable,dry,json,build,probe,supervisor}:Install) {
   const report = (message:string,level?:'ok') => { if (!json) progress(message,level); };
   const base = resolve(prefix || join(installHome(),'.closechat'));
   if (portable && !prefix) stop('独立安装请使用 --prefix 指定独立目录。',4);
@@ -774,7 +776,8 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
   if (current && (!oldBuild || !isReleaseVersion(oldBuild.version))) stop('无法识别已安装版本，请核对安装目录。');
   const order=oldBuild ? compareReleases(build.version,oldBuild.version) : 0;
   const same=!!oldBuild && oldBuild.display===build.display && oldBuild.commit===build.commit;
-  let action=maintenanceAction({current,order,same,portable,repair,upgrade});
+  const managed=!portable || !!supervisor;
+  let action=maintenanceAction({current,order,same,portable:!managed,repair,upgrade});
   const confirmedSlot=process.env.CLCT_REPAIR_SLOT;
   delete process.env.CLCT_REPAIR_SLOT;
   const plan = {...system,version:build.display,base,root,upgrade,repair,portable,action,installed:oldBuild?.display};
@@ -789,7 +792,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
   const origin=installed?.clctReleaseOrigin ?? candidate.clctReleaseOrigin;
   const receipt=oldProgram && join(oldProgram,'.clct-archive-sha256');
   const digest=receipt && existsSync(receipt) ? readFileSync(receipt,'utf8').trim() : undefined;
-  const offerRepair=action==='upgrade' && !portable && !!digest && /^[a-f0-9]{64}$/.test(digest) && !!origin;
+  const offerRepair=action==='upgrade' && managed && !!digest && /^[a-f0-9]{64}$/.test(digest) && !!origin;
   let recover=false;
   if (current) {
     verifyFiles(root);
@@ -804,14 +807,14 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
       console.log(json?JSON.stringify(plan):'已安装 '+build.display+'，服务和配置保持不变。');
       return;
     }
-    if (action==='replace' && (!archiveDigest || portable))
+    if (action==='replace' && (!archiveDigest || !managed))
       stop('版本号相同但构建不同，请在原实例使用已校验的一键安装脚本核对并确认覆盖。');
-    if (portable) await stopped(root);
+    if (!managed) await stopped(root);
   } else if (upgrade || repair || existsSync(root) || existsSync(join(base,'bin')) || existsSync(join(base,'versions'))) {
     stop('安装目录与操作不匹配。请核对原实例或选择空目录。');
   }
   if (action==='upgrade' && (!process.stdin.isTTY || !process.stderr.isTTY || json)) stop('升级需要在终端确认。',2);
-  if ((!portable || action==='upgrade') && !confirmedSlot) {
+  if ((managed || action==='upgrade') && !confirmedSlot) {
     const input=question();
     try {
       if (oldBuild) {
@@ -820,7 +823,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
           '当前版本    '+oldBuild.display,'目标版本    '+build.display,'实例目录    '+root,'',
           ...(action==='replace'?['同一版本的构建已变更，请核对上方提交号和发布来源。']:[]),
           '保留配置、密钥和数据，重新安装程序和依赖。',
-          ...(!portable?['切换时短暂停服，自动恢复此前运行的托管服务。']:[]),'',
+          ...(managed?['切换时短暂停服，自动恢复此前运行的托管服务。']:[]),'',
         ]);
         const key=(letter:string)=>styleText('cyan','['+letter+']',{stream:process.stderr});
         const options=offerRepair ? key('R')+' 重装 '+oldBuild.version+'    ' : '';
@@ -940,7 +943,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     }
     let serviceState=!current && !portable?'同步后自动启动':'未变更';
     if (oldSlot) {
-      const services=portable?[]:runningServices(base,role=>probe(root,role));
+      const services=supervisor?.services ?? (portable?[]:runningServices(base,role=>probe(root,role)));
       const controller=new AbortController();
       const cancel=()=>controller.abort(Error('已取消更新'));
       process.on('SIGINT',cancel);
@@ -977,7 +980,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     if (json) console.log(JSON.stringify(plan));
     else if (handoff) report('已安装 '+build.display,'ok');
     else panel('CloseChat  程序已安装',['版本        '+build.display,'程序目录    '+target,'实例目录    '+root,
-      '命令        '+join(base,'bin',windows?'clct.cmd':'clct'),'服务管理    '+manager+'（'+serviceState+'）']);
+      '命令        '+join(base,'bin',windows?'clct.cmd':'clct'),'服务管理    '+(supervisor?.name??manager)+'（'+serviceState+'）']);
     if (!current && !portable) {
       const result=spawnSync(node,[cli,'setup'],{cwd:target,stdio:'inherit',env:{...process.env,CLOSECHAT_ROOT:root},windowsHide:true});
       if (result.status!==0) stop('程序已安装。可用 clct setup 继续。',result.signal==='SIGINT'?130:1);

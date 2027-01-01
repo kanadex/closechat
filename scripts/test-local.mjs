@@ -212,6 +212,19 @@ export function acquireFixtureLock(lock) {
 }
 
 async function main() {
+  if (flag('--install-dev')) {
+    const options=args.slice(1).filter(value=>value!=='--');
+    if (!flag('--update') && !flag('--repair')) {
+      const cli=join(root,'packages/api-server/src/operations/cli.ts');
+      const result=spawnSync(process.execPath,[cli,'install','--dev',...options],{stdio:'inherit',windowsHide:true});
+      if (result.error) throw result.error;
+      process.exitCode=result.status ?? 130;
+      return;
+    }
+    if (options.some(arg=>!['--update','--repair','--dry-run'].includes(arg)) ||
+        flag('--update') && flag('--repair')) throw Error('请选择 --update 或 --repair，可加 --dry-run 预览。');
+    args.splice(0,args.length,'--installed','--wizard',...options);
+  }
   const supplied = fixtureTargets(process.env);
   if (flag('--installed') && flag('--dry-run')) return runTests(supplied);
   const release=acquireFixtureLock(join(root,'.local','test-fixtures.lock'));

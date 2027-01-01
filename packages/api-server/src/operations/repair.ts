@@ -37,7 +37,15 @@ export async function recoverArchive(work:string,{platform,build,digest,origin,m
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   if (hash.digest('hex')!==digest) throw Error('发行包与原安装记录的 SHA-256 不符，未切换版本。');
 
-  // Relative paths avoid the Windows tar code-page conversion of the temporary directory.
+  const program=unpackArchive(work,name,platform);
+  const {clctBuild:source,clctPlatform}=JSON.parse(readFileSync(join(program,'package.json'),'utf8'));
+  if (clctPlatform!==platform || source?.version!==build.version || source.commit!==build.commit || source.display!==build.display)
+    throw Error('原版发行包与当前平台或构建不符，未切换版本。');
+  return program;
+}
+
+// Relative paths avoid the Windows tar code-page conversion of the temporary directory.
+export function unpackArchive(work:string,name:string,platform:string) {
   const program=join(work,'app');
   mkdirSync(program);
   const windows=platform==='windows';
@@ -46,11 +54,8 @@ export async function recoverArchive(work:string,{platform,build,digest,origin,m
     ? spawnSync(windowsShell(),['-NoProfile','-Command',
         "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; "+
         '[IO.Compression.ZipFile]::ExtractToDirectory($env:CLCT_ZIP,$env:CLCT_DEST)'],
-        {env:{...process.env,CLCT_ZIP:file,CLCT_DEST:program},windowsHide:true})
+        {env:{...process.env,CLCT_ZIP:join(work,name),CLCT_DEST:program},windowsHide:true})
     : spawnSync(tar,['-xf',name,'-C','app'],{cwd:work,windowsHide:true});
-  if (result.status!==0) throw Error('原版发行包解压失败，未切换版本。');
-  const {clctBuild:source,clctPlatform}=JSON.parse(readFileSync(join(program,'package.json'),'utf8'));
-  if (clctPlatform!==platform || source?.version!==build.version || source.commit!==build.commit || source.display!==build.display)
-    throw Error('原版发行包与当前平台或构建不符，未切换版本。');
+  if (result.status!==0) throw Error('发行包解压失败，未切换版本。');
   return program;
 }

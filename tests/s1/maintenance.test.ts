@@ -5,6 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reserveInstallation } from '../../packages/api-server/src/operations/installation.ts';
 import { maintenanceAction, switchProgram, type ServiceRole } from '../../packages/api-server/src/operations/maintenance.ts';
+import { previousVersion } from './update.mjs';
+
+test('the update trial chooses the nearest earlier stable release, including for a release candidate',()=>{
+  const notes=['v0.1.9.md','v0.1.10.md','v0.1.11-rc.1.md','v0.1.11.md','v0.2.0.md','README.md'];
+  assert.equal(previousVersion('0.1.11',notes),'0.1.10');
+  assert.equal(previousVersion('0.1.11-rc.2',notes),'0.1.10');
+  assert.throws(()=>previousVersion('0.1.9',notes),/正式版本/);
+});
 
 test('one installation command selects the operation without changing the portable repeat contract',()=>{
   const installed={current:true,order:0,same:true,portable:false,repair:false,upgrade:false};
@@ -70,6 +78,18 @@ test('a switch pauses in reverse order and waits for chat health before starting
     assert.deepEqual([...f.active],roles);
     assert.equal(f.version(),'new');
   }
+});
+
+test('the switch waits for trial processes to exit and become ready before continuing',async()=>{
+  const f=fixture();
+  for (const job of f.options.services) {
+    const {stop,start}=job;
+    job.stop=async()=>{ await new Promise(resolve=>setImmediate(resolve)); stop(); };
+    job.start=async()=>{ await new Promise(resolve=>setImmediate(resolve)); start(); };
+  }
+  await switchProgram(f.options);
+  assert.deepEqual(f.events,['stop old admin','stop old chat','activate','verify',
+    'start new chat','live new chat','start new admin','live new admin']);
 });
 
 test('a failed candidate, interruption or post-switch check restores both original jobs',async()=>{
