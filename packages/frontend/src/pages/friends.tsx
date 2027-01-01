@@ -336,11 +336,12 @@ export function directoryScope(path: string) {
     : path === '/friends/search' ? 'contacts' : undefined;
 }
 
-export function DirectorySearch({ scope, wide = false }: { scope: DirectoryScope; wide?: boolean }) {
+export function DirectorySearch({ scope, dialogOrigin }: { scope: DirectoryScope; dialogOrigin?: string }) {
   const styles = useStyles();
   const [closing,setClosing] = useState(false);
   const [query,setQuery] = useState(() => tabResume.read<string>('directory:query') ?? '');
-  const origin = tabResume.read<string>('directory:origin') ?? '/friends';
+  const wide = dialogOrigin !== undefined;
+  const origin = dialogOrigin ?? '/friends';
   function close() {
     tabResume.drop('directory:query');
     tabResume.drop('directory:origin');
@@ -361,7 +362,7 @@ export function DirectorySearch({ scope, wide = false }: { scope: DirectoryScope
       {content}
     </DialogSurface>
   </AppDialog> : <>
-    <PageHeader title={title} ancestors={[{label: origin.startsWith('/messages') ? '消息' : '好友',to:origin}]}/>
+    <PageHeader title={title} ancestors={[{label:'好友',to:origin}]}/>
     {content}
   </>;
 }

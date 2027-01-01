@@ -764,7 +764,8 @@ async function openHost(page, path, adminRoute) {
         }));
         if (location.pathname !== '/settings/privacy') window.deliverPreferences();
       }
-      const workspace = location.pathname === '/settings/data';
+      const messages = location.pathname === '/messages';
+      const workspace = location.pathname === '/settings/data' || messages;
       if (location.pathname === '/reading' || location.pathname === '/summaries') {
         if (location.pathname === '/summaries') Object.assign(api, window.summaryFixture);
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
@@ -817,7 +818,7 @@ async function openHost(page, path, adminRoute) {
         };
         window.showNotice(true);
       }
-      if (['/community','/fixture-profile','/fixture-search'].includes(location.pathname)) {
+      if (messages || ['/community','/fixture-profile','/fixture-search'].includes(location.pathname)) {
         sessionStore.set(s=>({...s,phase:'authenticated',identity:{account_id:'fixture',device_id:'fixture',session_id:'fixture'},
           device:{authKey:new Uint8Array(256).fill(5),authKeyId:'generation'}}));
         api.directory = async (_,packet) => window.calendarReply ? window.calendarReply(packet) : window.communityData;
@@ -828,7 +829,11 @@ async function openHost(page, path, adminRoute) {
             peer_nickname:'聊天列表里的名字',peer_avatar:peer
           }]}));
         };
-        if (location.pathname === '/fixture-search') {
+        if (messages) {
+          api.conversations = async () => ({conversations:[]});
+          socketStore.set({state:'ready',synced:true,attempt:0,problem:''});
+        }
+        if (messages || location.pathname === '/fixture-search') {
           tabResume.visit(sessionStore.get().identity.session_id,location.pathname);
           api.search = async () => window.searchData;
         }
@@ -854,7 +859,7 @@ async function openHost(page, path, adminRoute) {
         if (path==='/fixture-search') return <div style={{width:'min(360px,100vw)', container:'conversation-list / inline-size'}}>
           <SearchBox active={false}/>
         </div>;
-        if (path==='/fixture-requests') return <DirectorySearch scope="requests" wide/>;
+        if (path==='/fixture-requests') return <DirectorySearch scope="requests" dialogOrigin="/friends"/>;
         if (path==='/community') return <PersonalFixture/>;
         if (path==='/fixture-table') return <PluginDatabasePage ready actor={{is_root:true}} bundle={{...bundle,
           storage:{tables:[{name:'records',scope:'account',columns:[{name:'id',type:'string'}],primary:['id']}]}}}/>;
@@ -885,7 +890,8 @@ async function openHost(page, path, adminRoute) {
         return <PageTransition path="/settings"><SettingsPage projectionRevision={0}/></PageTransition>;
       }
       createRoot(document.querySelector('#root')).render(<StrictMode><AppThemeProvider><AppToastProvider>
-        {location.pathname.startsWith('/admin/') ? <AdminApp/> : workspace ? <App/> : <Screen/>}</AppToastProvider></AppThemeProvider></StrictMode>);
+        {location.pathname.startsWith('/admin/') ? <AdminApp/> : messages ? <SocketProvider><App/></SocketProvider>
+          : workspace ? <App/> : <Screen/>}</AppToastProvider></AppThemeProvider></StrictMode>);
     ` },
   });
   const js = Buffer.from((await hostBundle).outputFiles[0].contents);
@@ -1148,6 +1154,97 @@ check('community views keep user lookup aligned with search results and carry th
   const narrow = await row.boundingBox();
   await row.click({position:{x:narrow.width-12,y:narrow.height/2}});
   strictEqual(await target.inputValue(),'fy');
+});
+
+async function messageDirectory(page) {
+  await openHost(page,'/messages');
+  await page.evaluate(({search,directory})=>{
+    window.searchData=search;
+    window.communityData=directory;
+  },{search:communityPacket({preferences:defaultSearchPreferences,contacts:[],records:[],hits:[]}),
+    directory:communityPacket({items:[],total:0,next:null})});
+  const tab=name=>page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name,exact:true});
+  return {
+    messages:tab('消息'), friends:tab('好友'),
+    add:page.getByRole('button',{name:'添加',exact:true}),
+    command:page.getByRole('menuitem',{name:'添加好友'}),
+    home:page.getByRole('button',{name:'搜索好友'}),
+    field:page.getByRole('textbox',{name:'用户名或昵称'}),
+    parent:page.getByRole('navigation',{name:'页面层级'}).getByRole('link'),
+  };
+}
+
+check('community views open add friend under Friends from the mobile message shortcuts',async page=>{
+  const {messages,friends,add,command,home,field,parent}=await messageDirectory(page);
+  await add.tap();
+  await page.evaluate(()=>{
+    window.directoryFrames=[];
+    function sample() {
+      const list=document.querySelector('[data-friend-actions]');
+      const field=document.querySelector('input[aria-label="用户名或昵称"]');
+      window.directoryFrames.push(list?'friends':field?'add':'messages');
+      if (!field) requestAnimationFrame(sample);
+    }
+    sample();
+  });
+  await command.tap();
+  await field.waitFor();
+  await page.waitForFunction(()=>window.directoryFrames.includes('add'));
+  strictEqual(await page.evaluate(()=>window.directoryFrames.includes('friends')),false);
+  strictEqual(new URL(page.url()).pathname,'/friends/add');
+  strictEqual(await friends.getAttribute('aria-current'),'page');
+  strictEqual(await parent.innerText(),'好友');
+  strictEqual(await parent.getAttribute('href'),'/friends');
+  if (process.argv.includes('--directory-preview')) {
+    await field.evaluate(el=>Promise.all(el.closest('[data-route-state]').getAnimations().map(animation=>animation.finished)));
+    await page.screenshot({path:'.local/diagnosis-add-friend-'+page.context().browser().browserType().name()+'.png',
+      clip:{x:0,y:0,width:390,height:390},scale:'css'});
+  }
+  await page.goBack();
+  await home.waitFor();
+  strictEqual(new URL(page.url()).pathname,'/friends');
+  await page.goForward();
+  await field.waitFor();
+  await parent.tap();
+  await home.waitFor();
+  await messages.tap();
+  await add.waitFor();
+  await friends.tap();
+  await home.waitFor();
+  strictEqual(new URL(page.url()).pathname,'/friends');
+
+  await messages.tap();
+  const input=page.getByRole('textbox',{name:'搜索联系人和聊天记录'});
+  await input.fill('fixture');
+  await page.getByRole('button',{name:'搜索用户 fixture'}).tap();
+  strictEqual(await field.inputValue(),'fixture');
+  strictEqual(await parent.getAttribute('href'),'/friends');
+  await messages.tap();
+  await add.waitFor();
+  await friends.tap();
+  strictEqual(await field.inputValue(),'fixture');
+  await field.press('Escape');
+  await home.waitFor();
+  strictEqual(new URL(page.url()).pathname,'/friends');
+  await page.getByRole('button',{name:'添加好友',exact:true}).tap();
+  strictEqual(await field.inputValue(),'');
+  strictEqual(await parent.getAttribute('href'),'/friends');
+  await parent.tap();
+  await home.waitFor();
+},phone);
+
+check('community views keep the desktop add friend dialog over Messages without changing the Friends tab',async page=>{
+  const {messages,friends,add,command,home}=await messageDirectory(page);
+  await add.click();
+  await command.click();
+  const dialog=page.getByRole('dialog',{name:'添加好友'});
+  await dialog.getByRole('button',{name:'关闭搜索'}).click();
+  await dialog.waitFor({state:'detached'});
+  await page.waitForURL(url=>url.pathname==='/messages');
+  strictEqual(await messages.getAttribute('aria-current'),'page');
+  await friends.click();
+  await home.waitFor();
+  strictEqual(new URL(page.url()).pathname,'/friends');
 });
 
 check('community views load one complete settings form and only offer retry after failure', async page => {
@@ -6006,6 +6103,7 @@ async function runEngine(engine, browser) {
     if (process.argv.includes('--about-only') && !/^(chat about|admin console)/.test(name)) continue;
     if (process.argv.includes('--navigation-only') && !/^(workspace navigation|admin console|community views)/.test(name)) continue;
     if (process.argv.includes('--community-only') && !name.startsWith('community views')) continue;
+    if (process.argv.includes('--directory-only') && !/^community views .*(add friend|user lookup)/.test(name)) continue;
     if (process.argv.includes('--pack-cache-only') && !/^(cache prototype |sticker pack cache |visible cache cleanup )/.test(name)) continue;
     if (process.argv.includes('--stickers-only') && !name.startsWith('sticker ')) continue;
     if (process.argv.includes('--admin-only') && !name.startsWith('admin console')) continue;

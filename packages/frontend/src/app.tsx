@@ -67,7 +67,9 @@ export function App() {
   useEffect(() => {
     if (session.phase === 'authenticated' && session.identity) return attachPlugins(session.identity.account_id, api.plugins);
   },[session.phase, session.identity?.account_id]);
-  useEffect(() => tabResume.visit(session.phase === 'authenticated' ? session.identity?.session_id : undefined, path), [session.phase, session.identity, path]);
+  // Keep the tab behind a desktop dialog as the last visited page.
+  useEffect(() => tabResume.visit(session.phase === 'authenticated' ? session.identity?.session_id : undefined, background),
+    [session.phase, session.identity, background]);
   const conversations = useStore(conversationsStore);
   const friends = useStore(friendsStore);
   const [projectionRevision, refreshProjection] = useState(0);
@@ -183,7 +185,7 @@ export function App() {
         >
           <PageTransition path={username || chatPlugin || pluginPage ? path.split('?')[0]! : section === 'plugins' ? '/plugins' : path.startsWith('/settings') ? '/settings' : origin}>{page}</PageTransition>
         </AppShell>
-        {overlay && <DirectorySearch key={overlay} scope={overlay} wide/>}
+        {overlay && <DirectorySearch key={overlay} scope={overlay} dialogOrigin={background}/>}
         <ClctNotices />
         {(friends.summary || friends.error) && !friends.summary?.options?.pending.length && <PluginConsent/>}
         <ConfirmDialog

@@ -243,6 +243,15 @@ export function SearchBox({ active }: { active: boolean }) {
   const recent = !text.trim();
   const { contacts = [], records = [] } = page.data ?? {};
   const chat = useOpenChat();
+  function addFriend(query = '') {
+    setOpen(false);
+    if (query) tabResume.save('directory:query', query);
+    else tabResume.drop('directory:query');
+    // On phones Back must reach the Friends tab before returning to Messages.
+    if (!matchMedia(desktopLayout).matches) navigate('/friends', { intent: 'tab' });
+    tabResume.save('directory:origin', currentPath());
+    navigate('/friends/add');
+  }
   function expand(scope: SearchRoute['scope'], id?: string) {
     tabResume.save('search:text', text);
     tabResume.save('search:origin', currentPath().split('?')[0]);
@@ -300,12 +309,7 @@ export function SearchBox({ active }: { active: boolean }) {
         <section data-search-section="people" className={styles.separator} aria-label={recent ? '综合搜索' : '搜索用户'}>
           {!recent && <div className={styles.heading}>搜索用户</div>}
           <button type="button" className={mergeClasses(styles.peer, styles.lookup)}
-            aria-label={recent ? '进入综合搜索' : '搜索用户 ' + text.trim()} onClick={() => {
-              tabResume.save('directory:query', text);
-              tabResume.save('directory:origin', currentPath());
-              setOpen(false);
-              navigate('/friends/add');
-            }}>
+            aria-label={recent ? '进入综合搜索' : '搜索用户 ' + text.trim()} onClick={() => addFriend(text)}>
             <SearchRegular className={mergeClasses(recent && styles.recentIcon)} aria-hidden="true" />
             {recent ? (
               <span className={styles.details}>
@@ -323,11 +327,7 @@ export function SearchBox({ active }: { active: boolean }) {
       <MenuTrigger disableButtonEnhancement>
         <Button icon={<AddRegular />} aria-label="添加" title="添加" onClick={() => setOpen(false)} />
       </MenuTrigger>
-      <MenuPopover><MenuList><MenuItem icon={<PersonAddRegular />} onClick={() => {
-        tabResume.save('directory:origin',currentPath());
-        tabResume.drop('directory:query');
-        navigate('/friends/add');
-      }}>添加好友</MenuItem></MenuList></MenuPopover>
+      <MenuPopover><MenuList><MenuItem icon={<PersonAddRegular />} onClick={() => addFriend()}>添加好友</MenuItem></MenuList></MenuPopover>
     </AppMenu>
   </div>;
 }
