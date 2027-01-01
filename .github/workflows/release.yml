@@ -20,7 +20,10 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run release:check -- --tagged
+      - name: 核对发行版本、提交和标签签名
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pnpm run release:check -- --tagged --signatures
 
   verify:
     needs: preflight

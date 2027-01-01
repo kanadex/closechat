@@ -2,10 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const manifests = ['', 'packages/api-server/', 'packages/ws-server/', 'packages/shared/', 'packages/frontend/'];
 const number = '(?:0|[1-9][0-9]*)';
 const pattern = new RegExp('^'+number+'[.]'+number+'[.]'+number+'(?:-(?:alpha|beta|rc)[.]'+number+')?$');
 export const isReleaseVersion = (version:string) => pattern.test(version);
+
+export function releaseArchive(platform:string, version:string) {
+  return 'closechat-'+version+'-'+platform+(platform==='windows'?'.zip':'.tar.gz');
+}
 
 export interface BuildInfo {
   version: string;

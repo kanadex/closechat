@@ -92,6 +92,9 @@ test('automatic package trials refresh changed CLI code without rebuilding uncha
   assert.equal(trialBuild(archive,cwd),'reuse');
   touch('scripts/build/release-runtime.mjs');
   assert.equal(trialBuild(archive,cwd),'repack');
+  stamp();
+  touch('deploy/transfer.mjs');
+  assert.equal(trialBuild(archive,cwd),'repack');
   touch('packages/api-server/src/operations/native-services.ts');
   assert.equal(trialBuild(archive,cwd),'server');
   touch('packages/frontend/src/admin/environment.tsx');
@@ -169,6 +172,27 @@ test('preview has no prompts, files or implicit installation, command scopes rej
   run(['install','--dev'],2);
   run(['run','serve'],1);
   assert.ok(!existsSync(root));
+});
+
+test('setup preview follows the current listener, pending choices and committed instance ports',t=>{
+  const {root,run}=fixture(t);
+  const dir=join(root,'.local');
+  mkdirSync(dir,{recursive:true});
+  const preview=()=>{
+    const {admin,chat}=JSON.parse(run(['setup','--listen','--dry-run','--json']).stdout);
+    return [admin.port,chat.port];
+  };
+  writeFileSync(join(dir,'setup-listeners.json'),JSON.stringify({admin:18101,chat:18102,host:'127.0.0.1'}));
+  assert.deepEqual(preview(),[18101,18102]);
+  const lease=join(dir,'setup.json');
+  writeFileSync(lease,JSON.stringify({port:18201,chat:18202,host:'127.0.0.1'}));
+  assert.deepEqual(preview(),[18201,18202]);
+  rmSync(lease);
+  const env='NODE_ENV=production\nCLOSECHAT_ADMIN_PORT=18301\nCLOSECHAT_HTTP_PORT=18302\n';
+  writeFileSync(join(root,'.env'),env);
+  assert.deepEqual(preview(),[18301,18302]);
+  assert.equal(readFileSync(join(root,'.env'),'utf8'),env);
+  assert.ok(!existsSync(join(dir,'setup-ports.json')));
 });
 
 test('init from arbitrary cwd preserves custom configuration, key material, audit identity and secret redaction',t=>{

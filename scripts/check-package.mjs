@@ -290,6 +290,12 @@ try {
     assert.equal(read(file), readFileSync(new URL('../' + file, import.meta.url), 'utf8'), file);
   }
   const releaseManifest = JSON.parse(read('package.json'));
+  assert.equal(releaseManifest.version, version);
+  for (const dir of readdirSync(join(root,'packages'))) {
+    const file = 'packages/'+dir+'/package.json';
+    assert.equal(JSON.parse(read(file)).version, version, file);
+  }
+  assert.equal(read('packages/api-server/dist/transfer.mjs'),readFileSync(new URL('../deploy/transfer.mjs',import.meta.url),'utf8'));
   assert.equal(releaseManifest.clctBuild.version, version);
   assert.ok(releaseManifest.clctBuild.release.startsWith('closechat@' + version));
   assert.ok(read('licenses/sentry-core.txt').includes('MIT'));

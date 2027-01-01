@@ -36,7 +36,7 @@ export function withoutRuntime(working,env) {
   return clean;
 }
 
-function certificate(dir) {
+export function certificate(dir) {
   let openssl = 'openssl';
   if (win && spawnSync(openssl,['version'],{windowsHide:true}).error) {
     const git = execFileSync('git',['--exec-path'],{encoding:'utf8', windowsHide:true}).trim();

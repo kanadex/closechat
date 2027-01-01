@@ -10,11 +10,12 @@ import { basename, delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import { installerCommand, verifiedPowerShell, windowsShell } from './installer-command.ts';
-import { isReleaseVersion } from './revision.ts';
+import { isReleaseVersion, releaseArchive } from './revision.ts';
 
 const manifest = JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8'));
 const {version} = manifest;
 const repo = process.env.GITHUB_REPOSITORY ?? 'kanadex/closechat';
+export const releaseOrigin = 'https://github.com/'+repo+'/releases/download';
 export const node = '22.22.2';
 export const nodeDistribution = 'https://nodejs.org/dist';
 // Pin the official SHASUMS256.txt entries alongside the runtime version.
@@ -27,7 +28,7 @@ const runtimeFiles = `db4b275b83736df67533529a18cc55de2549a8329ace6c7bcc68f8d22d
  7c93e9d92bf68c07182b471aa187e35ee6cd08ef0f24ab060dfff605fcc1c57c  node-v22.22.2-win-x64.zip`.split('\n').map(row=>row.trim());
 const platforms = ['linux','macos','windows'];
 const checksum = file=>createHash('sha256').update(readFileSync(file)).digest('hex');
-const name = platform=>'closechat-'+version+'-'+platform+(platform==='windows'?'.zip':'.tar.gz');
+const name = platform=>releaseArchive(platform,version);
 
 // Origins are inserted into executable shell and PowerShell source.
 function mirrorUrl(value) {
@@ -54,7 +55,7 @@ export function installers(directory,archive,loopback,signingKey,mirrors={}) {
     MIRROR:mirrorUrl(mirrors.base),NODEMIRROR:mirrorUrl(mirrors.node),
     TRANSFER:readFileSync(new URL('../../deploy/transfer.mjs',import.meta.url),'utf8').replaceAll('\r\n','\n').trimEnd(),
     NODERELEASES:loopback?loopback+'/node':nodeDistribution,
-    RELEASES:loopback ? loopback+'/official' : 'https://github.com/'+repo+'/releases/download'};
+    RELEASES:loopback ? loopback+'/official' : releaseOrigin};
   for (const platform of ['linux','darwin','win']) {
     for (const arch of ['x64','arm64']) {
       const file='node-v'+node+'-'+platform+'-'+arch+(platform==='win'?'.zip':'.tar.gz');
@@ -191,7 +192,7 @@ export function trialInputs(cwd=process.cwd()) {
     'plugins/{builtin,examples,sdk}/**/*','stickers/builtin/**/*','scripts/build/{build-server,plugins,stickers}.mjs',
   ]);
   const packaging=digest([
-    'scripts/build/{package,release-runtime}.mjs','scripts/provision-databases.sql','.env.example',
+    'scripts/build/{package,release-runtime,installers}.mjs','deploy/transfer.mjs','scripts/provision-databases.sql','.env.example',
     'LICENSE','COPYING.LESSER','LICENSING.md','sentry.json','docs/{PRIVACY,TERMS,operations/SENTRY}.md',
   ]);
   const clientFiles=digest(['packages/frontend/{dist,dist-admin}/**/*']);

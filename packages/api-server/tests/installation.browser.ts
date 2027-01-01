@@ -5,10 +5,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parseEnv } from 'node:util';
 import { chromium } from 'playwright';
@@ -35,7 +35,8 @@ async function start(t:TestContext,expired=false,options:Pick<Parameters<typeof 
   const origin = 'http://'+bind+':'+address.port;
   const adminPath = parseEnv(renderEnvExample()).CLOSECHAT_ADMIN_PATH!;
   const key = randomBytes(32).toString('base64url');
-  const proposed = {CLOSECHAT_ADMIN_HOST:bind,CLOSECHAT_ADMIN_PORT:String(address.port)};
+  const proposed = {CLOSECHAT_ADMIN_HOST:bind,CLOSECHAT_ADMIN_PORT:String(address.port),
+    CLOSECHAT_HTTP_PORT:address.port===19340?'19341':'19340'};
   const completions:boolean[]=[];
   const app = createInstallationApp({root,webRoot,adminPath,key,proposed,...options,
     expires:Date.now()+(expired?-1:90000),saved:ready=>completions.push(ready)});
@@ -66,6 +67,9 @@ test('installation rejects expired and foreign requests, non-setup edits and cha
     assert.equal(response.headers.has('set-cookie'),false);
   }
   const {data}=await post({key});
+  for (const name of ['CLOSECHAT_ADMIN_HOST','CLOSECHAT_ADMIN_PORT','CLOSECHAT_HTTP_PORT']) {
+    assert.equal(data.fields.find((field:{key:string})=>field.key===name).fallback,data.proposed[name]);
+  }
   assert.equal(data.fields.filter((field:{policy:string;value:unknown})=>field.policy==='secret' && field.value!==null).length,0);
   const draft={revision:data.revision,fill:false,changes:{NODE_ENV:'development'}};
   assert.equal((await post({key,draft})).status,400);
@@ -163,6 +167,9 @@ function readyDatabase(checked:()=>void) {
 test('managed setup advances one step at a time and hands off only a confirmed, current plan',async t=>{
   let plans=0;
   const {url,key,completions,origin,file}=await start(t,false,{startup:'managed',database:readyDatabase(()=>plans++)});
+  const pending=join(dirname(file),'.local/setup-listeners.json');
+  mkdirSync(dirname(pending),{recursive:true});
+  writeFileSync(pending,'{}');
   const channel=process.env.CLOSECHAT_TEST_BROWSER_CHANNEL;
   const browser=await chromium.launch(channel?{channel}:{});
   t.after(()=>browser.close());
@@ -177,6 +184,14 @@ test('managed setup advances one step at a time and hands off only a confirmed, 
   await button('继续').click();
   await button('返回密钥验证').click();
   await button('取消').click();
+  const categories=page.getByRole('navigation',{name:'配置分类'});
+  const port=new URL(origin).port;
+  for (const [category,label,expected] of [['服务入口','聊天端口',port==='19340'?'19341':'19340'],['管理端','管理端口',port]] as const) {
+    await categories.getByRole('button',{name:new RegExp(category)}).click();
+    const control=page.getByLabel(label,{exact:true});
+    assert.equal(await control.inputValue(),expected);
+    assert.equal(await control.getAttribute('placeholder'),expected);
+  }
   await page.getByRole('navigation',{name:'配置分类'}).getByRole('button',{name:/MySQL/}).click();
   await page.getByLabel('业务库名',{exact:true}).fill('closechat_test');
   const password=randomBytes(18).toString('hex');
@@ -210,6 +225,7 @@ test('managed setup advances one step at a time and hands off only a confirmed, 
   await page.keyboard.press('Enter');
   await page.waitForFunction(()=>document.title==='clct admin token');
   assert.deepEqual(completions,[true]);
+  assert.equal(existsSync(pending),false);
   assert.equal(plans,3);
   await button('查看已保存的配置').click();
   assert.equal(await next.count(),0);

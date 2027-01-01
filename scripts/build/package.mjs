@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readBuild } from './revision.ts';
-import { installationOrigin } from './installers.mjs';
+import { installationOrigin, releaseOrigin } from './installers.mjs';
 import { build } from 'esbuild';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -85,14 +85,14 @@ for (const key of Object.keys(sourceManifest.scripts)) {
   }
 }
 const manifest = {...sourceManifest, clctBuild:readBuild(root), clctPlatform:platform,
-  clctInstallSite:installationOrigin(process.env.CLCT_INSTALL_BASE), scripts:deployScripts};
+  clctInstallSite:installationOrigin(process.env.CLCT_INSTALL_BASE), clctReleaseOrigin:releaseOrigin, scripts:deployScripts};
 writeFileSync(join(releaseRoot, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
-// Manifests keep their original dependency fields: pnpm --frozen-lockfile compares them
-// with the lockfile, so only scripts may be rewritten. Workspace packages ship as
-// manifests only; their code is already inside dist.
+// Stamp the release version only in the archive. Keep dependency fields unchanged
+// for pnpm --frozen-lockfile. The workspace code is already bundled in dist.
 for (const dir of ['shared', 'ws-server', 'api-server', 'frontend']) {
   mkdirSync(join(releaseRoot, 'packages', dir), { recursive: true });
   const manifest = JSON.parse(readFileSync(join(root, 'packages', dir, 'package.json'), 'utf8'));
+  manifest.version = version;
   // No source-only Vite or tsc commands. API operators can run the same
   // commands from the subdirectory, including secrets:init and db:plan.
   delete manifest.scripts;
@@ -127,6 +127,7 @@ const apiDist = 'packages/api-server/dist';
 const runtime = join(releaseRoot, apiDist);
 copy(apiDist, apiDist);
 copy('scripts/build/release-runtime.mjs', apiDist + '/release-runtime.mjs');
+copy('deploy/transfer.mjs', apiDist + '/transfer.mjs');
 if (!existsSync(join(runtime,'runtime-imports.json'))) throw Error('缺少依赖清单，请重新运行 pnpm run build:server');
 // A static import would resolve external packages before the installer ran.
 // Keep existing node .../dist/*.js invocations working for service managers.

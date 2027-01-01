@@ -7,7 +7,7 @@ import { isPluginPage } from '@closechat/shared/endpoints';
 import Koa from 'koa';
 import { bodyParser } from '@koa/bodyparser';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { EnvironmentCommand, EnvironmentError } from '../env-command.ts';
 import { EnvironmentDocument } from '../env-document.ts';
@@ -315,7 +315,8 @@ export function createInstallationApp(options:{
   const {revision,fields} = command.snapshot(true);
   // Only the schema's form controls are available here. The runtime mode and
   // development overrides belong to the launcher, never to the setup request.
-  const visible = fields.filter(field=>field.editable && field.key!=='NODE_ENV' && !field.key.startsWith('CLOSECHAT_DEV_'));
+  const visible = fields.filter(field=>field.editable && field.key!=='NODE_ENV' && !field.key.startsWith('CLOSECHAT_DEV_'))
+    .map(field=>proposed[field.key] ? {...field,fallback:proposed[field.key]!} : field);
   const editor = new EnvironmentDocument(original,visible,false);
   let used = false;
   let preview = '';
@@ -420,6 +421,11 @@ export function createInstallationApp(options:{
         } finally { busy=false; }
       }
       command.apply(draft,preview,'cli',true);
+      // Listener preferences only cover the interval before the first save.
+      if (!options.sandbox && !options.rehearsal) {
+        try { rmSync(join(root,'.local/setup-listeners.json'),{force:true}); }
+        catch { /* The committed environment takes precedence. */ }
+      }
       ctx.body = {code:0,data:{saved:true}};
       completed(ctx.res,body.action==='sync');
     } catch (error) {
