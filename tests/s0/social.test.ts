@@ -4,7 +4,7 @@ import { EP } from '../../packages/shared/src/endpoints.ts';
 import { decorate, handleSocial, type SocialDeps } from '../../packages/api-server/src/social.ts';
 import { nextFriendship } from '../../packages/api-server/src/social.ts';
 import { ageOn, friendCommand, verificationLimit, directoryCommand, personalDetails, projectDetails, effectiveDiscovery, discoveryDefaultSummary, privacySummary, initialScopes, detailScopes, optionPatch } from '../../packages/shared/src/profile.ts';
-import { activityLevel, activityPeriod, earlierActivity, activitySummary, transitions } from '../../packages/api-server/src/activity/persistence.ts';
+import { activityLevel, activityPeriod, earlierActivity, activitySummary, readCalendar, transitions } from '../../packages/api-server/src/activity/persistence.ts';
 import { AccountActivity } from '../../packages/api-server/src/activity/accounts.ts';
 import type { ConversationState } from '../../packages/shared/src/protocol.ts';
 
@@ -210,7 +210,7 @@ test('calendar dates, command shapes and privacy receipt revisions are validated
 
 test('activity windows preserve inclusive selections and page across years', () => {
   const command = {action:'activity',username:'example',year:2024};
-  for (const window of ['current','year',{month:'2024-02'},{from:'2024-12-10',to:'2025-01-10'},
+  for (const window of ['recent','current','year',{month:'2024-02'},{from:'2024-12-10',to:'2025-01-10'},
     {from:'2024-01-01',to:'2024-12-31'},{from:'2024-01-01',to:'2026-12-31'}]) {
     assert.ok(directoryCommand.safeParse({...command,window}).success);
   }
@@ -252,11 +252,79 @@ test('activity windows preserve inclusive selections and page across years', () 
   assert.equal(tail.end,leap.start);
   assert.equal(tail.starts.length,2);
   assert.deepEqual(earlierActivity(tail,+new Date(2023,10,1)),{previous:{month:'2023-11'}});
-  assert.throws(()=>activityPeriod(2023,today,undefined,{from:'2023-12-01',to:'2025-01-13'}),/invalid_request/);
-  assert.throws(()=>activityPeriod(2025,today,undefined,{month:'2025-02'}),/invalid_request/);
+  const mixed = activityPeriod(2023,today,undefined,{from:'2023-12-30',to:'2025-01-13'})!;
+  assert.equal(mixed.to,'2025-01-13');
+  assert.equal(mixed.starts.length,12);
+  assert.equal(mixed.end,+new Date(2025,0,13));
+  assert.deepEqual(earlierActivity(mixed,null),next);
+  const future = activityPeriod(2025,today,undefined,{month:'2025-02'})!;
+  assert.equal(future.to,'2025-02-28');
+  assert.deepEqual(future.starts,[]);
+  assert.deepEqual(earlierActivity(future,null),{previous:{month:'2025-01'}});
+  assert.throws(()=>activityPeriod(2025,today,undefined,{from:'2025-01-01',to:'2026-01-01'}),/invalid_request/);
+  assert.throws(()=>activityPeriod(2026,today),/invalid_request/);
   assert.throws(()=>activityPeriod(2025,today,'2025-01-01','year'),/invalid_request/);
   assert.throws(()=>activityPeriod(2025,today,'2025-01-13'),/invalid_request/);
   assert.throws(()=>activityPeriod(2025,today,'2024-12-31'),/invalid_request/);
+});
+
+test('rolling calendar and future selections bound every read in the same authorized snapshot',async t=>{
+  t.mock.method(Date,'now',()=>+new Date(2027,0,1,12));
+  const calls: string[] = [];
+  let enabled = true;
+  let allowed = true;
+  const db = {
+    async query() { calls.length=0; },
+    async execute(sql: string,params: unknown[]) {
+      if (sql.includes('profile_options')) {
+        calls.push('access');
+        return [allowed ? [{enabled}] : []];
+      }
+      if (sql.includes('MIN(day_ms)')) {
+        calls.push('history');
+        assert.equal(params[2],+new Date(2027,0,2));
+        assert.ok(Number(params.at(-1))<=+new Date(2027,0,2));
+        return [[{start:+new Date(2026,11,31),earlier:null}]];
+      }
+      if (sql.includes('FROM activity_daily')) {
+        calls.push('days');
+        const [from,to]=params.slice(-2).map(Number);
+        assert.equal(to,+new Date(2027,0,2));
+        assert.ok(from===+new Date(2025,11,29) || from===+new Date(2027,0,1));
+        return [[+new Date(2026,11,31),+new Date(2027,0,1)].filter(day=>day>=from!)
+          .map(day_ms=>({day_ms,text_count:2,media_count:0,attachments:0,read_count:0,added:0,removed:0,
+            minutes:0,legacy_flags:0}))];
+      }
+      assert.match(sql,/WITH eligible/);
+      calls.push('conversations');
+      assert.deepEqual(params.slice(4,6),[+new Date(2027,0,1),+new Date(2027,0,2)]);
+      return [[]];
+    },
+    async rollback() {}, release() {},
+  };
+  const pool = {getConnection:async()=>db} as unknown as Parameters<typeof readCalendar>[0];
+  const recent = await readCalendar(pool,'viewer','owner',2026,undefined,'recent');
+  assert.equal(recent.year,2027);
+  assert.equal(recent.recentFrom,'2025-12-29');
+  assert.deepEqual(recent.days.map(day=>day.date),['2026-12-31','2027-01-01']);
+  assert.equal(recent.detail?.month,'2027-01');
+  assert.equal(recent.detail?.privateCount,2);
+  assert.deepEqual(calls,['access','history','days','conversations']);
+  const annual = await readCalendar(pool,'viewer','owner',2027,undefined,'year');
+  assert.equal(annual.recentFrom,undefined);
+  assert.deepEqual(annual.days.map(day=>day.date),['2027-01-01']);
+  const future = ()=>readCalendar(pool,'viewer','owner',2027,undefined,{from:'2027-03-02',to:'2027-03-02'});
+  const empty = await future();
+  assert.deepEqual(calls,['access','history']);
+  assert.deepEqual(empty.days,[]);
+  assert.deepEqual(empty.detail,{date:'2027-03-02',endDate:'2027-03-02',private:false,privateCount:0,
+    conversations:[],previous:{month:'2027-02'}});
+  enabled=false;
+  assert.deepEqual(await future(),{year:2027,firstYear:2027,today:'2027-01-01',hidden:true,days:[]});
+  assert.deepEqual(calls,['access']);
+  allowed=false;
+  await assert.rejects(future(),/not_found/);
+  assert.deepEqual(calls,['access']);
 });
 
 test('activity counts the first send and read once, online time changes heat only', () => {

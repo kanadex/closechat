@@ -640,6 +640,11 @@ test('schema source is replayable and supports registration transactions', async
         assert.equal(overview.detail?.month,overview.today.slice(0,7));
         assert.equal(overview.detail?.endDate,overview.today);
         assert.deepEqual(overview.days,(await readCalendar(business,viewer,target,overview.year)).days);
+        const recent = () => readCalendar(business,viewer,target,year,undefined,'recent');
+        const rolling = await recent();
+        assert.equal(rolling.recentFrom,calendarDay(localDayStart(now,-364-(new Date(now).getDay()+6)%7)));
+        assert.deepEqual(rolling.days.filter(day=>day.date===missingDate || day.date===date),pair.days);
+        assert.deepEqual(rolling.detail,overview.detail);
         await business.execute('DELETE FROM media_objects WHERE conversation_id=UUID_TO_BIN(?)',[shared]);
         const db = await business.getConnection();
         try {
@@ -716,6 +721,7 @@ test('schema source is replayable and supports registration transactions', async
           assert.equal(closed.detail,undefined);
           assert.equal((await monthly()).detail,undefined);
           assert.equal((await period()).hidden,true);
+          assert.deepEqual(await recent(),{year:overview.year,today:overview.today,firstYear:overview.year,hidden:true,days:[]});
           assert.equal((await readCalendar(business,target,target,year,date)).detail?.own?.messages,4);
           await db.execute("UPDATE users SET profile_visibility='self' WHERE account_id=UUID_TO_BIN(?)",[target]);
           await assert.rejects(calendar(),/not_found/);

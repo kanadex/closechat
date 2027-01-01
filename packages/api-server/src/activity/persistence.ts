@@ -8,7 +8,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import type { Redis } from 'ioredis';
 import { calendarDay, localDayStart, resolveTimeZone } from '@closechat/shared/time-format';
-import { activityFirstYear, type ActivityCalendar, type ActivityWindow, type ConversationActivity } from '@closechat/shared/profile';
+import { activityFirstYear, activityMonthEnd, type ActivityCalendar, type ActivityWindow, type ConversationActivity } from '@closechat/shared/profile';
 import { DirectoryError } from '../clct.notices.ts';
 import { readableBy } from '../plugins/loader.ts';
 import { activityClockSql, type AccountActivity as LegacyCache } from './accounts.ts';
@@ -496,6 +496,9 @@ export function activitySummary(values: Counts, minutes: number, flags: number) 
 
 async function visibleConversations(db: PoolConnection, pool: Pool, viewer: string, account: string,
   starts: number[], end: number) {
+  const visible = new Map<number,number>();
+  const conversations: Extract<ConversationActivity,{target:{kind:'direct'}}>[] = [];
+  if (!starts.length) return { conversations,visible };
   const own = viewer===account;
   const start = starts[0]!;
   // Reuse three prepared statement shapes. Repeated end bounds are outside the half-open window.
@@ -549,8 +552,6 @@ async function visibleConversations(db: PoolConnection, pool: Pool, viewer: stri
     SELECT NULL,NULL,NULL,bucket,SUM(messages),SUM(attachments),0,SUM(added),0
     FROM daily WHERE ?=0 GROUP BY bucket`,
   [viewer,account,...bounds.map(ms=>ms/1000),viewer,start,end,account,viewer,...bounds,account,zone,start,end,Number(own),Number(own)]);
-  const visible = new Map<number,number>();
-  const conversations: Extract<ConversationActivity,{target:{kind:'direct'}}>[] = [];
   for (const row of items) {
     if (row.bucket!=null) {
       visible.set(starts[Number(row.bucket)-1]!,Number(row.messages)+Number(row.attachments)+Number(row.added));
@@ -573,7 +574,9 @@ async function visibleConversations(db: PoolConnection, pool: Pool, viewer: stri
 }
 
 export function activityPeriod(year: number, today: string, day?: string, window?: ActivityWindow) {
-  if (day !== undefined && window !== undefined) throw new DirectoryError('invalid_request');
+  if (year>Number(today.slice(0,4)) || (day!==undefined && (window!==undefined || day>today))) {
+    throw new DirectoryError('invalid_request');
+  }
   if (day===undefined && window===undefined) return;
   const selection = window ?? {from:day!,to:day!};
   const month = typeof selection==='string'
@@ -582,19 +585,19 @@ export function activityPeriod(year: number, today: string, day?: string, window
   const range = typeof selection==='object' && 'from' in selection ? selection : undefined;
   const requested = range?.from ?? month+'-01';
   const first = +new Date(requested+'T00:00:00');
-  const last = new Date(first);
-  last.setMonth(last.getMonth()+1,0);
-  const to = range?.to ?? (calendarDay(+last)>today ? today : calendarDay(+last));
+  const to = range?.to ?? activityMonthEnd(month!,today);
   const final = +new Date(to+'T00:00:00');
   if (!requested.startsWith(year+'-') || calendarDay(first)!==requested || calendarDay(final)!==to ||
-      requested>to || to>today) throw new DirectoryError('invalid_request');
+      requested>to || to.slice(0,4)>today.slice(0,4)) throw new DirectoryError('invalid_request');
   // Keep any full year together, even across New Year. Longer selections page back by calendar year.
   const from = Date.parse(to)-Date.parse(requested)>=366*86400000 ? to.slice(0,4)+'-01-01' : requested;
   const start = +new Date(from+'T00:00:00');
   const monthStart = +new Date(from.slice(0,7)+'-01T00:00:00');
+  // Page by the selected dates, but only build SQL buckets for days that have begun.
+  const end = localDayStart(to>today ? +new Date(today+'T00:00:00') : final,1);
   const starts: number[] = [];
-  for (let at=start; at<=final; at=localDayStart(at,1)) starts.push(at);
-  return { requested, from, to, start, end:localDayStart(final,1), starts, monthStart, month };
+  for (let at=start; at<end; at=localDayStart(at,1)) starts.push(at);
+  return { requested, from, to, start, end, starts, monthStart, month };
 }
 
 export function earlierActivity(period: NonNullable<ReturnType<typeof activityPeriod>>,
@@ -616,12 +619,18 @@ export function earlierActivity(period: NonNullable<ReturnType<typeof activityPe
 
 export async function readCalendar(pool: Pool, viewer: string, account: string, year: number,
   day?: string, window?: ActivityWindow): Promise<ActivityCalendar> {
-  const today = calendarDay(Date.now());
+  const now = Date.now();
+  const today = calendarDay(now);
+  const tomorrow = localDayStart(now,1);
   const currentYear = Number(today.slice(0,4));
-  if (window==='current') year = currentYear;
+  if (window==='recent' || window==='current') year = currentYear;
   const own = viewer===account;
   const period = activityPeriod(year,today,day,window);
-  const annual = typeof window!=='object';
+  // The overview spans 52 complete Monday-first weeks and the current week.
+  // Its conversation detail stays within this month.
+  const start = window==='recent' ? localDayStart(now,-52*7-(new Date(now).getDay()+6)%7)
+    : typeof window==='object' ? period!.start : +new Date(year,0,1);
+  const end = typeof window==='object' ? period!.end : Math.min(tomorrow,+new Date(year+1,0,1));
   const db = await pool.getConnection();
   try {
     await db.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
@@ -635,15 +644,19 @@ export async function readCalendar(pool: Pool, viewer: string, account: string, 
       if (!access[0]!.enabled) return {year,today,firstYear:currentYear,days:[],hidden:true};
     }
     const [first] = await db.execute<RowDataPacket[]>(`SELECT
-      (SELECT MIN(day_ms) FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?)) start,
+      (SELECT MIN(day_ms) FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms<?) start,
       (SELECT day_ms FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms<?
         AND text_count+media_count+attachments+read_count+added+removed+minutes+(legacy_flags & 7)>0
-        ORDER BY day_ms DESC LIMIT 1) earlier`,[zone,account,zone,account,period?.monthStart ?? 0]);
-    const [rows] = await db.execute<RowDataPacket[]>(`SELECT day_ms,${fields.join(',')},minutes,legacy_flags
-      FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms>=? AND day_ms<? ORDER BY day_ms`,
-    [zone,account,annual ? +new Date(year,0,1) : period!.start,annual ? +new Date(year+1,0,1) : period!.end]);
+        ORDER BY day_ms DESC LIMIT 1) earlier`,[zone,account,tomorrow,zone,account,Math.min(period?.monthStart ?? 0,tomorrow)]);
+    let rows: RowDataPacket[] = [];
+    if (start<end) {
+      [rows] = await db.execute<RowDataPacket[]>(`SELECT day_ms,${fields.join(',')},minutes,legacy_flags
+        FROM activity_daily WHERE zone=? AND account_id=UUID_TO_BIN(?) AND day_ms>=? AND day_ms<? ORDER BY day_ms`,
+      [zone,account,start,end]);
+    }
     const response: ActivityCalendar = {
-      year,today,firstYear:new Date(Number(first[0]?.start ?? Date.now())).getFullYear(),
+      year,today,firstYear:new Date(Number(first[0]?.start ?? now)).getFullYear(),
+      ...(window==='recent' ? {recentFrom:calendarDay(start)} : {}),
       days: rows.flatMap(row=>{
         const {count,level,partial} = activitySummary(counts(row),Number(row.minutes),Number(row.legacy_flags));
         return count ? [{ date:calendarDay(Number(row.day_ms)),count,level,partial }] : [];

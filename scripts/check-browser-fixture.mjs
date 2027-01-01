@@ -29,6 +29,7 @@ import { generateTotpSecret, sealMfaCredential, totpCode, totpStep } from '../pa
 import { hashPassword } from '../packages/api-server/src/password.ts';
 import { FakeAdminStore, FakeAuditStore } from '../tests/s0/admin-fixtures.ts';
 import { EnvironmentCommand } from '../packages/api-server/src/env-command.ts';
+import { activityPeriod, earlierActivity } from '../packages/api-server/src/activity/persistence.ts';
 import { renderEnvExample } from '../packages/api-server/src/config-schema.ts';
 import { encryptImageVariant } from '../packages/frontend/src/image-upload.ts';
 import { randomBytes } from 'node:crypto';
@@ -870,7 +871,7 @@ async function openHost(page, path, adminRoute) {
         if (path.split('?')[0]==='/fixture-profile') return <PageTransition path="/fixture-profile">
           <ProfilePage authenticated username="peer"/>
         </PageTransition>;
-        if (path==='/fixture-owner') return <ProfilePage authenticated username="fixture"/>;
+        if (path.split('?')[0]==='/fixture-owner') return <ProfilePage authenticated username="fixture"/>;
         if (path.startsWith('/messages/')) return null;
         if (path.startsWith('/friends')) return <main style={{height:'100dvh',display:'flex',flexDirection:'column'}}>
           <FriendsPage path={path}/></main>;
@@ -1413,6 +1414,103 @@ async function serveCalendar(page, reply) {
   });
 }
 
+check('community views keep a rolling calendar across New Year and open future dates in a selected year',async page=>{
+  await page.emulateMedia({colorScheme:'dark'});
+  await openHost(page,'/community');
+  await page.setViewportSize({width:1120,height:920});
+  const today='2027-01-01';
+  const recentFrom='2025-12-29';
+  const history=[
+    {date:'2026-12-31',count:13,level:2,partial:true},
+    {date:today,count:87,level:4,partial:false},
+  ];
+  const calls=[];
+  let hidden=false;
+  await serveCalendar(page,(window,year)=>{
+    calls.push(window);
+    const recent=window==='recent';
+    if(recent) year=2027;
+    if(hidden) return communityPacket({year,today,firstYear:2027,hidden:true,days:[]});
+    const period=activityPeriod(year,today,undefined,window);
+    const from=recent ? recentFrom : typeof window==='object' ? period.from : year+'-01-01';
+    const to=typeof window==='object' ? period.to : recent ? today : year+'-12-31';
+    const days=history.filter(day=>day.date>=from && day.date<=to);
+    const result={year,today,firstYear:2026,days,...(recent ? {recentFrom} : {})};
+    if(!period) return communityPacket(result);
+    const count=days.filter(day=>day.date>=period.from && day.date<=period.to).reduce((sum,day)=>sum+day.count,0);
+    return communityPacket({...result,detail:{date:period.from,endDate:period.to,month:period.month,
+      ...earlierActivity(period,null),private:count>0,privateCount:count,conversations:[]}});
+  });
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const heading=name=>page.getByRole('heading',{name,exact:true}).waitFor();
+  const grid=page.locator('[data-activity-calendar]');
+  const tiles=grid.locator('button');
+  const panel=page.locator('[data-settings-group="年度活动"]');
+  const preview=async name=>{
+    if(process.argv.includes('--navigation-preview')) await panel.screenshot({
+      path:'.local/diagnosis-activity-'+name+'.png',animations:'disabled'});
+  };
+  const switchTo=async name=>{
+    await button('活动年份').click();
+    await page.getByRole('menuitemradio',{name,exact:true}).click();
+  };
+  await page.evaluate(()=>window.go('/fixture-profile'));
+  await heading('2027年1月');
+  deepStrictEqual(calls,['recent']);
+  await page.getByText('活跃 2 天，至少有 100 次活动',{exact:true}).waitFor();
+  await page.getByText('87 次私有活动',{exact:true}).waitFor();
+  strictEqual(await tiles.count(),369);
+  strictEqual(await tiles.first().getAttribute('aria-label'),'2025年12月29日没有活动');
+  strictEqual(await tiles.last().getAttribute('tabindex'),'0');
+  strictEqual(await grid.evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),53);
+  await preview('recent');
+  await button('2026年12月31日至少有 13 次活动').click();
+  await heading('2026年12月31日');
+  strictEqual(new URL(page.url()).search,'');
+  await button('2027年1月1日有 87 次活动').click({modifiers:['Shift']});
+  await heading('2026年12月31日至2027年1月1日');
+  strictEqual(await grid.locator('[aria-pressed=true]').count(),2);
+  await switchTo('2027 年');
+  await heading('2027年1月');
+  strictEqual(new URL(page.url()).search,'?from=2027-01-01&to=2027-01-01');
+  strictEqual(await tiles.count(),365);
+  strictEqual(await tiles.last().getAttribute('aria-label'),'2027年12月31日没有活动');
+  await page.getByText('活跃 1 天，共有 87 次活动',{exact:true}).waitFor();
+  await preview('natural');
+  await button('2027年3月2日没有活动').click();
+  await heading('2027年3月2日');
+  await page.getByText('当天暂无活动记录',{exact:true}).waitFor();
+  strictEqual(new URL(page.url()).search,'?from=2027-03-02&to=2027-03-02');
+  await page.reload();
+  await heading('2027年3月2日');
+  strictEqual(await button('2027年3月2日没有活动').getAttribute('tabindex'),'0');
+  await button('显示更多活动').click();
+  await heading('2027年2月');
+  await button('显示更多活动').click();
+  await heading('2027年1月');
+  await page.getByText('87 次私有活动',{exact:true}).waitFor();
+  await button('查看整月').click();
+  await heading('2027年3月');
+  strictEqual(new URL(page.url()).search,'?from=2027-03-01&to=2027-03-31');
+  await page.setViewportSize({width:320,height:740});
+  await switchTo('近一年');
+  await heading('2027年1月');
+  strictEqual(new URL(page.url()).search,'');
+  strictEqual(await tiles.count(),369);
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth+1),'rolling calendar overflow');
+  await preview('recent-mobile');
+  await button('查看全年').click();
+  await heading('2027年1月1日');
+  strictEqual(await tiles.count(),365);
+  strictEqual(new URL(page.url()).search,'?from=2027-01-01&to=2027-01-01');
+  hidden=true;
+  await tiles.first().focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await grid.waitFor({state:'detached'});
+  deepStrictEqual(calls.at(-1),{from:'2027-01-02',to:'2027-01-02'});
+});
+
 check('community views page through calendar months, gaps and selected ranges', async page => {
   await openHost(page,'/community');
   const button = name => page.getByRole('button',{name,exact:true});
@@ -1445,7 +1543,7 @@ check('community views page through calendar months, gaps and selected ranges', 
     const messages=month==='2026-01'?4:month?18:4;
     const conversations=empty?[]:[{id:'one',target:{kind:'direct',counterpart:'viewer'},messages,
       attachments:0,added:0,removed:0,reads:0}];
-    return communityPacket({...result,days:query==='current'?days:[],detail:{
+    return communityPacket({...result,days:query==='recent'?days:[],recentFrom:'2025-12-29',detail:{
       date,endDate,month,previous,previousActiveMonth,
       private:false,privateCount:0,conversations,
     }});
@@ -1453,7 +1551,7 @@ check('community views page through calendar months, gaps and selected ranges', 
   await page.setViewportSize({width:1120,height:920});
   await page.evaluate(()=>window.go('/fixture-profile'));
   await page.getByRole('heading',{name:'2026年12月',exact:true}).waitFor();
-  deepStrictEqual(calls,['current']);
+  deepStrictEqual(calls,['recent']);
   strictEqual(await dates.and(page.locator('[aria-pressed=true]')).count(),0);
   await button('2026年12月28日有 4 次活动').click();
   await page.getByRole('heading',{name:'2026年12月28日'}).waitFor();
@@ -1484,7 +1582,8 @@ check('community views page through calendar months, gaps and selected ranges', 
   await button('查看整月').click();
   await page.getByRole('heading',{name:'2026年12月',exact:true}).waitFor();
   strictEqual(await periods.count(),1);
-  await dates.nth(2).click();
+  const january=day=>button('2026年1月'+day+'日'+(day===1?'有 4 次活动':'没有活动'));
+  await january(3).click();
   await page.waitForFunction(()=>document.querySelector('[aria-live="polite"][aria-busy=true]'));
   const spinner=page.locator('[aria-live="polite"][aria-busy=true] [role="progressbar"]');
   await spinner.waitFor();
@@ -1496,23 +1595,23 @@ check('community views page through calendar months, gaps and selected ranges', 
     path:'.local/diagnosis-activity-loading.png',animations:'disabled'});
   // The Jan 3 tooltip covers Jan 1. Keep it visible for this pointer hit test.
   await page.mouse.move(1,1);
-  await dates.nth(2).hover();
+  await january(3).hover();
   await page.getByRole('tooltip').filter({hasText:'2026年1月3日没有活动'}).waitFor();
-  assert(await dates.first().evaluate(day=>{
+  assert(await january(1).evaluate(day=>{
     const box=day.getBoundingClientRect();
     return document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)===day;
   }),'a day tooltip must leave nearby dates clickable');
-  await dates.first().click();
+  await january(1).click();
   await page.getByRole('heading',{name:'2026年1月1日',exact:true}).waitFor();
   release();
-  await dates.nth(4).click({modifiers:['Shift']});
+  await january(5).click({modifiers:['Shift']});
   await page.getByRole('heading',{name:'2026年1月1日至5日'}).waitFor();
   deepStrictEqual(calls.at(-1),{from:'2026-01-01',to:'2026-01-05'});
   strictEqual(await dates.and(page.locator('[aria-pressed=true]')).count(),5);
   await page.setViewportSize({width:320,height:740});
   await button('选择时段').click();
-  await dates.nth(3).click();
-  await dates.first().click();
+  await january(4).click();
+  await january(1).click();
   await page.getByRole('heading',{name:'2026年1月1日至4日'}).waitFor();
   const heading = await periods.first().getByRole('heading').boundingBox();
   const whole = await button('查看整月').boundingBox();
@@ -1544,7 +1643,7 @@ check('community views select whole years, cross New Year and keep paging throug
       date:y+'-'+day,count:(i+1)*2,level:i%4+1,partial:false,
     }))).filter(item=>item.date<=today);
   await serveCalendar(page,(window,year)=>{
-    if(window==='current')year=2026;
+    if(window==='recent')year=2026;
     calls.push(window);
     const days = history.filter(d=>d.date.startsWith(year+'-'));
     if (!window) return communityPacket({year,firstYear:2022,today,days});
@@ -1555,7 +1654,7 @@ check('community views select whole years, cross New Year and keep paging throug
     const previous = rangeStart ? {from:rangeStart,to:(Number(date.slice(0,4))-1)+'-12-31'}
       : {month:new Date(Date.parse(date.slice(0,7)+'-01')-86400000).toISOString().slice(0,7)};
     const count = history.filter(d=>d.date>=date && d.date<=endDate).reduce((n,d)=>n+d.count,0);
-    return communityPacket({year,firstYear:2022,today,days,detail:{
+    return communityPacket({year,firstYear:2022,today,days,recentFrom:window==='recent'?'2025-12-29':undefined,detail:{
       date,endDate,month,rangeStart,previous,private:!!count,privateCount:count,conversations:[],
     }});
   });
@@ -1661,7 +1760,7 @@ check('community views page through empty months even before the earliest record
       ? [{id:'one',target:{kind:'direct',counterpart:'viewer'},messages:12,attachments:3,added:0,removed:0,reads:0}]
       : [];
     const privateCount=total-(conversations.length ? 15 : 0);
-    return communityPacket({...base,detail:{date,endDate,month,previous,
+    return communityPacket({...base,recentFrom:window==='recent'?'2025-12-29':undefined,detail:{date,endDate,month,previous,
       private:privateCount>0,privateCount,conversations}});
   });
   await page.setViewportSize({width:1100,height:920});
@@ -1765,7 +1864,7 @@ check('community views use the shared panel, birthday chooser, activity calendar
   const visit = async (path,value) => {
     await page.evaluate(({path,packet}) => {
       window.communityData=packet;
-      window.go(path);
+      if (location.pathname!==path) window.go(path);
     },{path,packet:communityPacket(value)});
   };
   const year=new Date().getFullYear();

@@ -1,13 +1,11 @@
-import { activityWindow, type ActivitySlice } from '@closechat/shared/profile';
+import { activityMonthEnd, activityWindow, type ActivitySlice } from '@closechat/shared/profile';
 
 type Range = Extract<ActivitySlice, { from: string }>;
 
 export function activityRange(slice: ActivitySlice, today: string): Range {
   if ('from' in slice) return slice;
   const { month } = slice;
-  const last = new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0));
-  const end = last.toISOString().slice(0,10);
-  return { from:month+'-01', to:end<today ? end : today };
+  return { from:month+'-01', to:activityMonthEnd(month,today) };
 }
 
 export function activityPath(path: string, range?: Range) {

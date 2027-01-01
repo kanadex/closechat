@@ -285,23 +285,29 @@ const ActivityGrid = memo(function ActivityGrid({ data, head, picking, anchor, c
     const tile=view?.querySelector<HTMLElement>('[tabindex="0"]');
     if (view && tile) view.scrollLeft=tile.offsetLeft-view.clientWidth/2;
   },[data]);
-  const first = Date.UTC(year,0,1);
+  const firstDay = data.recentFrom ?? year+'-01-01';
+  const lastDay = data.recentFrom ? data.today : year+'-12-31';
+  const first = Date.parse(firstDay);
+  const length = (Date.parse(lastDay)-first)/86400000+1;
   const offset = (new Date(first).getUTCDay()+6)%7;
+  const columns = Math.ceil((length+offset)/7);
+  // The first partial month must leave three columns before the next label.
+  const labelFirst = new Date(first+20*86400000).getUTCMonth()===new Date(first).getUTCMonth();
   const days = new Map(data.days.map(day => [day.date,day]));
-  const lastDay = latest===year ? data.today : year+'-12-31';
   const start = head.rangeStart ?? head.date;
   const range = !picking && !head.month && start!==head.endDate;
-  const cursor = (picking && anchor) || (!head.month && start) || lastDay;
-  const focus = cursor.startsWith(year+'-') ? cursor : head.endDate?.startsWith(year+'-') ? head.endDate : lastDay;
+  const focus = [picking && anchor,!head.month && start,head.endDate].find(date=>
+    date && date>=firstDay && date<=lastDay) || (latest===year ? data.today : lastDay);
   const cells = [];
-  for (let i=0; first+i*86400000<Date.UTC(year+1,0,1); i++) {
+  for (let i=0; i<length; i++) {
     const date = new Date(first+i*86400000).toISOString().slice(0,10);
     const column = Math.floor((i+offset)/7)+1;
     const row = (i+offset)%7+2;
     const item = days.get(date);
-    if (date.endsWith('-01')) cells.push(<Text size={200} key={'month'+date} className={styles.handle}
-      style={{gridColumn: column+' / span 3',gridRow: 1}}>{Number(date.slice(5,7))} 月</Text>);
-    if (date>data.today) continue;
+    if ((date.endsWith('-01') || (!i && labelFirst)) && column+2<=columns) {
+      cells.push(<Text size={200} key={'month'+date} className={styles.handle}
+        style={{gridColumn: column+' / span 3',gridRow: 1}}>{Number(date.slice(5,7))} 月</Text>);
+    }
     const tip = activityDate(date) + (item ? (item.partial ? '至少有 ' : '有 ') + item.count + ' 次活动' : '没有活动');
     const selected = picking ? anchor===date : !head.month && date>=start && date<=head.endDate!;
     const boundary = selected && (picking || date===start || date===head.endDate);
@@ -319,7 +325,8 @@ const ActivityGrid = memo(function ActivityGrid({ data, head, picking, anchor, c
     </Tooltip>);
   }
   return <div ref={grid} className={styles.heat}>
-    <div className={styles.graph} data-activity-calendar>{cells}</div>
+    <div className={styles.graph} data-activity-calendar role="group"
+      aria-label={activityDate(firstDay)+'至'+activityDate(lastDay)}>{cells}</div>
   </div>;
 });
 
@@ -354,30 +361,31 @@ function ActivityPanel({ username }: { username: string }) {
   const tail = pages.at(-1) ?? head;
   const previous = tail.previous;
   const jump = tail.previousActiveMonth;
-  function showPeriod(window: ActivitySlice) {
+  function showPeriod(window: ActivitySlice, mode: 'calendar' | 'period') {
     setPicking(false);
     setAnchor(undefined);
-    select(window);
+    select(window,mode);
   }
   const latest = Number(data.today.slice(0,4));
-  const years = Array.from({length: latest-Math.min(year,data.firstYear,latest)+1}, (_,i) => ({ value: String(latest-i), label: latest-i+' 年' }));
+  const years = [{value:'recent',label:'近一年'},...Array.from({length: latest-Math.min(year,data.firstYear,latest)+1},
+    (_,i) => ({ value: String(latest-i), label: latest-i+' 年' }))];
   const total = data.days.reduce((sum,item)=>sum+item.count,0);
   const yearEnd = year===latest ? data.today : year+'-12-31';
-  const wholeYear = !picking && !head.month && !head.rangeStart && head.date===year+'-01-01' && head.endDate===yearEnd;
+  const wholeYear = !data.recentFrom && !picking && !head.month && !head.rangeStart && head.date===year+'-01-01' && head.endDate===yearEnd;
   return <SettingsGroup title="年度活动">
     <div className={styles.calendarHeader}>
-      <ChoiceMenu inline label="活动年份" value={String(year)} options={years}
+      <ChoiceMenu inline label="活动年份" value={data.recentFrom ? 'recent' : String(year)} options={years}
         onChange={changeYear}/>
       <Text className={styles.summary}>{total
         ? `活跃 ${data.days.length} 天，${data.days.some(day=>day.partial) ? '至少有' : '共有'} ${total} 次活动`
-        : '本年没有活动'}</Text>
+        : data.recentFrom ? '近一年没有活动' : '本年没有活动'}</Text>
       <div className={styles.selection} role="group" aria-label="活动时段">
         <Button size="small" appearance="subtle" icon={<CalendarLtrRegular/>} aria-pressed={picking} onClick={()=>{
           setAnchor(undefined);
           setPicking(!picking);
         }}>{picking ? '取消选择' : '选择时段'}</Button>
         <Button size="small" appearance="subtle" aria-pressed={wholeYear}
-          onClick={()=>showPeriod({from:year+'-01-01',to:yearEnd})}>查看全年</Button>
+          onClick={()=>showPeriod({from:year+'-01-01',to:yearEnd},'calendar')}>查看全年</Button>
       </div>
     </div>
     <ActivityGrid data={data} head={head} picking={picking} anchor={anchor} choose={choose}/>
@@ -395,7 +403,7 @@ function ActivityPanel({ username }: { username: string }) {
           <Text weight="semibold" as="h3" className={styles.periodHeading}>{periodName(detail)}</Text>
           {!index && !detail.month && detail.date.slice(0,7)===detail.endDate?.slice(0,7) &&
             <Button className={styles.wholeMonth} size="small" appearance="subtle"
-              onClick={()=>showPeriod({month:detail.date.slice(0,7)})}>查看整月</Button>}
+              onClick={()=>showPeriod({month:detail.date.slice(0,7)},'period')}>查看整月</Button>}
         </div>
         <ActivityTimeline detail={detail} byId={byId}/>
       </section>)}

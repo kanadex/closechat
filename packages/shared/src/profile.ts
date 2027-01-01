@@ -402,12 +402,18 @@ const activityDate = z.string().regex(/^\d{4}-\d\d-\d\d$/).refine(value => {
   return value >= activityFirstYear+'-01-01' && Number.isFinite(time) && new Date(time).toISOString().startsWith(value);
 });
 export const activityWindow = z.union([
-  z.literal('current'), z.literal('year'),
+  z.literal('recent'), z.literal('current'), z.literal('year'),
   z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).strict(),
   z.object({ from: activityDate, to: activityDate }).strict().refine(({from,to}) => from <= to),
 ]);
 export type ActivityWindow = z.infer<typeof activityWindow>;
 export type ActivitySlice = Exclude<ActivityWindow,string>;
+
+/** Current month to date. An entirely future month is an empty calendar page. */
+export function activityMonthEnd(month: string, today: string) {
+  if (month===today.slice(0,7)) return today;
+  return new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).toISOString().slice(0,10);
+}
 
 export const directoryCommand = z.discriminatedUnion('action', [
   z.object({
@@ -479,6 +485,8 @@ export interface ActivityCalendar {
   year: number;
   firstYear: number;
   today: string;
+  /** The rolling grid starts here and ends today. Otherwise the grid covers year. */
+  recentFrom?: string;
   hidden?: true;
   days: ActivityDayCell[];
   detail?: {

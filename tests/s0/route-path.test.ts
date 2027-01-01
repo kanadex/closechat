@@ -14,6 +14,9 @@ test('a profile URL describes just the requested date interval', () => {
   assert.equal(activityPath(path),'/profiles/settings?other=1');
   assert.equal(activityRange({month:'2024-02'},today).to,'2024-02-29');
   assert.equal(activityRange({month:'2026-12'},today).to,today);
+  const future = activityRange({month:'2028-02'},'2028-01-01');
+  assert.deepEqual(future,{from:'2028-02-01',to:'2028-02-29'});
+  assert.deepEqual(activityRoute(activityPath('/peer',future)),future);
   const range = {from:'2023-12-31',to:'2025-12-31'};
   assert.deepEqual(activityRoute(activityPath('/peer',range)),range);
   for (const invalid of ['from=2025-02-29&to=2025-03-01','from=2024-01-01','to=2024-05-01',

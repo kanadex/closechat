@@ -7,13 +7,13 @@ import { routeVisits, type RouteVisit } from '../route-path.ts';
 import { currentDeviceKey, directory } from '../secure-projection.ts';
 
 type Detail = NonNullable<ActivityCalendar['detail']>;
-type Selection = { visit: RouteVisit; window: ActivityWindow; year: number; append: boolean };
+type Selection = { visit: RouteVisit; window: ActivityWindow; year: number; mode: 'calendar' | 'period' | 'append' };
 type Result = { request: Selection; calendar?: ActivityCalendar; pages: Detail[]; error?: string };
 
 function fromLocation(visit: RouteVisit): Selection {
   const range = activityRoute(visit.path);
   const year = range ? Number(range.to.slice(0,4)) : new Date().getFullYear();
-  return {visit,year,window:range ?? 'current',append:false};
+  return {visit,year,window:range ?? 'recent',mode:'calendar'};
 }
 
 export function useActivityTimeline(username: string) {
@@ -28,7 +28,7 @@ export function useActivityTimeline(username: string) {
   },[selection,visit,attempt]);
   const busy = result?.request!==request;
   const calendar = result?.calendar;
-  const pages = !busy || request.append ? result?.pages ?? [] : [];
+  const pages = !busy || request.mode==='append' ? result?.pages ?? [] : [];
 
   useEffect(()=>{
     const key = currentDeviceKey();
@@ -67,10 +67,11 @@ export function useActivityTimeline(username: string) {
             throw new Error('community_pending');
           }
         }
-        const grid = overview ? {...overview,detail} : typeof target==='string' ? value : undefined;
+        // A full-year selection already carries all the cells for the natural year.
+        const grid = overview ? {...overview,detail} : request.mode==='calendar' ? value : undefined;
         setResult(previous=>({
           request,calendar:grid ?? previous?.calendar ?? value,
-          pages:request.append ? [...(previous?.pages ?? []),detail] : [detail],
+          pages:request.mode==='append' ? [...(previous?.pages ?? []),detail] : [detail],
         }));
       } catch (reason) {
         if (!current()) return;
@@ -78,7 +79,7 @@ export function useActivityTimeline(username: string) {
         setResult(previous=>({
           ...(!denied && previous?.calendar ? {calendar:previous.calendar} : {}),
           request,error:describeError(reason),
-          pages:!denied && request.append ? previous?.pages ?? [] : [],
+          pages:!denied && request.mode==='append' ? previous?.pages ?? [] : [],
         }));
       }
     }
@@ -87,22 +88,25 @@ export function useActivityTimeline(username: string) {
     return ()=>{ active=false; };
   },[username,request]);
 
-  const select = useCallback((slice: ActivitySlice, append=false, year?: number)=>{
+  const select = useCallback((slice: ActivitySlice, mode: Selection['mode']='period')=>{
     if (!calendar) return;
-    const single = !append && 'from' in slice && slice.from===slice.to;
+    const single = calendar.recentFrom && mode==='period' && 'from' in slice && slice.from===slice.to;
     const path = activityPath(visit.path,single ? undefined : activityRange(slice,calendar.today));
     navigate(path,{samePage:true});
-    setSelection({visit:routeVisits.get(),window:year ? 'year' : slice,year:year ?? calendar.year,append});
+    setSelection({visit:routeVisits.get(),window:slice,year:calendar.year,mode});
   },[calendar,visit.path]);
 
   function changeYear(value: string) {
     if (!calendar) return;
-    const month = calendar.today.startsWith(value+'-') ? calendar.today.slice(0,7) : value+'-12';
-    select({month},false,Number(value));
+    const recent = value==='recent';
+    const year = recent ? Number(calendar.today.slice(0,4)) : Number(value);
+    const month = calendar.today.startsWith(year+'-') ? calendar.today.slice(0,7) : year+'-12';
+    navigate(activityPath(visit.path,recent ? undefined : activityRange({month},calendar.today)),{samePage:true});
+    setSelection({visit:routeVisits.get(),window:recent ? 'recent' : 'year',year,mode:'calendar'});
   }
 
   return {
-    calendar,pages,select,changeYear,append:(slice: ActivitySlice)=>select(slice,true),
+    calendar,pages,select,changeYear,append:(slice: ActivitySlice)=>select(slice,'append'),
     busy,error:busy ? undefined : result.error,
     retry:()=>retry(n=>n+1),
   };
