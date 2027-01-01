@@ -13,11 +13,13 @@ summary: "按部署、开发、创作和维护任务选择阅读路径。"
 >
 > 部署前要分清源码工作区和预编译归档。归档不包含全部开发脚本，源码中出现的命令也可能仍在规划。扩展聊天入口时，[插件开发](plugin-development/README.md)说明如何声明能力，[装载器](plugin-loader/README.md)说明宿主如何授予权限。文中的提交号可点击查看差异，也可以用 `git show` 在本地复核。
 
-第一次部署请跟随[安装与升级](operations/07-UBUNTU-DEPLOYMENT.md)中的终端提示和管理面板图解，保存配置后启动服务。已有实例可以在[环境配置](operations/CONSOLE-CONFIGURATION.md)测试、发布和撤销改动。按需查阅[数据库布局](operations/05-DATABASE-OPERATIONS.md)、[媒体存储](media/MEDIA-STORAGE-AND-CONFIGURATION.md)与[管理端恢复](operations/06-ADMIN-CONSOLE.md)。这些操作适用于各自管理的实例。
+第一次部署请跟随[安装与升级](operations/07-UBUNTU-DEPLOYMENT.md)中的终端提示和管理面板图解，完成初始化后服务会自动启动。已有实例可以在[环境配置](operations/CONSOLE-CONFIGURATION.md)测试、发布和撤销改动。按需查阅[数据库布局](operations/05-DATABASE-OPERATIONS.md)、[媒体存储](media/MEDIA-STORAGE-AND-CONFIGURATION.md)与[管理端恢复](operations/06-ADMIN-CONSOLE.md)。这些操作适用于各自管理的实例。
 
 参与开发请先了解[架构与信任边界](architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)和[源码运行与检查](operations/03-POWERSHELL-AND-CI.md)。扩展功能从[插件开发](plugin-development/README.md)进入，宿主实现与验证记录见[插件装载器](plugin-loader/README.md)。计划页中的命令需等对应版本发布后使用。
 
-从[本地试装](operations/CLI.md#本地试装)验证下载和初始化。安装后查阅[运维命令行](operations/CLI.md)，可按实例选择调试入口、查询命令和恢复路径。打包设计与后续范围见[打包分发与命令行](plans/PACKAGING-AND-CLI.md)。[S1 发布清单](operations/RELEASING.md#s1-发布清单)说明各平台验收依据和草稿核验步骤。S0 标识保留各篇上次复核的基线，维护时仅更新实际重新核对的专题。
+从[本地试装](operations/CLI.md#本地试装)验证下载和初始化。安装后查阅[运维命令行](operations/CLI.md)，可按实例选择调试入口、查询命令和恢复路径。打包设计与后续范围见[打包分发与命令行](plans/PACKAGING-AND-CLI.md)。[S1 发布清单](operations/RELEASING.md#s1-发布清单)说明各平台验收依据和草稿核验步骤。
+
+索引中的「0.1.0，S0」表示这篇文档上次按 0.1.0 的实现复核时，项目处于 S0。标为「现行」的专题仍可查阅。具体功能从哪个版本开始变化，见相应段落和[发行说明](index.md#发行说明)。维护时只更新重新核对过的专题，详见[文档维护指南](reference/DOCUMENTATION.md)。
 
 ## 按任务查阅
 

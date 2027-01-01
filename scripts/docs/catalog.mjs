@@ -161,8 +161,8 @@ function link(file) {
 export function render(index) {
   const lines = [
     '# CloseChat（clct）文档索引', '',
-    '> 当前版本 `' + index.version + '`，阶段 ' + index.stage + '。未另标版本和阶段的专题沿用此基线。', '>',
-    '> 计划单列目标阶段。发行说明按版本查阅，隐私政策和服务条款以更新日期为准。', '',
+    '> 仓库版本 `' + index.version + '`，当前阶段 ' + index.stage + '。专题上次复核时的版本或阶段与此不同，会在标题后注明。', '>',
+    '> 计划另列目标阶段。功能变更见对应版本的发行说明，隐私政策和服务条款以更新日期为准。', '',
     '[按任务查阅](README.md)　[机器索引](_meta/doc-index.json)', '',
     '<!-- 由 pnpm run docs:index 生成，请不要手动编辑喵。 -->', '',
   ];

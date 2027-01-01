@@ -80,6 +80,8 @@ summary: "查找聊天、设备、WebSocket 与管理进程的对外契约。"
 
 目录命令 `activity` 接受目标用户名、年份和可选日期。服务端用当前设备身份校验[主页、热力图和会话权限](../settings/PROFILE-ACTIVITY.md)。关闭展示时访客只收到隐藏状态、当前日期与请求年份等公共边界，不含历史年份、活动日和明细。允许展示时年度格子提供日期、数量、等级与下限标志。指定日期后只列当前可读的会话动作，其他部分返回私有合计。
 
+`window: "recent"` 返回从 `recentFrom` 到 `today` 的日格和当月明细。`current` 仍取当年，`year` 取指定自然年。日期范围允许选到当年年底，服务端只读取截至今天的记录。详见[跨年日历与时间轴](../settings/PROFILE-ACTIVITY.md#跨年时日历和时间轴各看哪一段)。
+
 日明细的 `conversations[]` 按[活动对象契约](../../packages/shared/src/profile.ts)返回。会话 `id` 只用于打开已有会话。私聊的 `target.kind` 为 `direct`，`target.counterpart` 相对主页主人取值。另一方即查看者时仅给 `"viewer"`，本人查询时给 `{accountId, username}` 或在账号不可用时给 `null`。不传会话标题、私人备注或头像。旧版 `peer` 没有收件人语义。预留的 `group` 目标仅包含授权标题，不含成员列表，当前服务不产生群聊数据。详见[身份解析、备注边界和群聊接入条件](../settings/PROFILE-ACTIVITY.md#活动对象与显示身份)。
 
 目录命令 `summary` 返回本人设备可读的完整隐私快照和待处理通知。隐私设置变更使用 `acknowledgePrivacy` 提交一个偏好修订号和非空的 `items`。每项包括通知 ID、通知版本及与该项匹配的选项。单条 `acknowledge` 仍可使用。字段由[服务端通知目录](../settings/CLCT-NOTICES.md#多个变更同时到达)绑定。已处理一部分、版本改变或偏好冲突时拒绝整批并重新读取，不会替未展示的通知补写回执。更新时先部署支持合并回执的服务端，再部署对应的前端。

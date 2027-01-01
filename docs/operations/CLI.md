@@ -41,7 +41,7 @@ clct path status
 
 `clct path status` 输出的两行都应标明“当前实例”。0.1.0 的安装器只登记登录路径，因此已经打开的 SSH 窗口可能找不到命令。
 
-本分支的安装器会优先使用当前 PATH 中的 `~/.local/bin` 或 `~/bin`。如果只能写入 `/usr/local/bin` 且需要 `sudo`，安装器会先征求同意。共享命令按调用账号选择实例，已有同名文件会保留。跳过授权不影响服务，当前窗口仍可使用上面的 `export` 命令。Windows 一键安装会同时更新当前 PowerShell 窗口的 PATH。
+从 0.1.1 起，安装器会优先使用当前 PATH 中的 `~/.local/bin` 或 `~/bin`。如果只能写入 `/usr/local/bin` 且需要 `sudo`，安装器会先征求同意。共享命令按调用账号选择实例，已有同名文件会保留。跳过授权不影响服务，当前窗口仍可使用上面的 `export` 命令。Windows 一键安装会同时更新当前 PowerShell 窗口的 PATH。
 
 独立安装和手动解压的入口见[选择实例](#选择实例)。在 Linux 上用其他账号管理服务，见[Linux 用户服务](07-UBUNTU-DEPLOYMENT.md#linux-用户服务)。
 
@@ -101,7 +101,7 @@ pnpm cli status                      # 已选试装的地址和状态
 pnpm cli config show                 # 脱敏配置与各字段的来源
 ```
 
-- `pnpm cli --source` 使用当前工作区的源码，若提供 `CLOSECHAT_ROOT`，读取该绝对路径下的实例。服务启动时，非空进程变量优先于实例的 `.env` 和 `.local/secrets.env`。检查已有服务应使用 `status`，首次安装预览只显示新装默认值和本次监听覆盖。
+- `pnpm cli --source` 使用当前工作区的源码，若提供 `CLOSECHAT_ROOT`，读取该绝对路径下的实例。服务启动时，非空进程变量优先于实例的 `.env` 和 `.local/secrets.env`。用 `setup --dry-run` 预览监听选择，用 `status` 核对正在运行的服务。首次配置优先显示当前向导或上次确认的端口，已保存的生产实例预览使用实例配置。
 - `pnpm cli` 固定试装目录，不继承正式实例的根目录、连接串和密钥。新试装允许覆盖 `CLOSECHAT_HOST`、`CLOSECHAT_ADMIN_HOST`、`CLOSECHAT_DEV_HTTP_PORT`、`CLOSECHAT_DEV_ADMIN_PORT`。已有试装优先沿用上次确认的监听。
 - 正式安装的两个启动器按安装位置选定实例，配置文件在 `instance` 下。正式监听使用 `CLOSECHAT_HTTP_PORT` 和 `CLOSECHAT_ADMIN_PORT`。长期配置请保存到目标实例或服务管理器的环境中。交互终端的临时变量不会自动成为后台服务配置。
 
@@ -123,6 +123,25 @@ pnpm -s run install:live --wizard
 **试装占用的空间**　`--wizard` 的程序和实例位于系统临时目录 `clct-live-*`。WSL 和 Linux 上，内存及共享内存空间充足时，数据库使用 `/dev/shm/closechat-wizard.*`，否则与 macOS 一样使用 `/tmp/closechat-wizard.*`。退出时先停服务，再确认数据库目录和临时实例已删除。若终端被强制关闭，可用 `du -sh /tmp/closechat-wizard.* /dev/shm/closechat-wizard.*` 核对残留，目录不存在时可以忽略提示。不要按通配符删除，其他终端可能正在运行试装。
 
 需要自动走完建表、双服务启动、根账号创建和动态码登录时，运行 `pnpm -s run install:live --wizard --smoke`。这个模式拒绝外部测试库连接和 `--reset-fixtures`。已有测试连接的终端请另开干净的会话。缺少运行工具或临时端口不可用时，先检查对应的 WSL 发行版或本机工具，再重试。
+
+### 试装升级与覆盖安装
+
+在仓库根目录任选一条。运行环境与上面的首次部署试装相同。加 `--dry-run` 可先看版本和试装范围。
+
+```powershell
+pnpm install:dev --update   # 从上一正式版升级，或重装原版
+pnpm install:dev --repair   # 用当前构建覆盖安装同一版本
+```
+
+试装会自动完成首次配置，启动临时聊天和管理服务。等安装器列出当前版本、目标版本和实例目录，再按键确认。
+
+- **升级**　按 `Y` 安装工作区构建的新版。按 `R` 重新下载并安装原版，版本号应保持不变。
+- **覆盖安装**　按 `Y` 重装当前构建。程序目录会改变，实例目录保持不变。
+- **取消**　两种菜单都可以直接回车，保留原程序。
+
+首次测升级时，从 GitHub Releases 下载上一正式版的本机归档和 `SHA256SUMS`，校验后缓存。选择 `R` 时，本机 HTTPS 镜像提供刚才安装的同一份归档。下载失败请先检查发行附件和网络。只测同版本覆盖时无需下载旧版。
+
+切换后会核对配置、端口、密钥和归档摘要，并检查数据库结构与两项服务的运行状态。试装结束自动清理临时实例和数据库，保留归档缓存。试装直接管理两个子进程，不注册系统服务，不修改 PATH。
 
 ### 联调真实聊天与管理服务
 
@@ -171,7 +190,7 @@ pnpm -s run install:live --wizard
 
 `pnpm install:package` 和 `pnpm install:live --wizard` 按文件内容检查前端、共享代码、依赖清单、服务端和打包脚本。源码变化后重新执行即可。只改运维 CLI 时可复用已核对的前端产物。自动打包使用 `.local/trial-build/<平台>/`，校验后替换缓存并回收解包目录。显式指定归档路径时始终使用该文件。要从头构建请用 `pnpm install:package --build`。
 
-`pnpm install:dev` 和 `pnpm install:package` 在 `.local/install-tests/` 新建独立目录。切换实例会关闭上一次的临时页，保留文件。安装不改用户 PATH，不注册任务，不执行数据库同步。仅用测试值，关闭终端前记下实例路径。 这两种试装保留实例，便于用 `pnpm cli` 继续调试。只想反复从空库开始时用 `pnpm install:live --wizard`。手动执行 `--isolated` 打包会另外保留 `release/verify-*` 验包目录。
+不带参数的 `pnpm install:dev` 和 `pnpm install:package` 在 `.local/install-tests/` 新建独立目录。切换实例会关闭上一次的临时页，保留文件。安装不改用户 PATH，不注册任务，不执行数据库同步。仅用测试值，关闭终端前记下实例路径。这两种试装保留实例，便于用 `pnpm cli` 继续调试。只想反复从空库开始时用 `pnpm install:live --wizard`。[升级与覆盖安装试装](#试装升级与覆盖安装)同样使用一次性实例。手动执行 `--isolated` 打包会另外保留 `release/verify-*` 验包目录。
 
 试装从新实例的配置模板读取 `CLOSECHAT_DEV_ADMIN_PORT`、`CLOSECHAT_DEV_HTTP_PORT`，默认分别为 17883 和 17880。可在本次终端设置同名环境变量，见[核对环境变量](#核对环境变量)。正式安装读取 `CLOSECHAT_ADMIN_PORT` 和 `CLOSECHAT_HTTP_PORT`。试装不会从工作区复制数据库连接、口令或密钥。
 
@@ -200,7 +219,7 @@ pnpm -s run install:live --wizard
 | `closechat doctor` | 离线检查实例、配置、磁盘、密钥、生产依赖及本机监听。数据库结构另用 db check | 是 |
 | `closechat install --repair` | 在同一构建的可信解压目录执行，修复程序、依赖与缺失的启动器，恢复原先运行的托管服务 | 显式修复 |
 | `closechat version --check [--mirror <地址>] [--key <公钥路径>]` | 从指定镜像查询稳定版，可要求验签 | 是 |
-| `closechat update`（本分支） | 检查稳定版，核对目标版本和实例后确认更新 | 更新前确认 |
+| `closechat update`（自 0.1.1 起） | 检查稳定版，核对目标版本和实例后确认更新 | 更新前确认 |
 | `closechat install --upgrade` | 先备份。新版本在独立目录检查依赖和结构，通过后才暂停托管服务并切换 | 显式升级 |
 | `closechat version` / `closechat help` | 版本与用法 | 是 |
 | `closechat install [--prefix <绝对路径>] [--portable]` | 安装解压的当前平台制品。独立模式需明确目录 | 托管实例确认后覆盖或升级，独立模式同版复用 |
@@ -226,7 +245,9 @@ pnpm -s run install:live --wizard
 
 ### 版本检查与修复
 
-**0.1.0 发行版**请使用[安装脚本升级](07-UBUNTU-DEPLOYMENT.md#重复安装修复与升级)。本分支新增的 `clct update` 将检查和升级合并为一次操作。已是最新版本时直接返回。发现新版时，核对当前版本、目标版本和实例目录，备份后按 `Y` 继续。直接回车保留原版本。
+更新托管实例，重新运行[安装命令](07-UBUNTU-DEPLOYMENT.md#重复安装修复与升级)即可。也可用 `clct update` 检查并更新。发现新版时，核对当前版本、目标版本和实例目录，备份后按 `Y` 继续，直接回车保留原版本。已是最新构建时，`clct update` 直接返回，需要覆盖安装请用安装命令。
+
+**重装当前版本**　升级提示中的 `R` 按原版本和平台下载发行包，使用本机在安装时保存的 SHA-256 校验，再核对平台、版本和构建提交。旧包找不到或内容变了，修复会停止。旧实例缺少校验记录时，请用留存的原版脚本和归档，指定 `--repair` 或 `-Repair`。独立安装还需指定原目录和 `--portable` 或 `-Portable`，并先停服。
 
 更新命令从发行包指定的安装站点取得稳定版清单和对应版本的安装脚本，校验脚本摘要后沿用原安装流程。归档仍可从镜像下载。若脚本校验失败，当前实例保持不变。请检查站点的版本目录与清单是否已同步。
 

@@ -11,7 +11,7 @@ summary: "核对版本、代号、发行说明、归档校验与恢复流程。"
 >
 > 根包的 `version` 决定发布标签和归档名，`codename` 可以跨版本沿用。`0.1.0` 对应 `v0.1.0`，代号为 `Soule`。插件版本、插件协议和宿主兼容范围各自管理。
 >
-> 同一版本可以有多次构建。定位故障时先从关于页核对构建提交，发布时再将标签、发行说明、三平台实际解包结果与 `SHA256SUMS` 逐一对应。更新版本号的命令本身不会提交或创建标签。
+> 同一版本可以有多次构建。定位故障时先从关于页核对构建提交，发布时再将标签、发行说明、三平台实际解包结果与 `SHA256SUMS` 逐一对应。
 
 ## 版本、代号和构建来源
 
@@ -32,10 +32,10 @@ summary: "核对版本、代号、发行说明、归档校验与恢复流程。"
 ## 准备一个版本
 
 1. 使用 Node.js 22.18 以上的 22 系列或 24 系列，安装 pnpm 10，在仓库根运行 `pnpm install --frozen-lockfile`。
-2. 运行 `pnpm run version:set 0.1.0`，同步根包和四个工作区包的版本。可用预发布形式如 `0.1.0-rc.1`。命令不会提交、打标签或联网发布。更换代号时只改根包的 `codename`，并同步本版说明的标题。
+2. 只改根目录 `package.json` 的 `version`，如 `0.1.1` 或 `0.1.1-rc.1`。更换代号时一并修改 `codename`。聊天端和管理端共用这份构建信息。[打包时](../../scripts/build/package.mjs)会把根版本写入归档内的四份私有包清单。
 3. 以 [v0.1.0](../changelogs/v0.1.0.md) 为例，编写 `docs/changelogs/v<版本>.md`。说明用户可见变化、配置、数据迁移、备份与恢复，以及需要注意的兼容限制。
 4. 检查[遥测接收配置](SENTRY.md)、[许可](../../LICENSING.md)、[隐私政策](../PRIVACY.md)和[软件使用协议](../TERMS.md)。发行包只读取仓库根配置。本机覆盖不会随包分发。
-5. 运行 `pnpm run release:check` 检查版本、代号、说明和发行配置。预检会分别显示浏览器与服务端地址是否就绪。运行 `pnpm run test:local` 执行门禁与隔离集成，再按[归档验证](03-POWERSHELL-AND-CI.md)核验目标平台的初装和覆盖升级。
+5. 运行 `pnpm run docs:index` 更新文档索引，再运行 `pnpm run release:check` 检查版本、代号、说明和发行配置。预检会分别显示浏览器与服务端地址是否就绪。运行 `pnpm run test:local` 执行门禁与隔离集成，再按[归档验证](03-POWERSHELL-AND-CI.md)核验目标平台的初装和覆盖升级。
 
 ## S1 发布清单
 
@@ -49,11 +49,67 @@ summary: "核对版本、代号、发行说明、归档校验与恢复流程。"
 
 发布前在实际标签上复核制品与签名状态。隔离联调覆盖两项服务、根账号和验证器。邀请注册、缓存故障、用户注销后托管与带数据跨版本恢复分别保留验收记录。首版没有上一正式版本时，注明使用的基线提交和模拟差异，保留后续真实升级验收。
 
+### 单独验证升级和修复
+
+在[隔离试装](CLI.md#试装升级与覆盖安装)中操作正式安装器。升级时分别验证确认、重装原版和取消，另用同一份构建验证覆盖安装。
+
+```powershell
+pnpm install:dev --update
+pnpm install:dev --repair
+```
+
+单独跑自动回归用 `pnpm test:install:update`，需要 curl、tar 和 OpenSSL。测试在临时目录创建两个版本的安装记录和回环 HTTPS 下载源。修复应请求已装版本，镜像缺包时转到原发行源。下载到同名但内容不同的包、原包缺失或取消操作时，原配置、密钥和当前版本都应保留。服务顺序和切换失败用模拟任务验证，不会操作本机托管服务。
+
+切换前先检查新目录的依赖、配置和数据库结构。准备失败时，旧服务继续运行。切换时先停管理，再停聊天。只恢复此前运行的服务，聊天就绪后再启动管理。切换或健康检查失败会尝试恢复原程序。排查时保留候选目录，清理前确认安装已结束，且 `active` 和 `previous` 都没有指向它。回退程序不会撤销数据库变更，见[恢复](#恢复)。
+
+## 发行提交与签名标签
+
+功能、修复和说明文档先分别提交。最后用一次独立的 `release > v<版本>` 提交记录根版本、本版发行说明，以及随版本变化的专题标识和索引。标签直接指向这次提交，名称用 `v<版本>`，代号留给发行标题。
+
+以下命令在仓库根目录用 PowerShell 分段执行。先确认已为 Git [配置签名密钥](https://docs.github.com/en/authentication/managing-commit-signature-verification/telling-git-about-your-signing-key)，并在 GitHub 登记对应的签名公钥。私钥留在发布者本机。
+
+```powershell
+$pkg = Get-Content -Raw -Encoding UTF8 package.json | ConvertFrom-Json
+$tag = "v$($pkg.version)"
+git status --short
+git add -- package.json "docs/changelogs/$tag.md" docs/index.md docs/_meta/doc-index.json
+git add -p -- docs
+git diff --cached
+```
+
+核对暂存内容和版本号。确认本次发行的改动齐全，也没有夹带其他文件，再签名提交。
+
+```powershell
+git commit -S -m "release > $tag"
+if ($LASTEXITCODE -ne 0) { throw "发行提交失败" }
+git show --show-signature --stat HEAD
+```
+
+确认 `HEAD` 是要发布的提交。走合并请求时，先合入主分支，再切到实际发布的提交核对版本和签名。若合并改写了提交，原提交的签名不代表合并后的签名。
+
+```powershell
+git tag -s $tag -m "$($pkg.codename) $($pkg.version)" HEAD
+if ($LASTEXITCODE -ne 0) { throw "创建签名标签失败" }
+git verify-tag $tag
+if ($LASTEXITCODE -ne 0) { throw "标签签名验证失败" }
+git show --no-patch $tag
+```
+
+`git commit -S` 签署提交，`git tag -s` [单独签署标签](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-tags)。只启用 `commit.gpgSign`，标签不会随提交自动签名。可用 `git config --local tag.gpgSign true` 为本仓库后续标签默认签名。签名失败时先核对密钥、邮箱和本机验证配置，不要移动已发布的标签。
+
+直接从 `main` 发布时，确认提交和标签都正确后一起推送。若该提交已经合入远端主分支，只需执行 `git push origin "refs/tags/$tag"`。
+
+```powershell
+git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+```
+
+在 GitHub 的 Commits 和 Tags 页面分别核对 `Verified`。发布预检会把两项结果写入 Actions 摘要。也可在已登录 GitHub CLI 的仓库中运行 `pnpm run release:check -- --signatures`，查询根包版本对应的远端标签。`unsigned` 表示该对象未签名。查询失败时请直接核对远端记录。签名报告供维护者复核，归档摘要和构建证明仍须单独验收。
+
 ## 标签到发行草稿
 
 首次发布请先确定[站点地址和镜像](#用自己的域名或国内镜像)。维护者确认待发布提交后，为该提交创建并推送与根版本一致的标签。请勿把本地工作区的临时构建当作该标签的制品。
 
-[发布工作流](../../.github/workflows/release.yml)接受 `v*` 标签推送，也可在选定相同标签后手动执行。预检要求当前引用、检出的提交、各包版本和说明一致。其后复用 [CI](../../.github/workflows/ci.yml)，并调用[平台打包](../../.github/workflows/package.yml)分别构建和解压验证。汇总任务用[同一份生成器](../../scripts/build/installers.mjs)准备两组文件，复核摘要和构建证明后才建立草稿。含 alpha、beta、rc 的标签标为预发布。
+[发布工作流](../../.github/workflows/release.yml)接受 `v*` 标签推送，也可在选定相同标签后手动执行。预检要求当前引用、检出的提交、根版本和说明一致。其后复用 [CI](../../.github/workflows/ci.yml)，并调用[平台打包](../../.github/workflows/package.yml)分别构建和解压验证。汇总任务用[同一份生成器](../../scripts/build/installers.mjs)准备两组文件，复核摘要和构建证明后才建立草稿。含 alpha、beta、rc 的标签标为预发布。
 
 - **Release 下载区**　Linux、macOS 和 Windows 三份归档，以及仅覆盖这三份归档的 `SHA256SUMS`。
 - **Actions 站点产物**　`install-site-v<版本>` 含同一批归档、[Bash](../../deploy/install.sh) 和 [PowerShell](../../deploy/install.ps1) 安装脚本、版本清单及独立的校验文件。脚本固定仓库、版本、Node 范围、六个运行时文件的官方摘要和归档的长度与 SHA-256。正式版另有两个根入口与稳定版清单，预发布只生成版本目录和 `prerelease.json`。

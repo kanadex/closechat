@@ -41,9 +41,11 @@ CloseChat 是一款面向社区，插件化的自部署云聊服务，使用 Typ
 
 ## 安装与部署
 
-你只需要一条命令安装 CloseChat
+<a id="install-command"></a>
 
-[部署指南](docs/operations/07-UBUNTU-DEPLOYMENT.md) | [指定版本与镜像](docs/operations/07-UBUNTU-DEPLOYMENT.md#安装选项与镜像) | [手动部署](docs/operations/07-UBUNTU-DEPLOYMENT.md#手动部署与维护) | [修复与升级](docs/operations/07-UBUNTU-DEPLOYMENT.md#重复安装修复与升级)
+你只需要一条命令安装 CloseChat。
+
+[部署指南](docs/operations/07-UBUNTU-DEPLOYMENT.md) | [指定版本与镜像](docs/operations/07-UBUNTU-DEPLOYMENT.md#安装选项与镜像) | [手动部署](docs/operations/07-UBUNTU-DEPLOYMENT.md#手动部署与维护)
 
 ### Linux 和 macOS
 
@@ -51,7 +53,7 @@ CloseChat 是一款面向社区，插件化的自部署云聊服务，使用 Typ
 curl -fsSL https://kanadex.github.io/closechat/install.sh | bash
 ```
 
-**Linux 安装后的控制**　安装后会自动启用，你可以选择手动控制
+**Linux 安装后的控制**　会自动启用，你也可以选择手动管理
 
 ```bash
 systemctl start closechat-{chat,admin}    # 启动
@@ -76,9 +78,10 @@ Stop-ScheduledTask  -TaskName CloseChat-chat                    # 停止聊天�
 Stop-ScheduledTask  -TaskName CloseChat-admin                   # 停止管理服务
 ```
 
-### 首次配置
+### 首次配置与更新
 
-按终端提示[打开管理面板](docs/operations/07-UBUNTU-DEPLOYMENT.md#打开管理面板)，输入配置密钥，跟随向导初始化数据库后，聊天服务和管理服务会自动以常规方式启动。详见[启动服务并创建根管理员](docs/operations/07-UBUNTU-DEPLOYMENT.md#启动服务并创建根管理员)。
+按终端提示[打开管理面板](docs/operations/07-UBUNTU-DEPLOYMENT.md#打开管理面板)，输入配置密钥，跟随向导初始化数据库后，聊天服务和管理服务会自动以常规方式启动。详见[启动服务并创建根管理员](docs/operations/07-UBUNTU-DEPLOYMENT.md#启动服务并创建根管理员)。\
+如果需要更新，目前我们最推荐的做法是执行一次[安装命令](#install-command)，安装 TUI 向导会核对版本后使用户进行确认以执行修复或者更新版本操作，我们后续也会考虑在 Web 管理页面加入更新功能。详见[更新与覆盖安装](docs/operations/07-UBUNTU-DEPLOYMENT.md#重复安装修复与升级)。
 
 ### CloseChat CLI
 

@@ -19,7 +19,7 @@ summary: "在终端选择监听范围，到管理面板配置入口与数据库�
 
 Linux 和 macOS 都支持 root 和普通用户安装。以 root 安装时，两项服务以 root 身份随系统启动。普通用户安装时，服务由当前用户托管。Windows 使用任务计划程序。
 
-以下命令安装[最新稳定版](https://github.com/kanadex/closechat/releases/latest)。已有实例请先看[修复与升级](#重复安装修复与升级)。
+以下命令安装[最新稳定版](https://github.com/kanadex/closechat/releases/latest)。已有实例也用同一条命令[更新或覆盖安装](#重复安装修复与升级)。
 
 **Linux 和 macOS**
 
@@ -53,6 +53,8 @@ irm https://kanadex.github.io/closechat/install.ps1 | iex
 | 使用 IPv6 | `::`，是否同时接受 IPv4 由系统决定 |
 
 **再确认两个端口。** 先管理面板，后聊天服务。回车采用括号内的值，也可以直接输入端口号。两个端口不能相同。想稍后配置，可在选择网卡时输入 `Q`，下次用 `closechat setup` 继续。
+
+向导会记住上次成功监听的地址和端口。保存前退出再打开，仍以这组端口为默认值，端口占用会重新检查。配置密钥和未保存的表单内容不会随之保留。
 
 端口冲突时，先看警告中的监听地址、系统错误和进程号（PID）。如果是正在运行的 CloseChat，先用 `closechat status` 核对实例目录。
 
@@ -96,7 +98,7 @@ ssh -N -L 127.0.0.1:17883:127.0.0.1:17883 operator@host.example.org
 
 进入「环境配置」后，按分类填写，或搜索字段名、模块和说明。右下角的试管按钮可测试配置，代码按钮可编辑配置文本。口令只在表单中填写。修改后点箭头预览，确认前不会写入实例。
 
-**服务入口和管理端**　先核对监听 IP 和端口。没有域名时，两个主入口都可留空。面板会标出按监听端口生成的回环地址。远程访问时，回环地址要配合 SSH 转发使用。若服务只绑定某块网卡，请把转发命令的第二个地址换成该网卡 IP。
+**服务入口和管理端**　先核对监听 IP 和端口。向导会填入终端确认的值。没有域名时，两个主入口都可留空。面板会标出按监听端口生成的回环地址。远程访问时，回环地址要配合 SSH 转发使用。若服务只绑定某块网卡，请把转发命令的第二个地址换成该网卡 IP。
 
 图中反向代理和 CloseChat 在同一台机器，所以两个服务都监听本机。配置反向代理时，填写浏览器访问的 HTTPS 地址。聊天主入口和管理主入口使用不同的域名或端口，只填协议、主机名和必要的端口。比如管理面板打开的是 `https://admin.example.org/admin/`，这里填 `https://admin.example.org`，省去路径和末尾的斜杠。
 
@@ -239,36 +241,30 @@ launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/org.closechat.admin
 
 ### 重复安装、修复与升级
 
-同一安装目录只维护一个实例。操作前备份 `instance`、外置数据、媒体与数据库。程序可以重装，实例的密钥一旦丢失，重新生成也找不回原来的身份。
+**更新 CloseChat，重新执行[安装命令](#一键安装)即可。** 请先备份实例目录、数据库和外置媒体。原来用 `sudo bash` 安装的，更新时也用同样的方式。
 
-**使用 0.1.0 发行版的脚本**　归档摘要与安装记录相同时，重复执行会直接返回。要重装程序和生产依赖，先[取得原版脚本](#安装选项与镜像)，执行 `bash install.sh --repair` 或 `.\install.ps1 -Repair`。指定过安装目录的，传入原路径。升级使用新版脚本的 `--upgrade` 或 `-Upgrade`。
+- **有新版本**　核对版本和实例目录，按 `Y` 更新。只想修复当前版本时，选 `R`。直接回车保持原样。
+- **已是最新版**　按 `Y` 覆盖安装，重新安装程序和依赖，补齐缺失的启动命令。
 
-**使用本分支的安装器**　在原账号下再次执行[一键安装命令](#一键安装)。安装器会找到已登记的目录，按版本选择覆盖或升级。核对目录和版本，按 `Y` 继续，直接回车保持现状。
+更新和覆盖安装都会保留配置、端口、密钥和数据，无需再走首次配置。切换时会短暂停服，随后恢复原先运行的托管服务。也可以用 [`clct update`](CLI.md#版本检查与修复) 检查并更新，已是最新版时它会直接返回。
 
-- **覆盖安装**　重新准备同版程序、生产依赖和缺失的启动命令，保留原配置、密钥和数据。归档摘要一致时，确认前不重复下载。配置或密钥缺失时先从备份恢复。
-- **升级**　发现新版时直接显示当前版本和目标版本。已提供 [`clct update`](CLI.md#版本检查与修复) 的实例也可以从命令行更新。升级会检查配置和数据库结构。需要改表时，在新解压目录用 `./clct db plan --root=/实际路径/instance` 审阅，按当版说明迁移，复查后再试。
+保留了原安装包校验记录的托管实例才提供 `R`。原包已下架或校验不符时，修复会停止，当前版本保持不变。
 
-显式指定的归档仍会校验。旧安装缺少摘要记录时可能需要解包核对。版本号相同、构建不同时，请核对提交号和发布来源再确认覆盖。若同一构建的归档摘要冲突，安装器会停止。请先核对下载源与发行包。
+更新完成后，用 `clct status` 核对版本和访问地址，`clct health` 检查两项服务。若提示需要迁移数据库，请先按当版发行说明[核对结构变更](05-DATABASE-OPERATIONS.md)。若切换失败，安装器会尝试恢复原版本。手动回退前请先看[备份与恢复](#7-验收备份与恢复)，退回程序不会撤销数据库变更。
 
-独立安装（`--portable` 或 `-Portable`）重复安装同一构建时保留原状。需要修复时指定原目录和 `--repair` 或 `-Repair`。
-
-**托管服务**　确认修复或升级后，安装器先在独立目录准备程序并检查依赖。切换时先停管理、再停聊天，只恢复此前运行的服务。聊天服务就绪后再启动管理服务。命令校验或服务健康检查失败时，安装器尝试切回原程序并恢复服务。用 `clct status` 和 `clct health` 核对结果。便携安装和自行托管的进程需由原管理工具停启，安装器不会终止占用端口的其他进程。
-
-如果终端提示“准备失败，未切换版本”，原服务仍按原状态运行。先按提示检查依赖源、配置或数据库结构。诊断用的候选目录会保留在 `versions` 下。清理前先确认安装已结束，且 `active` 和 `previous` 都没有指向它。`instance` 保存的是正在使用的配置和密钥，请勿一并清理。
-
-手动退回时，先停服、确认数据兼容，再运行 `clct rollback --confirm`。该命令只切程序。结构或数据不兼容时按第 7 节恢复匹配备份。`clct service remove --confirm` 只停用和移除托管，无权代替数据清理。
+自行解压运行的实例请按[手动更新](#手动更新)操作。
 
 ## 安装选项与镜像
 
-如需传入参数，请从安装站点下载**固定版本**的脚本。先按[发行指南](RELEASING.md#分发与来源校验)核对来源和版本。以下以 v0.1.0 为例，在空目录中执行。
+如需传入参数，请从安装站点下载**固定版本**的脚本。先按[发行指南](RELEASING.md#分发与来源校验)核对来源和版本。以下以 v0.1.1 为例，请换成站点提供的版本，在空目录中执行。
 
 ```bash
-curl -fSLO https://kanadex.github.io/closechat/v0.1.0/install.sh
+curl -fSLO https://kanadex.github.io/closechat/v0.1.1/install.sh
 bash install.sh --dry-run
 ```
 
 ```powershell
-irm https://kanadex.github.io/closechat/v0.1.0/install.ps1 -OutFile install.ps1
+irm https://kanadex.github.io/closechat/v0.1.1/install.ps1 -OutFile install.ps1
 .\install.ps1 -DryRun
 ```
 
@@ -277,7 +273,7 @@ irm https://kanadex.github.io/closechat/v0.1.0/install.ps1 -OutFile install.ps1
 | 目的 | Bash | PowerShell |
 | --- | --- | --- |
 | 指定目录 | `--prefix /srv/closechat` | `-Prefix D:\Apps\CloseChat` |
-| 使用已下载的同版包 | `--archive ./closechat-0.1.0-linux.tar.gz` | `-Archive .\closechat-0.1.0-windows.zip` |
+| 使用已下载的同版包 | `--archive ./closechat-0.1.1-linux.tar.gz` | `-Archive .\closechat-0.1.1-windows.zip` |
 | 只下载并核对发行包 | `--download-only` | `-DownloadOnly` |
 | 切换 Node.js 下载源 | `--node-mirror https://get.example.org/node` | `-NodeMirror https://get.example.org/node` |
 | 切换归档源 | `--mirror https://get.example.org` | `-Mirror https://get.example.org` |
@@ -287,7 +283,7 @@ irm https://kanadex.github.io/closechat/v0.1.0/install.ps1 -OutFile install.ps1
 | 备份后修复同一构建 | `--repair` | `-Repair` |
 | 备份后安装新版本 | `--upgrade` | `-Upgrade` |
 
-默认目录为用户主目录下的 `.closechat`。安装先核对归档、准备新版本、安装冻结依赖、实际载入原生模块，最后登记 `bin` 和 `active`。安装器实际执行 `closechat` 和 `clct` 核对版本。两个命令完全等价。命令查找、手动部署与诊断见[运维命令行](CLI.md)。独立目录模式不改 PATH，使用安装目录下的 `bin/closechat setup` 打开管理面板。已下载的归档仍需要生产依赖或本机包缓存。
+默认目录为用户主目录下的 `.closechat`。`closechat` 和 `clct` 两个命令完全等价，详见[运维命令行](CLI.md)。独立目录模式不改 PATH，使用安装目录下的 `bin/closechat setup` 打开管理面板。已下载的归档仍需要生产依赖或本机包缓存。
 
 ### 空白主机
 
@@ -305,8 +301,8 @@ Windows 发行包只为 API、WebSocket 和共享包安装生产依赖。专用 
 
 | 网络环节 | 如何选择来源 |
 | --- | --- |
-| 安装脚本 | 从安装站点或可信镜像直接获取。固定版本使用站点下的 `/v0.1.0/` 目录。归档镜像参数只在脚本启动后生效 |
-| CloseChat 归档 | `--mirror` 或 `CLCT_MIRROR` 指定 HTTPS 根地址。镜像保留 `/v0.1.0/closechat-0.1.0-linux.tar.gz` 等相对路径 |
+| 安装脚本 | 从安装站点或可信镜像直接获取。固定版本使用站点下的版本目录。归档镜像参数只在脚本启动后生效 |
+| CloseChat 归档 | `--mirror` 或 `CLCT_MIRROR` 指定 HTTPS 根地址。镜像保留 `/v0.1.1/closechat-0.1.1-linux.tar.gz` 等相对路径 |
 | Node.js | `--node-mirror` 或 `CLCT_NODE_MIRROR` 指向与 `https://nodejs.org/dist` 布局相同的目录，包含版本子目录和各平台的压缩包 |
 | 生产依赖 | 归档中的 `.npmrc` 配置了 `https://registry.npmmirror.com/`。可用 `--registry` 为这次安装指定其他 HTTPS registry，不改用户或系统设置 |
 
@@ -318,9 +314,7 @@ Windows 发行包只为 API、WebSocket 和共享包安装生产依赖。专用 
 
 ## 手动部署与维护
 
-自 2026-12-20 起，运维脚本随归档交付（[`6047c9a`](https://github.com/kanadex/closechat/commit/6047c9a734059dc41496190e62ed254fb3d52da2)）。先核对解压目录中的命令和运行环境，包含 `deps:ensure` 的归档才能使用下文对应的依赖准备步骤。
-
-新装实例先确定数据库布局和服务身份。覆盖升级沿用原配置、密钥和持久化数据，不能通过修改 `CLOSECHAT_DB_LAYOUT` 迁移旧库。无法确认原库、密钥或备份时，先保留正在运行的版本。
+本节供自行管理发布目录和进程的部署使用。用一键安装的实例，直接按[修复与升级](#重复安装修复与升级)操作。
 
 以下以 Ubuntu 为例，使用已编译的 Linux 发布包，适用于首次安装、原地覆盖和切换版本。需要 Node.js 22.18 至 24、pnpm 10、MySQL 8、Redis 和提供 HTTPS 的反向代理。以下路径、域名与端口仅用于说明接线方式。请先确认你实际管理的服务目录、数据库、网络与备份位置。除特别注明外，命令在服务器的 Bash 中执行。
 
@@ -347,7 +341,7 @@ Windows 发行包只为 API、WebSocket 和共享包安装生产依赖。专用 
 
 以下步骤适用于包含 `deps:ensure` 的新归档。以部署账户操作，确保它能写入发布目录和自己的 pnpm 缓存。不要混用 `sudo pnpm` 与普通用户。若遇到 `EACCES`，先核对报错的完整路径、文件属主和运行账户，保留密钥的 0600 权限。
 
-首次部署解压 Linux 包到空目录。升级前备份现有发布目录、配置和密钥，优先在新目录解压完整包并接回原有配置与持久化路径。原地覆盖时先停止聊天和管理实例，暂停 MCS 自动重启，保留 `.env`、`.local/` 及其他业务数据。不要只覆盖 `dist`，还要更新清单、锁文件、隐藏文件和启动脚本。
+首次部署请把完整的 Linux 发行包解压到空目录。已有实例先看[手动更新](#手动更新)。
 
 ```bash
 cd /opt/closechat  # 替换为包含 package.json 和 pnpm-lock.yaml 的实际发布根目录
@@ -358,7 +352,14 @@ pnpm run env:init
 # 全新实例按下文准备空库、结构和密钥，启动前完成第 4 节的配置
 ```
 
-`env:init` 可在安装依赖前单独执行。新文件采用开发默认值，已有文件按[配置同步规则](CONFIGURATION-SCHEMA.md)补齐。升级无需重新生成密钥。若旧版本省略数据库名或使用存储服务商的隐式端点与区域，先填入原有目标。逐项核对媒体源站、外显地址和历史桶配置，见[媒体存储](../media/MEDIA-STORAGE-AND-CONFIGURATION.md)。部署完成后再启动两项服务。若升级失败，保持停服，恢复上一份完整发布目录及匹配的配置，确认数据库兼容后再启动。
+`env:init` 可在安装依赖前单独执行。新文件采用开发默认值，已有文件按[配置同步规则](CONFIGURATION-SCHEMA.md)补齐。
+
+### 手动更新
+
+1. 备份当前发布目录、实例配置、密钥、外置数据和数据库。停止两项服务，暂停进程管理器的自动重启。
+2. 将对应平台的完整发行包解压到新目录。沿用原来的 `.env`、`.local/`、媒体和插件目录，保留原库名和数据库布局。只替换 `dist` 会漏掉依赖清单和启动脚本。
+3. 在新目录执行上面的依赖和配置命令。按发行说明核对新增配置和数据库变更。沿用原密钥，无需重新生成。旧配置未显式指定数据库名、存储端点或区域时，请核对[原有存储目标](../media/MEDIA-STORAGE-AND-CONFIGURATION.md)。
+4. 启动聊天和管理服务，核对两个入口。失败时先停服，恢复完整的旧目录和匹配的配置，确认数据库兼容后再启动。
 
 ### 启动时怎样补装
 

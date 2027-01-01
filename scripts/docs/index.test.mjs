@@ -51,6 +51,24 @@ test('two outputs stay byte-identical across traversal order, CRLF and repeated 
   assert.deepEqual(buildIndex({ ...input, pages }).outdated, [markdown]);
 });
 
+test('a new release retains the last reviewed version and stage of each topic', () => {
+  const input = fixture();
+  input.version = '0.1.1';
+  input.pages.set(roadmap, page('路线图').replaceAll('S0', 'S1'));
+  input.pages.set(topic, page('接口').replaceAll('0.1.0', input.version).replaceAll('S0', 'S1'));
+  const { outputs } = buildIndex(input);
+  const index = JSON.parse(outputs.get(json));
+  assert.deepEqual([index.version, index.stage], ['0.1.1', 'S1']);
+  const baselines = new Map(index.documents.map(doc => [doc.path, [doc.version, doc.stage]]));
+  assert.deepEqual(baselines.get('docs/README.md'), ['0.1.0', 'S0']);
+  assert.deepEqual(baselines.get(roadmap), ['0.1.0', 'S1']);
+  assert.deepEqual(baselines.get(topic), ['0.1.1', 'S1']);
+  const contents = outputs.get(markdown);
+  assert.ok(contents.includes('[文档](README.md)（0.1.0，S0）'));
+  assert.ok(contents.includes('[路线图](architecture/04-ROADMAP-AND-STAGE-GATES.md)（0.1.0，S1）'));
+  assert.ok(contents.includes('[接口](architecture/PROTOCOL.md)　'));
+});
+
 test('both plugin guides and nested loader plans belong to the repository catalog', () => {
   const input = fixture();
   const paths = ['docs/plugin-development/README.md', 'docs/plugin-loader/README.md', 'docs/plugin-loader/plan/01-STATUS.md'];
