@@ -4,7 +4,19 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reserveInstallation } from '../../packages/api-server/src/operations/installation.ts';
-import { switchProgram, type ServiceRole } from '../../packages/api-server/src/operations/maintenance.ts';
+import { maintenanceAction, switchProgram, type ServiceRole } from '../../packages/api-server/src/operations/maintenance.ts';
+
+test('one installation command selects the operation without changing the portable repeat contract',()=>{
+  const installed={current:true,order:0,same:true,portable:false,repair:false,upgrade:false};
+  assert.equal(maintenanceAction({...installed,current:false,same:false}),'install');
+  assert.equal(maintenanceAction(installed),'repair');
+  assert.equal(maintenanceAction({...installed,upgrade:true}),'unchanged');
+  assert.equal(maintenanceAction({...installed,portable:true}),'unchanged');
+  assert.equal(maintenanceAction({...installed,portable:true,repair:true}),'repair');
+  assert.equal(maintenanceAction({...installed,same:false}),'replace');
+  assert.equal(maintenanceAction({...installed,same:false,order:1}),'upgrade');
+  assert.equal(maintenanceAction({...installed,same:false,order:-1}),'older');
+});
 
 test('an account cannot register a second installation under a different prefix',t=>{
   const home=mkdtempSync(join(tmpdir(),'closechat-home-'));

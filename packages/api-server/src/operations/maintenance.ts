@@ -1,5 +1,15 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+export function maintenanceAction({current,order,same,portable,repair,upgrade}:{
+  current:boolean;order:number;same:boolean;portable:boolean;repair:boolean;upgrade:boolean;
+}) {
+  if (!current) return 'install';
+  if (order<0) return 'older';
+  if (order>0) return 'upgrade';
+  if (!same) return 'replace';
+  return upgrade || portable && !repair?'unchanged':'repair';
+}
+
 export type ServiceRole = 'chat' | 'admin';
 export type ManagedService = {
   role:ServiceRole;

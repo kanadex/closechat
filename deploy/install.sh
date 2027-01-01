@@ -11,12 +11,14 @@ mirror="${CLCT_MIRROR:-@MIRROR@}"
 node_mirror="${CLCT_NODE_MIRROR:-@NODEMIRROR@}"
 if ((EUID==0)) && [[ -n "${SUDO_USER:-}" ]]; then HOME=~root; fi
 prefix="$HOME/.closechat"
+custom_prefix=0
 archive=''
 dry=0
 portable=0
 upgrade=0
 no_auto=0
 repair=0
+confirmed_slot=''
 download_only=0
 title='' green='' reset=''
 if [[ -t 2 && -z "${NO_COLOR:-}" && "${TERM:-}" != dumb ]]; then
@@ -34,7 +36,7 @@ while (($#)); do
       [[ $# -gt 1 && -n "$2" ]] || die "缺少参数 $1"
       case "$1" in
         --archive) archive="$2" ;;
-        --prefix) prefix="$2" ;;
+        --prefix) prefix="$2"; custom_prefix=1 ;;
         --mirror) mirror="$2" ;;
         --node-mirror) node_mirror="$2" ;;
         --registry) validate_url "$2"; export npm_config_registry="$2" ;;
@@ -69,6 +71,7 @@ esac
 [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die '请从安装站点获取对应版本的脚本。'
 [[ -z "$mirror" ]] || validate_url "$mirror"
 [[ -z "$node_mirror" ]] || validate_url "$node_mirror"
+if ((!portable && !custom_prefix)) && [[ -s "$prefix/managed-prefix" ]]; then prefix=$(<"$prefix/managed-prefix"); fi
 [[ "$prefix" = /* ]] || die '请指定安装目录的绝对路径。'
 file="closechat-$version-$os.tar.gz"
 url="v$version/$file"
@@ -81,10 +84,29 @@ if ((!dry && !download_only && !repair)) && [[ -z "$archive" && -f "$prefix/acti
   receipt="$current/.clct-archive-sha256"
   if [[ -f "$receipt" && "$(<"$receipt")" == "$expected" ]]; then
     [[ -f "$prefix/instance/.env" && -s "$prefix/instance/.local/secrets.env" && -s "$prefix/instance/.local/keys/server-rsa.pem" ]] || die '缺少实例配置或密钥，请从备份恢复。'
-    [[ -x "$prefix/bin/clct" && -x "$prefix/bin/closechat" && -x "$current/runtime/node" && -s "$current/packages/api-server/dist/cli.js" ]] || die '启动文件缺失，请用原版脚本的 --repair 修复。'
     success "已安装 CloseChat $version  $prefix"
-    printf '  当前归档已安装，保留配置和服务状态。查看实例请运行 closechat status。\n' >&2
-    exit 0
+    if ((!portable && !upgrade)) && [[ -t 2 ]]; then
+      if [[ ! -t 0 ]]; then exec </dev/tty; fi
+      printf '\n%s覆盖安装%s\n  保留配置、密钥和数据，重新下载程序并安装依赖。\n  切换时短暂停服，自动恢复此前运行的托管服务。\n\n' "$title" "$reset" >&2
+      while :; do
+        printf '  %s[Y]%s 已备份，继续覆盖安装    %s[N]%s 保持现状（默认）  ' "$title" "$reset" "$title" "$reset" >&2
+        read -r answer || exit 130
+        printf '\n' >&2
+        case "$answer" in
+          y|Y) repair=1; confirmed_slot="$slot"; break ;;
+          n|N|'') break ;;
+          *) printf '  输入 Y 继续，或按回车保持现状。\n' >&2 ;;
+        esac
+      done
+    fi
+    if ((!repair)); then
+      [[ -x "$prefix/bin/clct" && -x "$prefix/bin/closechat" && -x "$current/runtime/node" && -s "$current/packages/api-server/dist/cli.js" ]] || die '启动文件缺失，请重新运行安装脚本并选择覆盖安装，或使用 --repair。'
+      printf '  配置和服务保持不变。查看状态请运行\n  %q status\n' "$prefix/bin/closechat" >&2
+      if ((!portable)) && { ! command -v closechat >/dev/null || ! command -v clct >/dev/null; }; then
+        printf '  当前终端如需直接使用 closechat 和 clct，请运行\n  export PATH=%q:"$PATH"\n' "$prefix/bin" >&2
+      fi
+      exit 0
+    fi
   fi
 fi
 # Check only tools used by this mode. Global packages always require a separate decision.
@@ -256,5 +278,6 @@ options=(install "--prefix=$prefix")
 if ((portable)); then options+=(--portable); fi
 if ((upgrade)); then options+=(--upgrade); fi
 if ((repair)); then options+=(--repair); fi
-CLCT_ARCHIVE_SHA256="$expected" CLCT_MIRROR="$mirror" node "$work/app/packages/api-server/dist/cli.js" "${options[@]}"
+CLCT_ARCHIVE_SHA256="$expected" CLCT_MIRROR="$mirror" CLCT_REPAIR_SLOT="$confirmed_slot" \
+  node "$work/app/packages/api-server/dist/cli.js" "${options[@]}"
 )

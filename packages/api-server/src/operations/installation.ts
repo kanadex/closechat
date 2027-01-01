@@ -7,27 +7,28 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fork, spawnSync } from 'node:child_process';
 import { randomUUID, createHash, createPublicKey, verify } from 'node:crypto';
 import {
-  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync,
-  unlinkSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync,
+  rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createServer, isIP } from 'node:net';
 import { createInterface } from 'node:readline/promises';
 import { compareReleases, isReleaseVersion, type BuildInfo } from '../../../../scripts/build/revision.ts';
+import { installerCommand } from '../../../../scripts/build/installer-command.ts';
 import { renderEnvExample } from '../config-schema.ts';
 import { debuglog, parseEnv, stripVTControlCharacters, styleText } from 'node:util';
 import { heading } from '../log.ts';
 import { listenerOrigin, hostForUrl, describeAddresses, localAdapters, readListenerConfig, readOriginList } from '../listener.ts';
 import { registerServices, runningServices, serviceInstructions, prerequisites, localListeners, progress, setupResult, installationPage,
   prepareSystemd, serviceManager, setupScope } from './native-services.ts';
-import { switchProgram, type ServiceRole } from './maintenance.ts';
+import { maintenanceAction, switchProgram, type ServiceRole } from './maintenance.ts';
+import { aliases, commandPaths, executable, installHome, launcher, writeCommandPath } from './native-commands.ts';
 
+export { commandPaths, profilePath } from './native-commands.ts';
 export { serviceInstructions };
 const windows = process.platform === 'win32';
 const platform = windows ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
-// sudo can preserve the caller's HOME. Keep system launchers and PATH in the effective account.
-const installHome = () => serviceManager.system && process.env.SUDO_USER ? userInfo().homedir : homedir();
 const cli = 'packages/api-server/dist/cli.js';
 const log = (message:string) => console.error(message);
 
@@ -551,21 +552,6 @@ function checkNativeModules(node:string,target:string) {
   }
 }
 
-function launcher() {
-  if (windows) return [
-    '@echo off','setlocal DisableDelayedExpansion','set "base=%~dp0.."',
-    'set /p "slot="<"%base%\\active" || exit /b 1',
-    'set "CLOSECHAT_ROOT=%base%\\instance"',
-    '"%base%\\versions\\%slot%\\runtime\\node.exe" "%base%\\versions\\%slot%\\packages\\api-server\\dist\\cli.js" %*',
-    'exit /b %errorlevel%','',
-  ].join('\r\n');
-  return [
-    '#!/bin/sh','set -eu','base=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)',
-    'slot=$(cat "$base/active")','export CLOSECHAT_ROOT="$base/instance"',
-    'exec "$base/versions/$slot/runtime/node" "$base/versions/$slot/'+cli+'" "$@"','',
-  ].join('\n');
-}
-
 function setSlot(base:string,entry:'active'|'previous',slot:string) {
   const path=join(base,entry);
   const stage=path+'.'+randomUUID();
@@ -577,33 +563,6 @@ function activeSlot(base:string) {
   const slot = readFileSync(join(base,'active'),'utf8').trim();
   if (!/^[a-zA-Z0-9-]+$/.test(slot)) stop('安装登记无效，请核对 active 文件。');
   return slot;
-}
-
-const aliases = ['closechat','clct'] as const;
-const executable = (name:string)=>name+(windows?'.cmd':'');
-
-function sameCommand(found:string|undefined,file:string) {
-  if (!found) return false;
-  if (windows) return found.toLowerCase()===file.toLowerCase();
-  if (found===file) return true;
-  // The launcher uses cd -P. PATH can still name the same bin directory through /var.
-  // Resolve only directories: a linked launcher in another bin would use a different base.
-  try { return realpathSync(dirname(found))===realpathSync(dirname(file)); }
-  catch { return false; }
-}
-
-export function commandPaths(base:string) {
-  const bin=join(base,'bin');
-  const dirs=(process.env.PATH??'').split(delimiter).filter(dir=>isAbsolute(dir));
-  return aliases.map(name=>{
-    const file=join(bin,executable(name));
-    const names=windows ? ['.com','.exe','.bat','.cmd','.ps1'].map(ext=>name+ext) : [name];
-    const found=dirs.flatMap(dir=>names.map(item=>join(dir,item))).find(existsSync);
-    const same=sameCommand(found,file);
-    let intact=false;
-    try { intact=lstatSync(file).isFile() && readFileSync(file,'utf8')===launcher(); } catch { /* Unavailable launcher. */ }
-    return {name,file,found:found??null,intact,same};
-  });
 }
 
 // Native jobs and command names belong to the account. A custom prefix must
@@ -633,6 +592,21 @@ export function reserveInstallation(base:string,home:string,registered:string[])
   };
 }
 
+export function registerPath(base:string,remove=false) {
+  return writeCommandPath(base,remove,async()=>{
+    const input=question();
+    try {
+      panel('当前终端的命令路径',[
+        '当前 PATH 中没有可写的用户命令目录。',
+        '可用 sudo 将命令登记到 /usr/local/bin，各账号仍使用自己的实例。',
+        '跳过后可使用完整路径，或在当前终端载入 PATH。','',
+      ]);
+      const answer=await input.ask('  [Y] 登记命令    [N] 跳过（默认）','',value=>/^[yn]?$/i.test(value));
+      return /^y$/i.test(answer);
+    } finally { input.close(); }
+  });
+}
+
 function verifyCommands(base:string,build:BuildInfo) {
   for (const entry of commandPaths(base)) {
     if (!entry.intact) stop('请核对安装命令  '+entry.file);
@@ -644,56 +618,7 @@ function verifyCommands(base:string,build:BuildInfo) {
   }
 }
 
-export function profilePath(content:string,bin:string,remove:boolean) {
-  const value="export PATH='"+bin.replaceAll("'","'\\''")+"'"+':"$PATH"';
-  const block='# CloseChat PATH\n'+value+'\n# End CloseChat PATH\n';
-  if (remove) return content.replace(block,'');
-  if (content.split(/\r?\n/).includes(value)) return content;
-  return content+(content && !content.endsWith('\n')?'\n':'')+block;
-}
-
-export function registerPath(base:string,remove=false) {
-  const bin=join(base,'bin');
-  const marker=join(base,'path-registration.json');
-  const previous=existsSync(marker)?JSON.parse(readFileSync(marker,'utf8')):undefined;
-  if (remove && !previous) return '没有由安装器添加的 PATH 记录。';
-  if (windows) {
-    const result=spawnSync(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
-      ['-NoProfile','-NonInteractive','-Command',[
-        "$ErrorActionPreference='Stop'",
-        "$path=[Environment]::GetEnvironmentVariable('Path','User')",
-        "$items=@($path -split ';')",
-        remove ?
-          "$list=[Collections.Generic.List[string]]::new([string[]]$items); if ($list.Remove($env:CLCT_BIN)) { [Environment]::SetEnvironmentVariable('Path',($list -join ';'),'User') }" :
-          "if ($items -notcontains $env:CLCT_BIN) { [Environment]::SetEnvironmentVariable('Path',($env:CLCT_BIN+';'+$path),'User'); 'added' }",
-      ].join(';')],{encoding:'utf8',windowsHide:true,env:{...process.env,CLCT_BIN:bin}});
-    if (result.status!==0) stop('无法更新当前用户 PATH。命令位于 '+bin);
-    if (!remove && result.stdout.trim()==='added') writeFileSync(marker,'{}\n',{mode:0o600});
-  } else {
-    const profiles=['.zprofile','.bash_profile','.bash_login','.profile'];
-    const home=installHome();
-    const name=previous?.profile ?? (process.env.SHELL?.endsWith('/zsh')?'.zprofile':
-      profiles.slice(1).find(file=>existsSync(join(home,file)))??'.profile');
-    if (!profiles.includes(name)) stop('请核对终端登录文件。');
-    const profile=join(home,name);
-    if (existsSync(profile) && !lstatSync(profile).isFile()) stop('登录文件不是普通文件，命令位于 '+bin);
-    const content=existsSync(profile)?readFileSync(profile,'utf8'):'';
-    const changed=profilePath(content,bin,remove);
-    if (content!==changed) {
-      if (remove) writeFileSync(profile,changed);
-      else {
-        appendFileSync(profile,changed.slice(content.length),{mode:0o600});
-        writeFileSync(marker,JSON.stringify({profile:name})+'\n',{mode:0o600});
-      }
-    } else if (remove && content.includes(bin)) stop('登录文件中的 PATH 已改动，请先核对 '+profile);
-  }
-  if (remove) unlinkSync(marker);
-  return remove?'已移除当前用户的命令路径，重新登录后生效。':'重新登录后可使用 closechat 和 clct。命令目录  '+bin;
-}
-
-
-// A channel only reports available versions. An installer carries its own
-// pinned archive digest and never executes a URL supplied by the channel.
+// The channel supplies hashes, never executable URLs or command arguments.
 export function releaseNotice(data:string,current:string,publicKey?:string) {
   const {manifest,signature}=JSON.parse(data);
   if (publicKey!==undefined) {
@@ -710,7 +635,10 @@ export function releaseNotice(data:string,current:string,publicKey?:string) {
   if (artifact?.file!==file || !Number.isSafeInteger(artifact.bytes) || artifact.bytes<1 ||
       typeof artifact.sha256!=='string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) stop('请检查更新源上的平台归档信息。');
   const order=compareReleases(latest,current);
+  const installer=windows?'install.ps1':'install.sh';
+  const scriptDigest=manifest.scripts?.[installer];
   return {current,latest,platform,file,bytes:artifact.bytes as number,sha256:artifact.sha256 as string,
+    installer,scriptDigest:typeof scriptDigest==='string'?scriptDigest:undefined,
     verified:publicKey!==undefined,state:order>0?'newer':order===0?'current':'ahead'};
 }
 
@@ -759,6 +687,43 @@ export async function checkRelease(program:string,current:string,mirror?:string,
   }
 }
 
+// Archive mirrors can supply checked bytes, but never select the program to run.
+export async function update(program:string,root:string,build:BuildInfo) {
+  const base=requireNative(program,root);
+  const site=JSON.parse(readFileSync(join(program,'package.json'),'utf8')).clctInstallSite;
+  if (typeof site!=='string') stop('请使用安装站点的一键安装命令升级。');
+  progress('检查稳定版  '+site);
+  const release=await checkRelease(program,build.version,site);
+  const receipt=join(program,'.clct-archive-sha256');
+  if (release.state==='ahead') return log('当前版本 '+build.display+' 高于稳定版 '+release.latest+'。');
+  if (release.state==='current' && existsSync(receipt) && readFileSync(receipt,'utf8').trim()===release.sha256)
+    return log('已是最新版本  '+build.display);
+  if (!release.scriptDigest || !/^[a-f0-9]{64}$/.test(release.scriptDigest))
+    stop('版本清单缺少安装脚本摘要，请核对安装站点。');
+  const url=site+'/v'+release.latest+'/'+release.installer;
+  const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(30000)})
+    .catch(()=>stop('无法获取安装脚本  '+url));
+  if (!response.ok) stop('获取安装脚本失败  HTTP '+response.status+'  '+url);
+  const bytes=Buffer.from(await response.arrayBuffer());
+  if (createHash('sha256').update(bytes).digest('hex')!==release.scriptDigest)
+    stop('安装脚本校验失败，未更改当前实例。请核对安装站点。');
+  const temp=mkdtempSync(join(tmpdir(),'clct-update-'));
+  try {
+    const file=join(temp,release.installer);
+    writeFileSync(file,bytes,{mode:0o600,flag:'wx'});
+    const mirror=join(program,'.clct-mirror');
+    const env:NodeJS.ProcessEnv={...process.env};
+    delete env.CLOSECHAT_ROOT;
+    if (!env.CLCT_MIRROR && existsSync(mirror)) env.CLCT_MIRROR=readFileSync(mirror,'utf8').trim();
+    const portable=installationStartup(program,root)==='portable';
+    const child=installerCommand(temp,{Prefix:base,Upgrade:true,Portable:portable},env,release.scriptDigest);
+    const result=spawnSync(child.command,child.args,{cwd:temp,env:child.env,stdio:'inherit',windowsHide:true});
+    if (result.status!==0) stop('更新未完成，请核对上方的安装结果。',result.status??1);
+  } finally {
+    rmSync(temp,{recursive:true,force:true,maxRetries:3});
+  }
+}
+
 interface Install extends Omit<Setup,'root'> {
   probe:(root:string,service:ServiceRole)=>Promise<{live:boolean;pid:unknown}>;
   prefix:string|undefined;
@@ -790,7 +755,9 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
   if (current && (!oldBuild || !isReleaseVersion(oldBuild.version))) stop('无法识别已安装版本，请核对安装目录。');
   const order=oldBuild ? compareReleases(build.version,oldBuild.version) : 0;
   const same=!!oldBuild && oldBuild.display===build.display && oldBuild.commit===build.commit;
-  const action=repair?'repair':!current?'install':same?'unchanged':order>0?'upgrade':order<0?'older':'different';
+  const action=maintenanceAction({current,order,same,portable,repair,upgrade});
+  const confirmedSlot=process.env.CLCT_REPAIR_SLOT;
+  delete process.env.CLCT_REPAIR_SLOT;
   const plan = {...system,version:build.display,base,root,upgrade,repair,portable,action,installed:oldBuild?.display};
   const lines = ['CloseChat  '+build.display,platform+'  '+process.arch,system.runtime,'程序目录  '+base,'实例目录  '+root,
     ...(oldBuild?['原版本    '+oldBuild.display]:[]),
@@ -802,36 +769,51 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
   if (current) {
     verifyFiles(root);
     if (order<0) stop('已安装更高版本 '+oldBuild!.version+'。需要恢复旧程序时请核对备份后使用 rollback。');
-    if (repair && !same) stop('修复仅接受当前构建的发行包，请核对版本和提交。');
-    if (!order && !same) stop('版本号相同但构建来源不同，请核对发布记录。');
+    if (repair && order!==0) stop('覆盖安装需要相同版本的发行包。更新到新版请使用新版安装命令。');
     const digestFile=join(oldProgram!,'.clct-archive-sha256');
-    if (same && archiveDigest && existsSync(digestFile) && readFileSync(digestFile,'utf8').trim()!==archiveDigest)
+    const digest=existsSync(digestFile)?readFileSync(digestFile,'utf8').trim():undefined;
+    if (same && archiveDigest && digest && digest!==archiveDigest)
       stop('同一构建的归档摘要不同，请核对发布来源。');
-    if (same && !repair) {
+    if (confirmedSlot && (!repair || portable || !same || oldSlot!==confirmedSlot || !archiveDigest || digest!==archiveDigest))
+      stop('确认后安装状态已变化，未切换程序。');
+    if (action==='unchanged') {
       verifyCommands(base,build);
-      console.log(json?JSON.stringify(plan):'已安装 '+build.display+'，服务和配置保持不变。需要修复时请用同一安装脚本的修复选项。');
+      console.log(json?JSON.stringify(plan):'已安装 '+build.display+'，服务和配置保持不变。');
       return;
     }
-    if (!repair && !upgrade)
-      stop('当前 '+oldBuild!.version+'，目标 '+build.version+'。备份后用安装脚本的 --upgrade 或 -Upgrade 继续。');
+    if (action==='replace' && (!archiveDigest || portable))
+      stop('版本号相同但构建不同，请在原实例使用已校验的一键安装脚本核对并确认覆盖。');
     if (portable) await stopped(root);
   } else if (upgrade || repair || existsSync(root) || existsSync(join(base,'bin')) || existsSync(join(base,'versions'))) {
     stop('安装目录与操作不匹配。请核对原实例或选择空目录。');
   }
-  if (upgrade && (!process.stdin.isTTY || !process.stderr.isTTY || json)) stop('升级需要在终端确认。',2);
-  if (!portable || upgrade) {
-    log(lines.join('\n'));
+  if (action==='upgrade' && (!process.stdin.isTTY || !process.stderr.isTTY || json)) stop('升级需要在终端确认。',2);
+  if ((!portable || action==='upgrade') && !confirmedSlot) {
     const input=question();
     try {
-      if (current && !portable) log('准备完成后短暂停服，切换版本并恢复原先运行的托管服务。');
-      if (!current) {
+      if (oldBuild) {
+        const title=action==='upgrade'?'升级':'覆盖安装';
+        panel('CloseChat  '+title,[
+          '当前版本    '+oldBuild.display,'目标版本    '+build.display,'实例目录    '+root,'',
+          ...(action==='replace'?['同一版本的构建已变更，请核对上方提交号和发布来源。']:[]),
+          '保留配置、密钥和数据，重新安装程序和依赖。',
+          ...(!portable?['切换时短暂停服，自动恢复此前运行的托管服务。']:[]),'',
+        ]);
+        const key=(letter:string)=>styleText('cyan','['+letter+']',{stream:process.stderr});
+        const answer=await input.ask('  '+key('Y')+' 已备份，继续'+title+'    '+key('N')+' 保持现状（默认）','',
+          value=>/^[yn]?$/i.test(value),'  输入 Y 继续，或按回车保持现状。');
+        if (!/^y$/i.test(answer)) {
+          log('  配置和服务保持不变。命令位置  '+join(base,'bin',executable('clct')));
+          return;
+        }
+      } else {
+        log(lines.join('\n'));
         log('数据库同步后通过'+manager+'自动启动聊天和管理服务。');
         if (serviceManager.system) log('两项服务将以 root 身份运行，随系统启动。');
         else if (platform==='linux') log('为当前账号启用 linger，退出 SSH 后用户服务继续运行。');
+        const answer=await input.ask('继续安装并登记当前用户 PATH？y/n','y',value=>/^[yn]$/i.test(value));
+        if (!/^y$/i.test(answer)) stop('已取消。',130);
       }
-      const prompt=repair?'已备份，修复当前版本？y/n':upgrade?'已备份，继续升级？y/n':'继续安装并登记当前用户 PATH？y/n';
-      const answer=await input.ask(prompt,current?'n':'y',answer=>/^[yn]$/i.test(answer));
-      if (!/^[yY]$/.test(answer.trim() || (current?'n':'y'))) stop('已取消。',130);
     } finally { input.close(); }
   }
   mkdirSync(base,{recursive:true,mode:0o700});
@@ -901,7 +883,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     else if (oldMirror && existsSync(oldMirror)) copyFileSync(oldMirror,join(target,'.clct-mirror'));
     report(current?'检查原实例配置与密钥':'生成实例配置与密钥');
     if (!current) run([cli,'init']);
-    else if (upgrade) {
+    else if (action==='upgrade' || action==='replace') {
       run([cli,'config','validate']);
       run([cli,'db','check']);
     }
@@ -912,7 +894,11 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     for (const name of aliases) {
       const file=join(bin,executable(name));
       if (!existsSync(file)) writeFileSync(file,launcher(),{mode:0o755,flag:'wx'});
-      else if (readFileSync(file,'utf8')!==launcher()) stop('命令文件有本地改动，请先核对 '+file);
+      else {
+        const stat=lstatSync(file);
+        if (!stat.isFile() || readFileSync(file,'utf8')!==launcher()) stop('命令文件有本地改动，请先核对 '+file);
+        if (!windows && !(stat.mode & 0o100)) chmodSync(file,stat.mode | 0o100);
+      }
     }
     let serviceState=!current && !portable?'同步后自动启动':'未变更';
     if (oldSlot) {
@@ -939,7 +925,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
         process.off('SIGINT',cancel);
         process.off('SIGTERM',cancel);
       }
-      if (upgrade) setSlot(base,'previous',oldSlot);
+      if (action==='upgrade' || action==='replace') setSlot(base,'previous',oldSlot);
       if (services.length) serviceState=services.map(job=>job.role).join('、')+' 已恢复';
     } else {
       renameSync(instance,root);
@@ -948,7 +934,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
       setSlot(base,'active',slot);
       verifyCommands(base,build);
     }
-    if (!portable && (!current || repair && existsSync(join(base,'path-registration.json')))) log(registerPath(base));
+    if (!portable && (!current || existsSync(join(base,'path-registration.json')))) log(await registerPath(base));
     const handoff=portable && !current && process.env.CLCT_SETUP_HANDOFF==='1';
     if (json) console.log(JSON.stringify(plan));
     else if (handoff) report('已安装 '+build.display,'ok');

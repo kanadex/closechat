@@ -38,6 +38,10 @@ foreach ($endpoint in @($Mirror, $NodeMirror, $Registry)) {
     throw '请使用 HTTPS 源地址，不附带账号或查询参数。'
   }
 }
+$record = Join-Path $HOME '.closechat\managed-prefix'
+if (!$Portable -and !$PSBoundParameters.ContainsKey('Prefix') -and [IO.File]::Exists($record)) {
+  $Prefix = [IO.File]::ReadAllText($record).TrimEnd("`r","`n")
+}
 if ($Prefix -notmatch '^[A-Za-z]:[\\/]') { throw '请指定安装目录的绝对路径。' }
 $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 $arch = switch ($machine) {
@@ -53,6 +57,11 @@ if ($Repair -and $Upgrade) { throw '请单独选择 -Upgrade 或 -Repair。' }
 if (!$DryRun -and !$DownloadOnly -and (Test-Path -LiteralPath (Join-Path $Prefix 'install.lock'))) {
   throw '安装目录已锁定，请核对上一次安装。'
 }
+function Enable-SessionCommands {
+  $bin = Join-Path $Prefix 'bin'
+  if (!$Portable -and ($env:PATH -split ';') -notcontains $bin) { $env:PATH = "$bin;$env:PATH" }
+}
+$confirmedSlot = ''
 $active = Join-Path $Prefix 'active'
 if (!$DryRun -and !$DownloadOnly -and !$Repair -and !$Archive -and [IO.File]::Exists($active)) {
   $slot = [IO.File]::ReadAllText($active).Trim()
@@ -63,12 +72,28 @@ if (!$DryRun -and !$DownloadOnly -and !$Repair -and !$Archive -and [IO.File]::Ex
     foreach ($file in '.env','.local\secrets.env','.local\keys\server-rsa.pem') {
       if (![IO.File]::Exists((Join-Path $Prefix "instance\$file"))) { throw '缺少实例配置或密钥，请从备份恢复。' }
     }
-    foreach ($file in 'bin\clct.cmd','bin\closechat.cmd',"versions\$slot\runtime\node.exe","versions\$slot\packages\api-server\dist\cli.js") {
-      if (![IO.File]::Exists((Join-Path $Prefix $file))) { throw '启动文件缺失，请用原版脚本的 -Repair 修复。' }
-    }
     Write-InstallStep "已安装 CloseChat $version  $Prefix" 32
-    Write-InstallLine '  当前归档已安装，保留配置和服务状态。查看实例请运行 closechat status。'
-    return
+    if (!$Portable -and !$Upgrade -and ![Console]::IsInputRedirected -and ![Console]::IsErrorRedirected) {
+      Write-InstallLine "`n覆盖安装" 36
+      Write-InstallLine '  保留配置、密钥和数据，重新下载程序并安装依赖。'
+      Write-InstallLine '  切换时短暂停服，自动恢复此前运行的托管服务。'
+      do {
+        $answer = (Read-Host "`n  [Y] 已备份，继续覆盖安装    [N] 保持现状（默认）").Trim()
+        if ($answer -notmatch '^[yn]?$') { Write-InstallLine '  输入 Y 继续，或按回车保持现状。' }
+      } until ($answer -match '^[yn]?$')
+      if ($answer -eq 'y') {
+        $Repair = $true
+        $confirmedSlot = $slot
+      }
+    }
+    if (!$Repair) {
+      foreach ($file in 'bin\clct.cmd','bin\closechat.cmd',"versions\$slot\runtime\node.exe","versions\$slot\packages\api-server\dist\cli.js") {
+        if (![IO.File]::Exists((Join-Path $Prefix $file))) { throw '启动文件缺失，请重新运行安装脚本并选择覆盖安装，或使用 -Repair。' }
+      }
+      Enable-SessionCommands
+      Write-InstallLine "  配置和服务保持不变。查看状态请运行`n  & '$($Prefix.Replace("'","''"))\bin\closechat.cmd' status"
+      return
+    }
   }
 }
 function Test-InstallHost {
@@ -196,6 +221,7 @@ $work = Join-Path $parent ('clct-' + [Guid]::NewGuid().ToString('N'))
 $oldPath = $env:PATH
 $oldRegistry = $env:npm_config_registry
 $oldDigest = $env:CLCT_ARCHIVE_SHA256
+$oldSlot = $env:CLCT_REPAIR_SLOT
 $oldMirror = $env:CLCT_MIRROR
 [void](New-Item -ItemType Directory -Path $work)
 try {
@@ -242,11 +268,13 @@ try {
   if ($Upgrade) { $options += '--upgrade' }
   if ($Repair) { $options += '--repair' }
   $env:CLCT_ARCHIVE_SHA256 = $expected
+  $env:CLCT_REPAIR_SLOT = $confirmedSlot
   $env:CLCT_MIRROR = $Mirror
   & node.exe "$app\packages\api-server\dist\cli.js" @options
   if ($LASTEXITCODE -ne 0) { throw "CloseChat exited with code $LASTEXITCODE" }
 } finally {
   $env:CLCT_ARCHIVE_SHA256 = $oldDigest
+  $env:CLCT_REPAIR_SLOT = $oldSlot
   $env:CLCT_MIRROR = $oldMirror
   $env:PATH = $oldPath
   $env:npm_config_registry = $oldRegistry
@@ -256,3 +284,4 @@ try {
     catch { Write-InstallLine "临时目录清理失败，请检查 $work" }
   }
 }
+Enable-SessionCommands

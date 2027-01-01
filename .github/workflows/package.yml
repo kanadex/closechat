@@ -37,6 +37,8 @@ jobs:
       - name: 检查安装站点、管道入口和平台脚本
         run: node --test --test-timeout=60000 --test-name-pattern="installation host|Windows web entry" tests/s1/installation.test.ts
       - run: pnpm run package -- --platform ${{ matrix.platform }}
+        env:
+          CLCT_INSTALL_BASE: ${{ vars.CLCT_INSTALL_BASE }}
       - name: 独立解压验证运维命令、首次启动和覆盖升级
         env:
           npm_config_registry: https://registry.npmjs.org/

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFile, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { randomBytes, generateKeyPairSync } from 'node:crypto';
+import { createHash, randomBytes, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -22,7 +22,7 @@ import { repositoryRoot } from '../../packages/api-server/src/local-paths.ts';
 import { renderEnvExample } from '../../packages/api-server/src/config-schema.ts';
 import { entryLines, localDeadline } from '../../packages/api-server/src/log.ts';
 import { compareReleases } from '../../scripts/build/revision.ts';
-import { checkRelease, conflictLines, releaseNotice, profilePath, debugRoot, selectDebugInstance, selectListeners, promptListeners, suggestPorts, installationStartup } from '../../packages/api-server/src/operations/installation.ts';
+import { checkRelease, conflictLines, releaseNotice, profilePath, debugRoot, selectDebugInstance, selectListeners, promptListeners, suggestPorts, installationStartup, update } from '../../packages/api-server/src/operations/installation.ts';
 import { validateTrial } from './instance.mjs';
 import { progressLine } from '../../deploy/transfer.mjs';
 import { acquireFixtureLock, fixtureTargets } from '../../scripts/test-local.mjs';
@@ -410,11 +410,13 @@ test('the installation host serves the checked release bytes and the stable entr
   assert.equal(readFileSync(join(cwd,'SHA256SUMS'),'utf8'),entries.join('\n')+'\n');
   assert.ok(!existsSync(join(cwd,'install.ps1')));
   const stable=!manifest.version.includes('-');
+  const channel=JSON.parse(readFileSync(join(tagged,stable?'stable.json':'prerelease.json'),'utf8'));
   assert.equal(existsSync(join(root,'channel','stable.json')),stable);
   if (stable) assert.equal(checksum(join(root,'channel','stable.json')),checksum(join(tagged,'stable.json')));
   for (const ext of ['sh','ps1']) {
     const name='install.'+ext;
     const source=join(tagged,name);
+    assert.equal(channel.manifest.scripts[name],checksum(source));
     const script=readFileSync(source,'utf8');
     assert.ok(script.includes(base) && script.includes(node));
     assert.equal(existsSync(join(root,name)),stable);
@@ -949,6 +951,38 @@ test('Shell 登录文件可重复登记，同名手工路径不被删除',()=>{
   assert.equal(profilePath(manual,bin,false),manual);
 });
 
+test('both commands resolve from the original shell outside the installation directory', {
+  skip:process.platform==='win32' || process.getuid?.()===0,
+},t=>{
+  const {cwd,env}=fixture(t);
+  const bin=join(cwd,'.local','bin');
+  const base=join(cwd,"Close Chat's");
+  mkdirSync(bin,{recursive:true});
+  mkdirSync(join(base,'bin'),{recursive:true});
+  for (const name of ['clct','closechat']) {
+    writeFileSync(join(base,'bin',name),'#!/bin/sh\nprintf "%s\\n" "$0" "$1"\n',{mode:0o755});
+  }
+  const setup=[
+    "import {reserveInstallation,registerPath} from './packages/api-server/src/operations/installation.ts';",
+    "const base=process.env.TEST_PREFIX;",
+    "reserveInstallation(base,process.env.HOME,[]); await registerPath(base);",
+  ].join('\n');
+  const run=()=>spawnSync('/bin/bash',['--noprofile','--norc','-c',[
+    'set -eu','before=$PATH','"$NODE" --input-type=module -e "$REGISTER"',
+    'test "$before" = "$PATH"','cd /','closechat status','clct "one argument"',
+  ].join('\n')],{cwd:repositoryRoot,encoding:'utf8',env:{...env,HOME:cwd,SHELL:'/bin/bash',PATH:bin+':/usr/bin:/bin',
+    TEST_PREFIX:base,NODE:process.execPath,REGISTER:setup}});
+  const result=run();
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stdout,[join(base,'bin/closechat'),'status',join(base,'bin/clct'),'one argument',''].join('\n'));
+  const profile=readFileSync(join(cwd,'.profile'),'utf8');
+  writeFileSync(join(bin,'clct'),'#!/bin/sh\necho local\n');
+  const repeat=run();
+  assert.equal(repeat.status,0,repeat.stderr);
+  assert.match(repeat.stdout,/local\n$/);
+  assert.equal(readFileSync(join(cwd,'.profile'),'utf8'),profile);
+});
+
 test('进度条在窄终端保留最高优先级的进度，不换行，不用虚构速度或 ETA',()=>{
   const total=1024**2*10;
   for (const columns of [20,35,60,80,140]) {
@@ -1023,4 +1057,50 @@ test('稳定版检查只使用显式 HTTPS 源，验签覆盖版本与平台内�
   run(['version','--check','--mirror','https://user:pwd@example.org'],4);
   run(['install','--upgrade','--repair','--dry-run'],4);
   assert.match(run(['help','install']).stdout,/--repair/);
+  run(['update','--json'],2);
+});
+
+test('update only uses the packaged script origin and refuses a changed installer before launch',async t=>{
+  const {cwd}=fixture(t);
+  const root=join(cwd,'instance');
+  const program=join(cwd,'versions','slot');
+  const site='https://get.example.org/chat';
+  mkdirSync(program,{recursive:true});
+  writeFileSync(join(cwd,'active'),'slot\n');
+  writeFileSync(join(program,'.clct-native'),'fixture\nmanaged\n');
+  writeFileSync(join(program,'package.json'),JSON.stringify({clctInstallSite:site}));
+  writeFileSync(join(program,'.clct-mirror'),'https://mirror.example.org');
+  const os=process.platform==='win32'?'windows':process.platform==='darwin'?'macos':'linux';
+  const installer=os==='windows'?'install.ps1':'install.sh';
+  const sha256='a'.repeat(64);
+  const file='closechat-1.0.0-'+os+(os==='windows'?'.zip':'.tar.gz');
+  const manifest={channel:'stable',version:'1.0.0',scripts:{[installer]:sha256},artifacts:{[os]:{file,sha256,bytes:5}}};
+  const requests:string[]=[];
+  let script='wrong';
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    assert.equal(init.redirect,'error');
+    requests.push(url);
+    return new Response(url.endsWith('.json')?JSON.stringify({manifest}):script);
+  });
+  const build={version:'0.1.0',codename:'',display:'0.1.0',commit:'',ref:'',release:''};
+  await assert.rejects(update(program,root,build),/安装脚本校验失败/);
+  assert.deepEqual(requests,[site+'/channel/stable.json',site+'/v1.0.0/'+installer]);
+  assert.equal(readFileSync(join(cwd,'active'),'utf8'),'slot\n');
+  writeFileSync(join(program,'.clct-archive-sha256'),sha256+'\n');
+  await update(program,root,{...build,version:'1.0.0'});
+  assert.equal(requests.length,3);
+  script=os==='windows'?[
+    'param([string]$Prefix,[switch]$Upgrade,[switch]$Portable)',
+    'if (!$Upgrade -or $Portable -or $env:CLOSECHAT_ROOT) { throw "wrong target" }',
+    '[IO.File]::WriteAllText((Join-Path $Prefix "invoked"), (Get-Location).Path)',
+  ].join('\r\n'):[
+    '#!/bin/bash','set -eu',
+    '[[ "$1" == --prefix && "$3" == --upgrade && $# == 3 && -z "${CLOSECHAT_ROOT:-}" ]]',
+    'pwd > "$2/invoked"',
+  ].join('\n');
+  manifest.scripts[installer]=createHash('sha256').update(script).digest('hex');
+  await update(program,root,build);
+  const work=readFileSync(join(cwd,'invoked'),'utf8').trim();
+  assert.match(work,/clct-update-/);
+  assert.equal(existsSync(work),false);
 });

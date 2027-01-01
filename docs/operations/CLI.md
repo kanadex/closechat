@@ -30,7 +30,20 @@ summary: "从试装进入运维终端，核对实例、服务与插件，处理�
 ssh operator@host.example.org
 ```
 
-一键安装会为当前账号登记命令路径。该账号登录后，在任意目录运行 `clct` 查看命令，或用 `clct status` 核对当前实例。原来的 SSH 窗口还没有载入命令路径，重新登录或用安装结果中打印的完整路径即可。独立安装和手动解压的入口见[选择实例](#选择实例)。在 Linux 上用其他账号管理服务，见[Linux 用户服务](07-UBUNTU-DEPLOYMENT.md#linux-用户服务)。
+一键安装会为当前账号登记命令路径。在任意目录运行 `clct` 查看命令，或用 `clct status` 核对当前实例。`closechat` 和 `clct` 完全等价。通过 `sudo bash` 安装的系统实例，在普通账号下用 `sudo clct status` 查看。
+
+如果原来的 SSH 窗口提示 `command not found`，可以在这个窗口载入命令路径。下面以默认目录为例，自选目录请换成安装结果中的路径。
+
+```bash
+export PATH="$HOME/.closechat/bin:$PATH"
+clct path status
+```
+
+`clct path status` 输出的两行都应标明“当前实例”。0.1.0 的安装器只登记登录路径，因此已经打开的 SSH 窗口可能找不到命令。
+
+本分支的安装器会优先使用当前 PATH 中的 `~/.local/bin` 或 `~/bin`。如果只能写入 `/usr/local/bin` 且需要 `sudo`，安装器会先征求同意。共享命令按调用账号选择实例，已有同名文件会保留。跳过授权不影响服务，当前窗口仍可使用上面的 `export` 命令。Windows 一键安装会同时更新当前 PowerShell 窗口的 PATH。
+
+独立安装和手动解压的入口见[选择实例](#选择实例)。在 Linux 上用其他账号管理服务，见[Linux 用户服务](07-UBUNTU-DEPLOYMENT.md#linux-用户服务)。
 
 使用这些命令无需转发端口。若要在自己电脑的浏览器中[打开服务器上的管理面板](07-UBUNTU-DEPLOYMENT.md#打开管理面板)填写安装配置，另开一个终端建立 SSH 隧道。
 
@@ -38,7 +51,7 @@ ssh operator@host.example.org
 
 | 当前环境 | 从哪里执行 | 使用哪份程序 |
 | --- | --- | --- |
-| 已在当前账号安装 | 新登录终端的任意目录，执行 `closechat help` | 安装目录的 `bin` 读取 `active`，定位当前版本和同目录下的 `instance` |
+| 已在当前账号安装 | 在任意目录执行 `closechat help` | 安装目录的 `bin` 读取 `active`，定位当前版本和同目录下的 `instance` |
 | 仅解压归档 | 解压目录内执行 `./closechat help` 或 `.\closechat.cmd help` | 当前目录中的预编译程序。使用该包要求的 Node.js |
 | 独立安装 | 安装目录内执行 `./bin/closechat help` 或 `.\bin\closechat.cmd help` | 该目录的运行时、版本与实例。不会自动登记到 PATH |
 | 最近一次试装 | 源码根目录执行 `pnpm cli` | 进入试装终端。源码试装读 TypeScript，归档试装调用安装好的版本 |
@@ -187,9 +200,10 @@ pnpm -s run install:live --wizard
 | `closechat doctor` | 离线检查实例、配置、磁盘、密钥、生产依赖及本机监听。数据库结构另用 db check | 是 |
 | `closechat install --repair` | 在同一构建的可信解压目录执行，修复程序、依赖与缺失的启动器，恢复原先运行的托管服务 | 显式修复 |
 | `closechat version --check [--mirror <地址>] [--key <公钥路径>]` | 从指定镜像查询稳定版，可要求验签 | 是 |
+| `closechat update`（本分支） | 检查稳定版，核对目标版本和实例后确认更新 | 更新前确认 |
 | `closechat install --upgrade` | 先备份。新版本在独立目录检查依赖和结构，通过后才暂停托管服务并切换 | 显式升级 |
 | `closechat version` / `closechat help` | 版本与用法 | 是 |
-| `closechat install [--prefix <绝对路径>] [--portable]` | 安装解压的当前平台制品。独立模式需明确目录 | 同版本复用 |
+| `closechat install [--prefix <绝对路径>] [--portable]` | 安装解压的当前平台制品。独立模式需明确目录 | 托管实例确认后覆盖或升级，独立模式同版复用 |
 | `closechat setup [--listen]`、`closechat guide` | 首次配置及依赖指引。`setup --stop` 关闭临时页，`setup --finish` 在正式实例保存后引导结构审阅与服务注册 | 保存一次 |
 | `closechat status`、`closechat health`、`closechat service status` | 核对两个进程、端口、角色和入口。health 要求两项均就绪 | 是 |
 | `closechat config show`、`closechat config validate` | 脱敏查看、离线校验 | 是 |
@@ -212,6 +226,10 @@ pnpm -s run install:live --wizard
 
 ### 版本检查与修复
 
+**0.1.0 发行版**请使用[安装脚本升级](07-UBUNTU-DEPLOYMENT.md#重复安装修复与升级)。本分支新增的 `clct update` 将检查和升级合并为一次操作。已是最新版本时直接返回。发现新版时，核对当前版本、目标版本和实例目录，备份后按 `Y` 继续。直接回车保留原版本。
+
+更新命令从发行包指定的安装站点取得稳定版清单和对应版本的安装脚本，校验脚本摘要后沿用原安装流程。归档仍可从镜像下载。若脚本校验失败，当前实例保持不变。请检查站点的版本目录与清单是否已同步。
+
 正常运行 `closechat version` 只读本机版本。运行 `closechat version --check` 会查询稳定版，依次使用 `--mirror`、`CLCT_MIRROR` 和安装时登记的镜像根地址。未指定来源时会提示补充，不会请求 GitHub。以下域名和公钥路径需要替换。
 
 ```bash
@@ -224,7 +242,7 @@ closechat version --check --mirror https://get.example.org --key /etc/closechat/
 
 - 未保存首次配置时，`closechat setup` 按所选监听范围打开管理面板并签发配置密钥。有效期 92 天，重新签发、主动关闭或保存后失效。过期无需重装。主机重启后重新运行该命令即可。
 - 一键安装在面板同步并保存后自动注册两项服务。若只保存了配置，运行 `closechat setup --finish`，审阅结构计划，备份并确认，再选择是否注册服务。根初始化令牌由正式管理进程单独签发，未初始化时可在交互终端运行 `closechat admin token`。详见[管理员首次登录](06-ADMIN-CONSOLE.md)。
-- 两个命令都找不到时，先重新登录终端，再从安装目录调用 `./bin/closechat path status` 或 `.\bin\closechat.cmd path status`。这会列出两个命令的预期位置与当前 PATH 中找到的文件。Windows 还可以用 `Get-Command clct,closechat -All` 排查同名函数。使用绝对路径可以避免操作其他实例。
+- 两个命令都找不到时，在安装目录调用 `./bin/closechat path status` 或 `.\bin\closechat.cmd path status`。这会列出两个命令的预期位置与当前 PATH 中找到的文件。Windows 还可以用 `Get-Command clct,closechat -All` 排查同名函数。使用绝对路径可以避免操作其他实例。
 - 用户路径由安装器登记。Windows 使用当前用户 PATH，macOS 的 zsh 使用 `.zprofile`，Bash 使用登录配置文件。登记失败或需撤销时，用安装目录的命令执行 `path add --confirm` 或 `path remove --confirm`。移除路径不会停服，不会删除实例。服务按绝对路径启动。
 - `service status` 显示平台命令和健康响应。启停、重启和开机策略见[原生服务](07-UBUNTU-DEPLOYMENT.md)。`rollback` 只切换程序，结构与数据不兼容时按[恢复流程](RELEASING.md#恢复)处理。
 

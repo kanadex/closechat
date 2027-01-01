@@ -16,13 +16,14 @@ import { repositoryRoot as program, resolveInstanceRoot, defaultSigningKey } fro
 import { EnvironmentCommand, EnvironmentError } from '../env-command.ts';
 import { entryLines, heading, localDeadline } from '../log.ts';
 import { prerequisites } from './native-services.ts';
-import { checkRelease, commandPaths, registerPath, requireNative, debugRoot, rehearse, configure, finishSetup, stopSetup, guide, install, serviceInstructions, installationStartup } from './installation.ts';
+import { checkRelease, commandPaths, registerPath, requireNative, debugRoot, rehearse, configure, finishSetup, stopSetup, guide, install, update, serviceInstructions, installationStartup } from './installation.ts';
 import { change, changeService, fail, probe, script, settings } from './instance.ts';
 
 const commands = {
   'version': '显示版本，--check 查询指定镜像的稳定版',
   'help': '列出可用命令',
   'install': '从解压包安装到当前用户目录，支持 --dry-run',
+  'update': '检查稳定版，确认后更新当前实例并恢复托管服务',
   'init': '生成配置并补齐密钥，支持 --dry-run',
   'setup': '在管理面板完成首次配置，--listen 调整监听，--dry-run 预览',
   'guide': '查看 MySQL 和 Redis 安装方法',
@@ -230,7 +231,7 @@ function help(debug:boolean) {
   }
   const groups:Record<string,string>={
     '常用命令':'version help status health doctor guide',
-    '安装与更新':'install init setup rollback path deps',
+    '安装与更新':'install update init setup rollback path deps',
     '配置与维护':'config env secrets db admin audit plugin',
     '服务管理':'run service',
     '开发文档':'docs',
@@ -343,6 +344,11 @@ async function main() {
     console.error(await change(root,command,()=>registerPath(base,command==='path remove')));
     return;
   }
+  if (command === 'update') {
+    end();
+    terminal();
+    return update(program,root,build);
+  }
   if (command === 'version') {
     if (!flag('--check')) { end(); return output(build,[build.display]); }
     const mirror=take('--mirror');
@@ -351,7 +357,7 @@ async function main() {
     const release=await checkRelease(program,build.version,mirror,key);
     return output(release,['更新源  '+release.source,'当前    '+build.display,'稳定版  '+release.latest,
       release.verified?'发布清单验签通过':'仅检查 HTTPS 来源，未指定发布公钥。',
-      release.state==='newer'?'有新版本。请核对发行说明，备份后使用新版安装脚本升级。安装器会自动恢复原先运行的托管服务。':
+      release.state==='newer'?'有新版本。核对发行说明并备份后，运行 clct update 或新版安装脚本。':
         release.state==='ahead'?'当前版本高于稳定版。':'当前版本与稳定版一致。']);
   }
   if (command === 'guide') { end(); const lines=guide(); return output({lines},lines); }

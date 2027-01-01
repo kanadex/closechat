@@ -83,7 +83,7 @@ summary: "核对版本、代号、发行说明、归档校验与恢复流程。"
 
 | 仓库变量 | 示例值 | 用途 |
 | --- | --- | --- |
-| `CLCT_INSTALL_BASE` | `https://get.example.org` | 安装站点的 HTTPS 根地址，可以带路径。安装包从这里下载，安装后查版本也用这个地址 |
+| `CLCT_INSTALL_BASE` | `https://get.example.org` | 安装站点的 HTTPS 根地址，可以带路径。打包时写入发行包，供更新命令获取稳定版清单和安装脚本。打包与生成站点时使用同一地址 |
 | `CLCT_NODE_MIRROR` | `https://get.example.org/node` | 可选。镜像需提供对应 Node.js 版本和平台的原始压缩包，保留官方目录结构。只托管 CloseChat 时留空 |
 
 从 **Actions → release → 本次运行 → Artifacts** 下载 `install-site-v<版本>` 并解压。在受信的 HTTPS 对象存储或静态站点上，按下面的顺序上传**目录里的内容**，不要再套一层压缩包名。
@@ -108,7 +108,7 @@ irm https://get.example.org/install.ps1 | iex
 
 ### 上线核验
 
-1. 从目标网络打开 `/channel/stable.json`，确认版本、三份文件的名称、大小和摘要与正式版一致。取回两个根入口，逐字节比对发行任务中的站点副本。脚本地址返回 HTML 登录页或错误页时不要执行。
+1. 从目标网络打开 `/channel/stable.json`，确认版本、三份文件的名称、大小和摘要与正式版一致。核对 `manifest.scripts` 中的 SHA-256 与版本目录下的 `install.sh`、`install.ps1`。根目录的 PowerShell 入口负责加载版本脚本，两者内容不同。取回两个根入口，逐字节比对发行任务中的站点副本。脚本地址返回 HTML 登录页或错误页时不要执行。
 2. 取回固定版本的脚本，按[只下载模式](07-UBUNTU-DEPLOYMENT.md#下载与中断恢复)验证下载、镜像和校验。然后在独立账户按用户的一行命令完成安装。检查终端能选择网卡和端口、浏览器能保存配置、新登录终端能运行 `closechat status`。
 3. 运行 `closechat version --check`，确认查的是安装时的站点。若入口或清单错误，恢复上次通过核验的两个入口和清单，保留版本目录。已安装实例不会随站点回退自动降级。
 

@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readBuild } from './revision.ts';
+import { installationOrigin } from './installers.mjs';
 import { build } from 'esbuild';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -83,7 +84,8 @@ for (const key of Object.keys(sourceManifest.scripts)) {
     throw Error('发布包缺少运维命令 ' + key);
   }
 }
-const manifest = {...sourceManifest, clctBuild:readBuild(root), clctPlatform:platform, scripts:deployScripts};
+const manifest = {...sourceManifest, clctBuild:readBuild(root), clctPlatform:platform,
+  clctInstallSite:installationOrigin(process.env.CLCT_INSTALL_BASE), scripts:deployScripts};
 writeFileSync(join(releaseRoot, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 // Manifests keep their original dependency fields: pnpm --frozen-lockfile compares them
 // with the lockfile, so only scripts may be rewritten. Workspace packages ship as

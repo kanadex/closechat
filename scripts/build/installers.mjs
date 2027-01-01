@@ -9,6 +9,7 @@ import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync
 import { basename, delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
+import { installerCommand, verifiedPowerShell, windowsShell } from './installer-command.ts';
 import { isReleaseVersion } from './revision.ts';
 
 const manifest = JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8'));
@@ -90,7 +91,8 @@ export function installers(directory,archive,loopback,signingKey,mirrors={}) {
     const artifacts=Object.fromEntries(selected.map(os=>[os,{
       file:name(os),bytes:Number(values[os.toUpperCase()+'SIZE']),sha256:values[os.toUpperCase()],
     }]));
-    const manifest={channel,version,artifacts};
+    const scripts=Object.fromEntries(['install.sh','install.ps1'].map(file=>[file,checksum(join(directory,file))]));
+    const manifest={channel,version,artifacts,scripts};
     const record={manifest};
     if (signingKey) {
       const key=createPrivateKey(signingKey);
@@ -103,14 +105,6 @@ export function installers(directory,archive,loopback,signingKey,mirrors={}) {
   }
   writeFileSync(join(directory,'SHA256SUMS'),sums.join('\n')+'\n');
   return sums;
-}
-
-function verifiedPowerShell(digest) {
-  return [
-    "$hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-','')",
-    "if ($hash -ne '"+digest+"') { throw 'Installer SHA-256 mismatch' }",
-    '& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff))) @params',
-  ];
 }
 
 // Invoke-RestMethod can misdecode UTF-8 on Windows PowerShell 5.1, and
@@ -132,9 +126,13 @@ function windowsEntry(mirror,digest) {
 
 // The release and the installation host serve different files. Both are
 // assembled from the same three archives without rebuilding or repacking.
-export function installationSite(directory,site,{base,node,signingKey}={}) {
+export function installationOrigin(base) {
   const [owner,project]=repo.split('/');
-  const mirror=mirrorUrl(base || 'https://'+owner.toLowerCase()+'.github.io/'+project);
+  return mirrorUrl(base || 'https://'+owner.toLowerCase()+'.github.io/'+project);
+}
+
+export function installationSite(directory,site,{base,node,signingKey}={}) {
+  const mirror=installationOrigin(base);
   const tagged=join(site,'v'+version);
   mkdirSync(site);
   mkdirSync(tagged);
@@ -154,41 +152,11 @@ export function installationSite(directory,site,{base,node,signingKey}={}) {
 }
 
 const windows = process.platform==='win32';
-function windowsShell() {
-  const system = join(process.env.SystemRoot || 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-  if (existsSync(system)) return system;
-  if (spawnSync('pwsh.exe',['-NoProfile','-Command','exit 0'],{windowsHide:true,timeout:10000}).status===0) return 'pwsh.exe';
-  throw Error('找不到 Windows PowerShell 或 PowerShell 7，请检查系统组件和 PATH。');
+export function invocation(directory,options,env) {
+  const digest=windows?readFileSync(join(directory,'SHA256SUMS'),'utf8').match(/^([a-f0-9]{64})  install\.ps1$/m)?.[1]:undefined;
+  return installerCommand(directory,options,env,digest);
 }
 
-// Pass paths as data, including spaces and quotes. The script block is created
-// from the same UTF-8 bytes that were hashed by the local release renderer.
-export function invocation(directory,options,env) {
-  const file=join(directory,windows?'install.ps1':'install.sh');
-  if (!windows) {
-    const args=[file];
-    for (const [key,value] of Object.entries(options)) {
-      if (!value) continue;
-      args.push('--'+key.replace(/[A-Z]/g,(letter,i)=>(i?'-':'')+letter.toLowerCase()));
-      if (value!==true) args.push(value);
-    }
-    return {command:'bash',args,env};
-  }
-  const digest=readFileSync(join(directory,'SHA256SUMS'),'utf8').match(/^([a-f0-9]{64})  install\.ps1$/m)?.[1];
-  if (!digest) throw Error('缺少安装脚本摘要。');
-  const command = [
-    "$ErrorActionPreference='Stop'",
-    '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
-    '$inputData=ConvertFrom-Json $env:CLCT_LOCAL_INSTALL',
-    'Remove-Item Env:CLCT_LOCAL_INSTALL',
-    '$bytes=[IO.File]::ReadAllBytes($inputData.file)',
-    '$params=@{}',
-    'foreach ($item in $inputData.options.PSObject.Properties) { $params[$item.Name]=$item.Value }',
-    ...verifiedPowerShell(digest),
-  ].join('; ');
-  return {command:windowsShell(),args:['-NoProfile','-Command',command],
-    env:{...env,CLCT_LOCAL_INSTALL:JSON.stringify({file,options})}};
-}
 const hostPlatform = windows?'windows':process.platform==='darwin'?'macos':'linux';
 export function localArchive() {
   const filename=name(hostPlatform);
@@ -219,7 +187,7 @@ export function trialInputs(cwd=process.cwd()) {
     'scripts/build/{build-frontend.mjs,revision.ts}',
   ]);
   const server=digest([
-    'packages/{api-server,ws-server}/src/**/*',
+    'packages/{api-server,ws-server}/src/**/*','scripts/build/installer-command.ts',
     'plugins/{builtin,examples,sdk}/**/*','stickers/builtin/**/*','scripts/build/{build-server,plugins,stickers}.mjs',
   ]);
   const packaging=digest([
