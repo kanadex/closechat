@@ -5492,6 +5492,23 @@ for (const width of [960,320,600]) check('reply always focuses the editor and pr
       await new Promise(resolve=>requestAnimationFrame(resolve));
     });
     await settle();
+    // 第二项退场时正好覆盖发送按钮上方的空白。两处点击都会聚焦正文，单看焦点无法区分。
+    const send = await page.getByRole('button',{name:'发送',exact:true}).boundingBox();
+    const mode = page.getByRole('button',{name:'发送方式'});
+    const ctrlEnter = page.locator('[role="menuitemradio"]').filter({hasText:'按 Ctrl+Enter 发送'});
+    const enter = page.getByRole('menuitemradio',{name:'按 Enter 发送',exact:true});
+    await mode.click();
+    await ctrlEnter.click();
+    await ctrlEnter.waitFor({state:'detached'});
+    await mode.click();
+    await enter.click();
+    await page.mouse.click(send.x+send.width/2,send.y-12);
+    await ctrlEnter.waitFor({state:'detached'});
+    await mode.click();
+    assert(await enter.getAttribute('aria-checked')==='true',
+      'clicking the composer while the menu exits changed the send shortcut');
+    await enter.press('Escape');
+    await ctrlEnter.waitFor({state:'detached'});
     await field.fill('长草稿'.repeat(200));
     await field.evaluate(el=>{
       getSelection().collapse(el.firstChild,el.firstChild.length);

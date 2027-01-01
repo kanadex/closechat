@@ -1,7 +1,7 @@
 /*
  * Optional interactive front end to the system curl. Keep redirect headers out
  * of the terminal. The output file measures bytes written, including retries.
- * The installer can still bootstrap Node.js with curl's own transfer meter.
+ * A transfer can also bootstrap Node.js with curl alone.
  */
 import { spawn } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
@@ -44,23 +44,23 @@ async function transfer() {
   const child=spawn(process.platform==='win32'?'curl.exe':'curl',[
     ...flags,'-sSv','-o',target,'--write-out',format,url,
   ],{stdio:['ignore','pipe','pipe'],windowsHide:true});
-  let total=Number(expected), peer='', status='', summary='', partial='', active=false;
-  let previous=0, speed=0, tick=performance.now(), interrupted=0;
-  const erase=()=>{ if (active) stream.write('\r\x1b[2K'); active=false; };
-  const line=message=>{ erase(); stream.write('  '+message+'\n'); };
+  let total=Number(expected), peer='', status='', summary='', partial='';
+  let previous=0, tick=performance.now(), interrupted=0;
+  const line=message=>stream.write('  '+message+'\n');
   const render=()=>{
-    if (!ansi || interrupted) return;
+    if (interrupted) return;
     const size=statSync(target,{throwIfNoEntry:false})?.size??0;
     const now=performance.now();
-    if (size<previous) speed=0;
-    const sample=Math.max(0,size-previous)*1000/Math.max(1,now-tick);
-    speed=speed ? speed*.65 + sample*.35 : sample;
+    if (size<previous) { previous=0; tick=now; }
+    if (!size || size===previous || total && size>=total) return;
+    // Append progress at milestones without moving the cursor over scrollback.
+    const milestone=total && Math.floor(10*size/total)>Math.floor(10*previous/total);
+    if (previous && !milestone && now-tick<10000) return;
+    const speed=(size-previous)*1000/Math.max(1,now-tick);
     previous=size;
     tick=now;
-    if (!size) return;
     const view=progressLine(size,total,speed,stream.columns||80);
-    stream.write('\r\x1b[2K'+(color?'\x1b[36m'+view+'\x1b[0m':view));
-    active=true;
+    if (view) stream.write((color?'\x1b[36m'+view+'\x1b[0m':view)+'\n');
   };
   const endpoint=new URL(url);
   const clock=()=>new Date().toTimeString().slice(0,8);
@@ -110,8 +110,7 @@ async function transfer() {
     if (child.exitCode===null) child.kill();
   };
   for (const signal of ['SIGINT','SIGTERM','SIGHUP']) process.on(signal,stop);
-  const timer=setInterval(render,200);
-  if (ansi) stream.write('\x1b[?25l');
+  const timer=setInterval(render,1000);
   try {
     const code=await new Promise(resolve=>{
       child.on('error',()=>resolve(127));
@@ -126,13 +125,10 @@ async function transfer() {
     if (!peer) line('连接  '+(ip.includes(':')?'['+ip+']':ip)+':'+port);
     if (!status) { status=http; line('响应  HTTP '+http); }
     body();
-    erase();
     if (ansi) stream.write(progressLine(Number(size),total||Number(size),Number(rate),stream.columns||80,Number(elapsed))+"\n");
     if (!ansi) line('传输  '+units(Number(size))+' MiB   '+units(Number(rate))+' MiB/s   '+Number(elapsed).toFixed(2)+' s');
   } finally {
     clearInterval(timer);
-    erase();
-    if (ansi) stream.write('\x1b[?25h');
     for (const signal of ['SIGINT','SIGTERM','SIGHUP']) process.off(signal,stop);
   }
 }

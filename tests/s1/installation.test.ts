@@ -412,6 +412,8 @@ test('release assembly rejects incomplete sets and binds mirrored downloads to t
     assert.ok(script.includes(manifest.version));
     assert.doesNotMatch(script,/@[A-Z0-9]+@|\/latest\/|\/main\/|--insecure|127\.0\.0\.1/);
     assert.ok(script.includes('progressLine') && script.includes('CLCT_NODE_MIRROR'));
+    assert.match(script,/\[Y\/回车\].*覆盖安装（保留数据）.*\[N\].*取消/);
+    assert.doesNotMatch(script,/已备份，继续|保持现状（默认）|\\x1b\[(?:2K|\?25[lh])/);
     assert.ok(script.includes('https://github.com/') && script.includes('/releases/download'));
     assert.ok(script.includes('--proto-redir') && script.includes('=https'));
     assert.equal(new Set(script.match(/[a-f0-9]{64}/g)).size,ext==='ps1'?3:6);

@@ -1126,8 +1126,11 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   mark('引用消息焦点通过');
 
   mark('发送方式下拉专项');
-  await desktop.getByRole('button', { name: '发送方式' }).click();
-  await desktop.getByRole('menuitemradio', { name: '按 Ctrl+Enter 发送' }).click();
+  const sendMode = desktop.getByRole('button', { name: '发送方式' });
+  const ctrlEnter = desktop.getByRole('menuitemradio', { name: '按 Ctrl+Enter 发送', exact: true });
+  await sendMode.click();
+  await ctrlEnter.click();
+  await ctrlEnter.waitFor({ state: 'detached' });
   await focusEditor.fill('组合键消息');
   await focusEditor.press('Enter');
   assert.equal(await desktop.locator('[data-row-key]').filter({ hasText: '组合键消息' }).count(), 0,
@@ -1137,8 +1140,11 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   await desktop.keyboard.press('Control+Enter');
   await desktop.locator('[data-send-state="sent"]').filter({ hasText: '组合键消息' }).first().waitFor();
   // 恢复默认发送方式，避免影响后续步骤。
-  await desktop.getByRole('button', { name: '发送方式' }).click();
-  await desktop.getByRole('menuitemradio', { name: '按 Enter 发送' }).click();
+  await sendMode.click();
+  const enter = desktop.getByRole('menuitemradio', { name: '按 Enter 发送', exact: true });
+  await enter.click();
+  // 下一步按坐标点击的空白就在菜单下方，等浮层退出再单独验证输入区。
+  await enter.waitFor({ state: 'detached' });
   mark('发送方式下拉通过');
 
   mark('输入区空白点击专项');
@@ -1202,9 +1208,12 @@ export async function verifyChatBrowser(t: TestContext, fixture: {
   const quoted = list.locator(quoteSelector);
   await own.hover();
   await own.getByRole('button', { name: '回复', exact: true }).click();
+  await preview.filter({ hasText: '浏览器图文夹具' }).waitFor();
   await editor.fill('图文回复专项');
   await editor.press('Enter');
-  await desktopList.locator('[data-send-state="sent"]').filter({ hasText: '图文回复专项' }).locator(quoteSelector).waitFor();
+  const sentReply = desktopList.locator('[data-send-state="sent"]').filter({ hasText: '图文回复专项' });
+  await sentReply.waitFor();
+  await sentReply.locator(quoteSelector).waitFor();
   await list.getByText('图文回复专项', { exact: true }).waitFor();
   // 查看大图期间仍会收到消息。引用框可以在屏外，预览只在接近视口时加载。
   await quoted.locator('[data-reply-image]').scrollIntoViewIfNeeded();

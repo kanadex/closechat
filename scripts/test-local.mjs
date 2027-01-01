@@ -221,8 +221,8 @@ async function main() {
       process.exitCode=result.status ?? 130;
       return;
     }
-    if (options.some(arg=>!['--update','--repair','--dry-run'].includes(arg)) ||
-        flag('--update') && flag('--repair')) throw Error('请选择 --update 或 --repair，可加 --dry-run 预览。');
+    if (options.some(arg=>!['--update','--repair','--before-setup','--dry-run'].includes(arg)) ||
+        flag('--update') && flag('--repair')) throw Error('请选择 --update 或 --repair，可加 --before-setup 或 --dry-run。');
     args.splice(0,args.length,'--installed','--wizard',...options);
   }
   const supplied = fixtureTargets(process.env);

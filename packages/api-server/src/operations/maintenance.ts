@@ -1,4 +1,25 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import type { SpawnSyncReturns } from 'node:child_process';
+
+// Only the CLI's structured diagnostics are safe to display. Driver stderr can
+// include credentials, connection strings or the contents of a configuration file.
+export function preparationError(step:string,result:SpawnSyncReturns<string>) {
+  const code=(result.error as NodeJS.ErrnoException|undefined)?.code;
+  if (code==='ETIMEDOUT') return step+' 超时。';
+  if (code || result.signal) return step+' 失败（'+(code || result.signal)+'）。';
+  const failure=step+' 未通过（退出码 '+result.status+'）';
+  if (!step.startsWith('clct ')) return failure+'。检查网络和依赖源，或指定 --registry。';
+  try {
+    const source=step==='clct config validate' && result.stdout.trim() ? result.stdout : result.stderr;
+    const detail=JSON.parse(source.trim().split('\n').at(-1)!);
+    if (detail.code===result.status && typeof detail.message==='string') return failure+'\n  '+detail.message;
+    if (step==='clct config validate' && detail.valid===false && detail.fields) {
+      const lines=Object.entries(detail.fields).map(([key,reason])=>'  '+key+'  '+reason);
+      if (lines.length) return [failure,...lines].join('\n');
+    }
+  } catch { /* No structured response if Node failed to start. */ }
+  return failure+'。子进程未返回有效的诊断信息。';
+}
 
 export function maintenanceAction({current,order,same,portable,repair,upgrade}:{
   current:boolean;order:number;same:boolean;portable:boolean;repair:boolean;upgrade:boolean;

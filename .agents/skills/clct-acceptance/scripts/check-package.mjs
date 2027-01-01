@@ -25,6 +25,7 @@ for (const name of ['', 'packages/frontend/', 'packages/api-server/', 'packages/
   const file = name + 'package.json';
   const actual = json(file);
   const expected = JSON.parse(source(file).toString('utf8'));
+  expected.version = JSON.parse(source('package.json').toString('utf8')).version;
   for (const key of ['name', 'version', 'license']) {
     assert(expected[key] && actual[key] === expected[key], file + ' differs at ' + key);
   }

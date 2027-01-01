@@ -24,8 +24,12 @@ export function script(file:string, options:string[], root:string, timeout = 120
     const message = result.stdout + result.stderr;
     const field = message.match(/\bCLOSECHAT_[A-Z0-9_]+\b/)?.[0];
     const hint = /EACCES|EPERM/.test(message) ? '检查目录权限' :
+      /缺少数据库配置/.test(message) && field ? '缺少数据库配置 '+field+'，请核对实例配置和外部环境变量' :
+      /结构存在不安全差异/.test(message) ? '数据库结构冲突，运行 clct db plan 查看差异' :
+      /Unknown database|ER_BAD_DB_ERROR/.test(message) ? '数据库不存在，请核对库名' :
+      /ENOTFOUND|EAI_AGAIN/.test(message) ? '无法解析数据库主机名' :
       /ECONNREFUSED|ETIMEDOUT/.test(message) ? '检查数据库监听与端口' :
-      /ACCESS_DENIED/.test(message) ? '检查数据库账号和授权' :
+      /ACCESS_DENIED|Access denied/.test(message) ? '检查数据库账号和授权' :
       /待应用/.test(message) ? '请先运行 clct db plan 审阅待应用结构' :
       /digest|摘要/.test(message) ? '重新执行 clct db plan，审阅最新摘要' :
       field ? '核对 ' + field : '检查实例配置与依赖。运行 clct doctor 查看详情';

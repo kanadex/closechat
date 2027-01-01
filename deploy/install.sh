@@ -89,13 +89,13 @@ if ((!dry && !download_only && !repair)) && [[ -z "$archive" && -f "$prefix/acti
       if [[ ! -t 0 ]]; then exec </dev/tty; fi
       printf '\n%s覆盖安装%s\n  保留配置、密钥和数据，重新下载程序并安装依赖。\n  切换时短暂停服，自动恢复此前运行的托管服务。\n\n' "$title" "$reset" >&2
       while :; do
-        printf '  %s[Y]%s 已备份，继续覆盖安装    %s[N]%s 保持现状（默认）  ' "$title" "$reset" "$title" "$reset" >&2
+        printf '  %s[Y/回车]%s 覆盖安装（保留数据）    %s[N]%s 取消  ' "$title" "$reset" "$title" "$reset" >&2
         read -r answer || exit 130
         printf '\n' >&2
         case "$answer" in
-          y|Y) repair=1; confirmed_slot="$slot"; break ;;
-          n|N|'') break ;;
-          *) printf '  输入 Y 继续，或按回车保持现状。\n' >&2 ;;
+          y|Y|'') repair=1; confirmed_slot="$slot"; break ;;
+          n|N) break ;;
+          *) printf '  请输入 Y 或 N。\n' >&2 ;;
         esac
       done
     fi
@@ -208,6 +208,18 @@ hash() {
   else line=$(shasum -a 256 < "$1"); fi
   printf '%s' "${line%% *}"
 }
+# curl separates progress rows with CR. Keep errors and the final summary intact.
+curl_progress() {
+  local row last='' next=0
+  while IFS= read -r -d $'\r' row || [[ -n "$row" ]]; do
+    if [[ "$row" != *$'\n'* && "$row" =~ ^[[:space:]]*[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]+([^[:space:]]+) ]]; then
+      if ((SECONDS < next)) || [[ "${BASH_REMATCH[1]}" == "$last" ]]; then continue; fi
+      last="${BASH_REMATCH[1]}"
+      next=$((SECONDS+5))
+    fi
+    printf '%s\n' "$row" >&2
+  done
+}
 fetch() {
   local rc
   local flags=(-q --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 12 --speed-limit 256 --speed-time 40 --max-time 7200 -fL)
@@ -218,7 +230,7 @@ fetch() {
     step "$title" "正在下载 ${1##*/}"
     printf '  %s\n  保存  %s\n' "$1" "$2" >&2
     if [[ ! -t 2 ]]; then flags+=(-sS); fi
-    if curl "${flags[@]}" -o "$2" --write-out '  节点  %{remote_ip}:%{remote_port}   HTTP %{http_code}   %{size_download} B   %{speed_download} B/s   %{time_total} s\n' "$1" >&2; then return 0; else rc=$?; fi
+    if curl "${flags[@]}" -o "$2" --write-out '  节点  %{remote_ip}:%{remote_port}   HTTP %{http_code}   %{size_download} B   %{speed_download} B/s   %{time_total} s\n' "$1" 2>&1 | curl_progress; then return 0; else rc=$?; fi
   fi
   if ((rc >= 128)); then exit "$rc"; fi
   if ((rc == 23 || rc == 26 || rc == 27)); then die '写入失败，请检查临时目录的权限和可用空间。'; fi

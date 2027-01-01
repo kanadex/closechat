@@ -40,7 +40,7 @@
 - [云聊全局搜索](chat/GLOBAL-SEARCH.md)　区分好友、用户名与云聊历史的搜索范围及可见性。
 - [本地历史与目录缓存](chat/LOCAL-HISTORY.md)（0.1.0，S0）　追踪历史快照、会话目录、缓存失效和升级过程。
 - [消息卡片、多选与转发](chat/MESSAGE-CARDS-AND-FORWARDING.md)（0.1.0，S0）　消息来源、逐条与合并转发、嵌套记录及删除后的可见性。
-- [消息发件箱与上传队列](chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)（0.1.0，S0）　附件上传与消息提交如何分别排队、重试并恢复。
+- [消息发件箱与上传队列](chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)　附件上传与消息提交如何分别排队、重试并恢复。
 - [消息回应](chat/MESSAGE-REACTIONS.md)（0.1.0，S0）　回应的同步、气泡布局、动画素材和阅读位置验收。
 - [消息时间线](chat/MESSAGE-TIMELINE.md)（0.1.0，S0）　对照会话序号、历史分页、定位和撤回的显示顺序。
 - [消息与会话元数据的传输保密](chat/MESSAGE-TRANSPORT-SECRECY.md)（0.1.0，S0）　核对正文、摘要、引用和头像的设备封包与解包边界。

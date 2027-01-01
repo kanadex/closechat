@@ -72,9 +72,9 @@ test('repair chooses the installed release, never substitutes the update, and ke
 
   writeFileSync(join(candidate,'package.json'),JSON.stringify({clctBuild:next,clctPlatform:platform,clctReleaseOrigin:origin}));
   for (const stream of [process.stdin,process.stderr]) Object.defineProperty(stream,'isTTY',{value:true,configurable:true});
-  let answer='';
+  let answer='n';
   t.mock.method(Interface.prototype,'question',async (prompt:string)=>{
-    assert.match(prompt,/重装 0\.1\.0/);
+    assert.match(prompt,/\[Y\/回车\].*更新至 0\.1\.1.*\[R\].*覆盖安装（保留数据）.*\[N\].*取消/);
     return answer;
   });
   const run=()=>install({program:candidate,prefix:root,build:next,portable:false,repair:false,upgrade:false,

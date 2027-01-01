@@ -78,11 +78,12 @@ async function installArchive(prefix,file,version,supervisor) {
   }
 }
 
-export function maintenanceTrial(archive,upgrade) {
+export function maintenanceTrial(archive,upgrade,beforeSetup=false) {
   const target=readBuild(process.cwd()).version;
   const source=upgrade ? previousVersion(target,readdirSync('docs/changelogs')) : target;
   progress('隔离试装  '+(upgrade ? source+' → '+target : '覆盖安装 '+target));
-  console.error('  自动配置临时 MySQL 和 Redis，启动两项服务。退出后清理实例，不注册系统服务或修改 PATH。');
+  console.error(beforeSetup ? '  保留首次配置前的实例，不启动数据库或服务。退出后清理实例。' :
+    '  自动配置临时 MySQL 和 Redis，启动两项服务。退出后清理实例，不注册系统服务或修改 PATH。');
   let original;
   return {
     async initialize(prefix) {

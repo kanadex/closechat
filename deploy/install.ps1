@@ -78,10 +78,10 @@ if (!$DryRun -and !$DownloadOnly -and !$Repair -and !$Archive -and [IO.File]::Ex
       Write-InstallLine '  保留配置、密钥和数据，重新下载程序并安装依赖。'
       Write-InstallLine '  切换时短暂停服，自动恢复此前运行的托管服务。'
       do {
-        $answer = (Read-Host "`n  [Y] 已备份，继续覆盖安装    [N] 保持现状（默认）").Trim()
-        if ($answer -notmatch '^[yn]?$') { Write-InstallLine '  输入 Y 继续，或按回车保持现状。' }
+        $answer = (Read-Host "`n  [Y/回车] 覆盖安装（保留数据）    [N] 取消").Trim()
+        if ($answer -notmatch '^[yn]?$') { Write-InstallLine '  请输入 Y 或 N。' }
       } until ($answer -match '^[yn]?$')
-      if ($answer -eq 'y') {
+      if ($answer -ne 'n') {
         $Repair = $true
         $confirmedSlot = $slot
       }
@@ -179,7 +179,18 @@ function Receive-ReleaseFile([string]$Primary, [string]$Origin, [string]$Path, [
       Write-InstallStep "正在下载 $($Path.Split('/')[-1])"
       Write-InstallLine "  $url"
       Write-InstallLine "  保存  $File"
-      & curl.exe @flags -o $File --write-out '  节点  %{remote_ip}:%{remote_port}   HTTP %{http_code}   %{size_download} B   %{speed_download} B/s   %{time_total} s\n' $url
+      $elapsed = [Diagnostics.Stopwatch]::StartNew()
+      $next = 0
+      $lastSize = ''
+      & curl.exe @flags --stderr - -o $File --write-out '  节点  %{remote_ip}:%{remote_port}   HTTP %{http_code}   %{size_download} B   %{speed_download} B/s   %{time_total} s\n' $url |
+        ForEach-Object {
+          if ($_ -match '^\s*\d+\s+\S+\s+\d+\s+(\S+)') {
+            if ($elapsed.Elapsed.TotalSeconds -lt $next -or $Matches[1] -eq $lastSize) { return }
+            $lastSize = $Matches[1]
+            $next = $elapsed.Elapsed.TotalSeconds + 5
+          }
+          Write-InstallLine $_
+        }
     }
     $rc = $LASTEXITCODE
     if ($rc -eq 0) { return }

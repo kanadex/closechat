@@ -180,10 +180,8 @@ export async function runSchemaCommand(args: string[], cwd: string, env: NodeJS.
 
 async function main(): Promise<void> {
   const { instanceRoot } = await import('./local-paths.ts');
-  const envPath = resolve(instanceRoot, '.env');
-  const { parseEnv } = await import('node:util');
-  const env = { ...(existsSync(envPath) ? parseEnv(await readFile(envPath, 'utf8')) : {}), ...process.env };
-  await runSchemaCommand(process.argv.slice(2), instanceRoot, env);
+  const { resolveEnvironment } = await import('./config.ts');
+  await runSchemaCommand(process.argv.slice(2), instanceRoot, resolveEnvironment(instanceRoot));
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) void main().catch(error => {

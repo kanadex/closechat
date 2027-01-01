@@ -16,13 +16,14 @@ import { createServer, isIP } from 'node:net';
 import { createInterface } from 'node:readline/promises';
 import { compareReleases, isReleaseVersion, releaseArchive, type BuildInfo } from '../../../../scripts/build/revision.ts';
 import { installerCommand } from '../../../../scripts/build/installer-command.ts';
+import { resolveEnvironment } from '../config.ts';
 import { renderEnvExample } from '../config-schema.ts';
 import { debuglog, parseEnv, stripVTControlCharacters, styleText } from 'node:util';
 import { heading } from '../log.ts';
 import { listenerOrigin, hostForUrl, describeAddresses, localAdapters, readListenerConfig, readOriginList } from '../listener.ts';
 import { registerServices, runningServices, serviceInstructions, prerequisites, localListeners, progress, setupResult, installationPage,
   prepareSystemd, serviceManager, setupScope } from './native-services.ts';
-import { maintenanceAction, switchProgram, type ManagedService, type ServiceRole } from './maintenance.ts';
+import { maintenanceAction, preparationError, switchProgram, type ManagedService, type ServiceRole } from './maintenance.ts';
 import { recoverArchive } from './repair.ts';
 import { aliases, commandPaths, executable, installHome, launcher, writeCommandPath } from './native-commands.ts';
 
@@ -353,6 +354,20 @@ export function showInstallation(admin:ListenerConfig,chat:ListenerConfig,sandbo
   log(page+setupResult(session.url,admin,chat,sandbox,session));
 }
 
+function pristine(root:string) {
+  const file=join(root,'.env');
+  return existsSync(file) && readFileSync(file,'utf8')===renderEnvExample();
+}
+
+// Only the untouched configuration accepted by the wizard can precede a database.
+// A missing name in an existing deployment must still fail the candidate check.
+export function awaitingSetup(root:string,inherited=process.env) {
+  if (!pristine(root)) return false;
+  const env=resolveEnvironment(root,inherited);
+  return env.NODE_ENV==='development' && (!env.CLOSECHAT_DB_CLIENT || env.CLOSECHAT_DB_CLIENT==='mysql')
+    && !env.CLOSECHAT_DB_MYSQL_DATABASE && !env.CLOSECHAT_DB_MYSQL_PASSWORD;
+}
+
 export async function configure({root,program,dry,json,packaged,sandbox,listen}:Setup) {
   const config=listenerDefaults();
   const file=join(root,'.env');
@@ -386,7 +401,7 @@ export async function configure({root,program,dry,json,packaged,sandbox,listen}:
       ...settingsSteps.map((step,i)=>(i+1)+'  '+step),'','仅预览。未写入文件、监听端口或连接数据库。'].join('\n'));
     return;
   }
-  if (!existsSync(file) || readFileSync(file,'utf8')!==renderEnvExample())
+  if (!pristine(root))
     stop('首次配置仅用于 clct init 生成的原始配置。已有实例请在管理端编辑，缺少文件请先运行 clct init。');
   if (!existsSync(join(program,'packages/frontend/dist-admin/admin.html')))
     stop('缺少管理页面。源码调试请先运行 pnpm --filter @closechat/frontend run build:admin。');
@@ -809,7 +824,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     }
     if (action==='replace' && (!archiveDigest || !managed))
       stop('版本号相同但构建不同，请在原实例使用已校验的一键安装脚本核对并确认覆盖。');
-    if (!managed) await stopped(root);
+    if (!managed && !awaitingSetup(root)) await stopped(root);
   } else if (upgrade || repair || existsSync(root) || existsSync(join(base,'bin')) || existsSync(join(base,'versions'))) {
     stop('安装目录与操作不匹配。请核对原实例或选择空目录。');
   }
@@ -826,12 +841,16 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
           ...(managed?['切换时短暂停服，自动恢复此前运行的托管服务。']:[]),'',
         ]);
         const key=(letter:string)=>styleText('cyan','['+letter+']',{stream:process.stderr});
-        const options=offerRepair ? key('R')+' 重装 '+oldBuild.version+'    ' : '';
-        const answer=await input.ask('  '+key('Y')+' 已备份，继续'+title+'    '+options+key('N')+' 保持现状（默认）','',
+        const repairLabel='覆盖安装（保留数据）';
+        const primary=action==='upgrade'?'更新至 '+build.version:repairLabel;
+        const choices=[key('Y/回车')+' '+primary];
+        if (offerRepair) choices.push(key('R')+' '+repairLabel);
+        choices.push(key('N')+' 取消');
+        const answer=await input.ask('  '+choices.join('    '),'',
           value=>/^[yn]?$/i.test(value) || offerRepair && /^r$/i.test(value),
-          offerRepair?'  输入 Y 升级，R 重装当前版本，或按回车保持现状。':'  输入 Y 继续，或按回车保持现状。');
+          offerRepair?'  请输入 Y、R 或 N。':'  请输入 Y 或 N。');
         recover=/^r$/i.test(answer);
-        if (!recover && !/^y$/i.test(answer)) {
+        if (/^n$/i.test(answer)) {
           log('  配置和服务保持不变。命令位置  '+join(base,'bin',executable('clct')));
           return;
         }
@@ -892,13 +911,15 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     const runtime = join(target,'runtime');
     const node = join(runtime,windows?'node.exe':'node');
     const run = (files:string[], visible=false) => {
-      const result=spawnSync(existsSync(node)?node:process.execPath,files,{cwd:target,env:{...process.env,CLOSECHAT_ROOT:instance},
-        stdio:visible && !json?['ignore',2,2]:'ignore',windowsHide:true,timeout:300000});
+      const command=files[0]===cli;
+      const result=spawnSync(existsSync(node)?node:process.execPath,command?[...files,'--json']:files,{
+        cwd:target,env:{...process.env,CLOSECHAT_ROOT:instance},encoding:'utf8',
+        stdio:visible && !json?['ignore',2,2]:['ignore','pipe','pipe'],windowsHide:true,timeout:300000});
       if (result.status!==0) {
-        if (result.signal==='SIGINT') stop('已取消，未切换版本。',130);
-        const reason=files[0]===cli?'核对实例配置、权限及数据库结构':'检查网络和依赖源，或指定 --registry';
-        const failure=(result.error as NodeJS.ErrnoException|undefined)?.code==='ETIMEDOUT'?'准备超时':'准备失败';
-        stop(failure+'，未切换版本。'+reason+'。候选目录  '+target);
+        if (result.signal==='SIGINT' || result.status===130) stop('已取消，未切换版本。',130);
+        const step=command?'clct '+files.slice(1).join(' '):visible?'安装生产依赖':'检查生产依赖';
+        const state=oldBuild?'未切换版本，仍使用 '+oldBuild.display+'。':'安装未完成。';
+        stop(preparationError(step,result)+'\n'+state);
       }
     };
     report('发行文件校验通过，共 '+Object.keys(index).length+' 个文件','ok');
@@ -923,10 +944,14 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     if (mirror) writeFileSync(join(target,'.clct-mirror'),mirror+'\n',{mode:0o600});
     else if (oldMirror && existsSync(oldMirror)) copyFileSync(oldMirror,join(target,'.clct-mirror'));
     report(current?'检查原实例配置与密钥':'生成实例配置与密钥');
+    const pending=current && awaitingSetup(instance);
     if (!current) run([cli,'init']);
     else if (action==='upgrade' || action==='replace') {
       run([cli,'config','validate']);
-      run([cli,'db','check']);
+      if (!pending) {
+        report('检查数据库结构');
+        run([cli,'db','check']);
+      }
     }
     verifyFiles(instance);
     report('配置与密钥检查通过，登记版本和命令','ok');
@@ -944,6 +969,7 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     let serviceState=!current && !portable?'同步后自动启动':'未变更';
     if (oldSlot) {
       const services=supervisor?.services ?? (portable?[]:runningServices(base,role=>probe(root,role)));
+      if (pending && services.length) stop('服务正在运行，但实例配置仍是初始模板。请核对服务使用的实例目录，未切换版本。');
       const controller=new AbortController();
       const cancel=()=>controller.abort(Error('已取消更新'));
       process.on('SIGINT',cancel);
@@ -951,7 +977,10 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
       try {
         await switchProgram({
           services, report, signal:controller.signal,
-          stopped:()=>stopped(root),
+          stopped:async()=>{
+            if (!pending) return stopped(root);
+            if (!pristine(root)) stop('首次配置已保存，请按新配置重新检查。');
+          },
           activate:()=>{
             if (activeSlot(base)!==oldSlot) stop('安装状态已变化，请重新核对实例。');
             report('切换程序版本  '+build.display);
@@ -981,12 +1010,13 @@ export async function install({program,prefix,packaged,upgrade,repair,portable,d
     else if (handoff) report('已安装 '+build.display,'ok');
     else panel('CloseChat  程序已安装',['版本        '+build.display,'程序目录    '+target,'实例目录    '+root,
       '命令        '+join(base,'bin',windows?'clct.cmd':'clct'),'服务管理    '+(supervisor?.name??manager)+'（'+serviceState+'）']);
-    if (!current && !portable) {
+    const resume=pending && !json && process.stdin.isTTY && process.stderr.isTTY && existsSync(join(root,'.local/setup.json'));
+    if ((!current && !portable) || resume) {
       const result=spawnSync(node,[cli,'setup'],{cwd:target,stdio:'inherit',env:{...process.env,CLOSECHAT_ROOT:root},windowsHide:true});
       if (result.status!==0) stop('程序已安装。可用 clct setup 继续。',result.signal==='SIGINT'?130:1);
     }
-    else if (!json && !handoff && !current)
-      log('从安装目录打开管理面板    '+(windows?'.\\bin\\clct.cmd':'./bin/clct')+' setup');
+    else if (!json && !handoff && (!current || pending))
+      log((current?'继续首次配置    ':'从安装目录打开管理面板    ')+(portable?(windows?'.\\bin\\clct.cmd':'./bin/clct'):'clct')+' setup');
   } finally {
     unlinkSync(lock);
     releaseReservation?.();

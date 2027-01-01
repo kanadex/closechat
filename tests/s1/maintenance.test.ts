@@ -3,9 +3,53 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reserveInstallation } from '../../packages/api-server/src/operations/installation.ts';
-import { maintenanceAction, switchProgram, type ServiceRole } from '../../packages/api-server/src/operations/maintenance.ts';
+import { spawnSync } from 'node:child_process';
+import { renderEnvExample } from '../../packages/api-server/src/config-schema.ts';
+import { awaitingSetup, reserveInstallation } from '../../packages/api-server/src/operations/installation.ts';
+import { maintenanceAction, preparationError, switchProgram, type ServiceRole } from '../../packages/api-server/src/operations/maintenance.ts';
 import { previousVersion } from './update.mjs';
+
+test('the unsaved wizard can update without MySQL, but a damaged or externally configured instance cannot bypass checks',t=>{
+  const root=mkdtempSync(join(tmpdir(),'clct-unsaved-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const file=join(root,'.env');
+  const original=renderEnvExample();
+  writeFileSync(file,original);
+  mkdirSync(join(root,'.local'));
+  assert.ok(awaitingSetup(root,{}));
+  writeFileSync(join(root,'.local/setup.json'),'{}');
+  assert.ok(awaitingSetup(root,{}));
+  assert.ok(!awaitingSetup(root,{NODE_ENV:'production'}));
+  assert.ok(!awaitingSetup(root,{CLOSECHAT_DB_MYSQL_DATABASE:'closechat_test'}));
+  const secrets=join(root,'.local/secrets.env');
+  writeFileSync(secrets,'CLOSECHAT_DB_MYSQL_PASSWORD=fixture\n');
+  assert.ok(!awaitingSetup(root,{}));
+  writeFileSync(secrets,'');
+  writeFileSync(file,original+'\n# saved deployment\n');
+  assert.ok(!awaitingSetup(root,{}));
+});
+
+test('candidate checks identify the failing field and never echo raw driver diagnostics',t=>{
+  const root=mkdtempSync(join(tmpdir(),'clct-check-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(CLOSECHAT_|NODE_ENV)/i.test(key)));
+  const check=(command:string)=>spawnSync(process.execPath,[
+    'packages/api-server/src/operations/cli.ts',...command.split(' '),'--json',
+  ],{encoding:'utf8',env:{...env,CLOSECHAT_ROOT:root},windowsHide:true});
+  const original=renderEnvExample();
+  writeFileSync(join(root,'.env'),original);
+  const db=check('db check');
+  assert.equal(db.status,1);
+  assert.match(preparationError('clct db check',db),/db check.*缺少数据库配置 CLOSECHAT_DB_MYSQL_DATABASE/s);
+  const malformed=original.replace(/^CLOSECHAT_REDIS_URL=.*$/m,'CLOSECHAT_REDIS_URL=https://user:private@localhost');
+  writeFileSync(join(root,'.env'),malformed);
+  const config=check('config validate');
+  assert.equal(config.status,4);
+  const reason=preparationError('clct config validate',config);
+  assert.match(reason,/CLOSECHAT_REDIS_URL/);
+  assert.doesNotMatch(reason,/private/);
+  assert.doesNotMatch(preparationError('clct db check',{...db,stderr:'mysql://user:private@localhost'}),/private/);
+});
 
 test('the update trial chooses the nearest earlier stable release, including for a release candidate',()=>{
   const notes=['v0.1.9.md','v0.1.10.md','v0.1.11-rc.1.md','v0.1.11.md','v0.2.0.md','README.md'];

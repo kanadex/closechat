@@ -222,15 +222,16 @@ export async function shutdown(child) {
 export async function runInstalled({urls, shared, args}) {
   const {values, positionals} = parseArgs({args, allowPositionals:true, options:{
     smoke:{type:'boolean'}, wizard:{type:'boolean'}, 'reset-fixtures':{type:'boolean'}, 'dry-run':{type:'boolean'},
-    update:{type:'boolean'},repair:{type:'boolean'},
+    update:{type:'boolean'},repair:{type:'boolean'},'before-setup':{type:'boolean'},
   }});
   const maintenance=values.update || values.repair;
+  if (values['before-setup'] && !maintenance) throw Error('--before-setup 需搭配 --update 或 --repair。');
   if (maintenance && (!values.wizard || values.smoke || positionals.length || values.update && values.repair))
     throw Error('请使用 pnpm install:dev --update 或 pnpm install:dev --repair。');
   if (positionals.length > 1 || (values['reset-fixtures'] && (urls || !values.smoke))) throw Error('请核对测试参数。');
   if (values.wizard && (urls || values['reset-fixtures'])) throw Error('--wizard 只使用新建的临时数据库，请移除测试库连接和 --reset-fixtures。');
   let archive = positionals[0] ? resolve(positionals[0]) : values.wizard ? trialArchive() : localArchive();
-  const trial=maintenance ? (await import('./update.mjs')).maintenanceTrial(archive,!!values.update) : undefined;
+  const trial=maintenance ? (await import('./update.mjs')).maintenanceTrial(archive,!!values.update,values['before-setup']) : undefined;
   if (values.wizard && values['dry-run']) {
     if (trial) return;
     console.error('隔离试装    HTTPS 下载 → 监听范围与端口 → 面板建表 → 启动双服务 → 退出清理\n'+
@@ -273,6 +274,10 @@ export async function runInstalled({urls, shared, args}) {
     if (trial) await trial.initialize(prefix);
     else await verifyDownloads(archive, 'normal', prefix);
     controller.signal.throwIfAborted();
+    if (values['before-setup']) {
+      await trial.run(prefix,[]);
+      return;
+    }
     let targets=urls;
     if (values.wizard) {
       progress('正在准备独立的 MySQL 和 Redis');

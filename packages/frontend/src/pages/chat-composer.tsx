@@ -4,7 +4,7 @@
  * Images are atomic editor nodes and are serialized with UTF-16 offsets on send.
  */
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react';
-import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens, useMergedRefs } from '@fluentui/react-components';
+import { Button, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens, useMenuContext_unstable, useMergedRefs } from '@fluentui/react-components';
 import { ArrowReplyRegular, ChevronDownRegular, ChevronUpRegular, DismissRegular, Image28Regular, ImageRegular, SoundWaveCircleRegular } from '@fluentui/react-icons';
 import { imageSelectionError, imageTypes, type ImageAttachment, MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT, type MessageReplyHeader } from '@closechat/shared/protocol';
 import { useAppToast } from '../feedback.tsx';
@@ -229,6 +229,17 @@ function caretAtDraftStart(element: HTMLElement): boolean {
   before.setEnd(range.startContainer, range.startOffset);
   const content = before.cloneContents();
   return !content.querySelector('[data-draft-image], br') && (content.textContent ?? '').length === 0;
+}
+
+function SendModePopover() {
+  const open = useMenuContext_unstable(context => context.open);
+  // 退场时仍保留菜单画面，点击应交给下方的输入区。
+  return <MenuPopover ref={(node: HTMLDivElement | null) => { if (node) node.inert = !open; }}>
+    <MenuList>
+      <MenuItemRadio name="sendMode" value="enter">按 Enter 发送</MenuItemRadio>
+      <MenuItemRadio name="sendMode" value="ctrl-enter">按 Ctrl+Enter 发送</MenuItemRadio>
+    </MenuList>
+  </MenuPopover>;
 }
 
 interface ComposerProps {
@@ -725,10 +736,7 @@ export function ChatComposer({ selection, conversationId, isFriend, canSend, blo
             <Button className={styles.sendMode} appearance="primary" icon={<ChevronDownRegular />}
               aria-label="发送方式" title="发送方式" />
           </MenuTrigger>
-          <MenuPopover><MenuList>
-            <MenuItemRadio name="sendMode" value="enter">按 Enter 发送</MenuItemRadio>
-            <MenuItemRadio name="sendMode" value="ctrl-enter">按 Ctrl+Enter 发送</MenuItemRadio>
-          </MenuList></MenuPopover>
+          <SendModePopover />
         </AppMenu>
       </div>
     </div>

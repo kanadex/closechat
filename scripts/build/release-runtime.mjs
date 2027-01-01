@@ -70,13 +70,11 @@ function install() {
   // packages on a production machine to run the API.
   const args = ['--filter', '@closechat/api-server...', 'install', '--prod', '--frozen-lockfile'];
   // A silent parent script must not suppress the installer's own progress or warnings.
-  const interactive = process.stderr.isTTY && process.env.TERM !== 'dumb';
   const command = local ? 'pnpm' : 'npx';
   const commandArgs = local ? args : ['-y', pinned, ...args];
   console.error('  ' + (local ? pinned : 'npx  ' + pinned) + '    Node.js ' + process.version);
   console.error('  ' + [command, ...commandArgs].join(' '));
-  const reporter = interactive ? 'default' : 'append-only';
-  const result = run(command, [...commandArgs, '--reporter=' + reporter, '--loglevel=info'], ['ignore',2,2]);
+  const result = run(command, [...commandArgs, '--reporter=append-only', '--loglevel=info'], ['ignore',2,2]);
   if (result.error || result.status !== 0) throw Error('生产依赖安装失败，已停止启动。' +
     (result.error?.message ?? '退出码 ' + (result.status ?? result.signal)));
 }
