@@ -1,6 +1,6 @@
 # CloseChat（clct）文档索引
 
-> 仓库版本 `0.1.0`，当前阶段 S1。专题上次复核时的版本或阶段与此不同，会在标题后注明。
+> 仓库版本 `0.1.1`，当前阶段 S1。专题上次复核时的版本或阶段与此不同，会在标题后注明。
 >
 > 计划另列目标阶段。功能变更见对应版本的发行说明，隐私政策和服务条款以更新日期为准。
 
@@ -16,13 +16,13 @@
 
 ## 阅读指南
 
-- [CloseChat 文档](README.md)　按部署、开发、创作和维护任务选择阅读路径。
+- [CloseChat 文档](README.md)（0.1.0，S1）　按部署、开发、创作和维护任务选择阅读路径。
 
 ## 架构
 
 - [01 架构、部署与安全](architecture/01-ARCHITECTURE-DEPLOYMENT-SECURITY.md)（0.1.0，S0）　四个包的职责、设备密钥边界与管理进程隔离。
-- [04 项目路线图与阶段闸门](architecture/04-ROADMAP-AND-STAGE-GATES.md)　按 S1 核对交付范围和 S0 回归证据，按阶段查范围、依赖和退出判据。
-- [后端接口](architecture/PROTOCOL.md)（0.1.0，S0）　查找聊天、设备、WebSocket 与管理进程的对外契约。
+- [04 项目路线图与阶段闸门](architecture/04-ROADMAP-AND-STAGE-GATES.md)（0.1.0，S1）　按 S1 核对交付范围和 S0 回归证据，按阶段查范围、依赖和退出判据。
+- [后端接口](architecture/PROTOCOL.md)　查找聊天、设备、WebSocket 与管理进程的对外契约。
 - [时间与时区](architecture/TIME-AND-TIME-ZONES.md)（0.1.0，S0）　判断绝对时间、部署时区与浏览器本地日期各在何处换算。
 - [身份入口流程](architecture/identity-flows.md)（0.1.0，S0）　从注册、设备绑定到管理端初始化，按流程图追踪身份校验。
 
@@ -37,7 +37,7 @@
 - [02 私聊契约与验收](chat/02-PRIVATE-CHAT-CONTRACT-AND-ACCEPTANCE.md)（0.1.0，S0）　从身份、页面状态和收发失败场景核对私聊验收条件。
 - [浏览器多标签会话与连接](chat/BROWSER-MULTI-TAB-SESSION.md)（0.1.0，S0）　浏览器标签页如何共享认证、连接与重连责任。
 - [重连补漏与未读定位](chat/DELIVERY-AND-UNREAD.md)（0.1.0，S0）　断线后补齐缺失消息，恢复未读位置并同步已读进度。
-- [云聊全局搜索](chat/GLOBAL-SEARCH.md)（0.1.0，S0）　区分好友、用户名与云聊历史的搜索范围及可见性。
+- [云聊全局搜索](chat/GLOBAL-SEARCH.md)　区分好友、用户名与云聊历史的搜索范围及可见性。
 - [本地历史与目录缓存](chat/LOCAL-HISTORY.md)（0.1.0，S0）　追踪历史快照、会话目录、缓存失效和升级过程。
 - [消息卡片、多选与转发](chat/MESSAGE-CARDS-AND-FORWARDING.md)（0.1.0，S0）　消息来源、逐条与合并转发、嵌套记录及删除后的可见性。
 - [消息发件箱与上传队列](chat/MESSAGE-OUTBOX-AND-UPLOAD-QUEUE.md)（0.1.0，S0）　附件上传与消息提交如何分别排队、重试并恢复。
@@ -50,7 +50,7 @@
 
 - [Clct 服务通知与账号回执](settings/CLCT-NOTICES.md)（0.1.0，S0）　服务选项变化时，如何通知用户并同步账号回执。
 - [登录设备与重连](settings/LOGIN-DEVICES.md)（0.1.0，S0）　查询登录设备、处理退出通知和重连后的状态恢复。
-- [个人主页的活动日历](settings/PROFILE-ACTIVITY.md)（0.1.0，S0）　按访问身份核对主页活动范围、日期选择与跨月加载。
+- [个人主页的活动日历](settings/PROFILE-ACTIVITY.md)　按访问身份核对主页活动范围、日期选择与跨月加载。
 - [设置、个性化与关于页面](settings/SETTINGS-AND-PERSONALIZATION.md)（0.1.0，S0）　设置页面的范围、个性化选项和关于页面的验收依据。
 
 ## 界面
@@ -105,15 +105,15 @@
 
 ## 运维
 
-- [03 PowerShell 与 CI](operations/03-POWERSHELL-AND-CI.md)　配置开发环境，选择本地检查、隔离集成与归档验证命令。
+- [03 PowerShell 与 CI](operations/03-POWERSHELL-AND-CI.md)（0.1.0，S1）　配置开发环境，选择本地检查、隔离集成与归档验证命令。
 - [数据库结构与运维](operations/05-DATABASE-OPERATIONS.md)（0.1.0，S0）　按角色核对数据库结构、增量计划、阻断原因与恢复条件。
-- [06 管理面板](operations/06-ADMIN-CONSOLE.md)　管理端初始化、权限、审计和故障恢复。
+- [06 管理面板](operations/06-ADMIN-CONSOLE.md)（0.1.0，S1）　管理端初始化、权限、审计和故障恢复。
 - [07 安装与升级 CloseChat](operations/07-UBUNTU-DEPLOYMENT.md)　在终端选择监听范围，到管理面板配置入口与数据库，启动、修复或升级三平台服务。
 - [管理端界面对照与改进清单](operations/ADMIN-CONSOLE-IMPROVEMENTS.md)（0.1.0，S0）　按页面和任务复核管理端的布局、操作反馈与权限边界。
 - [管理端的列表、筛选与任务切换](operations/ADMIN-LISTS.md)（0.1.0，S0）　核对管理端的筛选、列宽、分页、选人和任务切换。
 - [CloseChat 运维命令行](operations/CLI.md)　从试装进入运维终端，核对实例、服务与插件，处理首次配置和命令路径。
 - [配置真源与模板生成](operations/CONFIGURATION-SCHEMA.md)（0.1.0，S0）　从配置声明追踪环境变量模板与实际读取位置。
-- [在管理面板修改配置](operations/CONSOLE-CONFIGURATION.md)　在环境配置中测试、预览、发布和撤销变更，确认是否需要重启。
+- [在管理面板修改配置](operations/CONSOLE-CONFIGURATION.md)（0.1.0，S1）　在环境配置中测试、预览、发布和撤销变更，确认是否需要重启。
 - [本实例的活跃统计与运行监测](operations/DEPLOYMENT-ACTIVITY.md)（0.1.0，S0）　解读仪表盘、活跃趋势和缺测数据的统计口径。
 - [CloseChat 发行流程](operations/RELEASING.md)　核对版本、代号、发行说明、归档校验与恢复流程。
 - [Sentry 配置与故障诊断](operations/SENTRY.md)（0.1.0，S0）　排查遥测配置、数据发送范围和故障报告。
@@ -124,13 +124,14 @@
 
 ## 计划
 
-- [CloseChat 社区发布与验收](plans/COMMUNITY-RELEASE.md)（计划）　区分已有预编译归档和原生安装、容器部署的交付条件。
-- [打包分发与命令行](plans/PACKAGING-AND-CLI.md)（计划）　记录原生分发的设计约束、多用户安装与后续验收条件。
+- [CloseChat 社区发布与验收](plans/COMMUNITY-RELEASE.md)（计划，0.1.0，S1）　区分已有预编译归档和原生安装、容器部署的交付条件。
+- [打包分发与命令行](plans/PACKAGING-AND-CLI.md)（计划，0.1.0，S1）　记录原生分发的设计约束、多用户安装与后续验收条件。
 - [主设备绑定计划](plans/PRIMARY-DEVICE.md)（计划，0.1.0，S0）　绑定、换绑与恢复所需的独立验证条件，当前尚未开放。
 
 ## 发行说明
 
 - [CloseChat v0.1.0 (Soule)](changelogs/v0.1.0.md)（记录，0.1.0）　本版内容与升级说明
+- [CloseChat v0.1.1 (Soule)](changelogs/v0.1.1.md)（记录，0.1.1）　本版内容与升级说明
 
 ## 历史归档
 

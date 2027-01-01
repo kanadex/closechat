@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "stage": "S1",
   "documents": [
     {
@@ -35,8 +35,8 @@
       "title": "后端接口",
       "topic": "架构",
       "status": "active",
-      "version": "0.1.0",
-      "stage": "S0",
+      "version": "0.1.1",
+      "stage": "S1",
       "summary": "查找聊天、设备、WebSocket 与管理进程的对外契约。"
     },
     {
@@ -112,8 +112,8 @@
       "title": "云聊全局搜索",
       "topic": "聊天",
       "status": "active",
-      "version": "0.1.0",
-      "stage": "S0",
+      "version": "0.1.1",
+      "stage": "S1",
       "summary": "区分好友、用户名与云聊历史的搜索范围及可见性。"
     },
     {
@@ -202,8 +202,8 @@
       "title": "个人主页的活动日历",
       "topic": "设置",
       "status": "active",
-      "version": "0.1.0",
-      "stage": "S0",
+      "version": "0.1.1",
+      "stage": "S1",
       "summary": "按访问身份核对主页活动范围、日期选择与跨月加载。"
     },
     {
@@ -562,7 +562,7 @@
       "title": "07 安装与升级 CloseChat",
       "topic": "运维",
       "status": "active",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "stage": "S1",
       "summary": "在终端选择监听范围，到管理面板配置入口与数据库，启动、修复或升级三平台服务。"
     },
@@ -589,7 +589,7 @@
       "title": "CloseChat 运维命令行",
       "topic": "运维",
       "status": "active",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "stage": "S1",
       "summary": "从试装进入运维终端，核对实例、服务与插件，处理首次配置和命令路径。"
     },
@@ -625,7 +625,7 @@
       "title": "CloseChat 发行流程",
       "topic": "运维",
       "status": "active",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "stage": "S1",
       "summary": "核对版本、代号、发行说明、归档校验与恢复流程。"
     },
@@ -680,6 +680,14 @@
       "topic": "发行说明",
       "status": "record",
       "version": "0.1.0",
+      "summary": "本版内容与升级说明"
+    },
+    {
+      "path": "docs/changelogs/v0.1.1.md",
+      "title": "CloseChat v0.1.1 (Soule)",
+      "topic": "发行说明",
+      "status": "record",
+      "version": "0.1.1",
       "summary": "本版内容与升级说明"
     },
     {

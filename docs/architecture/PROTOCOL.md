@@ -1,13 +1,13 @@
 <!--
 status: active
-version: 0.1.0
-stage: S0
+version: 0.1.1
+stage: S1
 summary: "查找聊天、设备、WebSocket 与管理进程的对外契约。"
 -->
 
 # 后端接口
 
-> **现行**（版本 `0.1.0`，阶段 S0）
+> **现行**（版本 `0.1.1`，阶段 S1）
 >
 > 聊天 HTTP 使用 `/api/v1`，管理请求使用独立会话和 `/admin/api/v1`。两边的写请求标记也不同。聊天连接通过 `auth` 后还要发起 `sync.request`，收到 `sync.response` 才能发送消息。
 >
